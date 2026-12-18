@@ -1,17 +1,22 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The authorization model (WP-2.4): resources, selectors, principals, the actor a request acts
-//! as, and the grants that decide.
+//! The authorization model (WP-2.4, `req1-iam-community.md` Partitions and tenants, Resource
+//! profile, Roles): resources, selectors, principals, the token's elements, the actor a request
+//! acts as, and the grants that decide.
 //!
 //! ```text
 //! Resource = host
 //!          | plane/<plane>
-//!          | plane/<plane>/zone/<zone_id>
-//!          | plane/<plane>/zone/<zone_id>/ledger/<ledger_id>
+//!          | plane/<plane>/tenant/<tenant>
+//!          | plane/<control|data>/tenant/<tenant>/profile/native/zone/<zone_id>
+//!          | plane/<control|data>/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>
 //!
-//! Selector = an exact Resource prefix, optionally ending in /*
-//! contains(selector, resource) ⇔ selector is a component-aligned prefix of resource
+//! Selector = a Resource, optionally ending in /*
+//!          | plane/<control|data>/tenant/<tenant>/profile/native/*   every native resource of a tenant
+//!          | plane/<plane>/tenant/*                                  every tenant but administration
+//! contains(selector, resource) ⇔ the selector names the resource, or one above it and ends in /*,
+//!                                segment by segment
 //!
 //! authorize(actor, operation, resource, type) =
 //!     authenticated(actor)
@@ -26,14 +31,29 @@
 //! selector contains; the store that holds the grants, the mapper that produces an actor and the
 //! handle a Plane authorizes through are `permguard-host`'s.
 //!
+//! The resource profile `native` is checked and kept nowhere: a resource names its tenant, zone and
+//! ledger, and its text writes `profile/native` between the tenant and the zone, so a zone has one
+//! canonical form. Another profile, none where a zone follows, and `profile/*` are refused.
+//!
 //! [`ActorContext`] is immutable after the transport boundary and is the sole input to
-//! authorization: one `authorization_principal`, 1 to 512 bytes of UTF-8 without NUL or control
-//! characters, used byte for byte. A certificate's common name or distinguished name is a label,
-//! never a principal.
+//! authorization: one typed [`Principal`], the pair (`iss`, `sub`) for a token's bearer. A
+//! certificate's common name or distinguished name is a label, never a principal.
 
+mod claims;
+mod roles;
+
+use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::AccessDenial;
+use crate::codes;
+use crate::identifier::{Identifier, Tenant, TenantType};
+
+pub use claims::{
+    ATTESTATION, AUTHORIZATION_DETAILS, CRIT, CritError, ENFORCED_CLAIMS, TENANT, TenantClaim,
+    check_crit,
+};
+pub use roles::{BUILT_IN_ROLES, Grantable, Role, Scope, ScopeError, ScopeReason, resolve};
 
 /// The operations this release's routes check, closed: a grant naming another is refused at
 /// issue and ignored at load (owner decision, 2026-10-06). A later package adds the operations
@@ -76,10 +96,12 @@ pub mod operations {
     /// Rotate and revoke the Host's key rings, `host.identity` excepted: the "key grant" of the
     /// blueprint, granted only explicitly (WP-3.1, owner decision of 2026-10-08).
     pub const KEYS_ADMIN: &str = "keys.admin";
-    /// List and read the memberships and their invitations (WP-4.1).
+    /// List and read the memberships, their grants, requests and sessions (WP-4.1).
     pub const MEMBERSHIP_READ: &str = "membership.read";
-    /// Invite, approve, reject, suspend, resume, fence and revoke memberships, and join a
-    /// coordinator: the "membership grant" of the blueprint, granted only explicitly (WP-4.1).
+    /// Administer the Host's memberships: synchronise one, replace or retire a coordinator, accept
+    /// an import's gaps; the "membership grant" of the blueprint, granted only explicitly (WP-4.1).
+    /// Grants, approvals and revocations take `members.grant`, `members.approve` and
+    /// `members.revoke`.
     pub const MEMBERSHIP_ADMIN: &str = "membership.admin";
     /// Read the audit trails of a resource: their records, checkpoints and exports (WP-3.7,
     /// owner decision of 2026-10-11).
@@ -101,6 +123,46 @@ pub mod operations {
     /// Plan and run a garbage-collection job on the Host API, on the scope it sweeps (WP-7.11b,
     /// `6-command-line/2-command-line-commands.md` garbage collection).
     pub const GC_MANAGE: &str = "gc.manage";
+    /// Create, rename and delete zones on a Control Plane.
+    pub const ZONES_WRITE: &str = "zones.write";
+    /// Fence a tenant on a Control Plane: `open`, `suspended`, `deleting`.
+    pub const TENANTS_FENCE: &str = "tenants.fence";
+    /// Read the Authority Plane's rights table and the built-in roles.
+    pub const RIGHTS_READ: &str = "rights.read";
+    /// Change the Authority Plane's rights table.
+    pub const RIGHTS_WRITE: &str = "rights.write";
+    /// Read the authorities the Authority Plane trusts.
+    pub const ATTESTATIONS_READ: &str = "attestations.read";
+    /// Set, disable, enable, retire and apply the authorities the Authority Plane trusts.
+    pub const ATTESTATIONS_WRITE: &str = "attestations.write";
+    /// Create grants a membership is requested under.
+    pub const MEMBERS_GRANT: &str = "members.grant";
+    /// Approve or reject membership requests.
+    pub const MEMBERS_APPROVE: &str = "members.approve";
+    /// Suspend, resume and revoke grants and memberships.
+    pub const MEMBERS_REVOKE: &str = "members.revoke";
+    /// Join a membership inside a grant and open its task sessions.
+    pub const MEMBERS_JOIN: &str = "members.join";
+    /// Enroll a Host's identity key with a coordinator.
+    pub const HOSTS_ENROLL: &str = "hosts.enroll";
+    /// Report a revoked Host's keys to the Authority Plane.
+    pub const KEYS_REPORT: &str = "keys.report";
+    /// Read the infrastructure the Inventory Plane holds.
+    pub const INVENTORY_READ: &str = "inventory.read";
+    /// The task: a member pulls its coordinator's ledgers.
+    pub const POLICY_MIRROR: &str = "policy.mirror";
+    /// The task: a member imports its coordinator's event history.
+    pub const EVENTS_IMPORT: &str = "events.import";
+    /// The task: a member receives its zones' key material.
+    pub const ZONE_SECRETS: &str = "zone.secrets";
+    /// The task: a member ships its decision logs to its coordinator.
+    pub const DECISIONS_SHIP: &str = "decisions.ship";
+    /// The task: a member ships its events to its coordinator.
+    pub const EVENTS_SHIP: &str = "events.ship";
+    /// The task: a Host ships its trails to its Audit Plane.
+    pub const AUDIT_SHIP: &str = "audit.ship";
+    /// The task: a Host reports what it runs to its Inventory Plane.
+    pub const INVENTORY_REPORT: &str = "inventory.report";
 
     /// Every registered operation.
     pub const ALL: &[&str] = &[
@@ -128,11 +190,73 @@ pub mod operations {
         BACKUP_MANAGE,
         BACKUP_READ,
         GC_MANAGE,
+        ZONES_WRITE,
+        TENANTS_FENCE,
+        RIGHTS_READ,
+        RIGHTS_WRITE,
+        ATTESTATIONS_READ,
+        ATTESTATIONS_WRITE,
+        MEMBERS_GRANT,
+        MEMBERS_APPROVE,
+        MEMBERS_REVOKE,
+        MEMBERS_JOIN,
+        HOSTS_ENROLL,
+        KEYS_REPORT,
+        INVENTORY_READ,
+        POLICY_MIRROR,
+        EVENTS_IMPORT,
+        ZONE_SECRETS,
+        DECISIONS_SHIP,
+        EVENTS_SHIP,
+        AUDIT_SHIP,
+        INVENTORY_REPORT,
     ];
 
     /// Whether `operation` is registered.
     pub fn is_registered(operation: &str) -> bool {
         ALL.contains(&operation)
+    }
+
+    /// How far an operation reaches (Partitions and tenants): what a tenant's type and a Host's or
+    /// a Plane's entry allow. Never the [`Class`] of an access key or a public grant.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum Reach {
+        /// The infrastructure and the tenants' lifecycle: `administration`'s alone in Community.
+        Platform,
+        /// The work inside a zone: a tenant of type `application` holds it inside its own zones.
+        Zone,
+        /// What acts through an enrollment, a registration or a membership: Hosts and Planes only.
+        Member,
+    }
+
+    impl Reach {
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::Platform => "platform",
+                Self::Zone => "zone",
+                Self::Member => "member",
+            }
+        }
+    }
+
+    /// The reach of a registered operation, `None` for one that is not registered. Every
+    /// operation of [`ALL`] has one, which a test holds.
+    pub fn reach(operation: &str) -> Option<Reach> {
+        Some(match operation {
+            CATALOG_READ | CATALOG_WRITE | POLICY_PUSH | DECISION_EVALUATE | EVENT_SUBMIT
+            | EVIDENCE_READ | AUDIT_READ => Reach::Zone,
+            MEMBERS_JOIN | HOSTS_ENROLL | KEYS_REPORT | POLICY_MIRROR | EVENTS_IMPORT
+            | ZONE_SECRETS | DECISIONS_SHIP | EVENTS_SHIP | AUDIT_SHIP | INVENTORY_REPORT => {
+                Reach::Member
+            }
+            ZONES_WRITE | TENANTS_FENCE | RIGHTS_READ | RIGHTS_WRITE | ATTESTATIONS_READ
+            | ATTESTATIONS_WRITE | ACCOUNTS_READ | ACCOUNTS_WRITE | TOKENS_READ | TOKENS_REVOKE
+            | MEMBERS_GRANT | MEMBERS_APPROVE | MEMBERS_REVOKE | INVENTORY_READ
+            | LIFECYCLE_READ | CONFIG_READ | KEYS_READ | KEYS_ADMIN | IDENTITY_READ
+            | IDENTITY_ADMIN | MEMBERSHIP_READ | MEMBERSHIP_ADMIN | STREAMS_READ
+            | AUDIT_CHECKPOINT | BACKUP_READ | BACKUP_MANAGE | GC_MANAGE => Reach::Platform,
+            _ => return None,
+        })
     }
 
     /// What an operation does to what it is granted on: the class decides whether a public grant
@@ -146,7 +270,9 @@ pub mod operations {
         /// Changes what is decided or recorded: the catalog, the policies, the event history.
         Write,
         /// Administers who may call and the Host's custody: accounts, tokens, the identity, the
-        /// key rings, the memberships, the backups and the collection of garbage.
+        /// key rings, the memberships, the backups, the collection of garbage, the rights, the
+        /// authorities and the tenants' fences (Configure): what no access key holds in
+        /// `production`.
         Administrative,
     }
 
@@ -156,15 +282,16 @@ pub mod operations {
     pub fn class(operation: &str) -> Option<Class> {
         Some(match operation {
             CATALOG_READ | LIFECYCLE_READ | KEYS_READ | CONFIG_READ | IDENTITY_READ
-            | MEMBERSHIP_READ | AUDIT_READ | STREAMS_READ | EVIDENCE_READ | BACKUP_READ => {
-                Class::Read
-            }
+            | MEMBERSHIP_READ | AUDIT_READ | STREAMS_READ | EVIDENCE_READ | BACKUP_READ
+            | INVENTORY_READ | POLICY_MIRROR | EVENTS_IMPORT | ZONE_SECRETS => Class::Read,
             DECISION_EVALUATE => Class::Decide,
-            CATALOG_WRITE | POLICY_PUSH | EVENT_SUBMIT => Class::Write,
+            CATALOG_WRITE | POLICY_PUSH | EVENT_SUBMIT | ZONES_WRITE | MEMBERS_GRANT
+            | MEMBERS_APPROVE | MEMBERS_REVOKE | MEMBERS_JOIN | HOSTS_ENROLL | KEYS_REPORT
+            | DECISIONS_SHIP | EVENTS_SHIP | AUDIT_SHIP | INVENTORY_REPORT => Class::Write,
             ACCOUNTS_READ | ACCOUNTS_WRITE | TOKENS_READ | TOKENS_REVOKE | IDENTITY_ADMIN
-            | KEYS_ADMIN | MEMBERSHIP_ADMIN | BACKUP_MANAGE | GC_MANAGE | AUDIT_CHECKPOINT => {
-                Class::Administrative
-            }
+            | KEYS_ADMIN | MEMBERSHIP_ADMIN | BACKUP_MANAGE | GC_MANAGE | AUDIT_CHECKPOINT
+            | RIGHTS_READ | RIGHTS_WRITE | ATTESTATIONS_READ | ATTESTATIONS_WRITE
+            | TENANTS_FENCE => Class::Administrative,
             _ => return None,
         })
     }
@@ -280,36 +407,63 @@ pub mod operations {
 pub mod resource_types {
     pub const HOST: &str = "host";
     pub const PLANE: &str = "plane";
+    pub const TENANT: &str = "tenant";
     pub const ZONE: &str = "zone";
     pub const LEDGER: &str = "ledger";
     /// Every type: the one wildcard a grant may carry.
     pub const ANY: &str = "*";
 
     /// Every registered type, the wildcard included.
-    pub const ALL: &[&str] = &[HOST, PLANE, ZONE, LEDGER, ANY];
+    pub const ALL: &[&str] = &[HOST, PLANE, TENANT, ZONE, LEDGER, ANY];
 
     /// Whether `resource_type` is registered.
     pub fn is_registered(resource_type: &str) -> bool {
         ALL.contains(&resource_type)
+    }
+
+    /// How deep a type sits in the tree: the Host, a Plane, a tenant, a zone, a ledger.
+    pub(super) fn depth(resource_type: &str) -> Option<usize> {
+        [HOST, PLANE, TENANT, ZONE, LEDGER]
+            .iter()
+            .position(|known| *known == resource_type)
     }
 }
 
 /// The longest identifier a resource component may be: a canonical UUID with room to spare.
 const MAX_COMPONENT: usize = 128;
 
-/// One concrete resource, always relative to the Host that authorizes it.
+/// The one resource profile of Community, written between the tenant and the zone: required,
+/// fixed in the code, never configured, and kept in no [`Resource`].
+const NATIVE: &str = "native";
+
+/// The Planes whose resources go down to the zone and the ledger, under the resource profile.
+const ZONE_PLANES: [&str; 2] = ["control", "data"];
+
+/// The Plane a bare `plane/<plane>` selector of covers whole: `plane/authority` is the whole
+/// Authority Plane, every `plane/authority/tenant/<tenant>` included, whose selectors never take
+/// `/*`.
+const AUTHORITY: &str = "authority";
+
+/// One concrete resource, always relative to the Host that authorizes it: the Host, a Plane, a
+/// tenant on a Plane, and on a Control or Data Plane a zone of that tenant and a ledger of it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Resource {
     Host,
     Plane {
         plane: String,
     },
+    Tenant {
+        plane: String,
+        tenant: Tenant,
+    },
     Zone {
         plane: String,
+        tenant: Tenant,
         zone_id: String,
     },
     Ledger {
         plane: String,
+        tenant: Tenant,
         zone_id: String,
         ledger_id: String,
     },
@@ -328,22 +482,33 @@ impl Resource {
         }
     }
 
-    /// A zone of a Plane, by their ids.
-    pub fn zone(plane: impl Into<String>, zone_id: impl Into<String>) -> Self {
+    /// One tenant's part of a Plane.
+    pub fn plane_tenant(plane: impl Into<String>, tenant: Tenant) -> Self {
+        Self::Tenant {
+            plane: plane.into(),
+            tenant,
+        }
+    }
+
+    /// A zone of a tenant on a Control or Data Plane, by their ids.
+    pub fn zone(plane: impl Into<String>, tenant: Tenant, zone_id: impl Into<String>) -> Self {
         Self::Zone {
             plane: plane.into(),
+            tenant,
             zone_id: zone_id.into(),
         }
     }
 
-    /// A ledger of a zone of a Plane, by their ids.
+    /// A ledger of a zone of a tenant on a Control or Data Plane, by their ids.
     pub fn ledger(
         plane: impl Into<String>,
+        tenant: Tenant,
         zone_id: impl Into<String>,
         ledger_id: impl Into<String>,
     ) -> Self {
         Self::Ledger {
             plane: plane.into(),
+            tenant,
             zone_id: zone_id.into(),
             ledger_id: ledger_id.into(),
         }
@@ -354,6 +519,7 @@ impl Resource {
         match self {
             Self::Host => resource_types::HOST,
             Self::Plane { .. } => resource_types::PLANE,
+            Self::Tenant { .. } => resource_types::TENANT,
             Self::Zone { .. } => resource_types::ZONE,
             Self::Ledger { .. } => resource_types::LEDGER,
         }
@@ -363,176 +529,575 @@ impl Resource {
     pub fn plane_id(&self) -> Option<&str> {
         match self {
             Self::Host => None,
-            Self::Plane { plane } | Self::Zone { plane, .. } | Self::Ledger { plane, .. } => {
-                Some(plane)
-            }
+            Self::Plane { plane }
+            | Self::Tenant { plane, .. }
+            | Self::Zone { plane, .. }
+            | Self::Ledger { plane, .. } => Some(plane),
         }
     }
 
-    /// The path components, in order.
-    fn components(&self) -> Vec<&str> {
+    /// The tenant this resource belongs to; `None` for the Host and a Plane, which are
+    /// `administration`'s.
+    pub fn tenant(&self) -> Option<Tenant> {
         match self {
-            Self::Host => vec!["host"],
-            Self::Plane { plane } => vec!["plane", plane],
-            Self::Zone { plane, zone_id } => vec!["plane", plane, "zone", zone_id],
+            Self::Host | Self::Plane { .. } => None,
+            Self::Tenant { tenant, .. }
+            | Self::Zone { tenant, .. }
+            | Self::Ledger { tenant, .. } => Some(*tenant),
+        }
+    }
+
+    /// The zone this resource is or lies in, by its id.
+    pub fn zone_id(&self) -> Option<&str> {
+        match self {
+            Self::Zone { zone_id, .. } | Self::Ledger { zone_id, .. } => Some(zone_id),
+            _ => None,
+        }
+    }
+
+    /// The resource directly above this one; `None` for the Host and a Plane, the tree's roots.
+    pub fn parent(&self) -> Option<Resource> {
+        match self {
+            Self::Host | Self::Plane { .. } => None,
+            Self::Tenant { plane, .. } => Some(Self::plane(plane.clone())),
+            Self::Zone { plane, tenant, .. } => Some(Self::plane_tenant(plane.clone(), *tenant)),
             Self::Ledger {
                 plane,
+                tenant,
                 zone_id,
-                ledger_id,
-            } => vec!["plane", plane, "zone", zone_id, "ledger", ledger_id],
+                ..
+            } => Some(Self::zone(plane.clone(), *tenant, zone_id.clone())),
         }
     }
 
-    /// Reads a resource from its text form, refusing anything that is not exactly one of the
-    /// six shapes.
+    /// Whether this resource is `other`, or lies above it, level by level.
+    pub fn is_at_or_above(&self, other: &Resource) -> bool {
+        let mut at = Some(other.clone());
+        while let Some(resource) = at {
+            if &resource == self {
+                return true;
+            }
+            at = resource.parent();
+        }
+        false
+    }
+
+    /// Reads a resource from its text form, refusing anything that is not exactly one of its
+    /// shapes: today's `plane/<plane>/zone/…`, a zone without the resource profile, another
+    /// profile than `native` and a zone below a Plane that holds none among them.
     pub fn parse(text: &str) -> Result<Self, ParseError> {
         let parts: Vec<&str> = text.split('/').collect();
-        for part in &parts {
-            component(part)?;
-        }
-        match parts.as_slice() {
-            ["host"] => Ok(Self::Host),
-            ["plane", plane] => Ok(Self::plane(*plane)),
-            ["plane", plane, "zone", zone] => Ok(Self::zone(*plane, *zone)),
-            ["plane", plane, "zone", zone, "ledger", ledger] => {
-                Ok(Self::ledger(*plane, *zone, *ledger))
-            }
-            _ => Err(ParseError::Shape(text.to_owned())),
-        }
+        resource_of(&parts).map_err(|reason| ParseError::new(Parsed::Resource, text, reason))
     }
+}
+
+/// The resource `parts` spell, or why they spell none.
+fn resource_of(parts: &[&str]) -> Result<Resource, Reason> {
+    for part in parts {
+        component(part)?;
+    }
+    match parts {
+        ["host"] => Ok(Resource::Host),
+        ["plane", plane] => Ok(Resource::plane(*plane)),
+        ["plane", plane, "tenant", tenant] => {
+            Ok(Resource::plane_tenant(*plane, tenant_of(tenant)?))
+        }
+        [
+            "plane",
+            plane,
+            "tenant",
+            tenant,
+            "profile",
+            profile,
+            "zone",
+            zone,
+            below @ ..,
+        ] => {
+            let plane = zone_plane(plane)?;
+            profile_of(profile)?;
+            let tenant = tenant_of(tenant)?;
+            match below {
+                [] => Ok(Resource::zone(plane, tenant, *zone)),
+                ["ledger", ledger] => Ok(Resource::ledger(plane, tenant, *zone, *ledger)),
+                _ => Err(Reason::Shape),
+            }
+        }
+        ["plane", plane, "tenant", _, "profile", profile, rest @ ..] => {
+            zone_plane(plane)?;
+            profile_of(profile)?;
+            Err(if rest.is_empty() {
+                Reason::ProfileAlone
+            } else {
+                Reason::Shape
+            })
+        }
+        ["plane", plane, "tenant", _, "profile"] => {
+            zone_plane(plane)?;
+            Err(Reason::ProfileOther)
+        }
+        ["plane", plane, "tenant", _, "zone", ..] => {
+            zone_plane(plane)?;
+            Err(Reason::ProfileRequired)
+        }
+        ["plane", _, "zone", ..] => Err(Reason::TenantRequired),
+        _ => Err(Reason::Shape),
+    }
+}
+
+/// A Plane that holds zones: the profile, the zone and the ledger are only theirs.
+fn zone_plane(plane: &str) -> Result<&str, Reason> {
+    ZONE_PLANES
+        .contains(&plane)
+        .then_some(plane)
+        .ok_or(Reason::ProfileNotHere)
+}
+
+/// The resource profile: `native`, and nothing else.
+fn profile_of(profile: &str) -> Result<(), Reason> {
+    (profile == NATIVE)
+        .then_some(())
+        .ok_or(Reason::ProfileOther)
+}
+
+/// A tenant in its canonical form.
+fn tenant_of(text: &str) -> Result<Tenant, Reason> {
+    Tenant::parse(text).ok_or(Reason::Tenant)
+}
+
+fn component(part: &str) -> Result<(), Reason> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':');
+    if part.is_empty() || part.len() > MAX_COMPONENT || !part.chars().all(allowed) {
+        return Err(Reason::Component);
+    }
+    Ok(())
 }
 
 impl fmt::Display for Resource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.components().join("/"))
+        match self {
+            Self::Host => f.write_str("host"),
+            Self::Plane { plane } => write!(f, "plane/{plane}"),
+            Self::Tenant { plane, tenant } => write!(f, "plane/{plane}/tenant/{tenant}"),
+            Self::Zone {
+                plane,
+                tenant,
+                zone_id,
+            } => write!(
+                f,
+                "plane/{plane}/tenant/{tenant}/profile/{NATIVE}/zone/{zone_id}"
+            ),
+            Self::Ledger {
+                plane,
+                tenant,
+                zone_id,
+                ledger_id,
+            } => write!(
+                f,
+                "plane/{plane}/tenant/{tenant}/profile/{NATIVE}/zone/{zone_id}/ledger/{ledger_id}"
+            ),
+        }
     }
 }
 
-/// Why a resource, selector or principal did not read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ParseError {
+/// What a refused text was read as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Parsed {
+    Resource,
+    Selector,
+    Principal,
+}
+
+impl Parsed {
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Resource => "a resource",
+            Self::Selector => "a selector",
+            Self::Principal => "a principal",
+        }
+    }
+}
+
+/// Why a resource, a selector or a principal did not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
     /// Not one of the shapes the tree allows: a diagonal selector, a wildcard inside a path, an
     /// unknown level.
-    Shape(String),
+    Shape,
     /// A component is empty, too long, or holds a character outside `A-Z a-z 0-9 - _ . :`.
-    Component(String),
-    /// A principal is empty, over 512 bytes, or holds NUL or a control character.
-    Principal(String),
+    Component,
+    /// A tenant that is not `administration`, `application` or a UUID in lower case.
+    Tenant,
+    /// Today's `plane/<plane>/zone/…`: a zone names its tenant and the resource profile first.
+    TenantRequired,
+    /// A zone without the resource profile before it.
+    ProfileRequired,
+    /// A profile other than `native`, `profile/*` included: never read as `native`.
+    ProfileOther,
+    /// A profile, a zone or a ledger below a Plane that holds no zones.
+    ProfileNotHere,
+    /// The profile alone, with no zone after it: a resource names a zone, a selector `/*`.
+    ProfileAlone,
+    /// `plane/authority/tenant/<tenant>/*`: an Authority Plane tenant's selector takes no `/*`.
+    AuthorityTenantWildcard,
+    /// A principal that is not one of its forms.
+    Principal,
+}
+
+impl Reason {
+    fn sentence(self) -> &'static str {
+        match self {
+            Self::Shape => {
+                "expected `host`, `plane/<plane>`, `plane/<plane>/tenant/<tenant>` or, on a Control \
+                 or Data Plane, `plane/<plane>/tenant/<tenant>/profile/native/zone/<zone>[/ledger/<ledger>]`; \
+                 a selector may end in `/*`"
+            }
+            Self::Component => "a component is 1 to 128 characters of `A-Z a-z 0-9 - _ . :`",
+            Self::Tenant => {
+                "a tenant is `administration`, `application` or a UUID in lower case with hyphens"
+            }
+            Self::TenantRequired => {
+                "a zone names its tenant and the resource profile first: \
+                 `plane/<plane>/tenant/<tenant>/profile/native/zone/<zone>`"
+            }
+            Self::ProfileRequired => "a zone follows the resource profile, `profile/native`",
+            Self::ProfileOther => {
+                "the resource profile is `native`, and nothing else: another profile and \
+                 `profile/*` are never read as `native`"
+            }
+            Self::ProfileNotHere => {
+                "only a Control or Data Plane takes a resource profile, a zone and a ledger"
+            }
+            Self::ProfileAlone => {
+                "the resource profile names no resource alone: a zone follows it, or `/*` in a \
+                 selector"
+            }
+            Self::AuthorityTenantWildcard => {
+                "`plane/authority/tenant/<tenant>` never takes `/*`: `plane/authority` covers it"
+            }
+            Self::Principal => {
+                "a principal is `anonymous`, `cli`, `cert:sha256:<64 lower-case hex>` or an \
+                 identifier in its canonical form"
+            }
+        }
+    }
+}
+
+/// A text refused as a resource, a selector or a principal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseError {
+    parsed: Parsed,
+    text: String,
+    reason: Reason,
+}
+
+impl ParseError {
+    fn new(parsed: Parsed, text: &str, reason: Reason) -> Self {
+        Self {
+            parsed,
+            text: text.to_owned(),
+            reason,
+        }
+    }
+
+    pub fn parsed(&self) -> Parsed {
+        self.parsed
+    }
+
+    pub fn reason(&self) -> Reason {
+        self.reason
+    }
+
+    /// The stable code of the refusal: `invalid_selector` for a selector, `invalid_argument` for a
+    /// resource or a principal.
+    pub fn code(&self) -> &'static str {
+        match self.parsed {
+            Parsed::Selector => codes::host::INVALID_SELECTOR,
+            Parsed::Resource | Parsed::Principal => codes::common::INVALID_ARGUMENT,
+        }
+    }
 }
 
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Shape(text) => write!(
-                f,
-                "`{text}` is not a resource: expected `host`, `plane/<p>`, \
-                 `plane/<p>/zone/<id>` or `plane/<p>/zone/<id>/ledger/<id>`, optionally ending in `/*`"
-            ),
-            Self::Component(text) => write!(
-                f,
-                "`{text}` is not a resource component: 1 to {MAX_COMPONENT} characters of \
-                 `A-Z a-z 0-9 - _ . :`"
-            ),
-            Self::Principal(reason) => write!(f, "not a principal: {reason}"),
-        }
+        write!(
+            f,
+            "`{}` is not {}: {}",
+            self.text,
+            self.parsed.noun(),
+            self.reason.sentence()
+        )
     }
 }
 
 impl std::error::Error for ParseError {}
 
-fn component(part: &str) -> Result<(), ParseError> {
-    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':');
-    if part.is_empty() || part.len() > MAX_COMPONENT || !part.chars().all(allowed) {
-        return Err(ParseError::Component(part.to_owned()));
-    }
-    Ok(())
+/// What a grant or a token's element applies to, compared segment by segment, never as text.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Selector {
+    /// One resource and nothing below it; `plane/authority` alone is the whole Authority Plane.
+    Exactly(Resource),
+    /// One resource and everything below it: `<resource>/*`.
+    Under(Resource),
+    /// Every native resource of one tenant on a Control or Data Plane, its zones and their
+    /// ledgers, and no other profile: `plane/<plane>/tenant/<tenant>/profile/native/*`.
+    Native { plane: String, tenant: Tenant },
+    /// Everything of every tenant but `administration` on one Plane: `plane/<plane>/tenant/*`,
+    /// accepted only in the management entry of `…/tenant-plane`.
+    EveryTenant { plane: String },
 }
 
-/// An exact resource prefix, optionally covering everything below it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Selector {
-    prefix: Resource,
-    descendants: bool,
+/// What a selector covers at or under one resource, by how it grows from there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Cover {
+    /// That resource alone.
+    Point(Resource),
+    /// That resource and everything below it.
+    Cone(Resource),
+    /// Everything below that resource, not the resource itself.
+    Below(Resource),
 }
 
 impl Selector {
     /// Exactly `resource`, and nothing below it.
     pub fn exactly(resource: Resource) -> Self {
-        Self {
-            prefix: resource,
-            descendants: false,
-        }
+        Self::Exactly(resource)
     }
 
     /// `resource` and everything below it: the `/*` form.
     pub fn under(resource: Resource) -> Self {
-        Self {
-            prefix: resource,
-            descendants: true,
-        }
+        Self::Under(resource)
     }
 
-    /// Reads a selector from its text form: a resource, optionally ending in `/*`.
+    /// Reads a selector from its text form: a resource, optionally ending in `/*`, the native
+    /// resources of a tenant, `…/profile/native/*`, or every tenant of a Plane, `…/tenant/*`.
     pub fn parse(text: &str) -> Result<Self, ParseError> {
-        match text.strip_suffix("/*") {
-            Some(prefix) => Resource::parse(prefix).map(Self::under),
-            None => Resource::parse(text).map(Self::exactly),
+        let refused = |reason| ParseError::new(Parsed::Selector, text, reason);
+        let Some(prefix) = text.strip_suffix("/*") else {
+            return resource_of(&text.split('/').collect::<Vec<_>>())
+                .map(Self::Exactly)
+                .map_err(refused);
+        };
+        let parts: Vec<&str> = prefix.split('/').collect();
+        match parts.as_slice() {
+            ["plane", plane, "tenant"] => {
+                component(plane).map_err(refused)?;
+                Ok(Self::EveryTenant {
+                    plane: (*plane).to_owned(),
+                })
+            }
+            ["plane", plane, "tenant", tenant, "profile", profile] => {
+                for part in &parts {
+                    component(part).map_err(refused)?;
+                }
+                let plane = zone_plane(plane).map_err(refused)?;
+                profile_of(profile).map_err(refused)?;
+                Ok(Self::Native {
+                    plane: plane.to_owned(),
+                    tenant: tenant_of(tenant).map_err(refused)?,
+                })
+            }
+            ["plane", AUTHORITY, "tenant", _] => Err(refused(Reason::AuthorityTenantWildcard)),
+            _ => resource_of(&parts).map(Self::Under).map_err(refused),
         }
     }
 
-    /// The resource this selector starts at.
-    pub fn prefix(&self) -> &Resource {
-        &self.prefix
+    /// The Plane this selector applies under; `None` for the Host's.
+    pub fn plane(&self) -> Option<&str> {
+        match self {
+            Self::Exactly(resource) | Self::Under(resource) => resource.plane_id(),
+            Self::Native { plane, .. } | Self::EveryTenant { plane } => Some(plane),
+        }
     }
 
-    /// Whether it covers what lies below the prefix.
+    /// The resource an exact or `/*` selector names; `None` for the native and every-tenant forms,
+    /// which name a set.
+    pub fn resource(&self) -> Option<&Resource> {
+        match self {
+            Self::Exactly(resource) | Self::Under(resource) => Some(resource),
+            Self::Native { .. } | Self::EveryTenant { .. } => None,
+        }
+    }
+
+    /// Whether this is an administrative selector of a Control or Data Plane (Resource profile,
+    /// Above the profile): one that does not name `profile/native`, so it stops above the profile
+    /// and covers every profile, any Enterprise adds included. A zone operation on one is given
+    /// only to a principal of type `administration` and to the management entry of
+    /// `…/tenant-plane`.
+    pub fn is_administrative(&self) -> bool {
+        let names_profile = match self {
+            Self::Native { .. } => true,
+            Self::Exactly(resource) | Self::Under(resource) => resource.zone_id().is_some(),
+            Self::EveryTenant { .. } => false,
+        };
+        self.plane()
+            .is_some_and(|plane| ZONE_PLANES.contains(&plane))
+            && !names_profile
+    }
+
+    /// Whether it covers what lies below where it starts.
     pub fn covers_descendants(&self) -> bool {
-        self.descendants
+        !matches!(self, Self::Exactly(resource) if !self.is_whole_authority_plane(resource))
     }
 
-    /// Whether `resource` is this selector's prefix, or below it when the selector descends.
+    /// Whether this is `plane/authority` alone, which covers every tenant of the Authority Plane.
+    fn is_whole_authority_plane(&self, resource: &Resource) -> bool {
+        matches!(self, Self::Exactly(_))
+            && matches!(resource, Resource::Plane { plane } if plane == AUTHORITY)
+    }
+
+    /// What this selector covers at or under `scope`, or `None` when it covers nothing there.
+    fn within(&self, scope: &Resource) -> Option<Cover> {
+        match self {
+            Self::Exactly(resource) if self.is_whole_authority_plane(resource) => {
+                Self::Under(resource.clone()).within(scope)
+            }
+            Self::Exactly(resource) => scope
+                .is_at_or_above(resource)
+                .then(|| Cover::Point(resource.clone())),
+            Self::Under(resource) if scope.is_at_or_above(resource) => {
+                Some(Cover::Cone(resource.clone()))
+            }
+            Self::Under(resource) => resource
+                .is_at_or_above(scope)
+                .then(|| Cover::Cone(scope.clone())),
+            Self::Native { plane, tenant } => {
+                let root = Resource::plane_tenant(plane.clone(), *tenant);
+                if scope.is_at_or_above(&root) {
+                    Some(Cover::Below(root))
+                } else {
+                    (root.is_at_or_above(scope)).then(|| Cover::Cone(scope.clone()))
+                }
+            }
+            Self::EveryTenant { plane } => match scope {
+                Resource::Plane { plane: at } if at == plane => Some(Cover::Below(scope.clone())),
+                _ if scope.plane_id() == Some(plane.as_str())
+                    && scope
+                        .tenant()
+                        .is_some_and(|tenant| tenant != Tenant::Administration) =>
+                {
+                    Some(Cover::Cone(scope.clone()))
+                }
+                _ => None,
+            },
+        }
+    }
+
+    /// Whether `resource` is covered: this selector names it, or names one above it and descends.
     pub fn contains(&self, resource: &Resource) -> bool {
-        if &self.prefix == resource {
+        match self.within(resource) {
+            Some(Cover::Point(at) | Cover::Cone(at)) => &at == resource,
+            Some(Cover::Below(_)) | None => false,
+        }
+    }
+
+    /// Whether anything this selector covers lies at or under `scope`.
+    pub fn reaches(&self, scope: &Resource) -> bool {
+        self.within(scope).is_some()
+    }
+
+    /// Whether this selector covers a resource of `resource_type`, or of any type for
+    /// [`resource_types::ANY`], at or under `scope`.
+    pub fn reaches_type_under(&self, scope: &Resource, resource_type: &str) -> bool {
+        let Some(cover) = self.within(scope) else {
+            return false;
+        };
+        if resource_type == resource_types::ANY {
             return true;
         }
-        if !self.descendants {
+        let Some(wanted) = resource_types::depth(resource_type) else {
             return false;
+        };
+        let depth = |resource: &Resource| resource_types::depth(resource.resource_type());
+        match cover {
+            Cover::Point(at) => depth(&at) == Some(wanted),
+            // Nothing lies under the Host in the tree.
+            Cover::Cone(Resource::Host) => wanted == 0,
+            Cover::Cone(at) => depth(&at).is_some_and(|own| wanted >= own),
+            Cover::Below(at) => depth(&at).is_some_and(|own| wanted > own),
         }
-        let prefix = self.prefix.components();
-        let resource = resource.components();
-        resource.len() > prefix.len() && resource[..prefix.len()] == prefix[..]
     }
 
-    /// Whether anything this selector covers lies at or under `resource`: the selector's prefix
-    /// is `resource` or below it.
-    pub fn reaches_under(&self, resource: &Resource) -> bool {
-        let prefix = self.prefix.components();
-        let resource = resource.components();
-        prefix.len() >= resource.len() && prefix[..resource.len()] == resource[..]
-    }
-
-    /// Whether this selector covers `resource` and everything below it whole.
-    pub fn covers_whole(&self, resource: &Resource) -> bool {
-        self.descendants && self.contains(resource)
+    /// Whether this selector covers `scope` and everything below it whole.
+    pub fn covers_whole(&self, scope: &Resource) -> bool {
+        self.within(scope) == Some(Cover::Cone(scope.clone()))
     }
 
     /// Whether everything `other` selects, this selects too.
     pub fn covers(&self, other: &Selector) -> bool {
-        if other.descendants {
-            self.covers_whole(&other.prefix)
-        } else {
-            self.contains(&other.prefix)
+        if self == other {
+            return true;
+        }
+        match other {
+            Self::Exactly(resource) if other.is_whole_authority_plane(resource) => {
+                self.covers_whole(resource)
+            }
+            Self::Exactly(resource) => self.contains(resource),
+            Self::Under(resource) => self.covers_whole(resource),
+            Self::Native { plane, tenant } => {
+                self.covers_whole(&Resource::plane_tenant(plane.clone(), *tenant))
+            }
+            Self::EveryTenant { plane } => self.covers_whole(&Resource::plane(plane.clone())),
+        }
+    }
+
+    /// Whether some resource is covered by both selectors.
+    pub fn overlaps(&self, other: &Selector) -> bool {
+        match other {
+            Self::Exactly(resource) if other.is_whole_authority_plane(resource) => {
+                self.reaches(resource)
+            }
+            Self::Exactly(resource) => self.contains(resource),
+            Self::Under(resource) => self.reaches(resource),
+            Self::Native { plane, tenant } => {
+                let root = Resource::plane_tenant(plane.clone(), *tenant);
+                match self.within(&root) {
+                    None => false,
+                    Some(Cover::Point(at)) => at != root,
+                    Some(_) => true,
+                }
+            }
+            Self::EveryTenant { plane } => {
+                let foreign = |resource: &Resource| {
+                    resource
+                        .tenant()
+                        .is_some_and(|tenant| tenant != Tenant::Administration)
+                };
+                match self.within(&Resource::plane(plane.clone())) {
+                    None => false,
+                    Some(Cover::Point(at)) => foreign(&at),
+                    Some(Cover::Cone(at)) => at.tenant().is_none() || foreign(&at),
+                    Some(Cover::Below(at)) => at.tenant().is_none() || foreign(&at),
+                }
+            }
         }
     }
 }
 
 impl fmt::Display for Selector {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.prefix)?;
-        if self.descendants {
-            f.write_str("/*")?;
+        match self {
+            Self::Exactly(resource) => write!(f, "{resource}"),
+            Self::Under(resource) => write!(f, "{resource}/*"),
+            Self::Native { plane, tenant } => {
+                write!(f, "plane/{plane}/tenant/{tenant}/profile/{NATIVE}/*")
+            }
+            Self::EveryTenant { plane } => write!(f, "plane/{plane}/tenant/*"),
         }
-        Ok(())
+    }
+}
+
+/// Whether `selector` lies inside `tenant` (tenant containment): it names that tenant, on any
+/// Plane, `plane/<plane>/tenant/<tenant>…` or `plane/authority/tenant/<tenant>`. A selector that
+/// names no tenant, `plane/control/*`, or every tenant, `plane/data/tenant/*`, lies outside every
+/// single tenant. Compared on the typed tenant, never on text, so `tenant/app` never contains
+/// `tenant/application2`.
+pub fn contained(tenant: Tenant, selector: &Selector) -> bool {
+    match selector {
+        Selector::Exactly(resource) | Selector::Under(resource) => {
+            resource.tenant() == Some(tenant)
+        }
+        Selector::Native { tenant: own, .. } => *own == tenant,
+        Selector::EveryTenant { .. } => false,
     }
 }
 
@@ -542,91 +1107,143 @@ impl fmt::Display for Selector {
 /// operation fits nothing.
 pub fn operation_fits(operation: &str, selector: &Selector) -> bool {
     use operations as op;
-    let prefix = selector.prefix();
-    let host = matches!(prefix, Resource::Host);
-    let plane = |wanted: Option<&str>| match prefix.plane_id() {
-        Some(plane) => wanted.is_none_or(|wanted| wanted == plane),
-        None => false,
+    let host = selector.plane().is_none();
+    let plane = |wanted: &[&str]| {
+        selector
+            .plane()
+            .is_some_and(|plane| wanted.is_empty() || wanted.contains(&plane))
     };
     match operation {
-        op::ACCOUNTS_READ | op::ACCOUNTS_WRITE | op::TOKENS_READ | op::TOKENS_REVOKE => {
-            plane(Some("authority"))
-        }
+        op::ACCOUNTS_READ
+        | op::ACCOUNTS_WRITE
+        | op::TOKENS_READ
+        | op::TOKENS_REVOKE
+        | op::RIGHTS_READ
+        | op::RIGHTS_WRITE
+        | op::ATTESTATIONS_READ
+        | op::ATTESTATIONS_WRITE
+        | op::KEYS_REPORT => plane(&["authority"]),
         op::IDENTITY_READ
         | op::IDENTITY_ADMIN
         | op::KEYS_ADMIN
-        | op::MEMBERSHIP_READ
-        | op::MEMBERSHIP_ADMIN
         | op::CONFIG_READ
         | op::LIFECYCLE_READ
         | op::BACKUP_READ
         | op::BACKUP_MANAGE => host,
         // A Plane's rings are read under it, a key bundle's resource a Plane's (WP-3.4).
         op::KEYS_READ | op::AUDIT_READ | op::AUDIT_CHECKPOINT | op::STREAMS_READ => {
-            host || plane(None)
+            host || plane(&[])
         }
-        op::GC_MANAGE => plane(None),
-        op::CATALOG_READ | op::CATALOG_WRITE | op::POLICY_PUSH | op::EVIDENCE_READ => {
-            plane(Some("control"))
+        op::GC_MANAGE => plane(&[]),
+        op::CATALOG_READ
+        | op::CATALOG_WRITE
+        | op::POLICY_PUSH
+        | op::EVIDENCE_READ
+        | op::ZONES_WRITE
+        | op::TENANTS_FENCE
+        | op::POLICY_MIRROR
+        | op::EVENTS_IMPORT
+        | op::ZONE_SECRETS => plane(&["control"]),
+        op::DECISION_EVALUATE | op::EVENT_SUBMIT | op::DECISIONS_SHIP | op::EVENTS_SHIP => {
+            plane(&["data"])
         }
-        op::DECISION_EVALUATE | op::EVENT_SUBMIT => plane(Some("data")),
+        op::MEMBERS_GRANT | op::MEMBERS_APPROVE | op::MEMBERS_REVOKE => plane(&["control", "data"]),
+        // The Host's memberships, and a space's grants and memberships on the space's selector
+        // (Grants and delegation: the operation each `host members` command asks).
+        op::MEMBERSHIP_READ | op::MEMBERSHIP_ADMIN => host || plane(&["control", "data"]),
+        op::MEMBERS_JOIN => plane(&["control", "data", "audit", "inventory"]),
+        op::HOSTS_ENROLL => plane(&["control", "audit", "inventory"]),
+        op::AUDIT_SHIP => plane(&["audit"]),
+        op::INVENTORY_READ | op::INVENTORY_REPORT => plane(&["inventory"]),
         // A Plane's own operation applies under that Plane alone (HX-6).
-        _ => op::plane_of(operation).is_some_and(|own| plane(Some(own))),
+        _ => op::plane_of(operation).is_some_and(|own| plane(&[own])),
     }
 }
 
-/// The longest principal, in bytes.
-pub const MAX_PRINCIPAL_BYTES: usize = 512;
-
-/// The reserved principal of a request that presented no credential: it holds only the grants
-/// the configuration declares public, and no mapper rule may produce it.
-pub const ANONYMOUS: &str = "anonymous";
-
-/// The exact identifier grant lookup uses, byte for byte.
+/// Who a request acts as: nobody, the Host's bootstrap certificate, the holder of a volume for an
+/// offline command, or a token's subject together with the issuer that vouched for it, the pair
+/// (`iss`, `sub`), so the same subject under two Authority Planes names two principals.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Principal(String);
+pub enum Principal {
+    /// A request that presented no credential: it holds only the grants the configuration
+    /// declares public, and no mapper rule may produce it.
+    Anonymous,
+    /// The Host's recovery principal, `permguard host grants bootstrap`: a certificate, by the
+    /// SHA-256 of its DER in lower-case hex, holding the per-Host operations on its own Host.
+    Bootstrap(String),
+    /// Whoever holds the volume an offline command runs on: such a command authenticates nobody
+    /// (BUG-0100).
+    Offline,
+    /// A workload or a principal of the Authority Plane, by its identifier: every token's `sub`
+    /// (`req1-iam-community.md` Every caller has an identifier).
+    Identifier {
+        /// The Authority Plane that vouched for it, by its identifier, `…/authority-plane`, never
+        /// its issuer URL: what every record keeps beside the identifier, so a new URL changes no
+        /// principal.
+        issuer: String,
+        identifier: Identifier,
+    },
+}
 
 impl Principal {
-    /// Accepts 1 to 512 bytes of UTF-8 without NUL or control characters, exactly as given: no
-    /// trimming, folding or normalization, because the mapper already produced the exact form.
-    pub fn new(identifier: impl Into<String>) -> Result<Self, ParseError> {
-        let identifier = identifier.into();
-        if identifier.is_empty() {
-            return Err(ParseError::Principal("empty".to_owned()));
-        }
-        if identifier.len() > MAX_PRINCIPAL_BYTES {
-            return Err(ParseError::Principal(format!(
-                "{} bytes, over the {MAX_PRINCIPAL_BYTES} allowed",
-                identifier.len()
-            )));
-        }
-        if identifier.chars().any(char::is_control) {
-            return Err(ParseError::Principal(
-                "holds NUL or a control character".to_owned(),
-            ));
-        }
-        Ok(Self(identifier))
+    /// The Host's bootstrap certificate, by `fingerprint`: 64 lower-case hex characters.
+    pub fn bootstrap(fingerprint: &str) -> Result<Self, ParseError> {
+        let hex = fingerprint.len() == 64
+            && fingerprint
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
+        hex.then(|| Self::Bootstrap(fingerprint.to_owned()))
+            .ok_or_else(|| ParseError::new(Parsed::Principal, fingerprint, Reason::Principal))
     }
 
-    /// The reserved anonymous principal.
-    pub fn anonymous() -> Self {
-        Self(ANONYMOUS.to_owned())
+    /// The principal a token of `issuer` names by its `sub`: an identifier in its canonical form;
+    /// any other subject, today's `sa:<name>` included, is refused.
+    pub fn of_subject(issuer: impl Into<String>, subject: &str) -> Result<Self, ParseError> {
+        Identifier::parse(subject)
+            .map(|identifier| Self::identified(issuer, identifier))
+            .map_err(|_| {
+                let shown: String = subject
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(64)
+                    .collect();
+                ParseError::new(Parsed::Principal, &shown, Reason::Principal)
+            })
+    }
+
+    /// The subject `identifier`, as a token of `issuer` names it.
+    pub fn identified(issuer: impl Into<String>, identifier: Identifier) -> Self {
+        Self::Identifier {
+            issuer: issuer.into(),
+            identifier,
+        }
+    }
+
+    /// The Authority Plane that vouched for a token's subject, by its identifier; `None` for a
+    /// principal no token names.
+    pub fn issuer(&self) -> Option<&str> {
+        match self {
+            Self::Identifier { issuer, .. } => Some(issuer),
+            Self::Anonymous | Self::Bootstrap(_) | Self::Offline => None,
+        }
     }
 
     /// Whether this is the reserved anonymous principal.
     pub fn is_anonymous(&self) -> bool {
-        self.0 == ANONYMOUS
-    }
-
-    /// The identifier.
-    pub fn as_str(&self) -> &str {
-        &self.0
+        matches!(self, Self::Anonymous)
     }
 }
 
+/// The subject as records and logs name it: `anonymous`, `cert:sha256:<hex>`, `cli` or the
+/// identifier. The issuer is [`Principal::issuer`].
 impl fmt::Display for Principal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        match self {
+            Self::Anonymous => f.write_str("anonymous"),
+            Self::Bootstrap(fingerprint) => write!(f, "cert:sha256:{fingerprint}"),
+            Self::Offline => f.write_str("cli"),
+            Self::Identifier { identifier, .. } => write!(f, "{identifier}"),
+        }
     }
 }
 
@@ -636,25 +1253,141 @@ pub enum Credential {
     /// An mTLS certificate whose fingerprint the bootstrap commitment names.
     Certificate,
     /// An access token the Authority Plane signed (`2-security/8`): what the actor may do is the
-    /// token's scopes.
+    /// token's elements.
     AccessToken,
 }
 
-/// One scope an access token carries: operations on a selector (`2-security/8` Authorization).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TokenScope {
-    /// The operations, each a registered one.
-    pub operations: std::collections::BTreeSet<String>,
-    /// Where they apply.
-    pub selector: Selector,
+/// How a token is bound to its holder's key, its `cnf`: one confirmation at most.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Confirmation {
+    /// No `cnf`: a bearer, an access key's token on a TLS listener.
+    Bearer,
+    /// `cnf.x5t#S256`: the certificate's thumbprint, proved by that certificate on mTLS.
+    Certificate(String),
+    /// `cnf.jkt`: the key's thumbprint (RFC 7638), proved by a DPoP proof on TLS.
+    Key(String),
 }
 
-/// What an access token lets its bearer do (`2-security/8`): its scopes, and the status list it
-/// was checked against.
+/// The `type` of the token's element Permguard defines: its profile of RFC 9396.
+pub const SCOPE_TYPE: &str = "https://permguard.com/authorization-details/scope";
+
+/// One element of a token's `authorization_details` of the scope type (RFC 9396, section 9.1):
+/// a selector and the operations on it, never a role. A Plane allows an operation only when one
+/// element holds both it and a selector that covers the resource.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthorizationDetail {
+    /// Where the operations apply.
+    pub selector: Selector,
+    /// The operations, `actions` on the wire. One outside the registry matches no route, so it
+    /// allows nothing.
+    pub actions: BTreeSet<String>,
+}
+
+impl AuthorizationDetail {
+    /// Whether this element allows `operation` on `resource`: it holds the operation among its
+    /// actions, and its selector covers the resource, segment by segment.
+    pub fn covers(&self, operation: &str, resource: &Resource) -> bool {
+        self.actions.contains(operation) && self.selector.contains(resource)
+    }
+
+    /// The one element of the token `/token` gives a person, a service account or an
+    /// application whose entry gives it nothing toward the Authority Plane (`req1-iam-community.md`
+    /// Rights, Its own entry): [`WHOAMI`] on `plane/authority`, on
+    /// `plane/authority/tenant/<tenant>` for a tenant's principal or application.
+    pub fn own_entry(tenant: Option<Tenant>) -> Self {
+        let plane = "authority";
+        let resource = match tenant {
+            Some(tenant) => Resource::plane_tenant(plane, tenant),
+            None => Resource::plane(plane),
+        };
+        Self {
+            selector: Selector::exactly(resource),
+            actions: BTreeSet::from([WHOAMI.to_owned()]),
+        }
+    }
+}
+
+/// What the token of a caller whose entry gives it nothing toward the Authority Plane holds
+/// (`req1-iam-community.md` Rights, Its own entry; Roles, Who reads the role). No operation of the
+/// registry, under the Authority Plane's reserved name: no role or right gives it, no route asks
+/// it, so it allows nothing; the Authority Plane serves such a token the caller's own entry
+/// (`whoami`), which any principal reads without `rights.read`, and nothing else.
+pub const WHOAMI: &str = "authority.whoami";
+
+/// Whether `details` hold [`WHOAMI`] alone: a token that reads only its bearer's own entry.
+pub fn reads_only_its_own_entry(details: &[AuthorizationDetail]) -> bool {
+    !details.is_empty()
+        && details
+            .iter()
+            .all(|detail| detail.actions.iter().all(|action| action == WHOAMI))
+}
+
+/// The element on the wire: exactly `type`, `selector` and `actions`.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireDetail {
+    #[serde(rename = "type")]
+    detail_type: String,
+    selector: String,
+    actions: Vec<String>,
+}
+
+impl serde::Serialize for AuthorizationDetail {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        WireDetail {
+            detail_type: SCOPE_TYPE.to_owned(),
+            selector: self.selector.to_string(),
+            actions: self.actions.iter().cloned().collect(),
+        }
+        .serialize(serializer)
+    }
+}
+
+/// Reads an element of the scope type: another `type`, a field the type does not define, a
+/// selector that does not read and no action are each refused.
+impl<'de> serde::Deserialize<'de> for AuthorizationDetail {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+
+        let wire = WireDetail::deserialize(deserializer)?;
+        if wire.detail_type != SCOPE_TYPE {
+            return Err(D::Error::custom(format!(
+                "an element of type `{}`, not `{SCOPE_TYPE}`",
+                wire.detail_type
+            )));
+        }
+        let selector = Selector::parse(&wire.selector).map_err(D::Error::custom)?;
+        if wire.actions.is_empty() {
+            return Err(D::Error::custom("an element with no action"));
+        }
+        Ok(Self {
+            selector,
+            actions: wire.actions.into_iter().collect(),
+        })
+    }
+}
+
+/// What an access token lets its bearer do (`2-security/8`): its elements, the tenant it stays
+/// inside, the audience and the key it was verified for, and the status list it was checked
+/// against.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenGrant {
-    /// The scopes the token carries, at most [`MAX_TOKEN_SCOPES`].
-    pub scopes: Vec<TokenScope>,
+    /// The elements of the scope type the token carries, at most [`MAX_TOKEN_SCOPES`].
+    pub details: Vec<AuthorizationDetail>,
+    /// `permguard_tenant`, for a principal or a tenant's application: every resource it reaches
+    /// lies inside that tenant, unless the tenant's type is `administration` (`req1-iam-community.md`
+    /// What a Plane checks, step 7). `None` for any other workload, decided by its elements alone.
+    pub tenant: Option<TenantClaim>,
+    /// The `aud` the token was verified for: the identifier of the Plane or Host it was sent to.
+    pub audience: String,
+    /// How the token is bound to its holder's key.
+    pub confirmation: Confirmation,
+    /// `exp`: a long session is checked against it again at every lease renewal.
+    pub expires_at: u64,
+    /// The status list it was found `VALID` in was older than `revocation.max_staleness`: the Plane
+    /// runs degraded, and the token allows `decision.evaluate` alone (`req1-iam-community.md`
+    /// When the Authority Plane is unreachable).
+    pub degraded: bool,
     pub jti: String,
     /// The status list the token was found `VALID` in: its `uri`, `iat` and the SHA-256 of its
     /// bytes, what a decision record names (WP-12.5).
@@ -666,7 +1399,7 @@ pub struct TokenGrant {
     pub list_index: u64,
 }
 
-/// The most scopes a service account holds, and a token carries.
+/// The most scopes a service account holds, and the most elements a token carries.
 pub const MAX_TOKEN_SCOPES: usize = 64;
 
 /// The status list version an access token was found `VALID` in, as a decision or event record
@@ -699,6 +1432,18 @@ impl TokenGrant {
 }
 
 impl Actor {
+    /// The type of the tenant the actor's token carries (`permguard_tenant`): `None` for a
+    /// workload, whose token carries none, and for an actor that acted by no token.
+    pub fn tenant_type(&self) -> Option<crate::identifier::TenantType> {
+        match self {
+            Self::Authenticated(context) => context
+                .token()
+                .and_then(|grant| grant.tenant.as_ref())
+                .map(|claim| claim.r#type),
+            _ => None,
+        }
+    }
+
     /// The status list version the actor's access token was checked against, when it acted by one.
     pub fn token_status(&self) -> Option<TokenStatusRef> {
         match self {
@@ -732,43 +1477,152 @@ pub fn per_host_reach(operation: &str, resource: &Resource) -> bool {
             | op::GC_MANAGE
     ) && match resource {
         Resource::Host => operation_fits(operation, &Selector::exactly(Resource::Host)),
-        Resource::Plane { .. } | Resource::Zone { .. } | Resource::Ledger { .. } => {
-            operation_fits(operation, &Selector::under(resource.clone()))
+        _ => operation_fits(operation, &Selector::under(resource.clone())),
+    }
+}
+
+/// Why a verified token does not allow an operation on a resource.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenRefusal {
+    /// No element holds the operation with a selector that covers the resource.
+    NotGranted,
+    /// The resource lies outside the tenant of the token's `permguard_tenant`: `tenant_forbidden`.
+    OutsideTenant,
+    /// The status lists are older than `revocation.max_staleness`, and the operation is not
+    /// `decision.evaluate`: the Plane's state, never the token's, so `503`.
+    Degraded,
+}
+
+impl TokenRefusal {
+    /// The answer to a caller refused for this reason, the token of `principal` asking `operation`.
+    pub fn denial(self, principal: &Principal, operation: &str) -> AccessDenial {
+        match self {
+            Self::NotGranted => AccessDenial::forbidden(format!(
+                "the token of `{principal}` carries no scope for `{operation}` on the resource asked"
+            )),
+            Self::OutsideTenant => AccessDenial::Forbidden {
+                code: codes::iam::TENANT_FORBIDDEN,
+                message: format!(
+                    "the token of `{principal}` reaches only resources of its own tenant"
+                ),
+            },
+            Self::Degraded => AccessDenial::pending(
+                "this Plane's status lists are older than revocation.max_staleness: it serves \
+                 decision.evaluate alone until it reads them again",
+            ),
         }
     }
 }
 
 impl TokenGrant {
-    /// Whether the token allows `operation` on `resource`: step 7 of `2-security/8` Verifying a
-    /// token.
+    /// Whether the token allows `operation` on `resource` ([`TokenGrant::check`]).
     pub fn permits(&self, operation: &str, resource: &Resource) -> bool {
-        self.allows(operation, |selector| selector.contains(resource))
+        self.check(operation, resource).is_ok()
+    }
+
+    /// Whether the token allows `operation` on `resource`: one element holds the operation and
+    /// covers the resource, elements never joined; the resource inside the token's tenant; and the
+    /// Plane not degraded, but for `decision.evaluate`.
+    pub fn check(&self, operation: &str, resource: &Resource) -> Result<(), TokenRefusal> {
+        self.serves(operation)?;
+        if !self
+            .details
+            .iter()
+            .any(|detail| detail.covers(operation, resource))
+        {
+            return Err(TokenRefusal::NotGranted);
+        }
+        self.inside_tenant(resource)
     }
 
     /// Whether the token allows `operation` on something at or under `scope`.
     pub fn permits_anywhere_under(&self, operation: &str, scope: &Resource) -> bool {
-        self.allows(operation, |selector| {
-            selector.contains(scope) || selector.reaches_under(scope)
-        })
+        self.check_anywhere_under(operation, scope).is_ok()
+    }
+
+    /// [`TokenGrant::permits_anywhere_under`], answering why not: for a tenant of type
+    /// `application`, something of its own tenant lies at or under `scope`, the Host or a Plane
+    /// holding every tenant's resources.
+    pub fn check_anywhere_under(
+        &self,
+        operation: &str,
+        scope: &Resource,
+    ) -> Result<(), TokenRefusal> {
+        self.serves(operation)?;
+        if !self.allows(operation, |selector| selector.reaches(scope)) {
+            return Err(TokenRefusal::NotGranted);
+        }
+        match scope {
+            Resource::Host | Resource::Plane { .. } => Ok(()),
+            _ => self.inside_tenant(scope),
+        }
     }
 
     /// Whether the token allows `operation` on everything under `scope`, whole.
     pub fn permits_whole(&self, operation: &str, scope: &Resource) -> bool {
-        self.allows(operation, |selector| selector.covers_whole(scope))
+        self.check_whole(operation, scope).is_ok()
     }
 
-    /// The operations the token carries, every scope together.
-    pub fn operations(&self) -> std::collections::BTreeSet<&str> {
-        self.scopes
+    /// [`TokenGrant::permits_whole`], answering why not.
+    pub fn check_whole(&self, operation: &str, scope: &Resource) -> Result<(), TokenRefusal> {
+        self.serves(operation)?;
+        if !self.allows(operation, |selector| selector.covers_whole(scope)) {
+            return Err(TokenRefusal::NotGranted);
+        }
+        self.inside_tenant(scope)
+    }
+
+    /// Whether one element holds `operation` with a selector that covers the whole of `selector`,
+    /// elements never joined, `selector` inside the token's tenant, and the Plane not degraded:
+    /// what a membership task asks, a task type being an operation, on the task's selector
+    /// (`req1-iam-community.md` Roles, Tasks are operations).
+    pub fn check_selector(&self, operation: &str, selector: &Selector) -> Result<(), TokenRefusal> {
+        self.serves(operation)?;
+        if !self.allows(operation, |held| held.covers(selector)) {
+            return Err(TokenRefusal::NotGranted);
+        }
+        match self.tenant {
+            Some(claim)
+                if claim.r#type != TenantType::Administration && !contained(claim.id, selector) =>
+            {
+                Err(TokenRefusal::OutsideTenant)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether `resource` lies inside the token's tenant: always for a token without
+    /// `permguard_tenant` or of a tenant of type `administration`; for any other, only a resource
+    /// of that tenant, never the Host or a Plane, which are the platform's.
+    fn inside_tenant(&self, resource: &Resource) -> Result<(), TokenRefusal> {
+        match self.tenant {
+            None => Ok(()),
+            Some(claim) if claim.r#type == TenantType::Administration => Ok(()),
+            Some(claim) if resource.tenant() == Some(claim.id) => Ok(()),
+            Some(_) => Err(TokenRefusal::OutsideTenant),
+        }
+    }
+
+    /// Whether a degraded Plane still serves `operation`: `decision.evaluate` alone.
+    fn serves(&self, operation: &str) -> Result<(), TokenRefusal> {
+        if self.degraded && operation != operations::DECISION_EVALUATE {
+            return Err(TokenRefusal::Degraded);
+        }
+        Ok(())
+    }
+
+    /// The operations the token carries, every element together.
+    pub fn actions(&self) -> BTreeSet<&str> {
+        self.details
             .iter()
-            .flat_map(|scope| scope.operations.iter().map(String::as_str))
+            .flat_map(|detail| detail.actions.iter().map(String::as_str))
             .collect()
     }
 
     fn allows(&self, operation: &str, selected: impl Fn(&Selector) -> bool) -> bool {
-        self.scopes
+        self.details
             .iter()
-            .any(|scope| scope.operations.contains(operation) && selected(&scope.selector))
+            .any(|detail| detail.actions.contains(operation) && selected(&detail.selector))
     }
 }
 
@@ -784,7 +1638,9 @@ impl Credential {
 
 /// Who a request acts as, established once at the authentication boundary and immutable after.
 ///
-/// The display label is what a log line shows; it never reaches grant lookup.
+/// What authorization reads is the authenticated principal alone: its issuer and subject, how it
+/// was authenticated, and the audience and key its token was verified for; never a DPoP, TLS or
+/// SPIFFE detail. The display label is what a log line shows; it never reaches grant lookup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActorContext {
     principal: Principal,
@@ -820,9 +1676,24 @@ impl ActorContext {
         self.token.as_deref()
     }
 
-    /// The identifier grant lookup uses, byte for byte.
+    /// The principal grant lookup uses.
     pub fn authorization_principal(&self) -> &Principal {
         &self.principal
+    }
+
+    /// The issuer that vouched for the actor's token; `None` for an actor no token names.
+    pub fn issuer(&self) -> Option<&str> {
+        self.principal.issuer()
+    }
+
+    /// The audience the actor's token was verified for.
+    pub fn audience(&self) -> Option<&str> {
+        self.token().map(|grant| grant.audience.as_str())
+    }
+
+    /// How the actor's token is bound to its key.
+    pub fn confirmation(&self) -> Option<&Confirmation> {
+        self.token().map(|grant| &grant.confirmation)
     }
 
     /// How the actor was authenticated.
@@ -862,7 +1733,7 @@ impl Actor {
     pub fn principal(&self) -> Result<Principal, AccessDenial> {
         match self {
             Self::Authenticated(context) => Ok(context.authorization_principal().clone()),
-            Self::Anonymous => Ok(Principal::anonymous()),
+            Self::Anonymous => Ok(Principal::Anonymous),
             Self::Unmapped { .. } => Err(AccessDenial::unauthenticated(UNMAPPED)),
         }
     }
@@ -899,14 +1770,21 @@ impl Actor {
         }
     }
 
-    /// A label for the log: the display name, the principal, or what went wrong.
+    /// A label for the log: the display name, the principal, or what went wrong; a principal a
+    /// token named with its issuer beside it, since a principal is the pair (`iss`, `sub`).
     pub fn label(&self) -> String {
         match self {
-            Self::Authenticated(context) => context.display().map_or_else(
-                || context.authorization_principal().to_string(),
-                str::to_owned,
-            ),
-            Self::Anonymous => ANONYMOUS.to_owned(),
+            Self::Authenticated(context) => {
+                let principal = context.authorization_principal();
+                let name = context
+                    .display()
+                    .map_or_else(|| principal.to_string(), str::to_owned);
+                match principal.issuer() {
+                    Some(issuer) => format!("{name} (issuer {issuer})"),
+                    None => name,
+                }
+            }
+            Self::Anonymous => Principal::Anonymous.to_string(),
             Self::Unmapped { reason } => format!("unmapped: {reason}"),
         }
     }
@@ -935,27 +1813,7 @@ impl Allow {
     /// reaches there, and its type is one found there (BUG-0392). An allow of `plane` on
     /// `plane/control/*` selects nothing under a zone, which holds zones and ledgers only.
     fn reaches_typed_under(&self, scope: &Resource) -> bool {
-        let descends = self.selector.covers_descendants();
-        (self.selector.contains(scope) && self.types_at(scope, descends))
-            || (self.selector.reaches_under(scope)
-                && self.types_at(self.selector.prefix(), descends))
-    }
-
-    /// Whether this allow's type is the type of `at`, or, when `below`, the type of a resource
-    /// below it.
-    fn types_at(&self, at: &Resource, below: bool) -> bool {
-        const DEPTH: [&str; 4] = [
-            resource_types::HOST,
-            resource_types::PLANE,
-            resource_types::ZONE,
-            resource_types::LEDGER,
-        ];
-        let depth = |resource_type: &str| DEPTH.iter().position(|known| *known == resource_type);
-        self.resource_type == resource_types::ANY
-            || self.resource_type == at.resource_type()
-            || (below
-                && depth(&self.resource_type)
-                    .is_some_and(|own| depth(at.resource_type()).is_some_and(|there| own > there)))
+        self.selector.reaches_type_under(scope, &self.resource_type)
     }
 }
 
@@ -1022,24 +1880,119 @@ impl AllowSet {
     }
 }
 
+/// What a request presents at the authentication boundary, and the listener it came on: what the
+/// connection's handshake verified, the bearer token, how the listener proves a caller's key, and
+/// the identifiers the listener answers as.
+#[derive(Debug, Clone, Copy)]
+pub struct Presented<'a> {
+    /// The certificate the connection's handshake verified, when it showed one.
+    pub peer: Option<&'a crate::PeerIdentity>,
+    /// The token of the request's `Authorization` header.
+    pub bearer: Option<&'a str>,
+    /// How the listener proves the key a token's `cnf` names (Accept or refuse).
+    pub profile: ListenerProfile,
+    /// The identifiers the listener answers as: a token's `aud` is one of them, or the token is
+    /// refused (`req1-iam-community.md` What a Plane checks, step 5).
+    pub audiences: &'a [Identifier],
+    /// How the `Authorization` header carried the token: `Bearer`, or `DPoP` with a proof.
+    pub scheme: TokenScheme,
+    /// The request's DPoP proof (RFC 9449): the `DPoP` header on HTTP, the `dpop` metadata on gRPC.
+    pub dpop: Option<&'a str>,
+    /// The request a DPoP proof signs, when the transport knows it.
+    pub request: Option<RequestLine<'a>>,
+    /// The listener's public URL (`public_url`): what a DPoP proof's `htu` is compared with, joined
+    /// to the request's path, never what the request says its host was.
+    pub public_url: Option<&'a str>,
+}
+
+/// How a request's `Authorization` header carries its access token (`req1-iam-community.md` Token
+/// profiles): `Bearer <JWT>` (RFC 6750) or `DPoP <JWT>` with a proof of the key (RFC 9449).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TokenScheme {
+    #[default]
+    Bearer,
+    Dpop,
+}
+
+/// The request a DPoP proof signs (`req1-iam-community.md` What a Plane checks): its method, `POST`
+/// on gRPC, and the path of its operation, which the Plane joins to its own public URL to compare
+/// with the proof's `htu`, never to what the request says its host was; on gRPC
+/// `/<service>/<method>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestLine<'a> {
+    pub method: &'a str,
+    pub path: &'a str,
+}
+
+impl<'a> Presented<'a> {
+    /// `peer` and `bearer`, on a TLS listener that answers as no identifier: what a caller with no
+    /// token presents, or a token no Plane here is the audience of.
+    pub fn new(peer: Option<&'a crate::PeerIdentity>, bearer: Option<&'a str>) -> Self {
+        Self {
+            peer,
+            bearer,
+            profile: ListenerProfile::Tls,
+            audiences: &[],
+            scheme: TokenScheme::Bearer,
+            dpop: None,
+            request: None,
+            public_url: None,
+        }
+    }
+
+    /// The same, on a listener of `profile` answering as `audiences`.
+    #[must_use]
+    pub fn on(self, profile: ListenerProfile, audiences: &'a [Identifier]) -> Self {
+        Self {
+            profile,
+            audiences,
+            ..self
+        }
+    }
+
+    /// The same, with the scheme its token came under, its DPoP proof and the request it signs.
+    #[must_use]
+    pub fn proving(
+        self,
+        scheme: TokenScheme,
+        dpop: Option<&'a str>,
+        request: Option<RequestLine<'a>>,
+    ) -> Self {
+        Self {
+            scheme,
+            dpop,
+            request,
+            ..self
+        }
+    }
+
+    /// The same, on a listener reached at `public_url`.
+    #[must_use]
+    pub fn at(self, public_url: Option<&'a str>) -> Self {
+        Self { public_url, ..self }
+    }
+}
+
 /// What establishes who a request acts as: the Host's credential mapper, behind the transport.
 ///
-/// The transport asks it once per request, with what the connection authenticated and the bearer
-/// token the request carried, and attaches the answer to the request; nothing after the boundary
-/// can change it.
+/// The transport asks it once per request, with what the request presented and the listener it
+/// came on, and attaches the answer to the request; nothing after the boundary can change it.
 pub trait Authenticator: Send + Sync {
     /// Who the request acts as. Nothing presented is [`Actor::Anonymous`]; a credential no rule
     /// maps is [`Actor::Unmapped`]; a token that fails verification is a denial.
-    fn authenticate(
-        &self,
-        peer: Option<&crate::PeerIdentity>,
-        bearer: Option<&str>,
-    ) -> Result<Actor, AccessDenial>;
+    fn authenticate(&self, presented: &Presented<'_>) -> Result<Actor, AccessDenial>;
 
     /// Whether a bearer token presented to this authenticator can authenticate a caller: what a
     /// listener that accepts tokens can address a signed response to (BUG-0183). No by default.
     fn verifies_bearer_tokens(&self) -> bool {
         false
+    }
+
+    /// The `DPoP-Nonce` this replica's DPoP proofs carry now (RFC 9449, section 8): what a
+    /// `use_dpop_nonce` refusal gives the caller, and what every answer to a `DPoP` request
+    /// carries. None for an authenticator that verifies no DPoP proof.
+    fn dpop_nonce(&self) -> Option<String> {
+        None
     }
 }
 
@@ -1049,6 +2002,21 @@ pub trait Authenticator: Send + Sync {
 /// transport attaches it to every request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListenerAuthenticates(pub bool);
+
+/// How the listener a request arrived on proves a caller's key (`req1-iam-community.md` Token
+/// profiles, Accept or refuse): the listener decides which proof a token's `cnf` needs, never the
+/// token. The transport attaches it to every request, outside the authentication boundary, which
+/// reads it; a request that carries none is on a TLS listener, the default `client_auth: none`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ListenerProfile {
+    /// `client_auth: none`: TLS, a key proved by a DPoP proof (`cnf.jkt`); a token without `cnf`
+    /// only for a service account.
+    #[default]
+    Tls,
+    /// `client_auth: attestation`: mTLS, a key proved by the certificate on the connection
+    /// (`cnf.x5t#S256`).
+    Attestation,
+}
 
 /// The first stage of every route's authorization, asked by the transport before a request's body
 /// or the names in its path are read (`2-security/8` Authorization): whether the actor holds
@@ -1202,12 +2170,8 @@ impl HostAuth {
 pub struct NoRules;
 
 impl Authenticator for NoRules {
-    fn authenticate(
-        &self,
-        peer: Option<&crate::PeerIdentity>,
-        bearer: Option<&str>,
-    ) -> Result<Actor, AccessDenial> {
-        match (peer, bearer) {
+    fn authenticate(&self, presented: &Presented<'_>) -> Result<Actor, AccessDenial> {
+        match (presented.peer, presented.bearer) {
             (None, None) => Ok(Actor::Anonymous),
             (Some(peer), _) => Ok(Actor::Unmapped {
                 reason: format!(
@@ -1227,6 +2191,31 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+
+    /// `req1-iam-community.md` Rights, Its own entry: what reads its own entry is no operation of
+    /// the registry, no Plane's own, given by no role or right and fitting no resource, so it
+    /// allows nothing on any route; its element lies inside a tenant's principal's tenant.
+    #[test]
+    fn whoami_is_no_operation_and_allows_nothing() {
+        assert!(!operations::is_registered(WHOAMI));
+        assert_eq!(operations::plane_of(WHOAMI), None, "the Authority's name");
+        assert!(Grantable::find(WHOAMI).is_none(), "no right gives it");
+        let tenant = Tenant::parse("application").expect("a tenant");
+        let element = AuthorizationDetail::own_entry(Some(tenant));
+        assert_eq!(
+            element.selector.to_string(),
+            "plane/authority/tenant/application"
+        );
+        assert!(contained(tenant, &element.selector));
+        assert!(!operation_fits(WHOAMI, &element.selector));
+        let workload = AuthorizationDetail::own_entry(None);
+        assert_eq!(workload.selector.to_string(), "plane/authority");
+        assert!(reads_only_its_own_entry(std::slice::from_ref(&workload)));
+        let mut more = workload;
+        more.actions.insert(operations::RIGHTS_READ.to_owned());
+        assert!(!reads_only_its_own_entry(&[more]));
+        assert!(!reads_only_its_own_entry(&[]));
+    }
 
     /// Where the Authority Plane's keys and lists are fetched (owner decision of 2026-11-15): over
     /// TLS on either transport, in the clear on either under `development` alone, and never a URL
@@ -1277,20 +2266,31 @@ mod tests {
                 vec![
                     "host",
                     "plane/data/*",
-                    "plane/control/zone/z",
+                    "plane/control/tenant/application/profile/native/zone/z",
                     "plane/authority",
                 ],
                 vec![],
             ),
             (operations::GC_MANAGE, vec!["plane/control/*"], vec!["host"]),
             (
+                operations::MEMBERSHIP_READ,
+                vec!["host", "plane/control/tenant/application/*", "plane/data/*"],
+                vec!["plane/authority", "plane/audit/*"],
+            ),
+            (
                 operations::CATALOG_READ,
-                vec!["plane/control/*", "plane/control/zone/billing/ledger/l"],
+                vec![
+                    "plane/control/*",
+                    "plane/control/tenant/application/profile/native/zone/billing/ledger/l",
+                ],
                 vec!["plane/data/*", "host"],
             ),
             (
                 operations::DECISION_EVALUATE,
-                vec!["plane/data/*", "plane/data/zone/billing/*"],
+                vec![
+                    "plane/data/*",
+                    "plane/data/tenant/application/profile/native/zone/billing/*",
+                ],
                 vec!["plane/control/*", "host/*", "plane/authority"],
             ),
         ] {
@@ -1337,8 +2337,18 @@ mod tests {
         }
     }
 
+    /// The issuer of the tokens these tests' principals bear.
+    const ISSUER: &str = "https://authority:8443";
+
+    /// The service account `name` of the tenant `administration`.
     fn principal(name: &str) -> Principal {
-        Principal::new(name).expect("a principal")
+        Principal::of_subject(
+            ISSUER,
+            &format!(
+                "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/{name}"
+            ),
+        )
+        .expect("a principal")
     }
 
     fn allow(name: &str, operation: &str, selector: &str, resource_type: &str) -> Allow {
@@ -1351,51 +2361,101 @@ mod tests {
     }
 
     #[test]
-    fn resources_read_and_print_in_the_four_shapes_and_nothing_else() {
-        for text in [
-            "host",
-            "plane/control",
-            "plane/control/zone/z1",
-            "plane/data/zone/z1/ledger/l1",
+    fn resources_read_and_print_in_their_five_shapes_and_nothing_else() {
+        for (text, resource_type) in [
+            ("host", "host"),
+            ("plane/control", "plane"),
+            ("plane/audit/tenant/administration", "tenant"),
+            (
+                "plane/control/tenant/0198f2aa-0000-7000-8000-000000000099",
+                "tenant",
+            ),
+            (
+                "plane/control/tenant/application/profile/native/zone/z1",
+                "zone",
+            ),
+            (
+                "plane/data/tenant/application/profile/native/zone/z1/ledger/l1",
+                "ledger",
+            ),
         ] {
-            assert_eq!(Resource::parse(text).expect("a resource").to_string(), text);
+            let resource = Resource::parse(text).expect("a resource");
+            assert_eq!(resource.to_string(), text);
+            assert_eq!(resource.resource_type(), resource_type);
         }
-        for text in [
-            "",
-            "plane",
-            "plane/control/zone",
-            "zone/z1",
-            "plane/*/zone/z1",
-            "plane/control/zone/z1/ledger",
-            "plane/control/zone/z1/ledger/l1/ref/main",
-            "plane/con trol",
-            "host/",
+        for (text, reason) in [
+            ("", Reason::Component),
+            ("plane", Reason::Shape),
+            ("zone/z1", Reason::Shape),
+            ("plane/*/zone/z1", Reason::Component),
+            ("plane/con trol", Reason::Component),
+            ("host/", Reason::Component),
+            ("plane/control/zone/z1", Reason::TenantRequired),
+            ("plane/data/zone/z1/ledger/l1", Reason::TenantRequired),
+            (
+                "plane/control/tenant/application/zone/z1",
+                Reason::ProfileRequired,
+            ),
+            ("plane/control/tenant/Application", Reason::Tenant),
+            ("plane/control/tenant/app", Reason::Tenant),
+            (
+                "plane/control/tenant/application/profile/iam/zone/z1",
+                Reason::ProfileOther,
+            ),
+            (
+                "plane/control/tenant/application/profile",
+                Reason::ProfileOther,
+            ),
+            (
+                "plane/control/tenant/application/profile/native",
+                Reason::ProfileAlone,
+            ),
+            (
+                "plane/audit/tenant/application/profile/native/zone/z1",
+                Reason::ProfileNotHere,
+            ),
+            (
+                "plane/authority/tenant/application/zone/z1",
+                Reason::ProfileNotHere,
+            ),
+            (
+                "plane/control/tenant/application/profile/native/zone/z1/ledger",
+                Reason::Shape,
+            ),
+            (
+                "plane/control/tenant/application/profile/native/zone/z1/ledger/l1/ref/main",
+                Reason::Shape,
+            ),
         ] {
-            assert!(Resource::parse(text).is_err(), "{text}");
+            let refused = Resource::parse(text).expect_err(text);
+            assert_eq!(refused.reason(), reason, "{text}");
+            assert_eq!(refused.code(), codes::common::INVALID_ARGUMENT, "{text}");
         }
-        assert_eq!(
-            Resource::parse("plane/data/zone/z1/ledger/l1")
-                .expect("a resource")
-                .resource_type(),
-            "ledger"
-        );
     }
 
     #[test]
     fn a_selector_contains_its_prefix_and_its_descendants_only_when_it_says_so() {
-        let exact = Selector::parse("plane/control/zone/z1").expect("a selector");
-        let under = Selector::parse("plane/control/zone/z1/*").expect("a selector");
-        let zone = Resource::zone("control", "z1");
-        let ledger = Resource::ledger("control", "z1", "l1");
-        let other = Resource::zone("control", "z10");
+        let exact = Selector::parse("plane/control/tenant/application/profile/native/zone/z1")
+            .expect("a selector");
+        let under = Selector::parse("plane/control/tenant/application/profile/native/zone/z1/*")
+            .expect("a selector");
+        let zone = Resource::zone("control", Tenant::Application, "z1");
+        let ledger = Resource::ledger("control", Tenant::Application, "z1", "l1");
+        let other = Resource::zone("control", Tenant::Application, "z10");
         assert!(exact.contains(&zone));
         assert!(!exact.contains(&ledger));
         assert!(under.contains(&zone));
         assert!(under.contains(&ledger));
         assert!(!under.contains(&other), "component-aligned, not textual");
-        assert!(!under.contains(&Resource::zone("data", "z1")));
-        assert_eq!(under.to_string(), "plane/control/zone/z1/*");
-        assert!(Selector::parse("plane/control/zone/*").is_err(), "diagonal");
+        assert!(!under.contains(&Resource::zone("data", Tenant::Application, "z1")));
+        assert_eq!(
+            under.to_string(),
+            "plane/control/tenant/application/profile/native/zone/z1/*"
+        );
+        assert!(
+            Selector::parse("plane/control/tenant/application/profile/native/zone/*").is_err(),
+            "diagonal"
+        );
         assert!(Selector::parse("plane/control/*/*").is_err());
         assert!(
             !Selector::parse("host/*")
@@ -1405,24 +2465,329 @@ mod tests {
         );
     }
 
+    fn selector(text: &str) -> Selector {
+        Selector::parse(text).expect("a selector")
+    }
+
+    /// Every form of a selector reads and prints back, and a refused one is `invalid_selector`.
     #[test]
-    fn a_principal_is_exact_bounded_and_free_of_control_characters() {
-        assert_eq!(
-            principal("spiffe://acme/billing").as_str(),
-            "spiffe://acme/billing"
-        );
-        assert_eq!(principal(" padded ").as_str(), " padded ", "never trimmed");
-        assert!(Principal::new("").is_err());
-        assert!(Principal::new("a\u{0}b").is_err());
-        assert!(Principal::new("a\nb").is_err());
-        assert!(Principal::new("x".repeat(512)).is_ok());
-        assert!(Principal::new("x".repeat(513)).is_err());
+    fn selectors_read_and_print_in_their_forms() {
+        for text in [
+            "host",
+            "host/*",
+            "plane/control",
+            "plane/control/*",
+            "plane/authority",
+            "plane/authority/tenant/application",
+            "plane/authority/tenant/*",
+            "plane/data/tenant/*",
+            "plane/audit/tenant/application/*",
+            "plane/control/tenant/application/*",
+            "plane/control/tenant/application/profile/native/*",
+            "plane/data/tenant/application/profile/native/zone/z1/*",
+            "plane/data/tenant/application/profile/native/zone/z1/ledger/l1",
+        ] {
+            assert_eq!(selector(text).to_string(), text);
+        }
+        for (text, reason) in [
+            ("plane/control/zone/z1/*", Reason::TenantRequired),
+            (
+                "plane/control/tenant/application/zone/z1/*",
+                Reason::ProfileRequired,
+            ),
+            (
+                "plane/control/tenant/application/profile/*",
+                Reason::ProfileOther,
+            ),
+            (
+                "plane/control/tenant/application/profile/iam/*",
+                Reason::ProfileOther,
+            ),
+            (
+                "plane/control/tenant/application/profile/native",
+                Reason::ProfileAlone,
+            ),
+            (
+                "plane/audit/tenant/application/profile/native/*",
+                Reason::ProfileNotHere,
+            ),
+            (
+                "plane/authority/tenant/application/*",
+                Reason::AuthorityTenantWildcard,
+            ),
+            ("plane/control/tenant/*/profile/native/*", Reason::Component),
+            ("plane/control/*/*", Reason::Component),
+            (
+                "plane/control/tenant/application/profile/native/zone/*",
+                Reason::Shape,
+            ),
+        ] {
+            let refused = Selector::parse(text).expect_err(text);
+            assert_eq!(refused.reason(), reason, "{text}");
+            assert_eq!(refused.code(), codes::host::INVALID_SELECTOR, "{text}");
+        }
+    }
+
+    /// Segment by segment: a selector that names a profile covers only that profile's resources,
+    /// an administrative one stops above the profile, and `plane/authority` alone covers its
+    /// tenants.
+    #[test]
+    fn a_selector_covers_segment_by_segment() {
+        let tenant = Resource::plane_tenant("control", Tenant::Application);
+        let zone = Resource::zone("control", Tenant::Application, "z1");
+        let ledger = Resource::ledger("control", Tenant::Application, "z1", "l1");
+        let admin_zone = Resource::zone("control", Tenant::Administration, "z1");
+
+        let native = selector("plane/control/tenant/application/profile/native/*");
+        assert!(native.contains(&zone) && native.contains(&ledger));
         assert!(
-            Principal::new("é".repeat(256)).is_ok(),
-            "512 bytes of UTF-8"
+            !native.contains(&tenant),
+            "the tenant itself is above the profile"
         );
-        assert!(Principal::new("é".repeat(257)).is_err());
-        assert!(Principal::anonymous().is_anonymous());
+        assert!(!native.contains(&admin_zone));
+        assert!(!native.contains(&Resource::zone("data", Tenant::Application, "z1")));
+
+        let administrative = selector("plane/control/tenant/application/*");
+        assert!(administrative.contains(&tenant));
+        assert!(administrative.contains(&zone) && administrative.contains(&ledger));
+        assert!(administrative.covers(&native));
+        assert!(!native.covers(&administrative));
+
+        let every = selector("plane/control/tenant/*");
+        assert!(every.contains(&tenant) && every.contains(&zone));
+        assert!(
+            !every.contains(&admin_zone),
+            "administration is never among them"
+        );
+        assert!(!every.contains(&Resource::plane("control")));
+        assert!(every.covers(&native) && every.covers(&administrative));
+        assert!(!every.covers(&selector("plane/control/tenant/administration/*")));
+
+        let authority = selector("plane/authority");
+        assert!(authority.contains(&Resource::plane("authority")));
+        assert!(authority.contains(&Resource::plane_tenant("authority", Tenant::Application)));
+        assert!(authority.covers(&selector("plane/authority/tenant/application")));
+        assert!(
+            !selector("plane/control").contains(&tenant),
+            "an exact selector descends nowhere else"
+        );
+    }
+
+    /// Two selectors overlap when one resource is covered by both, whichever is asked.
+    #[test]
+    fn two_selectors_overlap_only_on_a_resource_both_cover() {
+        let pairs = [
+            (
+                "plane/control/tenant/application/*",
+                "plane/control/tenant/application/profile/native/zone/z1/*",
+                true,
+            ),
+            (
+                "plane/control/tenant/application/profile/native/*",
+                "plane/control/tenant/application",
+                false,
+            ),
+            (
+                "plane/control/tenant/application/profile/native/*",
+                "plane/control/tenant/application/profile/native/zone/z1",
+                true,
+            ),
+            (
+                "plane/control/tenant/*",
+                "plane/control/tenant/administration/*",
+                false,
+            ),
+            ("plane/control/tenant/*", "plane/control/*", true),
+            (
+                "plane/control/tenant/*",
+                "plane/control/tenant/application/profile/native/*",
+                true,
+            ),
+            (
+                "plane/authority",
+                "plane/authority/tenant/application",
+                true,
+            ),
+            ("plane/data/*", "plane/control/*", false),
+            (
+                "plane/control/tenant/application/profile/native/zone/z1/*",
+                "plane/control/tenant/application/profile/native/zone/z2/*",
+                false,
+            ),
+        ];
+        for (left, right, overlap) in pairs {
+            assert_eq!(
+                selector(left).overlaps(&selector(right)),
+                overlap,
+                "{left} and {right}"
+            );
+            assert_eq!(
+                selector(right).overlaps(&selector(left)),
+                overlap,
+                "{right} and {left}"
+            );
+        }
+    }
+
+    /// Tenant containment: compared on the typed tenant, a `*` at or before the tenant and a
+    /// selector that names no tenant outside every single one.
+    #[test]
+    fn containment_reads_the_tenant_segment_by_segment() {
+        for inside in [
+            "plane/control/tenant/application/*",
+            "plane/control/tenant/application/profile/native/*",
+            "plane/data/tenant/application/profile/native/zone/z1/*",
+            "plane/authority/tenant/application",
+            "plane/audit/tenant/application/*",
+        ] {
+            assert!(
+                contained(Tenant::Application, &selector(inside)),
+                "{inside}"
+            );
+        }
+        for outside in [
+            "plane/control/*",
+            "plane/data/tenant/*",
+            "plane/authority",
+            "host",
+            "plane/control/tenant/administration/*",
+            "plane/control/tenant/0198f2aa-0000-7000-8000-000000000099/*",
+        ] {
+            assert!(
+                !contained(Tenant::Application, &selector(outside)),
+                "{outside}"
+            );
+        }
+    }
+
+    /// The element of the token: exactly `type`, `selector` and `actions`; another `type`, another
+    /// field, a selector that does not read or no action is refused.
+    #[test]
+    fn an_authorization_detail_is_exactly_type_selector_and_actions() {
+        let detail = AuthorizationDetail {
+            selector: selector("plane/control/tenant/application/profile/native/*"),
+            actions: ["catalog.read", "catalog.write"].map(str::to_owned).into(),
+        };
+        let written = serde_norway::to_string(&detail).expect("written");
+        assert!(written.contains(SCOPE_TYPE), "{written}");
+        assert!(!written.contains("role"), "{written}");
+        let read: AuthorizationDetail = serde_norway::from_str(&written).expect("read back");
+        assert_eq!(read, detail);
+        for refused in [
+            "{type: other, selector: plane/control/*, actions: [catalog.read]}".to_owned(),
+            format!(
+                "{{type: '{SCOPE_TYPE}', selector: plane/control/*, actions: [catalog.read], role: x}}"
+            ),
+            format!(
+                "{{type: '{SCOPE_TYPE}', selector: plane/control/zone/z/*, actions: [catalog.read]}}"
+            ),
+            format!("{{type: '{SCOPE_TYPE}', selector: plane/control/*, actions: []}}"),
+            "{selector: plane/control/*, actions: [catalog.read]}".to_owned(),
+        ] {
+            assert!(
+                serde_norway::from_str::<AuthorizationDetail>(&refused).is_err(),
+                "{refused}"
+            );
+        }
+        let zone = Resource::zone("control", Tenant::Application, "z1");
+        assert!(detail.covers("catalog.write", &zone));
+        assert!(!detail.covers("policy.push", &zone));
+        assert!(!detail.covers(
+            "catalog.read",
+            &Resource::plane_tenant("control", Tenant::Application)
+        ));
+    }
+
+    /// Every registered operation has a reach, the Partitions and tenants table's.
+    #[test]
+    fn every_registered_operation_reaches_the_platform_a_zone_or_a_membership() {
+        use operations::Reach;
+        for operation in operations::ALL {
+            assert!(operations::reach(operation).is_some(), "{operation}");
+        }
+        for (operation, reach) in [
+            (operations::ZONES_WRITE, Reach::Platform),
+            (operations::TENANTS_FENCE, Reach::Platform),
+            (operations::INVENTORY_READ, Reach::Platform),
+            (operations::GC_MANAGE, Reach::Platform),
+            (operations::AUDIT_READ, Reach::Zone),
+            (operations::EVIDENCE_READ, Reach::Zone),
+            (operations::MEMBERS_JOIN, Reach::Member),
+            (operations::POLICY_MIRROR, Reach::Member),
+            (operations::INVENTORY_REPORT, Reach::Member),
+        ] {
+            assert_eq!(operations::reach(operation), Some(reach), "{operation}");
+        }
+        for administrative in [
+            operations::RIGHTS_READ,
+            operations::RIGHTS_WRITE,
+            operations::ATTESTATIONS_READ,
+            operations::ATTESTATIONS_WRITE,
+            operations::TENANTS_FENCE,
+        ] {
+            assert_eq!(
+                operations::class(administrative),
+                Some(operations::Class::Administrative),
+                "{administrative}"
+            );
+        }
+        for not_administrative in [
+            operations::MEMBERS_GRANT,
+            operations::MEMBERS_APPROVE,
+            operations::MEMBERS_REVOKE,
+            operations::ZONES_WRITE,
+        ] {
+            assert!(
+                !operations::never_public(not_administrative),
+                "{not_administrative}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_principal_is_typed_and_its_subject_is_exact_and_bounded() {
+        assert_eq!(
+            principal("billing").to_string(),
+            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/billing"
+        );
+        assert_eq!(principal("billing").issuer(), Some(ISSUER));
+        // Every caller has an identifier: today's `sa:` subject, and anything else, is refused.
+        for refused in [
+            "sa:billing",
+            "",
+            "billing",
+            "permguard://ACME.com/global/eu-west-1/host/x",
+        ] {
+            let refused = Principal::of_subject(ISSUER, refused).expect_err("not an identifier");
+            assert_eq!(refused.code(), codes::common::INVALID_ARGUMENT);
+        }
+        assert!(Principal::Anonymous.is_anonymous());
+        assert_eq!(Principal::Anonymous.to_string(), "anonymous");
+        assert_eq!(Principal::Offline.to_string(), "cli");
+        assert_eq!(Principal::Offline.issuer(), None);
+        let bootstrap = Principal::bootstrap(&"ab".repeat(32)).expect("a fingerprint");
+        assert_eq!(
+            bootstrap.to_string(),
+            format!("cert:sha256:{}", "ab".repeat(32))
+        );
+        for refused in ["ab", &"AB".repeat(32), &"zz".repeat(32)] {
+            assert!(Principal::bootstrap(refused).is_err(), "{refused}");
+        }
+    }
+
+    /// A principal is the pair (`iss`, `sub`): the same subject under two Authority Planes names
+    /// two principals.
+    #[test]
+    fn the_same_subject_under_two_issuers_is_two_principals() {
+        let lucia = Identifier::parse(
+            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia",
+        )
+        .expect("an identifier");
+        let here = Principal::identified(ISSUER, lucia.clone());
+        let there = Principal::identified("https://elsewhere:8443", lucia.clone());
+        assert_ne!(here, there);
+        assert_eq!(here.to_string(), there.to_string(), "one subject");
+        assert_eq!(here.issuer(), Some(ISSUER));
     }
 
     #[test]
@@ -1432,7 +2797,7 @@ mod tests {
                 allow(
                     "billing",
                     "catalog.read",
-                    "plane/control/zone/billing/*",
+                    "plane/control/tenant/application/profile/native/zone/billing/*",
                     "*",
                 ),
                 allow("ops", "catalog.write", "plane/control", "plane"),
@@ -1440,8 +2805,8 @@ mod tests {
             7,
         );
         let billing = principal("billing");
-        let people = Resource::zone("control", "people");
-        let own = Resource::ledger("control", "billing", "main");
+        let people = Resource::zone("control", Tenant::Application, "people");
+        let own = Resource::ledger("control", Tenant::Application, "billing", "main");
         assert!(set.permits(&billing, "catalog.read", &own));
         assert!(!set.permits(&billing, "catalog.read", &people), "F-22");
         assert!(
@@ -1469,7 +2834,7 @@ mod tests {
                 allow(
                     "billing",
                     "catalog.read",
-                    "plane/control/zone/billing/*",
+                    "plane/control/tenant/application/profile/native/zone/billing/*",
                     "*",
                 ),
                 allow("auditor", "catalog.read", "plane/control/*", "*"),
@@ -1494,7 +2859,7 @@ mod tests {
         assert!(set.permits_anywhere_under(
             &principal("auditor"),
             "catalog.read",
-            &Resource::zone("control", "anything")
+            &Resource::zone("control", Tenant::Application, "anything")
         ));
     }
 
@@ -1512,21 +2877,21 @@ mod tests {
                 allow(
                     "one",
                     "catalog.read",
-                    "plane/control/zone/z/ledger/l",
+                    "plane/control/tenant/application/profile/native/zone/z/ledger/l",
                     "ledger",
                 ),
                 allow(
                     "wrong",
                     "catalog.read",
-                    "plane/control/zone/z/ledger/l",
+                    "plane/control/tenant/application/profile/native/zone/z/ledger/l",
                     "zone",
                 ),
             ],
             1,
         );
         let plane = Resource::plane("control");
-        let zone = Resource::zone("control", "z");
-        let ledger = Resource::ledger("control", "z", "l");
+        let zone = Resource::zone("control", Tenant::Application, "z");
+        let ledger = Resource::ledger("control", Tenant::Application, "z", "l");
         let reaches = |who: &str, scope: &Resource| {
             set.permits_anywhere_under(&principal(who), "catalog.read", scope)
         };
@@ -1546,7 +2911,7 @@ mod tests {
     #[test]
     fn an_actor_answers_401_for_nobody_and_403_for_somebody() {
         let somebody = Actor::Authenticated(ActorContext::new(
-            principal("cert:sha256:ab"),
+            Principal::bootstrap(&"ab".repeat(32)).expect("a fingerprint"),
             Credential::Certificate,
             Some("CN=billing".to_owned()),
         ));
@@ -1560,7 +2925,10 @@ mod tests {
         assert_eq!(refused.http_status(), 403);
         assert_eq!(
             refused.message(),
-            "`cert:sha256:ab` holds no grant for `accounts.read` on the resource asked"
+            format!(
+                "`cert:sha256:{}` holds no grant for `accounts.read` on the resource asked",
+                "ab".repeat(32)
+            )
         );
         assert_eq!(
             Actor::Anonymous
@@ -1571,38 +2939,87 @@ mod tests {
         assert!(unmapped.principal().is_err(), "never a principal");
         assert_eq!(
             Actor::Anonymous.principal().expect("anonymous"),
-            Principal::anonymous()
+            Principal::Anonymous
         );
         assert_eq!(somebody.label(), "CN=billing", "the display is for the log");
+    }
+
+    /// CL Core: what the log names of a principal carries its issuer beside its identifier, and
+    /// the audit event its own field for it; a principal no token named has no issuer.
+    #[test]
+    fn a_principal_is_named_with_its_issuer_in_the_log_and_the_audit() {
+        let lucia = Principal::of_subject(
+            "https://ap.acme.com:8443",
+            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia",
+        )
+        .expect("an identifier");
+        let actor = Actor::Authenticated(ActorContext::new(
+            lucia.clone(),
+            Credential::AccessToken,
+            None,
+        ));
+        assert_eq!(
+            actor.label(),
+            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia \
+             (issuer https://ap.acme.com:8443)"
+        );
+        let subject = lucia.to_string();
+        let event = crate::AuditEvent::new("zone.created", crate::Subject::Principal(&subject))
+            .issued_by(lucia.issuer());
+        assert_eq!(event.issuer(), Some("https://ap.acme.com:8443"));
+        assert_eq!(
+            event.subject().value(),
+            Some(subject.as_str()),
+            "the identifier stays the subject, the issuer its own field"
+        );
+        let bootstrap = Principal::bootstrap(&"ab".repeat(32)).expect("a fingerprint");
+        assert_eq!(bootstrap.issuer(), None, "no token named it");
+        let label =
+            Actor::Authenticated(ActorContext::new(bootstrap, Credential::Certificate, None))
+                .label();
+        assert_eq!(label, format!("cert:sha256:{}", "ab".repeat(32)));
     }
 
     #[test]
     fn no_rules_is_anonymous_for_nobody_and_closed_to_every_credential() {
         let peer = crate::PeerIdentity::new("CN=x", None, "ab", "01");
         assert_eq!(
-            NoRules.authenticate(None, None).expect("answers"),
+            NoRules
+                .authenticate(&Presented::new(None, None))
+                .expect("answers"),
             Actor::Anonymous
         );
         assert!(matches!(
-            NoRules.authenticate(Some(&peer), None).expect("answers"),
+            NoRules
+                .authenticate(&Presented::new(Some(&peer), None))
+                .expect("answers"),
             Actor::Unmapped { .. }
         ));
-        assert!(NoRules.authenticate(None, Some("token")).is_err());
+        assert!(
+            NoRules
+                .authenticate(&Presented::new(None, Some("token")))
+                .is_err()
+        );
     }
 
     /// Step 7 of `2-security/8` Verifying a token: a token permits exactly what one of its scopes
     /// names, an operation on a resource its selector contains, and nothing else.
     #[test]
     fn a_token_permits_only_what_its_scopes_name() {
-        let scope = |operations: &[&str], selector: &str| TokenScope {
-            operations: operations.iter().map(|op| (*op).to_owned()).collect(),
+        let scope = |operations: &[&str], selector: &str| AuthorizationDetail {
+            actions: operations.iter().map(|op| (*op).to_owned()).collect(),
             selector: Selector::parse(selector).expect("a selector"),
         };
         let grant = TokenGrant {
-            scopes: vec![
+            tenant: None,
+            expires_at: u64::MAX,
+            degraded: false,
+            audience: "permguard".to_owned(),
+            confirmation: Confirmation::Bearer,
+            details: vec![
                 scope(
                     &[operations::DECISION_EVALUATE, operations::EVENT_SUBMIT],
-                    "plane/data/zone/z/*",
+                    "plane/data/tenant/application/profile/native/zone/z/*",
                 ),
                 scope(&[operations::KEYS_READ, operations::BACKUP_MANAGE], "host"),
                 scope(&[operations::ACCOUNTS_READ], "plane/authority"),
@@ -1613,8 +3030,8 @@ mod tests {
             list_digest: [0; 32],
             list_index: 0,
         };
-        let ledger = Resource::ledger("data", "z", "l");
-        let other = Resource::ledger("data", "y", "l");
+        let ledger = Resource::ledger("data", Tenant::Application, "z", "l");
+        let other = Resource::ledger("data", Tenant::Application, "y", "l");
         let data = Resource::plane("data");
 
         assert!(grant.permits(operations::DECISION_EVALUATE, &ledger));
@@ -1638,9 +3055,72 @@ mod tests {
         assert!(!grant.permits(operations::ACCOUNTS_WRITE, &Resource::plane("authority")));
         assert!(!grant.permits(operations::CATALOG_READ, &Resource::plane("control")));
         assert_eq!(
-            grant.operations().len(),
+            grant.actions().len(),
             5,
             "every operation of every scope, once"
+        );
+    }
+
+    /// Roles, Tasks are operations: a task's operation is held on its selector only when one
+    /// element holds it with a selector covering the task's whole, elements never joined, and
+    /// never by a degraded Plane.
+    #[test]
+    fn a_task_operation_is_held_only_by_one_element_covering_the_task_selector() {
+        let zone = "plane/control/tenant/application/profile/native/zone/z/*";
+        let element = |operations: &[&str], selector: &str| AuthorizationDetail {
+            actions: operations.iter().map(|op| (*op).to_owned()).collect(),
+            selector: Selector::parse(selector).expect("a selector"),
+        };
+        let grant = |details: Vec<AuthorizationDetail>| TokenGrant {
+            tenant: None,
+            expires_at: u64::MAX,
+            degraded: false,
+            audience: "permguard".to_owned(),
+            confirmation: Confirmation::Bearer,
+            details,
+            jti: "j".to_owned(),
+            list_uri: "u".to_owned(),
+            list_iat: 1,
+            list_digest: [0; 32],
+            list_index: 0,
+        };
+        let task = Selector::parse(zone).expect("a selector");
+        let member = grant(vec![element(
+            &[operations::MEMBERS_JOIN, operations::POLICY_MIRROR],
+            zone,
+        )]);
+        assert_eq!(
+            member.check_selector(operations::POLICY_MIRROR, &task),
+            Ok(())
+        );
+        assert_eq!(
+            member.check_selector(operations::ZONE_SECRETS, &task),
+            Err(TokenRefusal::NotGranted),
+            "an operation the token does not hold"
+        );
+        let wider = Selector::parse("plane/control/tenant/application/profile/native/*")
+            .expect("a selector");
+        assert_eq!(
+            member.check_selector(operations::POLICY_MIRROR, &wider),
+            Err(TokenRefusal::NotGranted),
+            "a task selecting more than the element covers"
+        );
+        let split = grant(vec![
+            element(&[operations::POLICY_MIRROR], "plane/data/*"),
+            element(&[operations::MEMBERS_JOIN], zone),
+        ]);
+        assert_eq!(
+            split.check_selector(operations::POLICY_MIRROR, &task),
+            Err(TokenRefusal::NotGranted),
+            "the operation on one element, the selector on another"
+        );
+        let degraded = TokenGrant {
+            degraded: true,
+            ..member.clone()
+        };
+        assert_eq!(
+            degraded.check_selector(operations::POLICY_MIRROR, &task),
+            Err(TokenRefusal::Degraded)
         );
     }
 
@@ -1687,18 +3167,26 @@ fn a_selector_covers_what_it_selects_whole() {
     let selector = |text: &str| Selector::parse(text).unwrap_or_else(|_| unreachable!("{text}"));
     let data = selector("plane/data/*");
     assert!(data.covers(&selector("plane/data/*")));
-    assert!(data.covers(&selector("plane/data/zone/z/*")));
-    assert!(data.covers(&selector("plane/data/zone/z")));
+    assert!(data.covers(&selector(
+        "plane/data/tenant/application/profile/native/zone/z/*"
+    )));
+    assert!(data.covers(&selector(
+        "plane/data/tenant/application/profile/native/zone/z"
+    )));
     assert!(data.covers(&selector("plane/data")));
     assert!(!data.covers(&selector("plane/control/*")));
-    let zone = selector("plane/data/zone/z/*");
+    let zone = selector("plane/data/tenant/application/profile/native/zone/z/*");
     assert!(
         !zone.covers(&data),
         "a narrower selector does not cover a wider one"
     );
-    assert!(!zone.covers(&selector("plane/data/zone/other/*")));
-    let exact = selector("plane/data/zone/z");
-    assert!(exact.covers(&selector("plane/data/zone/z")));
+    assert!(!zone.covers(&selector(
+        "plane/data/tenant/application/profile/native/zone/other/*"
+    )));
+    let exact = selector("plane/data/tenant/application/profile/native/zone/z");
+    assert!(exact.covers(&selector(
+        "plane/data/tenant/application/profile/native/zone/z"
+    )));
     assert!(
         !exact.covers(&zone),
         "an exact selector covers nothing below it"
@@ -1860,7 +3348,7 @@ mod public_grant_tests {
         };
         assert!(fits("plane/edge"));
         assert!(fits("plane/edge/*"));
-        assert!(fits("plane/edge/zone/z/*"));
+        assert!(fits("plane/edge/tenant/application/*"));
         assert!(!fits("host"));
         assert!(!fits("host/*"));
         assert!(!fits("plane/data/*"));

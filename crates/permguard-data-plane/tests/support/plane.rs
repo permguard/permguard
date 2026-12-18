@@ -10,13 +10,11 @@
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
-use permguard_core::keys::KeyManager as _;
 use permguard_core::{Config, PlaneContext, ProductIdentity, ServerContext};
 use permguard_std::audit::RecordingAuditSink;
 use permguard_std::catalog::FileCatalog;
-use permguard_std::keys::{DirectoryKeyManager, KeyPolicy};
+use permguard_std::keys::testing::TestRing;
 use permguard_std::storage::MemoryStorage;
 
 /// A plane that stops when the test drops it.
@@ -55,36 +53,43 @@ pub async fn start(volume: &Path) -> Plane {
     ));
     let storage: &'static MemoryStorage = Box::leak(Box::new(MemoryStorage::new()));
     let audit: &'static RecordingAuditSink = Box::leak(Box::new(RecordingAuditSink::new()));
-    let catalog = Arc::new(FileCatalog::new(config.zones_directory()));
-    let keys = Arc::new(DirectoryKeyManager::new(
-        volume.join("keys/control"),
-        KeyPolicy {
-            publish_ahead: Duration::ZERO,
-            rotate_every: Duration::from_secs(3600),
-            retain: Duration::from_secs(3600),
-            verify_retain: Duration::from_secs(3600),
-        },
+    // The Control Plane's space: its catalog and ledgers are in its data, by tenant.
+    let space = permguard_host::spaces::Space::new(
+        permguard_host::spaces::PlaneId::from_bytes([0x01; 16]),
+        permguard_core::identifier::Identifier::parse(
+            "permguard://localhost/global/local/control-plane/test",
+        )
+        .expect("an identifier"),
+    )
+    .expect("a Plane's space");
+    let held = permguard_host::storage::volume::Volume::claim(
+        &volume.join("host-volume"),
+        permguard_core::assurance::AssuranceProfile::Development,
+    )
+    .expect("the volume is claimed");
+    let catalog = Arc::new(FileCatalog::new(
+        held.root()
+            .join(space.directory())
+            .join(permguard_host::spaces::DATA),
     ));
-    keys.maintain().expect("the ring publishes");
-    keys.maintain().expect("the ring activates");
+    let keys = Arc::new(TestRing::new("control.attest"));
 
     // The control plane signs through the handle the Host registers for it, as in a server.
     let module = permguard_control_plane_server::module();
     let registration = permguard_host::composition::Host::builder()
-        .ring(permguard_host::composition::CONTROL_ATTEST, keys)
+        .volume(&held)
+        .space_ring(
+            space.plane_id(),
+            permguard_host::composition::CONTROL_ATTEST,
+            keys,
+        )
+        .space("control", space)
         // Every head statement names its Host (WP-7.1): NOTP is served only with one.
         .host_id([0x11; 16])
         // Every ref update runs in a mutation transaction (WP-7.12).
         .mutations(Arc::new(
-            permguard_host::operations::mutation::Mutations::open_offline(
-                &permguard_host::storage::volume::Volume::claim(
-                    &volume.join("host-volume"),
-                    permguard_core::assurance::AssuranceProfile::Development,
-                )
-                .expect("the volume is claimed"),
-                "test",
-            )
-            .expect("the mutation journal opens"),
+            permguard_host::operations::mutation::Mutations::open_offline(&held, "test")
+                .expect("the mutation journal opens"),
         ))
         // This suite is about mirroring, not about who may read the catalog.
         .authorization(Arc::new(
@@ -93,6 +98,7 @@ pub async fn start(volume: &Path) -> Plane {
         .build()
         .register(module.declaration(config))
         .expect("the control plane registers");
+    std::mem::forget(held);
     let server: &'static ServerContext<'static> = Box::leak(Box::new(
         ServerContext::new(identity(), config, storage, audit)
             .with_catalog(catalog)
@@ -136,6 +142,7 @@ pub fn provision(url: &str, zone: &str, ledgers: &[&str]) {
         url,
         &permguard_client::TlsOptions::default(),
         Box::new(permguard_client::narrate::Silent),
+        None,
     )
     .expect("the catalog client connects");
     let created = catalog.create_zone(zone).expect("the zone is created");

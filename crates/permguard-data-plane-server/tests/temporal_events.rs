@@ -77,7 +77,7 @@ const LEDGER: &str = "agent-governance";
 /// What storage is keyed by: a request may name either, and one ledger keeps one journal.
 /// The zone's shared pseudonyms, as the Host's coordinator holds them (WP-3.3).
 fn subjects() -> Option<Arc<permguard_host::secrets::ZoneHandle>> {
-    let coordinator = permguard_host::secrets::Coordinator::new(
+    let coordinator = permguard_host::secrets::Coordinator::of_root(
         permguard_host::secrets::Root::from_material(
             &[0x5a; 32],
             permguard_host::secrets::KeyVersion::new(1).expect("v1"),
@@ -227,7 +227,7 @@ fn provision_with(
     (policy_id, policy): (&str, &str),
     artifacts: &[(&str, &str)],
 ) -> Mirror {
-    let path = root.join(MIRROR_AUTHORITY).join(ZONE_ID).join(LEDGER_ID);
+    let path = mirror_at(root, ZONE_ID, LEDGER_ID);
     std::fs::create_dir_all(&path).expect("the mirror directory is created");
     let store = FsStore::new(&path);
 
@@ -319,6 +319,7 @@ fn provision_with(
     .expect("the checkpoint is written");
 
     let identity = Identity {
+        tenant: permguard_core::identifier::Tenant::Application,
         task: Some(MIRROR_TASK.to_owned()),
         authority: Some(MIRROR_AUTHORITY.to_owned()),
         zone_id: ZONE_ID.to_owned(),
@@ -328,6 +329,7 @@ fn provision_with(
         server: "http://127.0.0.1:6443".to_owned(),
     };
     permguard_data_plane::authz::store::record(&path, &identity).expect("the identity is recorded");
+    confirm_fences(&path, MIRROR_AUTHORITY);
 
     Mirror { path, identity }
 }
@@ -433,10 +435,9 @@ fn plane_built_bounded(
         let journal = recorder::TestRecorder::open(
             &decisions,
             recorder::WhenFull::Open,
-            permguard_decisions::spool::Bounds {
-                bytes: 64 * 1024 * 1024,
-                age: std::time::Duration::from_secs(3600),
-                segment_bytes: 1024 * 1024,
+            permguard_data_plane::decisions::host::Bounds {
+                max_bytes: 64 * 1024 * 1024,
+                max_age_secs: 3600,
             },
         )
         .expect("the journal opens");
@@ -451,7 +452,6 @@ fn plane_built_bounded(
     let events = root.join("events");
     let streams = Arc::new(
         Streams::new(
-            events.clone(),
             root.join("planes"),
             permguard_data_plane::temporal::testing::host_side(&events),
             bounds,
@@ -649,7 +649,7 @@ async fn the_event_is_durable_before_the_answer_leaves_and_the_watermark_says_wh
     );
     assert!(
         !plane.events.join(ZONE_ID).join(LEDGER_ID).exists(),
-        "and no legacy journal was created"
+        "and no journal of the plane's own was created"
     );
 }
 
@@ -727,154 +727,6 @@ async fn concurrent_submissions_are_applied_in_the_order_the_journal_assigned() 
         applied, SUBMISSIONS as u64,
         "the ledger applied through its journal's tail: every turn was taken and given back"
     );
-}
-
-/// A hole in the shared history stops `shared-bounded` from deciding, until somebody accepts it.
-///
-/// # What this is not
-///
-/// It is not staleness. Staleness is history this plane has not caught up with *yet* and will, so
-/// a freshness bound is the right instrument. A gap is history it will never hold — the control
-/// plane had aged it out before this plane came back — and waiting does not fix it. Before the gap
-/// was recorded, the subscription resumed from the oldest still held and then reported itself
-/// perfectly fresh, so `shared-bounded` decided over a history with a hole in it and said nothing.
-#[tokio::test]
-async fn a_recorded_gap_stops_a_bounded_plane_from_deciding_until_it_is_accepted() {
-    let root = scratch("bounded-gap");
-    let mirrors = root.join("mirrors");
-    std::fs::create_dir_all(&mirrors).expect("the mirrors root is created");
-    provision(&mirrors, &manifest());
-
-    let decider = Arc::new(Decider::new(
-        mirrors.clone(),
-        Arc::new(Cache::new(64, 32 * 1024 * 1024)),
-        Metrics::none(),
-        None,
-        256,
-    ));
-    let bounds = Bounds {
-        retention_minimum: std::time::Duration::MAX,
-        allowed_lateness: std::time::Duration::from_secs(u32::MAX.into()),
-        clock_skew: std::time::Duration::from_secs(u32::MAX.into()),
-        ..Bounds::default()
-    };
-    let streams = Arc::new(
-        Streams::new(
-            root.join("events"),
-            root.join("events").join("planes"),
-            permguard_data_plane::temporal::testing::host_side(&root.join("events")),
-            bounds,
-        )
-        .expect("the floor is registered"),
-    );
-    let imports = Arc::new(permguard_data_plane::temporal::imports::Imports::new(
-        root.join("pull"),
-    ));
-    // Caught up a moment ago: nothing here is refused for being stale.
-    imports
-        .advance(ZONE_ID, LEDGER_ID, "offset-1")
-        .expect("the cursor advances");
-
-    let plane = Plane {
-        mirrors: mirrors.clone(),
-        submitter: Arc::new(
-            Submitter::new(decider, Arc::clone(&streams), blocking(), Metrics::none())
-                .with_shared_history(
-                    permguard_core::config::Consistency::SharedBounded,
-                    Arc::clone(&imports),
-                    std::time::Duration::from_secs(3600),
-                ),
-        ),
-        events: root.join("events"),
-        streams,
-        decisions: PathBuf::new(),
-    };
-    let router = surface(&plane);
-    let body = || {
-        submission(
-            0,
-            "Drupe::Action::Login",
-            "request",
-            "alice",
-            json!({"user": "alice", "server": "s1"}),
-        )
-    };
-
-    // Whole history, fresh cursor: it decides.
-    let (status, answered) = post(&router, body()).await;
-    assert_eq!(status, StatusCode::OK, "{answered}");
-
-    // The control plane aged out where this plane stood, and the hole is recorded.
-    imports
-        .record_gap(
-            ZONE_ID,
-            LEDGER_ID,
-            "offset-oldest",
-            permguard_data_plane::temporal::imports::Gap {
-                zone: ZONE_ID.to_owned(),
-                ledger: LEDGER_ID.to_owned(),
-                from_sequence: 40,
-                to_sequence: 91,
-                at: "2026-08-29T00:00:00Z".to_owned(),
-                consistency: "shared-bounded".to_owned(),
-                resolved: false,
-            },
-        )
-        .expect("the hole is recorded");
-
-    let (status, refused) = post(
-        &router,
-        submission(
-            1,
-            "Drupe::Action::Login",
-            "response",
-            "alice",
-            json!({"user": "alice", "server": "s2"}),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
-    assert_eq!(refused["code"], "history_incomplete", "{refused}");
-    assert!(
-        refused["message"]
-            .as_str()
-            .is_some_and(|held| held.contains("40") && held.contains("91")),
-        "the refusal names what was lost: {refused}"
-    );
-
-    // The event was still recorded — only the answer is withheld.
-    assert_eq!(
-        plane
-            .streams
-            .read_from(ZONE_ID, LEDGER_ID, 0, 100)
-            .expect("the journal reads")
-            .len(),
-        2,
-        "the history is kept whole locally whatever the shared one is missing"
-    );
-
-    // Accepted explicitly. The next event is a read, so it only permits if the login response
-    // that was journalled while the gap was open is replayed now, in this same process. This is
-    // the crash-free form of the post-append hole that used to be repaired only by a restart.
-    assert_eq!(
-        imports
-            .resolve_gaps(ZONE_ID, LEDGER_ID)
-            .expect("it resolves"),
-        1
-    );
-    let (status, answered) = post(
-        &router,
-        submission(
-            100,
-            "Drupe::Action::Read",
-            "request",
-            "alice",
-            json!({"user": "alice", "document": "doc1"}),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{answered}");
-    assert_eq!(answered["decision"], true, "{answered}");
 }
 
 /// A retry is one occurrence, and one occurrence is observed once.
@@ -994,6 +846,7 @@ async fn an_event_id_conflict_is_409_over_http_and_aborted_over_grpc() {
     let body = occurrence("s3");
     let proto = permguard_data_plane_server::v1::SubmitEventRequest {
         store: Some(permguard_data_plane_server::v1::EventStore {
+            tenant: String::new(),
             zone: ZONE.to_owned(),
             ledger: LEDGER.to_owned(),
             profile: PROFILE.to_owned(),
@@ -1523,6 +1376,7 @@ async fn grpc_and_http_answer_the_same_submission_identically() {
 
         let proto = permguard_data_plane_server::v1::SubmitEventRequest {
             store: Some(permguard_data_plane_server::v1::EventStore {
+                tenant: String::new(),
                 zone: ZONE.to_owned(),
                 ledger: LEDGER.to_owned(),
                 profile: PROFILE.to_owned(),
@@ -1612,6 +1466,7 @@ async fn a_number_at_the_edge_of_the_domain_meets_the_same_outcome_over_both_tra
         };
         let proto = permguard_data_plane_server::v1::SubmitEventRequest {
             store: Some(permguard_data_plane_server::v1::EventStore {
+                tenant: String::new(),
                 zone: ZONE.to_owned(),
                 ledger: LEDGER.to_owned(),
                 profile: PROFILE.to_owned(),
@@ -1679,7 +1534,7 @@ mod shipped_example {
             permguard_languages::manifest_file::from_yaml(example("manifest.yml").as_bytes())
                 .expect("the example's manifest parses");
 
-        let path = root.join(MIRROR_AUTHORITY).join(ZONE_ID).join(LEDGER_ID);
+        let path = mirror_at(root, ZONE_ID, LEDGER_ID);
         std::fs::create_dir_all(&path).expect("the mirror directory is created");
         let store = FsStore::new(&path);
         let put_blob = |media_type: &str, data: &[u8]| {
@@ -1781,6 +1636,7 @@ mod shipped_example {
         .expect("the checkpoint is written");
 
         let identity = Identity {
+            tenant: permguard_core::identifier::Tenant::Application,
             task: Some(MIRROR_TASK.to_owned()),
             authority: Some(MIRROR_AUTHORITY.to_owned()),
             zone_id: ZONE_ID.to_owned(),
@@ -1790,6 +1646,7 @@ mod shipped_example {
             server: "http://127.0.0.1:6443".to_owned(),
         };
         permguard_data_plane::authz::store::record(&path, &identity).expect("recorded");
+        confirm_fences(&path, MIRROR_AUTHORITY);
 
         Mirror { path, identity }
     }
@@ -1819,7 +1676,6 @@ mod shipped_example {
 
         let streams = Arc::new(
             Streams::new(
-                events.to_path_buf(),
                 events.join("planes"),
                 permguard_data_plane::temporal::testing::host_side(events),
                 bounds,
@@ -1867,7 +1723,6 @@ mod shipped_example {
 
         let streams = Arc::new(
             Streams::new(
-                events.clone(),
                 events.join("planes"),
                 permguard_data_plane::temporal::testing::host_side(&events.clone()),
                 bounds,
@@ -2283,21 +2138,19 @@ async fn a_settled_answer_is_returned_after_its_profile_is_gone() {
     // The profile is taken away, not the mirror: the plane still serves this ledger — its
     // identity file is what resolves the canonical key — but nothing here can compile a profile
     // any more, so an answer that needed one could not be produced a second time.
-    // A mirror lives at `<mirrors>/<authority>/<zone>/<ledger>`, and its identity file beside its
-    // policy state. Everything but that file goes.
-    for zone in std::fs::read_dir(plane.mirrors.join(MIRROR_AUTHORITY)).expect("the root reads") {
-        for ledger in std::fs::read_dir(zone.expect("a zone").path()).expect("the zone reads") {
-            for held in std::fs::read_dir(ledger.expect("a ledger").path()).expect("it reads") {
-                let held = held.expect("an entry").path();
-                if held.file_name().and_then(|name| name.to_str())
-                    == Some(permguard_data_plane::authz::store::IDENTITY_FILE)
-                {
-                    continue;
-                }
-                match held.is_dir() {
-                    true => std::fs::remove_dir_all(&held).expect("the policy state goes"),
-                    false => std::fs::remove_file(&held).expect("the policy state goes"),
-                }
+    // A mirror lives at `<mirrors>/tenants/<tenant>/zones/<zone>/ledgers/<ledger>`, and its
+    // identity file beside its policy state. Everything but that file goes.
+    for mirror in permguard_data_plane::authz::store::mirrors(&plane.mirrors) {
+        for held in std::fs::read_dir(&mirror.path).expect("it reads") {
+            let held = held.expect("an entry").path();
+            if held.file_name().and_then(|name| name.to_str())
+                == Some(permguard_data_plane::authz::store::IDENTITY_FILE)
+            {
+                continue;
+            }
+            match held.is_dir() {
+                true => std::fs::remove_dir_all(&held).expect("the policy state goes"),
+                false => std::fs::remove_file(&held).expect("the policy state goes"),
             }
         }
     }
@@ -2903,12 +2756,9 @@ mod adversarial_ids {
         // The names a caller addresses the ledger by are the spies; the ids storage is keyed by
         // stay the plane's own.
         permguard_data_plane::authz::store::record(
-            &plane
-                .mirrors
-                .join(MIRROR_AUTHORITY)
-                .join(ZONE_ID)
-                .join(LEDGER_ID),
+            &mirror_at(&plane.mirrors, ZONE_ID, LEDGER_ID),
             &Identity {
+                tenant: permguard_core::identifier::Tenant::Application,
                 task: Some(MIRROR_TASK.to_owned()),
                 authority: Some(MIRROR_AUTHORITY.to_owned()),
                 zone_id: ZONE_ID.to_owned(),
@@ -3293,6 +3143,7 @@ when { Boom::Fail(context.input.document).ok == true };
         let body = read(200);
         let proto = permguard_data_plane_server::v1::SubmitEventRequest {
             store: Some(permguard_data_plane_server::v1::EventStore {
+                tenant: String::new(),
                 zone: ZONE.to_owned(),
                 ledger: LEDGER.to_owned(),
                 profile: PROFILE.to_owned(),
@@ -3398,6 +3249,7 @@ when { Boom::Fail(context.input.document).ok == true };
         let body = read(200);
         let proto = permguard_data_plane_server::v1::SubmitEventRequest {
             store: Some(permguard_data_plane_server::v1::EventStore {
+                tenant: String::new(),
                 zone: ZONE.to_owned(),
                 ledger: LEDGER.to_owned(),
                 profile: PROFILE.to_owned(),
@@ -3497,6 +3349,7 @@ async fn a_submission_without_event_submit_is_refused_before_anything_is_recorde
     };
     let proto = permguard_data_plane_server::v1::SubmitEventRequest {
         store: Some(permguard_data_plane_server::v1::EventStore {
+            tenant: String::new(),
             zone: ZONE.to_owned(),
             ledger: LEDGER.to_owned(),
             profile: PROFILE.to_owned(),
@@ -3559,7 +3412,12 @@ async fn a_submission_after_a_carried_run_is_answered() {
         assert_eq!(status, StatusCode::OK, "{answered}");
     }
     permguard_data_plane::temporal::testing::producer_at(&plane.events).carry(
-        &permguard_core::authz::Resource::ledger("data", ZONE_ID, LEDGER_ID),
+        &permguard_core::authz::Resource::ledger(
+            "data",
+            permguard_core::identifier::Tenant::Application,
+            ZONE_ID,
+            LEDGER_ID,
+        ),
         2,
     );
     for (at, server) in [(2, "s3"), (3, "s4")] {
@@ -3690,7 +3548,12 @@ async fn the_receipt_names_the_records_place_on_its_run_after_a_rollover() {
     .await;
     assert_eq!(status, StatusCode::OK, "{first}");
     permguard_data_plane::temporal::testing::producer_at(&plane.events).rollover(
-        &permguard_core::authz::Resource::ledger("data", ZONE_ID, LEDGER_ID),
+        &permguard_core::authz::Resource::ledger(
+            "data",
+            permguard_core::identifier::Tenant::Application,
+            ZONE_ID,
+            LEDGER_ID,
+        ),
     );
     let (status, second) = post(
         &router,
@@ -3913,6 +3776,7 @@ impl permguard_host::composition::StreamConsumerReads for Imported {
 
     fn locate(
         &self,
+        _: permguard_core::identifier::Tenant,
         _: &[u8; 16],
         _: &[u8; 16],
     ) -> Result<Option<permguard_core::authz::Resource>, String> {
@@ -3986,7 +3850,13 @@ fn verified_import(
 
     let checkpoint = Checkpoint {
         coordinator: [2; 16],
-        resource: permguard_core::authz::Resource::ledger("data", ZONE_ID, LEDGER_ID).to_string(),
+        resource: permguard_core::authz::Resource::ledger(
+            "data",
+            permguard_core::identifier::Tenant::Application,
+            ZONE_ID,
+            LEDGER_ID,
+        )
+        .to_string(),
         revision: [3; 32],
         origins: vec![CheckpointOrigin {
             host_id: ORIGIN,
@@ -3997,7 +3867,7 @@ fn verified_import(
                 admitted_at: None,
                 anchor: None,
             }],
-            pins: Vec::new(),
+            keys: Vec::new(),
         }],
         issued_at: 1,
         channel_binding: [4; 32],
@@ -4496,69 +4366,6 @@ async fn an_occurrence_another_origin_recorded_otherwise_is_not_decided_and_surv
     }
 }
 
-/// WP-6.4b: a conflict with the retired pull's store is one the logical index never holds, so only
-/// the replayed window shows it. `shared-bounded` refuses on that too.
-#[tokio::test]
-async fn a_conflict_only_the_window_shows_still_refuses_a_bounded_decision() {
-    const SOURCE: &str = "spiffe://acme/gateway";
-    let plane = plane("logical-window");
-    let root = plane
-        .events
-        .parent()
-        .expect("the scratch root")
-        .to_path_buf();
-    let consumer = Arc::new(Imported::default());
-    *consumer.state.lock().expect("lock") = Some(verified_import(1, 3, 0));
-    *consumer.held.lock().expect("lock") = 3;
-    let imports = Arc::new(permguard_data_plane::temporal::imports::Imports::new(
-        root.join("pull"),
-    ));
-    let imported = imported_over(&plane, &consumer);
-    let submitter = Arc::new(
-        Arc::try_unwrap(plane.submitter)
-            .unwrap_or_else(|_| panic!("the only holder"))
-            .with_shared_history(
-                permguard_core::config::Consistency::SharedBounded,
-                Arc::clone(&imports),
-                std::time::Duration::from_secs(60),
-            )
-            .with_imported(imported),
-    );
-    let plane = Plane { submitter, ..plane };
-    plane
-        .submitter
-        .submit(&login_request(1), SOURCE, None, None)
-        .await
-        .expect("decided");
-
-    // The retired pull brings another origin's copy of that login, with other bytes.
-    let template = plane
-        .streams
-        .read_from(ZONE_ID, LEDGER_ID, 0, 10)
-        .expect("the stream reads back")
-        .remove(0);
-    let event_id = template["event_id"].as_str().expect("an id").to_owned();
-    assert!(
-        imports
-            .absorb(
-                ZONE_ID,
-                LEDGER_ID,
-                &imported_record(&template, [2; 16], [5; 16], &event_id, Some("other")),
-            )
-            .expect("absorbed")
-    );
-    imports
-        .advance(ZONE_ID, LEDGER_ID, "1")
-        .expect("the pull advanced");
-
-    let refused = plane
-        .submitter
-        .submit(&login_request(2), SOURCE, None, None)
-        .await
-        .expect_err("a conflicted window is not decided");
-    assert_eq!(refused.code(), "history_conflicted", "{refused:?}");
-}
-
 /// WP-6.2c2b1 (owner decision of 2026-10-18): a bounded plane over the origins the member Host
 /// imports measures its freshness from the coordinator's checkpoint the Host verified, never from
 /// an event's time; it decides only when that verification is recent, the origins' runs are held
@@ -4599,11 +4406,8 @@ async fn a_bounded_plane_decides_on_imports_only_when_the_verified_checkpoint_vo
     );
     let submitter = Arc::try_unwrap(plane.submitter)
         .unwrap_or_else(|_| panic!("the only holder"))
-        .with_shared_history(
+        .with_shared_mode(
             permguard_core::config::Consistency::SharedBounded,
-            Arc::new(permguard_data_plane::temporal::imports::Imports::new(
-                root.join("pull"),
-            )),
             std::time::Duration::from_secs(60),
         )
         .with_imported(imported);
@@ -4725,114 +4529,81 @@ async fn a_bounded_plane_decides_on_imports_only_when_the_verified_checkpoint_vo
     );
 }
 
-/// WP-6.2c2b1, after the review: `shared-eventual` decides through staleness and gaps and reports
-/// them; under `shared-bounded` an unresolved gap the HTTP pull recorded refuses as well.
+/// WP-6.2c2b1, after the review: `shared-eventual` decides through staleness and the gaps the Host
+/// keeps, and reports them.
 #[tokio::test]
-async fn an_eventual_plane_decides_and_reports_and_a_legacy_gap_still_bounds() {
-    for (mode, legacy_gap) in [
-        (permguard_core::config::Consistency::SharedEventual, false),
-        (permguard_core::config::Consistency::SharedBounded, true),
-    ] {
-        let plane = plane(&format!("imports-{}", mode.as_str()));
-        let root = plane
-            .events
-            .parent()
-            .expect("the scratch root")
-            .to_path_buf();
-        let consumer = Arc::new(Imported::default());
-        *consumer.held.lock().expect("lock") = 3;
-        // Stale and gapped for the eventual plane; fresh and whole on the Host's side for the
-        // bounded one, whose hole is the pull's.
-        *consumer.state.lock().expect("lock") = Some(if legacy_gap {
-            verified_import(1, 3, 0)
-        } else {
-            verified_import(600, 3, 2)
-        });
-        let imports = Arc::new(permguard_data_plane::temporal::imports::Imports::new(
-            root.join("pull"),
-        ));
-        if legacy_gap {
-            imports
-                .record_gap(
-                    ZONE_ID,
-                    LEDGER_ID,
-                    "offset-oldest",
-                    permguard_data_plane::temporal::imports::Gap {
-                        zone: ZONE_ID.to_owned(),
-                        ledger: LEDGER_ID.to_owned(),
-                        from_sequence: 4,
-                        to_sequence: 9,
-                        at: "2026-08-29T00:00:00Z".to_owned(),
-                        consistency: "shared-bounded".to_owned(),
-                        resolved: false,
-                    },
-                )
-                .expect("the hole is recorded");
-        }
-        let imported = Arc::new(
-            permguard_data_plane::temporal::imported::Imported::new(
-                permguard_host::composition::StreamConsumer::over(Arc::clone(&consumer)
-                    as Arc<dyn permguard_host::composition::StreamConsumerReads>),
-                [9; 16],
-                root.join("planes"),
-            )
-            .expect("the floor is registered"),
-        );
-        let submitter = Arc::try_unwrap(plane.submitter)
-            .unwrap_or_else(|_| panic!("the only holder"))
-            .with_shared_history(mode, imports, std::time::Duration::from_secs(60))
-            .with_imported(imported);
-        let plane = Plane {
-            submitter: Arc::new(submitter),
-            ..plane
-        };
-        let (status, answered) = post(
-            &surface(&plane),
-            submission(
-                1,
-                "Drupe::Action::Login",
-                "request",
-                "alice",
-                json!({"user": "alice", "server": "s1"}),
+async fn an_eventual_plane_decides_through_staleness_and_gaps_and_reports_them() {
+    let plane = plane("imports-shared-eventual");
+    let root = plane
+        .events
+        .parent()
+        .expect("the scratch root")
+        .to_path_buf();
+    let consumer = Arc::new(Imported::default());
+    *consumer.held.lock().expect("lock") = 3;
+    // Stale and gapped on the Host's side.
+    *consumer.state.lock().expect("lock") = Some(verified_import(600, 3, 2));
+    let imported = Arc::new(
+        permguard_data_plane::temporal::imported::Imported::new(
+            permguard_host::composition::StreamConsumer::over(
+                Arc::clone(&consumer) as Arc<dyn permguard_host::composition::StreamConsumerReads>
             ),
+            [9; 16],
+            root.join("planes"),
         )
-        .await;
-        if legacy_gap {
-            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answered}");
-            assert_eq!(answered["code"], "history_incomplete", "{answered}");
-        } else {
-            assert_eq!(status, StatusCode::OK, "{answered}");
-            assert_eq!(answered["history"]["mode"], "shared-eventual", "{answered}");
-            assert_eq!(answered["history"]["gaps"], 2, "{answered}");
-            // WP-6.4a: stale and gapped, the required origin is named degraded, and its run's
-            // hole is in the frontier.
-            assert_eq!(
-                answered["history"]["degraded"],
-                json!(["01".repeat(16)]),
-                "{answered}"
-            );
-            assert!(
-                answered["history"]["frontier"][0]["gaps"]
-                    .as_array()
-                    .is_some_and(|gaps| !gaps.is_empty()),
-                "{answered}"
-            );
-            assert!(
-                answered["history"]["staleness_seconds"]
-                    .as_u64()
-                    .is_some_and(|held| held >= 600),
-                "{answered}"
-            );
-        }
-    }
+        .expect("the floor is registered"),
+    );
+    let submitter = Arc::try_unwrap(plane.submitter)
+        .unwrap_or_else(|_| panic!("the only holder"))
+        .with_shared_mode(
+            permguard_core::config::Consistency::SharedEventual,
+            std::time::Duration::from_secs(60),
+        )
+        .with_imported(imported);
+    let plane = Plane {
+        submitter: Arc::new(submitter),
+        ..plane
+    };
+    let (status, answered) = post(
+        &surface(&plane),
+        submission(
+            1,
+            "Drupe::Action::Login",
+            "request",
+            "alice",
+            json!({"user": "alice", "server": "s1"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    assert_eq!(answered["history"]["mode"], "shared-eventual", "{answered}");
+    assert_eq!(answered["history"]["gaps"], 2, "{answered}");
+    // WP-6.4a: stale and gapped, the required origin is named degraded, and its run's hole is in
+    // the frontier.
+    assert_eq!(
+        answered["history"]["degraded"],
+        json!(["01".repeat(16)]),
+        "{answered}"
+    );
+    assert!(
+        answered["history"]["frontier"][0]["gaps"]
+            .as_array()
+            .is_some_and(|gaps| !gaps.is_empty()),
+        "{answered}"
+    );
+    assert!(
+        answered["history"]["staleness_seconds"]
+            .as_u64()
+            .is_some_and(|held| held >= 600),
+        "{answered}"
+    );
 }
 
-/// WP-6.2d: once the volume archived the retired pull's store the plane reads none. Without the
-/// Host's import `shared-bounded` still refuses, as over a store that never read anything, and
-/// `shared-eventual` decides on the plane's own history; with a fresh import from the Host a legacy
-/// gap no longer bounds; and nothing recreates the store's directory.
+/// A shared mode with no import from the Host reads a history never read: `shared-bounded`
+/// refuses it as stale and `shared-eventual` decides on the plane's own history; with a fresh and
+/// whole import from the Host, `shared-bounded` decides.
 #[tokio::test]
-async fn an_archived_pull_store_is_not_read_and_bounded_still_refuses_without_an_import() {
+async fn a_shared_plane_without_the_hosts_import_is_bounded_by_staleness() {
     let login = || {
         submission(
             1,
@@ -4846,12 +4617,7 @@ async fn an_archived_pull_store_is_not_read_and_bounded_still_refuses_without_an
         permguard_core::config::Consistency::SharedBounded,
         permguard_core::config::Consistency::SharedEventual,
     ] {
-        let plane = plane(&format!("archived-{}", mode.as_str()));
-        let root = plane
-            .events
-            .parent()
-            .expect("the scratch root")
-            .to_path_buf();
+        let plane = plane(&format!("unimported-{}", mode.as_str()));
         let submitter = Arc::try_unwrap(plane.submitter)
             .unwrap_or_else(|_| panic!("the only holder"))
             .with_shared_mode(mode, std::time::Duration::from_secs(60));
@@ -4868,13 +4634,13 @@ async fn an_archived_pull_store_is_not_read_and_bounded_still_refuses_without_an
             _ => {
                 assert_eq!(status, StatusCode::OK, "{answered}");
                 assert_eq!(answered["history"]["mode"], "shared-eventual", "{answered}");
+                assert!(answered["history"].get("gaps").is_none(), "{answered}");
             }
         }
-        assert!(!root.join("pull").exists(), "no store was created");
     }
 
-    // With the Host's import fresh and whole, the legacy gap the archived store kept bounds no more.
-    let plane = plane("archived-imported");
+    // With the Host's import fresh and whole, it decides.
+    let plane = plane("unimported-then-imported");
     let root = plane
         .events
         .parent()
@@ -4907,7 +4673,6 @@ async fn an_archived_pull_store_is_not_read_and_bounded_still_refuses_without_an
     let (status, answered) = post(&surface(&plane), login()).await;
     assert_eq!(status, StatusCode::OK, "{answered}");
     assert_eq!(answered["history"]["mode"], "shared-bounded", "{answered}");
-    assert!(!root.join("pull").exists(), "no store was created");
 }
 
 /// TL-5a: the replay plan of a cold history, and prewarm (DOGWOOD-03, owner decisions of
@@ -4956,7 +4721,6 @@ mod replay_plan {
         };
         let streams = Arc::new(
             Streams::new(
-                events.to_path_buf(),
                 root.join("planes"),
                 permguard_data_plane::temporal::testing::host_side(events),
                 bounds,
@@ -5378,22 +5142,12 @@ mod tenant_isolation {
     #[tokio::test]
     async fn a_login_in_one_ledger_permits_nothing_in_another() {
         let plane = plane("tenant-isolation");
-        let other = plane
-            .mirrors
-            .join(MIRROR_AUTHORITY)
-            .join(ZONE_ID)
-            .join(OTHER_LEDGER_ID);
-        copy(
-            &plane
-                .mirrors
-                .join(MIRROR_AUTHORITY)
-                .join(ZONE_ID)
-                .join(LEDGER_ID),
-            &other,
-        );
+        let other = mirror_at(&plane.mirrors, ZONE_ID, OTHER_LEDGER_ID);
+        copy(&mirror_at(&plane.mirrors, ZONE_ID, LEDGER_ID), &other);
         permguard_data_plane::authz::store::record(
             &other,
             &Identity {
+                tenant: permguard_core::identifier::Tenant::Application,
                 task: Some(MIRROR_TASK.to_owned()),
                 authority: Some(MIRROR_AUTHORITY.to_owned()),
                 zone_id: ZONE_ID.to_owned(),
@@ -5404,6 +5158,7 @@ mod tenant_isolation {
             },
         )
         .expect("recorded");
+        confirm_fences(&other, MIRROR_AUTHORITY);
         let router = surface(&plane);
         for (at, action, kind, user) in &TRACE[..2] {
             let (status, body) = post(
@@ -5459,10 +5214,11 @@ impl permguard_host::composition::StreamConsumerReads for ConfiguredImport {
 
     fn locate(
         &self,
+        tenant: permguard_core::identifier::Tenant,
         producer: &[u8; 16],
         run: &[u8; 16],
     ) -> Result<Option<permguard_core::authz::Resource>, String> {
-        self.held.locate(producer, run)
+        self.held.locate(tenant, producer, run)
     }
 
     fn records(
@@ -5558,7 +5314,7 @@ async fn a_ledger_configured_as_the_template_shows_is_the_history_a_shared_decis
     permguard_data_plane::temporal::startup_check(&config).expect("ids start");
     let subscription = &config.events_pull_ledgers()[0];
     let imported_ledger = format!(
-        "plane/data/zone/{}/ledger/{}",
+        "plane/data/tenant/application/profile/native/zone/{}/ledger/{}",
         subscription.zone, subscription.ledger
     );
     // Capitals name no ledger the import keys: refused at start, naming the entry.
@@ -5661,7 +5417,7 @@ async fn a_ledger_configured_as_the_template_shows_is_the_history_a_shared_decis
     assert_eq!(
         read_after_login(
             "bug129-other",
-            format!("plane/data/zone/{ZONE_ID}/ledger/01a3185c-5000-7000-8000-000000000b99"),
+            format!("plane/data/tenant/application/profile/native/zone/{ZONE_ID}/ledger/01a3185c-5000-7000-8000-000000000b99"),
         )
         .await,
         Some(false),
@@ -5678,7 +5434,13 @@ fn vouching(revision: u8, origins: &[Vouched]) -> permguard_host::membership::im
 
     let checkpoint = Checkpoint {
         coordinator: [2; 16],
-        resource: permguard_core::authz::Resource::ledger("data", ZONE_ID, LEDGER_ID).to_string(),
+        resource: permguard_core::authz::Resource::ledger(
+            "data",
+            permguard_core::identifier::Tenant::Application,
+            ZONE_ID,
+            LEDGER_ID,
+        )
+        .to_string(),
         revision: [revision; 32],
         origins: origins
             .iter()
@@ -5694,7 +5456,7 @@ fn vouching(revision: u8, origins: &[Vouched]) -> permguard_host::membership::im
                         anchor: None,
                     })
                     .collect(),
-                pins: Vec::new(),
+                keys: Vec::new(),
             })
             .collect(),
         issued_at: 1,
@@ -5816,4 +5578,30 @@ async fn an_origin_the_checkpoint_leaves_out_leaves_the_running_planes_decisions
 
 fn hex_of(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// What the mirror at `path`'s coordinator `authority` confirmed of its fences in a round of this
+/// boot just now, as a synchronization round keeps it: this test feeds the volume itself.
+/// Where the mirror of `zone_id`/`ledger_id` of the tenant `application` lives under `root`, the
+/// Data Plane's data in its space.
+fn mirror_at(root: &Path, zone_id: &str, ledger_id: &str) -> std::path::PathBuf {
+    permguard_mirror::layout::Mirror {
+        tenant: permguard_core::identifier::Tenant::Application,
+        zone_id: zone_id.to_owned(),
+        ledger_id: ledger_id.to_owned(),
+    }
+    .path(root)
+}
+
+fn confirm_fences(path: &std::path::Path, authority: &str) {
+    let root = path
+        .ancestors()
+        .nth(6)
+        .expect("a mirror lives at <root>/tenants/<tenant>/zones/<zone>/ledgers/<ledger>");
+    permguard_mirror::fences::write(
+        root,
+        authority,
+        &permguard_mirror::fences::Held::confirmed(Vec::new(), permguard_core::time::unix_now()),
+    )
+    .expect("the fences are kept");
 }

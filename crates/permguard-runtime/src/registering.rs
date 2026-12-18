@@ -1,0 +1,749 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Host's work toward the shared Planes its platform record names, and its key registration
+//! at the Control Plane each of its Data Planes follows (`req1-iam-community.md` Key registration,
+//! Memberships step 3, Audit Plane, Inventory Plane, Instances, Platform Plane).
+//!
+//! ```text
+//! at start, once each coordinator is reached, within a second of a key set's rotation, and
+//! every audit.ship_interval:
+//!   Inventory Plane  ◀── the Host's enrollment, with its own token
+//!   Audit Plane      ◀── the Host's enrollment, then each space's keys, each with its own token
+//!   Control Plane    ◀── the Host's enrollment, then the keys of each space that follows it,
+//!                        each with its own token, on the Control Plane's Peer API
+//!   Audit Plane      ◀── audit.ship, else its heartbeat ([`crate::audit_ship`])
+//! at start and every inventory.report_interval:
+//!   Inventory Plane  ◀── inventory.report, else its heartbeat ([`crate::reporting`])
+//! ```
+//!
+//! The Audit and Inventory Plane are those the platform record names now, read at every pass, so
+//! a succession moves the Host's work to the new one: each reached in this process when it runs
+//! that very Plane ([`InProcess`]), else on its Peer API ([`SharedPeers`]). The record held keeps
+//! serving while the Platform Plane is unreachable.
+//!
+//! | Rule                 | Here                                                                 |
+//! | -------------------- | -------------------------------------------------------------------- |
+//! | only what changed    | a space registers again only when its keys, attestation key, boot or generation changed: a ring rotation registers it again |
+//! | one generation       | on a volume the claim generation; on a shared Host the generation of the job's lease it registers under, one instance at a time |
+//! | kept before it leaves| `host/registered` on a volume, a row of the Host's shared state on `postgresql-s3` |
+//! | which spaces, which keys | [`key_sets`]: the Host's own with `host.operations`, every Plane's but the Audit and the Platform Plane's |
+//!
+//! The Control Plane a space follows is reached on its Peer API, the calls published by the
+//! space's Plane ([`Followed`]), whatever process the Control Plane runs in. Registering, shipping
+//! and reporting run in one job, so on a shared Host one instance does all three under one lease
+//! generation, the one it registers with: the boot and generation the Audit Plane's sessions name
+//! are those that ship.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use permguard_core::identifier::Identifier;
+use permguard_host::first_contact::Attesting;
+use permguard_host::identity::Identity;
+use permguard_host::jobs::Jobs;
+use permguard_host::keys::ring::Ring;
+use permguard_host::membership::registration::host::{
+    Coordinator, Destination, Followed, InProcess, RegisteredStore, Registering, RegisteringKey,
+    Registrant, RingKey, SharedPeers, Space, key_sets, shared_coordinator,
+};
+use permguard_host::membership::registration::record::{EarlierEpoch, Generation};
+use permguard_host::platform::HeldPlatform;
+use permguard_host::time::TimeGuard;
+
+/// The single job the registrations run as on a shared Host: one instance at a time, under its
+/// lease and with its generation.
+const JOB: &str = "host-registrations";
+/// How often the pass looks for a coordinator newly published, between two whole passes.
+const LOOK: Duration = Duration::from_secs(1);
+/// What the Host reports while a coordinator refuses a space as a clone of the boot before it.
+pub const REGISTRATION_CLONE: &str = permguard_core::codes::iam::REGISTRATION_CLONE;
+/// The spaces the last pass found refused as a clone: the window a crash leaves, until the last
+/// boot's session ends at its token's expiry.
+pub const CLONE_WINDOW: permguard_core::metrics::Metric = permguard_core::metrics::Metric::gauge(
+    "permguard_host_registration_clone_window",
+    "Spaces the last registering pass found refused as a clone of the boot before (registration_clone): their records wait in the spool until that boot's session ends.",
+);
+
+/// One space as it registers: who it calls as, its identifier, its attestation and its keys.
+pub struct Registers {
+    pub registrant: Registrant,
+    pub identifier: Identifier,
+    pub attesting: Attesting,
+    pub keys: Vec<RingKey>,
+}
+
+impl Registers {
+    /// The space of `kind` attested as `identifier`, registering `rings`, signing with `attesting`,
+    /// its files or its X.509-SVID: `None` when it registers nowhere ([`key_sets`]), or when a key
+    /// set it registers is not held or its attestation cannot be read, said in the log.
+    pub fn of(
+        registrant: Registrant,
+        identifier: Identifier,
+        attesting: Option<Attesting>,
+        rings: &dyn Fn(
+            Option<permguard_host::spaces::PlaneId>,
+            permguard_host::composition::RingId,
+        ) -> Option<Arc<Ring>>,
+    ) -> Option<Self> {
+        let sets = key_sets(identifier.kind())?;
+        let Some(attesting) = attesting else {
+            tracing::warn!(
+                event.name = "host.registration_unattested",
+                component = "host",
+                identifier = %identifier,
+                "the space's attestation is an SVID and this binary reads no Workload API: it \
+                 registers nowhere"
+            );
+            return None;
+        };
+        let mut keys = Vec::new();
+        for set in sets {
+            // A space registers the sets of its own space, the Host its own ring.
+            let space = match registrant {
+                Registrant::Host => None,
+                Registrant::Space(plane_id) => Some(plane_id),
+            };
+            let Some(ring) = rings(space, *set) else {
+                tracing::warn!(
+                    event.name = "host.registration_keyless",
+                    component = "host",
+                    identifier = %identifier,
+                    ring = set.as_str(),
+                    "the space's key set is not held: it registers nowhere"
+                );
+                return None;
+            };
+            keys.push(RingKey(ring, set.as_str()));
+        }
+        Some(Self {
+            registrant,
+            identifier,
+            attesting,
+            keys,
+        })
+    }
+}
+
+/// What the pass runs with.
+pub struct Driving {
+    pub identity: Arc<Identity>,
+    pub store: Arc<dyn RegisteredStore>,
+    pub jobs: Jobs,
+    pub coordinators: Arc<InProcess>,
+    /// The shared Planes on their Peer API, when this Host reaches any there.
+    pub peers: Option<Arc<dyn SharedPeers>>,
+    /// The platform record held: the Audit and Inventory Plane it names now.
+    pub platform: Arc<HeldPlatform>,
+    /// The Control Plane each space follows, once its Plane published it.
+    pub followed: Arc<Followed>,
+    pub spaces: Vec<Registers>,
+    /// The shared Planes an embedded Host's application composes beside it, facades it reaches in
+    /// process: registered nowhere, shipped and reported to never (D-584, D-889).
+    pub local: Vec<Identifier>,
+    /// The Host's `audit.ship`, when its trails are composed.
+    pub shipping: Option<crate::audit_ship::Shipped>,
+    /// The Host's `inventory.report`.
+    pub reporting: Option<crate::reporting::Reporting>,
+    /// `audit.ship_interval`.
+    pub every: Duration,
+    /// Set by an answer under `regulated` that waits for its witness: ship at once.
+    pub nudged: Arc<std::sync::atomic::AtomicBool>,
+    /// `inventory.report_interval`.
+    pub report_every: Duration,
+    pub time: Arc<TimeGuard>,
+    /// How many spaces the last pass registered at the Control Plane each follows, none refused:
+    /// what a join at start waits for, since a Control Plane opens no session to a space it holds
+    /// no registration of (SEC-002).
+    pub at_control_planes: tokio::sync::watch::Sender<usize>,
+    /// Where a clone window is reported: the Host's readiness, `host status`.
+    pub lifecycle: permguard_core::lifecycle::Lifecycle,
+    pub metrics: permguard_core::Metrics,
+}
+
+/// The coordinators reached: the Audit and the Inventory Plane, by identifier, and how many spaces
+/// follow a Control Plane published.
+type Reached = (Option<String>, Option<String>, usize);
+
+/// The Audit and the Inventory Plane reached, each when it is.
+type SharedPlanes = (Option<Arc<dyn Coordinator>>, Option<Arc<dyn Coordinator>>);
+
+/// The Audit and the Inventory Plane the record names now, each in this process or on its Peer
+/// API: `None` while no record is held, or one is not reached yet.
+fn shared(driving: &Driving) -> SharedPlanes {
+    let Some(record) = driving.platform.current() else {
+        return (None, None);
+    };
+    let peers = driving.peers.as_deref();
+    let reached = |named: Destination, in_process| {
+        (!driving.local.contains(&named.coordinator))
+            .then(|| shared_coordinator(&named, in_process, peers))
+            .flatten()
+    };
+    (
+        reached(Destination::audit(&record), driving.coordinators.audit()),
+        reached(
+            Destination::inventory(&record),
+            driving.coordinators.inventory(),
+        ),
+    )
+}
+
+/// What is reached now.
+fn published(driving: &Driving) -> Reached {
+    let (audit, inventory) = shared(driving);
+    (
+        audit.map(|held| held.identifier().to_string()),
+        inventory.map(|held| held.identifier().to_string()),
+        driving
+            .spaces
+            .iter()
+            .filter(|space| following(driving, space).is_some())
+            .count(),
+    )
+}
+
+/// The Control Plane `space` follows, once published: a space of the Host's, never the Host's own.
+fn following(driving: &Driving, space: &Registers) -> Option<Arc<dyn Coordinator>> {
+    match space.registrant {
+        Registrant::Space(plane_id) => driving.followed.of(plane_id),
+        Registrant::Host => None,
+    }
+}
+
+/// What a pass does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Due {
+    register: bool,
+    report: bool,
+}
+
+/// One pass at the coordinators reached: under the job, the generation its holding gives; the
+/// registrations and `audit.ship` when `due.register`, `inventory.report` when `due.report`.
+fn pass(driving: &Driving, runtime: &tokio::runtime::Handle, due: Due) -> Reached {
+    let (audit, inventory) = shared(driving);
+    let reached = published(driving);
+    if reached == (None, None, 0) {
+        return reached;
+    }
+    // Held two of the longer interval, so its holder asks again while it still holds it: the same
+    // generation, extended, and no registration made again only because a holding lapsed between
+    // two passes.
+    let hold = driving.every.max(driving.report_every).saturating_mul(2);
+    driving.jobs.run_fenced(JOB, hold, &mut |lease| {
+        let generation = lease.map_or_else(
+            || Generation::Claim(driving.identity.generation()),
+            Generation::Lease,
+        );
+        if due.register {
+            register(
+                driving,
+                runtime,
+                audit.as_deref(),
+                inventory.as_deref(),
+                generation,
+            );
+            ship(driving, runtime, audit.as_deref(), generation);
+        }
+        if due.report {
+            report(driving, runtime, inventory.as_deref(), generation);
+        }
+        // The pass ran: what was refused goes again at the next one, under the same holding, so a
+        // refusal never hands the job, and a new generation, to another instance.
+        true
+    });
+    reached
+}
+
+/// The earlier `host.operations` epochs the Host's own registration at `audit` carries (D-942):
+/// those whose records or seals `audit` receives past another Audit Plane's acknowledgement,
+/// below the epoch the Host signs with now, each proved by the identity's binding of it. None for
+/// a space, or while nothing is handed over. An epoch the ring keeps no binding of is said in the
+/// log: its seals go to the quarantine there, kept, never accepted unproved.
+fn earlier_at(
+    driving: &Driving,
+    space: &Registers,
+    audit: Option<&dyn Coordinator>,
+) -> Vec<EarlierEpoch> {
+    let (Registrant::Host, Some(audit), Some(shipped)) =
+        (space.registrant, audit, driving.shipping.as_ref())
+    else {
+        return Vec::new();
+    };
+    let Some(RingKey(ring, _)) = space.keys.first() else {
+        return Vec::new();
+    };
+    let toward = audit.identifier().to_string();
+    let epochs = match shipped.shipping.handed_over_epochs(&toward) {
+        Ok(epochs) => epochs
+            .into_iter()
+            .filter(|epoch| *epoch < ring.epoch())
+            .collect::<std::collections::BTreeSet<u64>>(),
+        Err(error) => {
+            tracing::warn!(
+                event.name = "host.registration_earlier_unread",
+                component = "host",
+                audit_plane = %toward,
+                error = %error,
+                "the key epochs of what is handed over could not be read: the Host registers its \
+                 current key alone this pass"
+            );
+            return Vec::new();
+        }
+    };
+    if epochs.is_empty() {
+        return Vec::new();
+    }
+    let proved = match ring.earlier_epochs(&epochs) {
+        Ok(proved) => proved,
+        Err(error) => {
+            tracing::warn!(
+                event.name = "host.registration_earlier_unread",
+                component = "host",
+                audit_plane = %toward,
+                error = %error,
+                "the earlier key epochs could not be proved: the Host registers its current key \
+                 alone this pass"
+            );
+            return Vec::new();
+        }
+    };
+    let earlier: Vec<EarlierEpoch> = proved
+        .into_iter()
+        .filter_map(|statement| {
+            Some(EarlierEpoch {
+                epoch: statement.epoch,
+                suite: statement.suite,
+                keys: statement
+                    .keys
+                    .iter()
+                    .filter_map(permguard_host::keys::bundle::public_of)
+                    .map(|(_, public)| public)
+                    .collect(),
+                binding: statement.binding?,
+            })
+        })
+        .collect();
+    for epoch in &epochs {
+        if !earlier.iter().any(|held| held.epoch == *epoch) {
+            tracing::warn!(
+                event.name = "host.registration_earlier_unbound",
+                component = "host",
+                audit_plane = %toward,
+                epoch,
+                "an earlier key epoch signs what is handed over and the ring keeps no binding of \
+                 it: its seals go to the Audit Plane's quarantine"
+            );
+        }
+    }
+    earlier
+}
+
+/// The Host enrolled and its spaces' keys registered at the shared Planes reached, and each space
+/// that follows a Control Plane registered there.
+fn register(
+    driving: &Driving,
+    runtime: &tokio::runtime::Handle,
+    audit: Option<&dyn Coordinator>,
+    inventory: Option<&dyn Coordinator>,
+    generation: Generation,
+) {
+    let registering = Registering::new(&driving.identity, driving.store.as_ref(), generation);
+    let spaces: Vec<Space<'_>> = driving
+        .spaces
+        .iter()
+        .map(|space| Space {
+            registrant: space.registrant,
+            identifier: space.identifier.clone(),
+            attestation: &space.attesting,
+            keys: space
+                .keys
+                .iter()
+                .map(|key| key as &dyn RegisteringKey)
+                .collect(),
+            earlier: earlier_at(driving, space, audit),
+        })
+        .collect();
+    let mut refused = runtime.block_on(registering.at_shared_planes(
+        audit,
+        inventory,
+        &spaces,
+        driving.time.now_secs(),
+    ));
+    // Each space that follows a Control Plane, toward the one it follows.
+    let controls: Vec<(Arc<dyn Coordinator>, &Space<'_>)> = driving
+        .spaces
+        .iter()
+        .zip(&spaces)
+        .filter_map(|(held, space)| following(driving, held).map(|control| (control, space)))
+        .collect();
+    let controls: Vec<(&dyn Coordinator, &Space<'_>)> = controls
+        .iter()
+        .map(|(control, space)| (control.as_ref(), *space))
+        .collect();
+    let at_controls =
+        runtime.block_on(registering.at_control_planes(&controls, driving.time.now_secs()));
+    driving
+        .at_control_planes
+        .send_replace(controls.len().saturating_sub(at_controls.len()));
+    refused.extend(at_controls);
+    report_clones(driving, &refused);
+    for (at, refusal) in &refused {
+        tracing::warn!(
+            event.name = "host.registration_refused",
+            component = "host",
+            at = %at,
+            code = refusal.code,
+            reason = %refusal.reason,
+            "a registration at a shared Plane, or at a Control Plane, was not made: the next \
+             pass makes it again"
+        );
+    }
+}
+
+/// Says, on the Host's readiness and its gauge, which coordinators refused a space as a clone of
+/// the boot before it: after a crash, the last boot's sessions stay live until their tokens
+/// expire (`req1-iam-community.md` Key registration), and the space's records wait in the spool
+/// meanwhile, never lost. A graceful stop ends them ([`Driven::close`]), so a planned restart
+/// shows none.
+fn report_clones(driving: &Driving, refused: &[(String, permguard_host::session::Refusal)]) {
+    let clones: Vec<String> = refused
+        .iter()
+        .filter(|(_, refusal)| refusal.code == permguard_core::codes::iam::REGISTRATION_CLONE)
+        .map(|(at, refusal)| format!("at {at}: {}", refusal.reason))
+        .collect();
+    driving.metrics.set(&CLONE_WINDOW, &[], clones.len() as f64);
+    if clones.is_empty() {
+        driving
+            .lifecycle
+            .restore(permguard_core::lifecycle::HOST, REGISTRATION_CLONE);
+    } else {
+        let reported = driving
+            .lifecycle
+            .component(permguard_core::lifecycle::HOST)
+            .is_some_and(|host| {
+                host.degraded
+                    .iter()
+                    .any(|held| held.capability == REGISTRATION_CLONE)
+            });
+        if !reported {
+            tracing::warn!(
+                event.name = "host.registration_clone_window",
+                component = "host",
+                spaces = clones.len(),
+                "the boot before this one still holds a live session, as after a crash: the \
+                 Host reports `degraded: registration_clone` until it ends"
+            );
+        }
+        driving.lifecycle.degrade(
+            permguard_core::lifecycle::HOST,
+            REGISTRATION_CLONE,
+            format!(
+                "the boot before this one still holds a live session, as after a crash: its \
+                 spaces register once that session's token expires, their records spooled \
+                 meanwhile; {}",
+                clones.join("; ")
+            ),
+        );
+    }
+}
+
+/// The link to the Audit Plane `audit` names: this process's when it runs that very Plane, else
+/// its Peer API.
+fn audit_link(
+    driving: &Driving,
+    audit: &dyn Coordinator,
+) -> Option<Arc<dyn permguard_host::audit::ship::AuditPlane>> {
+    let in_process = driving
+        .coordinators
+        .audit()
+        .filter(|held| held.identifier() == audit.identifier())
+        .and_then(|_| driving.coordinators.audit_link());
+    in_process.or_else(|| driving.peers.as_ref().map(|peers| peers.audit()))
+}
+
+/// `audit.ship` toward the Audit Plane the record names, reached as `audit` is: through this
+/// process's link when it runs that Plane, else on its Peer API.
+fn ship(
+    driving: &Driving,
+    runtime: &tokio::runtime::Handle,
+    audit: Option<&dyn Coordinator>,
+    generation: Generation,
+) {
+    let (Some(shipping), Some(audit), Some(record)) =
+        (&driving.shipping, audit, driving.platform.current())
+    else {
+        return;
+    };
+    let Some(link) = audit_link(driving, audit) else {
+        return;
+    };
+    let registered = match driving.store.load() {
+        Ok(registered) => registered,
+        Err(error) => {
+            tracing::warn!(
+                event.name = "host.audit_ship_failed",
+                component = "host",
+                error = %error,
+                "the Host's registrations could not be read: nothing ships this pass"
+            );
+            return;
+        }
+    };
+    match runtime.block_on(crate::audit_ship::pass(
+        shipping,
+        &record,
+        link.as_ref(),
+        &registered,
+        driving.identity.boot_id(),
+        generation,
+        &driving.platform,
+        driving.time.now_secs(),
+    )) {
+        Ok(passed) => {
+            tracing::debug!(
+                event.name = "host.audit_ship_passed",
+                component = "host",
+                audit_plane = %audit.identifier(),
+                shipped = passed.shipped,
+                behind = passed.behind,
+                waiting = passed.waiting,
+                heartbeat = passed.heartbeat,
+                "audit.ship ran"
+            );
+            // The new Audit Plane acknowledged every handover from these: the Host's membership
+            // with each ends here, under the job that writes the registrations.
+            if !passed.released.is_empty()
+                && let Err(error) = permguard_host::membership::registration::host::release(
+                    driving.store.as_ref(),
+                    &passed.released,
+                )
+            {
+                tracing::warn!(
+                    event.name = "host.audit_release_failed",
+                    component = "host",
+                    error = %error,
+                    "the membership with an Audit Plane before a succession could not be ended: \
+                     the next pass ends it"
+                );
+            }
+        }
+        Err(error) => tracing::warn!(
+            event.name = "host.audit_ship_failed",
+            component = "host",
+            error = %error,
+            "audit.ship could not run: the next pass runs it again"
+        ),
+    }
+}
+
+/// `inventory.report` toward the Inventory Plane the record names, reached as `inventory` is.
+fn report(
+    driving: &Driving,
+    runtime: &tokio::runtime::Handle,
+    inventory: Option<&dyn Coordinator>,
+    generation: Generation,
+) {
+    let (Some(reporting), Some(inventory), Some(record)) =
+        (&driving.reporting, inventory, driving.platform.current())
+    else {
+        return;
+    };
+    let in_process = driving
+        .coordinators
+        .inventory()
+        .filter(|held| held.identifier() == inventory.identifier())
+        .and_then(|_| driving.coordinators.inventory_link());
+    let Some(link) = in_process.or_else(|| driving.peers.as_ref().map(|peers| peers.inventory()))
+    else {
+        return;
+    };
+    let generation = match generation {
+        Generation::Claim(value) => permguard_host::inventory::Generation::Claim(value),
+        Generation::Lease(value) => permguard_host::inventory::Generation::Lease(value),
+    };
+    if let Err(error) = runtime.block_on(reporting.step(
+        &record,
+        link.as_ref(),
+        generation,
+        &driving.platform,
+        driving.time.now_secs(),
+    )) {
+        tracing::warn!(
+            event.name = "host.inventory_report_refused",
+            component = "host",
+            inventory_plane = %inventory.identifier(),
+            error = %error,
+            "inventory.report was not acknowledged: the next interval sends the report whole"
+        );
+    }
+}
+
+/// The pass, stopped when dropped.
+pub struct Driven(
+    tokio::task::JoinHandle<()>,
+    Arc<Driving>,
+    /// Held by a pass while it runs: what the close waits for, so no batch of a pass under way
+    /// reopens a session after the last heartbeat.
+    Arc<tokio::sync::Mutex<()>>,
+);
+
+impl Drop for Driven {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl Driven {
+    /// Ends the pass, and with it this boot's `audit.ship` sessions at the Audit Plane the record
+    /// names: a graceful stop's last word, so the next boot under the same claim registers at
+    /// once, never refused as a clone (`req1-iam-community.md` Key registration, "once the last
+    /// holder's session has ended, closed or past its lease"). The membership sessions at the
+    /// Control Planes live as long as their connections, which the stop has closed. A crash says
+    /// nothing: its sessions stay live until their tokens expire.
+    pub async fn close(self) {
+        self.0.abort();
+        let driving = Arc::clone(&self.1);
+        let passing = Arc::clone(&self.2);
+        drop(self);
+        // A pass under way runs on to its end: nothing of it ships after the close.
+        let _passing = passing.lock().await;
+        let (Some(shipping), Some(record)) = (&driving.shipping, driving.platform.current()) else {
+            return;
+        };
+        let (Some(audit), _) = shared(&driving) else {
+            return;
+        };
+        let Some(link) = audit_link(&driving, audit.as_ref()) else {
+            return;
+        };
+        let registered = match driving.store.load() {
+            Ok(registered) => registered,
+            Err(error) => {
+                tracing::warn!(
+                    event.name = "host.audit_ship_close_failed",
+                    component = "host",
+                    error = %error,
+                    "the Host's registrations could not be read: its audit.ship sessions end at \
+                     their tokens' expiry"
+                );
+                return;
+            }
+        };
+        match crate::audit_ship::stop(
+            shipping,
+            &record,
+            link.as_ref(),
+            &registered,
+            driving.identity.boot_id(),
+        )
+        .await
+        {
+            Ok(()) => tracing::info!(
+                event.name = "host.audit_ship_closed",
+                component = "host",
+                audit_plane = %audit.identifier(),
+                "this boot's audit.ship sessions ended at the Audit Plane: the next boot registers \
+                 at once"
+            ),
+            Err(error) => tracing::warn!(
+                event.name = "host.audit_ship_close_failed",
+                component = "host",
+                audit_plane = %audit.identifier(),
+                error = %error,
+                "this boot's audit.ship sessions could not be ended: they end at their tokens' \
+                 expiry, the next boot refused as a clone until then"
+            ),
+        }
+    }
+}
+
+/// The key each registering set signs with now: a rotation, a revocation's replacement included,
+/// is the next registration in the chain (`req1-iam-community.md` Key registration), made at the
+/// next look rather than at the next interval, so the coordinators verify the new key's batches
+/// as soon as they can.
+fn signing(driving: &Driving) -> Vec<Option<String>> {
+    use permguard_core::keys::Sign as _;
+    driving
+        .spaces
+        .iter()
+        .flat_map(|space| space.keys.iter())
+        .map(|key| {
+            key.0
+                .active_key_id()
+                .ok()
+                .map(|kid| kid.as_str().to_owned())
+        })
+        .collect()
+}
+
+/// Runs the pass at once each coordinator is reached, at once a key set rotates, and every
+/// `audit.ship_interval` after; the report at once and every `inventory.report_interval` after.
+pub fn drive(driving: Driving) -> Driven {
+    let driving = Arc::new(driving);
+    let held = Arc::clone(&driving);
+    let passing = Arc::new(tokio::sync::Mutex::new(()));
+    let running = Arc::clone(&passing);
+    Driven(
+        tokio::spawn(async move {
+            let mut looks = tokio::time::interval(LOOK);
+            looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut reached: Reached = (None, None, 0);
+            let mut signed = Vec::new();
+            let mut last: Option<tokio::time::Instant> = None;
+            let mut reported: Option<tokio::time::Instant> = None;
+            loop {
+                looks.tick().await;
+                let published = published(&driving);
+                if published == (None, None, 0) {
+                    continue;
+                }
+                let nudged = driving
+                    .nudged
+                    .swap(false, std::sync::atomic::Ordering::SeqCst);
+                let signing = signing(&driving);
+                let due = Due {
+                    register: nudged
+                        || published != reached
+                        || signing != signed
+                        || last.is_none_or(|last| last.elapsed() >= driving.every),
+                    report: published.1.is_some()
+                        && (published.1 != reached.1
+                            || reported.is_none_or(|at| at.elapsed() >= driving.report_every)),
+                };
+                if !due.register && !due.report {
+                    continue;
+                }
+                if due.register {
+                    signed = signing;
+                }
+                let (held, runtime) = (Arc::clone(&driving), tokio::runtime::Handle::current());
+                let running = Arc::clone(&running);
+                match tokio::task::spawn_blocking(move || {
+                    let _running = running.blocking_lock();
+                    pass(&held, &runtime, due)
+                })
+                .await
+                {
+                    Ok(passed) => reached = passed,
+                    Err(error) => tracing::error!(
+                        event.name = "host.registration_failed",
+                        component = "host",
+                        error = %error,
+                        "the Host's pass at its shared Planes stopped; it runs again at the next \
+                         interval"
+                    ),
+                }
+                let now = Some(tokio::time::Instant::now());
+                if due.register {
+                    last = now;
+                }
+                if due.report {
+                    reported = now;
+                }
+            }
+        }),
+        held,
+        passing,
+    )
+}

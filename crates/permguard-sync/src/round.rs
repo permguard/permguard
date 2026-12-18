@@ -171,6 +171,20 @@ pub struct Context {
     /// The deployment's staleness bound, when it set one: a mirror whose last
     /// verified synchronization is older than this is alarmed on, per round.
     pub stale_after: Option<Duration>,
+    /// `dataPlane.mirrors.expire_after`, which every round reports to its coordinators
+    /// (`req1-iam-community.md`, Tenants): what an `expired` exclusion is checked against.
+    pub expire_after: Option<Duration>,
+    /// The Data Plane's identifier, which every round reports; empty when no attestation names
+    /// it.
+    pub data_plane: String,
+    /// The replica's space on its Host, the plane id of the Host's registry, which every round
+    /// reports beside its Host: a fence is acknowledged by replica (`req1-iam-community.md`
+    /// Tenants); empty for a Data Plane of a Host with no registry.
+    pub plane_id: String,
+    /// What the replica removes of a tenant fenced `deleting` once it mirrors none of its zones:
+    /// its spool drained, every `tenants/<tenant>/` directory of its space (Tenants on the volume,
+    /// step 3). `None` where the Host composes no streams, which hold nothing of a tenant then.
+    pub cleanup: Option<Arc<dyn crate::fenced::Cleanup>>,
     /// How long a task mirror its task no longer lists is kept before it is reaped (WP-7.2d).
     pub reap_grace: Duration,
     /// The Host's holds: a mirror whose ledger or zone a hold in force names is never reaped.
@@ -213,10 +227,10 @@ pub async fn run(context: Arc<Context>) -> Outcome {
     // The `control` memberships this Host ignores (iteration 05, decision C6).
     let mut ignored: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     // The mirrored ledgers their coordinator says it deleted (BUG-0192).
-    let mut deleted: Vec<Mirror> = Vec::new();
+    let mut deleted: Vec<Deleted> = Vec::new();
 
     // The coordinators of this Host's `policy.mirror` tasks (WP-7.2a): each its own source, its
-    // ledgers under its authority.
+    // ledgers of its authority.
     if let Some(tasks) = &context.tasks {
         let held = tasks.mirror_tasks();
         held_tasks.clone_from(&held);
@@ -231,8 +245,8 @@ pub async fn run(context: Arc<Context>) -> Outcome {
                 event.name = "sync.no_task",
                 component = COMPONENT,
                 "this Host holds no active `policy.mirror` task: it mirrors nothing, and serves only \
-                 the mirrors it already holds, until it is enrolled with a Control Plane's Host \
-                 (`permguard host members join`) or its membership is resumed"
+                 the mirrors it already holds, until its join at start is admitted by a grant at \
+                 the Control Plane `dataPlane.control` names, or its membership is resumed"
             );
         }
         context.selections.report_unmatched(&held);
@@ -262,14 +276,33 @@ pub async fn run(context: Arc<Context>) -> Outcome {
         let mirrored = mirrored_by_task(&context.root);
         for coordinator in by_coordinator(followed) {
             let key = coordinator.key();
-            match listed(tasks.as_ref(), &coordinator, &context.selections, &mirrored).await {
+            // The round's start, before its first request: what its mirrors' age counts from.
+            let round_started = std::time::SystemTime::now();
+            let report = super::fenced::report(&context, &coordinator.authority);
+            match listed(
+                tasks.as_ref(),
+                &coordinator,
+                &context.selections,
+                &mirrored,
+                &report,
+                round_started,
+            )
+            .await
+            {
                 Ok(Listed {
                     found,
                     complete,
                     whole,
                     sessions: opened,
                     deleted: gone,
+                    fences,
                 }) => {
+                    super::fenced::confirmed(
+                        &context.root,
+                        &coordinator.authority,
+                        fences,
+                        round_started,
+                    );
                     deleted.extend(gone);
                     listed_whole.extend(whole);
                     sessions.extend(opened);
@@ -341,10 +374,31 @@ pub async fn run(context: Arc<Context>) -> Outcome {
         }
     }
 
-    // A mirror is named by its authority (WP-7.2a): two coordinators listing one pair of ids land
-    // in two mirrors, and a pair listed twice by one coordinator is one mirror.
+    // A mirror is named by its tenant and its ids, never by its coordinator: a pair listed twice is
+    // one mirror, and of a pair two coordinators list only the first coordinator's is mirrored, a
+    // Data Plane following one Control Plane; the other's is a failure of its round, said so.
     served.sort_by(|left, right| left.mirror.cmp(&right.mirror));
-    served.dedup_by(|left, right| left.mirror == right.mirror);
+    served.dedup_by(|later, kept| {
+        if later.mirror != kept.mirror {
+            return false;
+        }
+        if later.identity.authority != kept.identity.authority {
+            warn!(
+                event.name = "sync.mirror_claimed",
+                component = COMPONENT,
+                server = later.server.as_str(),
+                ledger = later.mirror.label().as_str(),
+                "another coordinator lists these ids too: they are mirrored from one coordinator \
+                 only, never from this one"
+            );
+            outcome.failed += 1;
+            *outcome
+                .failed_by_server
+                .entry(later.server.clone())
+                .or_default() += 1;
+        }
+        true
+    });
     let mut wanted: Vec<Mirror> = served.iter().map(|held| held.mirror.clone()).collect();
     wanted.sort();
     wanted.dedup();
@@ -371,8 +425,7 @@ pub async fn run(context: Arc<Context>) -> Outcome {
     }
     outcome.absorb(join(&mut running).await);
 
-    // Reap, but only what a coordinator that *answered this round* no longer wants, and the
-    // mirrors of a configured URL whatever answered (WP-7.7).
+    // Reap, but only what a coordinator that *answered this round* no longer wants.
     let known = Known {
         held: &held_tasks,
         ended: &ended,
@@ -540,6 +593,8 @@ enum Attempt {
 #[derive(Debug, Clone)]
 pub struct Served {
     pub mirror: Mirror,
+    /// When the round that listed it started: what its freshness counts from.
+    pub round_started: std::time::SystemTime,
     pub server: String,
     pub identity: Identity,
     /// How its reads travel: the session of the task that listed it.
@@ -547,13 +602,13 @@ pub struct Served {
 }
 
 /// How a mirror's reads travel: a `policy.mirror` task session (WP-7.2a), the task's bound on a
-/// message, the `control.attest` set its membership pins (or, for the local task, this Host's
-/// own) and the coordinator the statements must name (WP-7.2b).
+/// message, the `control.attest` set its session's first-contact proof presented (or, for the
+/// local task, this Host's own) and the coordinator the statements must name (WP-7.2b).
 #[derive(Clone)]
 pub struct Via {
     pub session: super::task::Shared,
     pub max_body_bytes: u64,
-    pub ring: permguard_host::composition::PinnedRing,
+    pub ring: permguard_host::composition::VerifiedRing,
     pub coordinator: [u8; 16],
     /// The task's revision: the epoch of the manifest it was read from (WP-7.2c).
     pub revision: u64,
@@ -615,15 +670,19 @@ pub(super) fn by_coordinator(
 }
 
 /// What `coordinator`'s tasks list, and whether every listing was complete: a session per task,
-/// its ledgers under the coordinator's authority. A task that cannot be opened or listed fails
+/// its ledgers of the coordinator's authority. A task that cannot be opened or listed fails
 /// the coordinator for this round.
 async fn listed(
     tasks: &dyn permguard_host::composition::MirrorTasks,
     coordinator: &Coordinator,
     selections: &super::source::TaskSelections,
     mirrored: &std::collections::BTreeMap<String, Vec<permguard_notp::LedgerIds>>,
+    report: &permguard_notp::Round,
+    round_started: std::time::SystemTime,
 ) -> Result<Listed, super::task::Unlisted> {
     let mut found = Vec::new();
+    // Every task's first listing answered the fences, or the round confirms none.
+    let mut fences = Some(Vec::new());
     let mut deleted = Vec::new();
     let mut complete = true;
     let mut whole = Vec::new();
@@ -636,19 +695,19 @@ async fn listed(
                 refused: super::task::refused_by_coordinator(&refusal),
                 detail: format!("opening task `{}`: {refusal}", task.task_id),
             })?;
-        // The set the membership pins as the session opened, its binding verified under the
-        // coordinator's identity: a task without one has nothing its statements could verify
-        // under, and none of its ledgers is mirrored (WP-7.2b).
+        // The set the session's proof presented, its binding verified under the coordinator's
+        // identity: a task without one has nothing its statements could verify under, and none
+        // of its ledgers is mirrored (WP-7.2b).
         let Some(ring) = session.ring() else {
             warn!(
-                event.name = "sync.task_unpinned",
+                event.name = "sync.task_unverified_ring",
                 component = COMPONENT,
                 task = task.task_id.as_str(),
-                "the membership pins no coordinator `control.attest` set this Host can verify: \
+                "the session presented no coordinator `control.attest` set this Host can verify: \
                  none of the task's ledgers is mirrored"
             );
             return Err(super::task::Unlisted::from(format!(
-                "task `{}`: its membership pins no verifiable coordinator `control.attest` set",
+                "task `{}`: its session presented no verifiable coordinator `control.attest` set",
                 task.task_id
             )));
         };
@@ -656,15 +715,19 @@ async fn listed(
         sessions.push((task.clone(), Arc::clone(&session)));
         let label = task_label(task);
         let held = mirrored.get(&label).map_or(&[][..], Vec::as_slice);
-        let listing = super::task::list(&session, task, held).await?;
+        let listing = super::task::list(&session, task, held, report).await?;
         complete &= listing.complete;
+        fences = fences.zip(listing.fences).map(|(mut held, answered)| {
+            held.extend(answered);
+            held
+        });
         deleted.extend(
             listing
                 .deleted
                 .unwrap_or_default()
                 .into_iter()
-                .map(|ids| Mirror {
-                    authority: Some(coordinator.authority.clone()),
+                .map(|ids| Deleted {
+                    authority: coordinator.authority.clone(),
                     zone_id: ids.zone_id,
                     ledger_id: ids.ledger_id,
                 }),
@@ -682,8 +745,9 @@ async fn listed(
                 continue;
             }
             found.push(Served {
+                round_started,
                 mirror: Mirror {
-                    authority: Some(coordinator.authority.clone()),
+                    tenant: ledger.tenant,
                     zone_id: ledger.zone_id.clone(),
                     ledger_id: ledger.ledger_id.clone(),
                 },
@@ -696,6 +760,7 @@ async fn listed(
                     server: coordinator.key(),
                     authority: Some(coordinator.authority.clone()),
                     task: Some(label.clone()),
+                    tenant: ledger.tenant,
                 },
                 via: Via {
                     session: Arc::clone(&session),
@@ -713,6 +778,7 @@ async fn listed(
         whole,
         sessions,
         deleted,
+        fences,
     })
 }
 
@@ -724,7 +790,17 @@ struct Listed {
     whole: Vec<(String, u64)>,
     sessions: Vec<(permguard_host::composition::MirrorTask, super::task::Shared)>,
     /// The mirrored ledgers the coordinator said it deleted (BUG-0192).
-    deleted: Vec<Mirror>,
+    deleted: Vec<Deleted>,
+    /// The fences its tasks' listings carried; `None` when a listing carried none.
+    fences: Option<Vec<permguard_notp::MirroredFence>>,
+}
+
+/// A ledger a coordinator said it deleted (BUG-0192): its ids, and that coordinator.
+#[derive(Debug, Clone)]
+struct Deleted {
+    authority: String,
+    zone_id: String,
+    ledger_id: String,
 }
 
 /// The ledgers each task mirrors on this Host, by the task's label, from the mirrors' identity
@@ -735,19 +811,14 @@ fn mirrored_by_task(
 ) -> std::collections::BTreeMap<String, Vec<permguard_notp::LedgerIds>> {
     let mut by_task: std::collections::BTreeMap<String, Vec<permguard_notp::LedgerIds>> =
         std::collections::BTreeMap::new();
-    for mirror in layout::on_disk(root).unwrap_or_default() {
-        if mirror.authority.is_none() {
-            continue;
-        }
-        if let Some(task) = permguard_mirror::held::identity_of(&mirror.path(root))
-            .and_then(|identity| identity.task)
-        {
+    for mirror in permguard_mirror::held::mirrors(root) {
+        if let Some(task) = mirror.identity.task {
             by_task
                 .entry(task)
                 .or_default()
                 .push(permguard_notp::LedgerIds {
-                    zone_id: mirror.zone_id,
-                    ledger_id: mirror.ledger_id,
+                    zone_id: mirror.identity.zone_id,
+                    ledger_id: mirror.identity.ledger_id,
                 });
         }
     }
@@ -827,6 +898,21 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
         r#ref: "main".to_owned(),
     };
 
+    // A Data Plane mirrors the one Control Plane it follows, and a mirror's path names no
+    // coordinator: ids another coordinator's mirror already holds are never pulled into it from
+    // this one, and its own coordinator's round keeps or removes it (Memberships, Zone provenance).
+    if let Some(held) = permguard_mirror::held::identity_of(&path)
+        && held.authority != served.identity.authority
+    {
+        warn!(
+            event.name = "sync.mirror_claimed",
+            component = COMPONENT,
+            server = server,
+            ledger = mirror.label().as_str(),
+            "another coordinator's mirror holds these ids: it is not pulled from this one"
+        );
+        return Attempt::Failed;
+    }
     let identity = served.identity.clone();
     let via = served.via.clone();
     let label = mirror.label();
@@ -844,7 +930,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
         permguard_mirror::held::record(&path, &identity)?;
         let store = FsStore::new(&path);
         // The pull and its verification on the task's session (WP-7.2a), its statements verified
-        // under the pinned `control.attest` set (WP-7.2b), switched through the mirror's journal
+        // under the coordinator's `control.attest` set (WP-7.2b), switched through the mirror's journal
         // (WP-7.2c).
         let Via {
             session,
@@ -870,8 +956,8 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
         });
         // A checkpoint that did not parse, and no journal state to write it again from: nothing on
         // the volume names a state to continue from. The mirror is pulled as one never verified,
-        // bound to the authority and the `control.attest` set its membership pins, and the switch
-        // replaces the damaged view.
+        // bound to the authority and the `control.attest` set its session presented, and the
+        // switch replaces the damaged view.
         let unanchored = unparseable.is_some() && held.is_none();
         if let Some(error) = unparseable {
             if unanchored {
@@ -881,7 +967,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
                     ledger = label.as_str(),
                     error = error.as_str(),
                     "the mirror's checkpoint did not parse and its journal holds no state: it is \
-                     pulled as a mirror never verified, bound to what its membership pins, and \
+                     pulled as a mirror never verified, bound to the set its session presented, and \
                      refused `ledger_damaged` until then"
                 );
             } else {
@@ -970,7 +1056,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
             context
                 .metrics
                 .add(&measure::FETCHED_OBJECTS, &[], fetched as f64);
-            permguard_mirror::held::touch_synced(&mirror_path);
+            permguard_mirror::held::touch_synced(&mirror_path, served.round_started);
             context.metrics.set_aggregated(
                 &measure::MIRROR_AGE,
                 permguard_core::Aggregate::Max,
@@ -1010,7 +1096,7 @@ async fn mirror_one(context: &Context, served: &Served) -> Attempt {
             // A verified "nothing yet" is still a confirmation: the server
             // answered, and the emptiness is its answer. The marker beside no ref is what makes
             // the ledger `ledger_empty` rather than `ledger_not_mirrored` (BUG-0435).
-            permguard_mirror::held::touch_synced(&mirror_path);
+            permguard_mirror::held::touch_synced(&mirror_path, served.round_started);
             context.metrics.set_aggregated(
                 &measure::MIRROR_AGE,
                 permguard_core::Aggregate::Max,
@@ -1253,7 +1339,7 @@ struct Known<'a> {
     /// What the coordinators listed this round.
     served: &'a [Served],
     /// The mirrored ledgers their coordinator deleted (BUG-0192).
-    deleted: &'a [Mirror],
+    deleted: &'a [Deleted],
 }
 
 /// Why a task mirror is no longer served on a decision this Host already holds, rather than on a
@@ -1282,7 +1368,7 @@ fn ended_by(context: &Context, known: &Known<'_>, identity: &Identity) -> Option
         return Some("not_followed");
     }
     if known.deleted.iter().any(|gone| {
-        gone.authority == identity.authority
+        identity.authority.as_deref() == Some(gone.authority.as_str())
             && gone.zone_id == identity.zone_id
             && gone.ledger_id == identity.ledger_id
     }) {
@@ -1315,15 +1401,6 @@ fn reap(
     let mut removed = 0;
     for mirror in present {
         let path = mirror.path(&context.root);
-        // A mirror of a configured URL, in the first shape (WP-7.7): a re-pullable cache whose
-        // authority a URL never proved, never served since, removed whatever answered — unless a
-        // hold names its ledger.
-        if mirror.authority.is_none() {
-            if !held_by_a_hold(context, &mirror, now) {
-                removed += remove_reaped(context, &mirror, "retired", &mut candidacy);
-            }
-            continue;
-        }
         if wanted.contains(&mirror) {
             // Listed again: a candidacy ends, and the mirror was never touched (WP-7.2d).
             match super::tombstone::clear(&path) {

@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The file backend of [`LedgerStore`] and [`Ledgers`]: one ledger directory on the local
-//! filesystem, below the zones root.
+//! filesystem, below its tenant's zone in the Plane's data.
 //!
 //! ```text
-//! <zones>/<zone>/ledgers/<ledger>/
+//! <data>/tenants/<tenant>/zones/<zone>/ledgers/<ledger>/
 //! ├── FORMAT              the layout every other file is read under
 //! ├── objects/ab/cdef…    one file per object, digest-fanout, immutable
 //! ├── refs/<name>         JSON: the head digest, the monotonic counter, the previous state's
@@ -37,6 +37,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use permguard_core::identifier::Tenant;
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
 use permguard_host::storage::write::{Published, publish_immutable};
@@ -734,30 +735,31 @@ impl TransferSessions for FileSessions<'_> {
     }
 }
 
-/// The ledgers below a zones root, `<zones>/<zone>/ledgers/<ledger>/`, one store each for the
-/// life of the process: the locks of a ledger's refs and of its transfer sessions are its
-/// store's, so every reader and writer of a ledger has to meet in the same one.
+/// The ledgers below the Plane's data, `tenants/<tenant>/zones/<zone>/ledgers/<ledger>/`, one
+/// store each for the life of the process: the locks of a ledger's refs and of its transfer
+/// sessions are its store's, so every reader and writer of a ledger has to meet in the same one.
 pub struct FileLedgers {
-    zones_root: PathBuf,
-    stores: Mutex<HashMap<(String, String), Arc<FileObjectStore>>>,
+    root: PathBuf,
+    stores: Mutex<HashMap<(Tenant, String, String), Arc<FileObjectStore>>>,
 }
 
 impl FileLedgers {
-    /// The ledgers below `zones_root`; nothing is opened or created until a ledger is used.
-    pub fn new(zones_root: impl Into<PathBuf>) -> Self {
+    /// The ledgers below `root`, the Plane's data; nothing is opened or created until a ledger is
+    /// used.
+    pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
-            zones_root: zones_root.into(),
+            root: root.into(),
             stores: Mutex::new(HashMap::new()),
         }
     }
 
-    /// The zones root the ledgers live below.
-    pub fn zones_root(&self) -> &Path {
-        &self.zones_root
+    /// The Plane's data the ledgers live below.
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     /// The file store of one ledger: [`Ledgers::ledger`], for what needs its directory.
-    pub fn file(&self, zone: &str, ledger: &str) -> Arc<FileObjectStore> {
+    pub fn file(&self, tenant: Tenant, zone: &str, ledger: &str) -> Arc<FileObjectStore> {
         // The map is whole whatever a holder of its lock was doing when it panicked.
         let mut stores = self
             .stores
@@ -765,10 +767,12 @@ impl FileLedgers {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Arc::clone(
             stores
-                .entry((zone.to_owned(), ledger.to_owned()))
+                .entry((tenant, zone.to_owned(), ledger.to_owned()))
                 .or_insert_with(|| {
                     Arc::new(FileObjectStore::new(
-                        self.zones_root.join(zone).join("ledgers").join(ledger),
+                        permguard_host::spaces::tenants::zone_directory(&self.root, tenant, zone)
+                            .join("ledgers")
+                            .join(ledger),
                     ))
                 }),
         )
@@ -776,8 +780,26 @@ impl FileLedgers {
 }
 
 impl Ledgers for FileLedgers {
-    fn ledger(&self, zone: &str, ledger: &str) -> Arc<dyn LedgerStore> {
-        self.file(zone, ledger)
+    fn ledger(&self, tenant: Tenant, zone: &str, ledger: &str) -> Arc<dyn LedgerStore> {
+        self.file(tenant, zone, ledger)
+    }
+
+    fn remove_zone(&self, tenant: Tenant, zone: &str) -> Result<bool> {
+        // The stores held of the zone go first, so nothing writes into what is removed.
+        self.stores
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(_, held, _), _| held != zone);
+        let zones = permguard_host::spaces::tenants::tenant_directory(&self.root, tenant)
+            .join(permguard_host::spaces::tenants::ZONES);
+        if !zones.is_dir() {
+            return Ok(false);
+        }
+        permguard_host::storage::Dir::open(&zones)
+            .and_then(|root| root.remove_tree(zone))
+            .map_err(|error| StoreError::Backend {
+                detail: format!("removing the zone {zone}: {error}"),
+            })
     }
 }
 
@@ -982,15 +1004,29 @@ fn collect_refs(base: &Path, directory: &Path, out: &mut Vec<(String, RefState)>
     Ok(())
 }
 
-/// Deep verification's check of one file below the zones directory (`storage::verify`): `Some(true)`
-/// when `<zone>/<ledger>/objects/<2 hex>/<62 hex>` inflates to content whose digest is its name,
-/// `Some(false)` when it does not, `None` for any other file, which is not an object.
+/// Deep verification's check of one file below a Plane's data (`storage::verify`), whatever
+/// leads to it, `spaces/` or a space's `data/`: `Some(true)` when
+/// `…/tenants/<tenant>/zones/<zone>/ledgers/<ledger>/objects/<2 hex>/<62 hex>` inflates to
+/// content whose digest is its name, `Some(false)` when it does not, `None` for any other file,
+/// which is not an object.
 pub fn object_check(relative: &Path, stored: &[u8]) -> Option<bool> {
     let parts: Vec<&str> = relative
         .components()
         .map(|component| component.as_os_str().to_str())
         .collect::<Option<_>>()?;
-    let [_zone, _ledger, "objects", fan, rest] = parts.as_slice() else {
+    let [
+        ..,
+        "tenants",
+        _tenant,
+        "zones",
+        _zone,
+        "ledgers",
+        _ledger,
+        "objects",
+        fan,
+        rest,
+    ] = parts.as_slice()
+    else {
         return None;
     };
     if fan.len() != 2 {
@@ -1172,19 +1208,33 @@ mod tests {
     #[test]
     fn a_ledger_has_one_store_however_often_it_is_asked() {
         let ledgers = FileLedgers::new(scratch());
-        let first = ledgers.file("zone-a", "ledger-1");
-        assert!(Arc::ptr_eq(&first, &ledgers.file("zone-a", "ledger-1")));
-        assert!(!Arc::ptr_eq(&first, &ledgers.file("zone-a", "ledger-2")));
-        assert!(!Arc::ptr_eq(&first, &ledgers.file("zone-b", "ledger-1")));
+        let app = Tenant::Application;
+        let first = ledgers.file(app, "zone-a", "ledger-1");
+        assert!(Arc::ptr_eq(
+            &first,
+            &ledgers.file(app, "zone-a", "ledger-1")
+        ));
+        assert!(!Arc::ptr_eq(
+            &first,
+            &ledgers.file(app, "zone-a", "ledger-2")
+        ));
+        assert!(!Arc::ptr_eq(
+            &first,
+            &ledgers.file(app, "zone-b", "ledger-1")
+        ));
         assert_eq!(
             first.root(),
             ledgers
-                .zones_root()
+                .root()
+                .join("tenants")
+                .join("application")
+                .join("zones")
                 .join("zone-a")
                 .join("ledgers")
-                .join("ledger-1")
+                .join("ledger-1"),
+            "a ledger is kept under its tenant's zone"
         );
-        let held = ledgers.ledger("zone-a", "ledger-1");
+        let held = ledgers.ledger(app, "zone-a", "ledger-1");
         let _sessions = held.transfers().unwrap();
         assert!(
             first.transfers_lock.try_lock().is_err(),

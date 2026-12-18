@@ -13,44 +13,51 @@
         "summary": "List zones",
         "parameters": [
           {
-            "name": "page",
+            "name": "page_size",
             "in": "query",
             "required": false,
             "schema": {
               "type": "integer",
-              "minimum": 0
+              "minimum": 1,
+              "maximum": 1000
             },
-            "description": "Zero-based page; listing is whole without `page` and `size`. An unknown, repeated or malformed parameter is refused `invalid_argument`.",
-            "x-grpc-field": "page"
+            "description": "At most this many, 1 to 1000; 100 when absent. An unknown, repeated or malformed parameter is refused `invalid_argument`.",
+            "x-grpc-field": "page_size"
           },
           {
-            "name": "size",
+            "name": "page_token",
             "in": "query",
             "required": false,
             "schema": {
-              "type": "integer",
-              "minimum": 0
+              "type": "string"
             },
-            "description": "Page size; `0` is no size, as if absent. An unknown, repeated or malformed parameter is refused `invalid_argument`.",
-            "x-grpc-field": "size"
+            "description": "Where the previous page ended: its `next_page_token`. The zones are listed in the order of their ids.",
+            "x-grpc-field": "page_token"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "x-grpc-field": "tenant"
           }
         ],
         "responses": {
           "200": {
-            "description": "The zones, whole or one page.",
+            "description": "One page of the zones the caller may read.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Zone"
-                  }
+                  "$ref": "#/components/schemas/ZoneList"
                 }
               }
             }
           },
           "400": {
-            "description": "An unknown, repeated or malformed query parameter (`invalid_argument`).",
+            "description": "An unknown, repeated or malformed query parameter, or a `page_size` outside 1 to 1000 (`invalid_argument`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -121,11 +128,11 @@
         },
         "responses": {
           "201": {
-            "description": "The zone created.",
+            "description": "The zone created, and how far the change went: `complete` at commit.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Zone"
+                  "$ref": "#/components/schemas/ZoneAnswer"
                 }
               }
             }
@@ -141,7 +148,7 @@
             }
           },
           "409": {
-            "description": "The name is taken (`name_taken`); a request id already used for another change (`request_id_reused`).",
+            "description": "The name is taken (`name_taken`); an idempotency key already used for another change (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -178,7 +185,7 @@
             }
           },
           "500": {
-            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `request_id`.",
+            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -188,7 +195,7 @@
             }
           },
           "503": {
-            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -200,16 +207,39 @@
         },
         "x-grpc-rpc": "permguard.control.v1.ZoneCatalog/CreateZone",
         "x-grpc-body": {
-          "name": "name",
-          "request_id": "request_id"
+          "name": "name"
         },
         "x-permguard-endpoint": {
           "plane": "control",
           "category": "catalog",
           "credential": "access token",
-          "operation": "catalog.write",
+          "operation": "zones.write",
           "target": "plane/control"
-        }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "x-grpc-field": "tenant"
+          }
+        ]
       }
     },
     "/catalog/v1/zones/{zone}": {
@@ -293,8 +323,20 @@
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.read",
-          "target": "plane/control/zone/<zone_id>"
-        }
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>"
+        },
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "x-grpc-field": "tenant"
+          }
+        ]
       },
       "patch": {
         "operationId": "renameZone",
@@ -311,11 +353,11 @@
         },
         "responses": {
           "200": {
-            "description": "The zone, renamed.",
+            "description": "The zone, renamed, and how far the change went: `complete` at commit.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Zone"
+                  "$ref": "#/components/schemas/ZoneAnswer"
                 }
               }
             }
@@ -341,7 +383,7 @@
             }
           },
           "409": {
-            "description": "The name is taken (`name_taken`); another revision than `expected_revision` (`revision_conflict`); a request id already used for another change (`request_id_reused`).",
+            "description": "The name is taken (`name_taken`); another revision than `expected_revision` (`revision_conflict`); an idempotency key already used for another change (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -378,7 +420,7 @@
             }
           },
           "500": {
-            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `request_id`.",
+            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -388,7 +430,7 @@
             }
           },
           "503": {
-            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -401,27 +443,50 @@
         "x-grpc-rpc": "permguard.control.v1.ZoneCatalog/RenameZone",
         "x-grpc-body": {
           "name": "name",
-          "request_id": "request_id",
           "expected_revision": "expected_revision"
         },
         "x-permguard-endpoint": {
           "plane": "control",
           "category": "catalog",
           "credential": "access token",
-          "operation": "catalog.write",
-          "target": "plane/control/zone/<zone_id>"
-        }
+          "operation": "zones.write",
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>"
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "x-grpc-field": "tenant"
+          }
+        ]
       },
       "delete": {
         "operationId": "deleteZone",
         "summary": "Delete a zone",
         "responses": {
           "200": {
-            "description": "The zone deleted: its tombstone keeps the id, never minted again.",
+            "description": "The zone deleted, and how far the change went: `complete` at commit. Its tombstone keeps the id, never minted again.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Zone"
+                  "$ref": "#/components/schemas/ZoneAnswer"
                 }
               }
             }
@@ -437,7 +502,7 @@
             }
           },
           "409": {
-            "description": "The zone still holds ledgers (`zone_not_empty`); another revision than `expected_revision` (`revision_conflict`); a request id already used for another change (`request_id_reused`).",
+            "description": "The zone still holds ledgers (`zone_not_empty`); another revision than `expected_revision` (`revision_conflict`); an idempotency key already used for another change (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -474,7 +539,7 @@
             }
           },
           "500": {
-            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `request_id`.",
+            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -484,7 +549,7 @@
             }
           },
           "503": {
-            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -507,18 +572,6 @@
         "x-grpc-rpc": "permguard.control.v1.ZoneCatalog/DeleteZone",
         "parameters": [
           {
-            "name": "request_id",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "description": "The delete's request id, repeated by a retry (WP-7.3a).",
-            "x-grpc-field": "request_id"
-          },
-          {
             "name": "expected_revision",
             "in": "query",
             "required": true,
@@ -528,14 +581,36 @@
             },
             "description": "The revision the zone was read at; another is `409 revision_conflict`.",
             "x-grpc-field": "expected_revision"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "x-grpc-field": "tenant"
           }
         ],
         "x-permguard-endpoint": {
           "plane": "control",
           "category": "catalog",
           "credential": "access token",
-          "operation": "catalog.write",
-          "target": "plane/control/zone/<zone_id>"
+          "operation": "zones.write",
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>"
         }
       }
     },
@@ -577,6 +652,16 @@
             },
             "description": "Page size; `0` is no size, as if absent. An unknown, repeated or malformed parameter is refused `invalid_argument`.",
             "x-grpc-field": "size"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "x-grpc-field": "tenant"
           }
         ],
         "responses": {
@@ -657,7 +742,7 @@
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.read",
-          "target": "plane/control/zone/<zone_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>"
         }
       },
       "post": {
@@ -705,7 +790,7 @@
             }
           },
           "409": {
-            "description": "The name is taken in the zone (`name_taken`); a request id already used for another change (`request_id_reused`).",
+            "description": "The name is taken in the zone (`name_taken`); an idempotency key already used for another change (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -742,7 +827,7 @@
             }
           },
           "500": {
-            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `request_id`.",
+            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -752,7 +837,7 @@
             }
           },
           "503": {
-            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -764,16 +849,39 @@
         },
         "x-grpc-rpc": "permguard.control.v1.ZoneCatalog/CreateLedger",
         "x-grpc-body": {
-          "name": "name",
-          "request_id": "request_id"
+          "name": "name"
         },
         "x-permguard-endpoint": {
           "plane": "control",
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.write",
-          "target": "plane/control/zone/<zone_id>"
-        }
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>"
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "x-grpc-field": "tenant"
+          }
+        ]
       }
     },
     "/catalog/v1/zones/{zone}/ledgers/{ledger}": {
@@ -867,8 +975,20 @@
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.read",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
-        }
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
+        },
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "x-grpc-field": "tenant"
+          }
+        ]
       },
       "patch": {
         "operationId": "renameLedger",
@@ -915,7 +1035,7 @@
             }
           },
           "409": {
-            "description": "The name is taken in the zone (`name_taken`); another revision than `expected_revision` (`revision_conflict`); a request id already used for another change (`request_id_reused`).",
+            "description": "The name is taken in the zone (`name_taken`); another revision than `expected_revision` (`revision_conflict`); an idempotency key already used for another change (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -952,7 +1072,7 @@
             }
           },
           "500": {
-            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `request_id`.",
+            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -962,7 +1082,7 @@
             }
           },
           "503": {
-            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -975,7 +1095,6 @@
         "x-grpc-rpc": "permguard.control.v1.ZoneCatalog/RenameLedger",
         "x-grpc-body": {
           "name": "name",
-          "request_id": "request_id",
           "expected_revision": "expected_revision"
         },
         "x-permguard-endpoint": {
@@ -983,8 +1102,32 @@
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.write",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
-        }
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "x-grpc-field": "tenant"
+          }
+        ]
       },
       "delete": {
         "operationId": "deleteLedger",
@@ -1038,7 +1181,7 @@
             }
           },
           "500": {
-            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `request_id`.",
+            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1048,7 +1191,7 @@
             }
           },
           "409": {
-            "description": "Another revision than `expected_revision` (`revision_conflict`); a request id already used for another change (`request_id_reused`).",
+            "description": "Another revision than `expected_revision` (`revision_conflict`); an idempotency key already used for another change (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1058,7 +1201,7 @@
             }
           },
           "503": {
-            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1081,18 +1224,6 @@
         "x-grpc-rpc": "permguard.control.v1.ZoneCatalog/DeleteLedger",
         "parameters": [
           {
-            "name": "request_id",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "description": "The delete's request id, repeated by a retry (WP-7.3a).",
-            "x-grpc-field": "request_id"
-          },
-          {
             "name": "expected_revision",
             "in": "query",
             "required": true,
@@ -1102,6 +1233,28 @@
             },
             "description": "The revision the ledger was read at; another is `409 revision_conflict`.",
             "x-grpc-field": "expected_revision"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "x-grpc-field": "tenant"
           }
         ],
         "x-permguard-endpoint": {
@@ -1109,7 +1262,7 @@
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.write",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -1181,7 +1334,7 @@
             }
           },
           "409": {
-            "description": "Another revision than `expected_revision` (`revision_conflict`); a request id already used for another change (`request_id_reused`).",
+            "description": "Another revision than `expected_revision` (`revision_conflict`); an idempotency key already used for another change (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1218,7 +1371,7 @@
             }
           },
           "500": {
-            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `request_id`.",
+            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1228,7 +1381,7 @@
             }
           },
           "503": {
-            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1240,7 +1393,6 @@
         },
         "x-grpc-rpc": "permguard.control.v1.ZoneCatalog/ArchiveLedger",
         "x-grpc-body": {
-          "request_id": "request_id",
           "expected_revision": "expected_revision"
         },
         "x-permguard-endpoint": {
@@ -1248,8 +1400,32 @@
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.write",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
-        }
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "x-grpc-field": "tenant"
+          }
+        ]
       }
     },
     "/catalog/v1/zones/{zone}/ledgers/{ledger}/restore": {
@@ -1320,7 +1496,7 @@
             }
           },
           "409": {
-            "description": "Another revision than `expected_revision` (`revision_conflict`); a request id already used for another change (`request_id_reused`).",
+            "description": "Another revision than `expected_revision` (`revision_conflict`); an idempotency key already used for another change (`idempotency_conflict`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1357,7 +1533,7 @@
             }
           },
           "500": {
-            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `request_id`.",
+            "description": "The change's outcome is unknown, the store having failed during it, or the change was made and its audit record could not be written (`mutation_unrecorded`): read the current state before retrying, or retry with the same `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1367,7 +1543,7 @@
             }
           },
           "503": {
-            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1379,7 +1555,6 @@
         },
         "x-grpc-rpc": "permguard.control.v1.ZoneCatalog/RestoreLedger",
         "x-grpc-body": {
-          "request_id": "request_id",
           "expected_revision": "expected_revision"
         },
         "x-permguard-endpoint": {
@@ -1387,8 +1562,32 @@
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.write",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
-        }
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "x-grpc-field": "tenant"
+          }
+        ]
       }
     },
     "/catalog/v1/zones/{zone}/ledgers/{ledger}/export": {
@@ -1514,8 +1713,20 @@
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.read",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
-        }
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
+        },
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "x-grpc-field": "tenant"
+          }
+        ]
       }
     },
     "/catalog/v1/zones/{zone}/export": {
@@ -1631,8 +1842,20 @@
           "category": "catalog",
           "credential": "access token",
           "operation": "catalog.read",
-          "target": "plane/control/zone/<zone_id>"
-        }
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>"
+        },
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "x-grpc-field": "tenant"
+          }
+        ]
       }
     },
     "/catalog/v1/zones/{zone}/import": {
@@ -1651,7 +1874,7 @@
       "post": {
         "operationId": "importArchive",
         "summary": "Import an archive",
-        "description": "Under `catalog.write` and `policy.push` on the zone (WP-7.10): an archive another Host exported, verified whole from that Host's keys bundle and identity pin before anything is written. `archive` keeps it verbatim as foreign evidence under a name, never served; `re-home` creates a new ledger per source ledger, its provenance in its record, its objects landed and no ref: it serves once an operator pushes a head. Nothing an import writes replaces anything.",
+        "description": "Under `zones.write` and `policy.push` on the zone (WP-7.10): an archive another Host exported, verified whole from that Host's keys bundle and identity pin before anything is written. `archive` keeps it verbatim as foreign evidence under a name, never served; `re-home` creates a new ledger per source ledger, its provenance in its record, its objects landed and no ref: it serves once an operator pushes a head. Nothing an import writes replaces anything.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1721,7 +1944,7 @@
             }
           },
           "409": {
-            "description": "The zone keeps an archive or holds a ledger of a name the import would take (`name_taken`), or a request id already used for another change (`request_id_reused`). A re-home of several ledgers that meets a name taken after its check, or a crash, stops after some, never replacing anything: the same `request_id` resumes it within the replay window.",
+            "description": "The zone keeps an archive or holds a ledger of a name the import would take (`name_taken`), or an idempotency key already used for another change (`idempotency_conflict`). A re-home of several ledgers that meets a name taken after its check, or a crash, stops after some, never replacing anything: the same idempotency key resumes it within its 24 hours.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1731,7 +1954,7 @@
             }
           },
           "500": {
-            "description": "A store could not be written (`internal`), or the import was made and its audit record could not be written (`mutation_unrecorded`): retry with the same `request_id`, which resumes a re-home stopped after some ledgers.",
+            "description": "A store could not be written (`internal`), or the import was made and its audit record could not be written (`mutation_unrecorded`): retry with the same `Idempotency-Key`, which resumes a re-home stopped after some ledgers.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1741,7 +1964,7 @@
             }
           },
           "503": {
-            "description": "This plane composes no transfer of ledgers, or the Host composes no mutation transaction (`unavailable`). The same request id is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
+            "description": "This plane composes no transfer of ledgers, or the Host composes no mutation transaction (`unavailable`). The same idempotency key is in flight: retry once it has answered, and the retry learns its answer (`request_in_flight`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1753,7 +1976,6 @@
         },
         "x-grpc-rpc": "permguard.control.v1.ZoneCatalog/Import",
         "x-grpc-body": {
-          "request_id": "request_id",
           "mode": "mode",
           "name": "name",
           "archive": "archive",
@@ -1765,8 +1987,492 @@
           "plane": "control",
           "category": "catalog",
           "credential": "access token",
-          "operation": "catalog.write + policy.push",
-          "target": "plane/control/zone/<zone_id>"
+          "operation": "zones.write + policy.push",
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>"
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant the zone belongs to: `application` when absent, or a UUID in lower case. The call's resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone_id>`, is built from it before the zone is read, and a zone of another tenant answers as one that does not exist. On a create, the tenant the zone is created under, never `administration` (`403 tenant_forbidden`); on a listing, the tenant whose zones are kept. A call about a tenant its fence does not serve is `403 tenant_fenced`.",
+            "x-grpc-field": "tenant"
+          }
+        ]
+      }
+    },
+    "/catalog/v1/tenants/{tenant}/fence": {
+      "get": {
+        "operationId": "getFence",
+        "summary": "A tenant's fence",
+        "description": "Under `tenants.fence`, always served: the state, the generation and each participant replica by `host_id` and `plane_id`, the generation it acknowledged, and under `deleting` whether it is cleaned, excluded with its barrier, or pending. A tenant never fenced is `open` at generation 0.",
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "`administration`, `application` or a UUID in lower case: a tenant's form is checked, never whether it exists.",
+            "x-grpc-field": "tenant"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The fence.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetFenceAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A tenant that is not one (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credentials. Carries the challenge of the caller's scheme.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            },
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No `tenants.fence` on `plane/control/tenant/<tenant>`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.control.v1.TenantFenceService/GetFence",
+        "x-permguard-endpoint": {
+          "plane": "control",
+          "category": "tenant fences",
+          "credential": "access token",
+          "operation": "tenants.fence",
+          "target": "plane/control/tenant/<tenant>"
+        }
+      },
+      "put": {
+        "operationId": "setFence",
+        "summary": "Fence a tenant",
+        "description": "Under `tenants.fence`, always served: `open` and `suspended` to each other, either to `deleting`, which is final; any other change is `409 fence_transition`, and one on a generation that is no longer the live one `409 revision_conflict`. The generation rises, is mirrored to the Data Planes with `policy.mirror` and acknowledged by each replica; `propagation` is `complete` once every participant replica has acknowledged it, `pending` until then. A security mutation.",
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "`administration`, `application` or a UUID in lower case: a tenant's form is checked, never whether it exists.",
+            "x-grpc-field": "tenant"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The state and the generation the caller read.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetFenceBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The fence as the change left it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FenceAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A tenant, a state or a body that is not one (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credentials. Carries the challenge of the caller's scheme.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            },
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No `tenants.fence` on `plane/control/tenant/<tenant>`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A change other than `open` and `suspended` to each other or either to `deleting` (`fence_transition`); another generation than `expected_revision` (`revision_conflict`); an idempotency key already used for another change (`idempotency_conflict`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.control.v1.TenantFenceService/SetFence",
+        "x-grpc-body": {
+          "state": "state",
+          "expected_revision": "expected_revision"
+        },
+        "x-permguard-endpoint": {
+          "plane": "control",
+          "category": "tenant fences",
+          "credential": "access token",
+          "operation": "tenants.fence",
+          "target": "plane/control/tenant/<tenant>"
+        }
+      }
+    },
+    "/catalog/v1/tenants/{tenant}/fence/exclusions": {
+      "post": {
+        "operationId": "excludeDataPlane",
+        "summary": "Exclude a replica from a deletion",
+        "description": "Under `tenants.fence`, the tenant fenced `deleting`: a replica of the Data Plane that has not acknowledged its cleanup, or every pending one when `host_id` is absent, excluded on its own barrier: `stopped`, as the caller states it, recorded with its name; or `expired`, its last mirror round older, on the Control Plane's clock, than the `expire_after` it reported in that round plus `time.max_clock_skew`. Revokes no membership. A replica that reported no `expire_after` is excluded only as `stopped`. Under `operations.dual_control` (`regulated`) a `stopped` barrier is a second principal's: asked without `plan` it is planned, nothing excluded, and refused `plan_approvals_missing` naming the plan; asked again by its planner with the plan, once another principal holding `tenants.fence` on the tenant approved it, it runs and consumes the plan, recorded whole with the exclusion. A security mutation.",
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "`administration`, `application` or a UUID in lower case: a tenant's form is checked, never whether it exists.",
+            "x-grpc-field": "tenant"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The Data Plane, its replica and the barrier.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExclusionBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The fence as the exclusion left it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FenceAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A tenant, a Data Plane, a barrier or a body that is not one (`invalid_argument`); a plan made for another exclusion (`plan_digest_mismatch`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credentials. Carries the challenge of the caller's scheme.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            },
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No `tenants.fence` on `plane/control/tenant/<tenant>`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No pending replica of that Data Plane, or of that Host, is a participant (`not_found`); no plan of that id held for the caller (`plan_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The tenant is not fenced `deleting` (`fence_transition`); a barrier that does not hold (`barrier_unmet`); a `stopped` barrier under `operations.dual_control` without a plan holding its approvals (`plan_approvals_missing`), or with one expired or run already (`plan_expired`); an idempotency key already used for another change (`idempotency_conflict`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.control.v1.TenantFenceService/ExcludeDataPlane",
+        "x-grpc-body": {
+          "data_plane": "data_plane",
+          "host_id": "host_id",
+          "barrier": "barrier",
+          "plan": "plan"
+        },
+        "x-permguard-endpoint": {
+          "plane": "control",
+          "category": "tenant fences",
+          "credential": "access token",
+          "operation": "tenants.fence",
+          "target": "plane/control/tenant/<tenant>"
+        }
+      }
+    },
+    "/catalog/v1/tenants/{tenant}/fence/plans/{plan}:approve": {
+      "post": {
+        "operationId": "approveFencePlan",
+        "summary": "Approve a planned exclusion",
+        "description": "`operations.dual_control`: one approval of a planned `stopped` exclusion by a principal other than its planner, holding `tenants.fence` on the tenant; once each, judged as the Host judges a plan's approval. A security mutation.",
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "`administration`, `application` or a UUID in lower case: a tenant's form is checked, never whether it exists.",
+            "x-grpc-field": "tenant"
+          },
+          {
+            "name": "plan",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The plan, as the refusal `plan_approvals_missing` named it.",
+            "x-grpc-field": "plan_id"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "x-grpc-field": "idempotency_key"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The fence, the plan with its approval.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FenceAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A tenant that is not one (`invalid_argument`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credentials. Carries the challenge of the caller's scheme.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            },
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No `tenants.fence` on `plane/control/tenant/<tenant>`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No plan of that id (`plan_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The planner approving its own plan (`plan_self_approval`); a principal that approved it already, or a plan holding every approval it requires (`plan_approval_refused`); a plan expired (`plan_expired`); an idempotency key already used for another change (`idempotency_conflict`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The change was not made: its audit record could not be written (`audit_unavailable`), or the Host composes no mutation transaction (`unavailable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.control.v1.TenantFenceService/ApprovePlan",
+        "x-permguard-endpoint": {
+          "plane": "control",
+          "category": "tenant fences",
+          "credential": "access token",
+          "operation": "tenants.fence",
+          "target": "plane/control/tenant/<tenant>"
         }
       }
     }
@@ -1780,12 +2486,6 @@
             "type": "string",
             "description": "The zone or ledger name: a-z, 0-9, `-`, `_`; letter first, alphanumeric last, 3 to 63 characters; a GUID-shaped name is refused with `invalid_name`."
           },
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The change's request id, chosen by the caller and repeated by a retry: the same id with the same body learns the first answer, with another body is `request_id_reused` (WP-7.3a)."
-          },
           "expected_revision": {
             "type": "integer",
             "minimum": 1,
@@ -1793,13 +2493,12 @@
           }
         },
         "required": [
-          "name",
-          "request_id"
+          "name"
         ],
         "additionalProperties": false,
         "description": "The body of a create or a rename, closed: an unknown or repeated member is `invalid_argument`.",
         "x-grpc-message": null,
-        "x-grpc-note": "The body of a create or rename: gRPC carries `name`, `request_id` and, on a rename, `expected_revision` as fields of each request (CreateZoneRequest, RenameZoneRequest, CreateLedgerRequest, RenameLedgerRequest), no standalone message."
+        "x-grpc-note": "The body of a create or rename: gRPC carries `name`, `idempotency_key` and, on a rename, `expected_revision` as fields of each request (CreateZoneRequest, RenameZoneRequest, CreateLedgerRequest, RenameLedgerRequest), no standalone message."
       },
       "Zone": {
         "type": "object",
@@ -1811,7 +2510,7 @@
           },
           "name": {
             "type": "string",
-            "description": "The human name, unique across the deployment, free to change.",
+            "description": "The human name, unique on this Control Plane, free to change.",
             "x-grpc-field": "name"
           },
           "created_at": {
@@ -1831,6 +2530,11 @@
             "minimum": 1,
             "description": "1 at creation, one more at each change: what a rename or a delete names as `expected_revision` (WP-7.3a).",
             "x-grpc-field": "revision"
+          },
+          "tenant": {
+            "type": "string",
+            "description": "The tenant the zone belongs to, given at its creation and never changed: `application`, or a UUID in lower case; never `administration`.",
+            "x-grpc-field": "tenant"
           }
         },
         "required": [
@@ -1838,11 +2542,59 @@
           "name",
           "created_at",
           "updated_at",
-          "revision"
+          "revision",
+          "tenant"
         ],
         "additionalProperties": false,
         "description": "One zone.",
         "x-grpc-message": "permguard.control.v1.Zone"
+      },
+      "ZoneAnswer": {
+        "type": "object",
+        "properties": {
+          "answer": {
+            "$ref": "common.json#/components/schemas/ManagementAnswer",
+            "description": "The change: `revision` the zone's, `propagation` `complete` at commit, where a zone takes effect.",
+            "x-grpc-field": "answer"
+          },
+          "zone": {
+            "$ref": "#/components/schemas/Zone",
+            "description": "The zone as the change left it; a deleted one as it was.",
+            "x-grpc-field": "zone"
+          }
+        },
+        "required": [
+          "answer",
+          "zone"
+        ],
+        "additionalProperties": false,
+        "description": "What a change of a zone answers (Management APIs).",
+        "x-grpc-message": "permguard.control.v1.ZoneResponse"
+      },
+      "ZoneList": {
+        "type": "object",
+        "properties": {
+          "zones": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Zone"
+            },
+            "description": "The zones of this page, in the order of their ids.",
+            "x-grpc-field": "zones"
+          },
+          "next_page_token": {
+            "type": "string",
+            "description": "The `page_token` of the next page; empty on the last.",
+            "x-grpc-field": "next_page_token"
+          }
+        },
+        "required": [
+          "zones",
+          "next_page_token"
+        ],
+        "additionalProperties": false,
+        "description": "One page of zones (Management APIs, List).",
+        "x-grpc-message": "permguard.control.v1.ListZonesResponse"
       },
       "Ledger": {
         "type": "object",
@@ -2136,12 +2888,6 @@
       "StateBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The change's request id, repeated by a retry (WP-7.3a)."
-          },
           "expected_revision": {
             "type": "integer",
             "minimum": 1,
@@ -2149,13 +2895,12 @@
           }
         },
         "required": [
-          "request_id",
           "expected_revision"
         ],
         "additionalProperties": false,
         "description": "The body of an archive or a restore, closed.",
         "x-grpc-message": null,
-        "x-grpc-note": "gRPC carries `request_id` and `expected_revision` as fields of ArchiveLedgerRequest and RestoreLedgerRequest, no standalone message."
+        "x-grpc-note": "gRPC carries `idempotency_key` and `expected_revision` as fields of ArchiveLedgerRequest and RestoreLedgerRequest, no standalone message."
       },
       "ExportBody": {
         "type": "object",
@@ -2286,12 +3031,6 @@
       "ImportBody": {
         "type": "object",
         "properties": {
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The import's request id, repeated by a retry."
-          },
           "mode": {
             "type": "string",
             "enum": [
@@ -2318,7 +3057,6 @@
           }
         },
         "required": [
-          "request_id",
           "mode",
           "archive",
           "bundle",
@@ -2556,12 +3294,402 @@
         "additionalProperties": false,
         "description": "One ref of a re-homed ledger's source and the head it named at the export (BUG-0185).",
         "x-grpc-message": "permguard.control.v1.LedgerImportedHead"
+      },
+      "SetFenceBody": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "suspended",
+              "deleting"
+            ],
+            "description": "The state the fence is set to.",
+            "x-grpc-field": "state"
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The generation the caller read; another is `409 revision_conflict`.",
+            "x-grpc-field": "expected_revision"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "additionalProperties": false,
+        "description": "A fence change, closed.",
+        "x-grpc-message": "permguard.control.v1.SetFenceRequest",
+        "x-grpc-only": [
+          "tenant",
+          "idempotency_key"
+        ]
+      },
+      "ExclusionBody": {
+        "type": "object",
+        "properties": {
+          "data_plane": {
+            "type": "string",
+            "description": "The Data Plane's identifier, `permguard://{org}/{partition}/{region}/data-plane/{name}`.",
+            "x-grpc-field": "data_plane"
+          },
+          "host_id": {
+            "type": "string",
+            "description": "One replica's Host, 32 lowercase hex characters; every pending replica of the Data Plane when absent.",
+            "x-grpc-field": "host_id"
+          },
+          "barrier": {
+            "type": "string",
+            "enum": [
+              "stopped",
+              "expired"
+            ],
+            "description": "The barrier the replica is excluded on.",
+            "x-grpc-field": "barrier"
+          },
+          "plan": {
+            "type": "string",
+            "description": "With `stopped` while `operations.dual_control` is in force (`regulated`): the plan the refusal `plan_approvals_missing` named, approved by another principal; without it the exclusion is planned and refused.",
+            "x-grpc-field": "plan"
+          }
+        },
+        "required": [
+          "data_plane",
+          "barrier"
+        ],
+        "additionalProperties": false,
+        "description": "An exclusion, closed.",
+        "x-grpc-message": "permguard.control.v1.ExcludeDataPlaneRequest",
+        "x-grpc-only": [
+          "tenant",
+          "idempotency_key"
+        ]
+      },
+      "FenceExclusion": {
+        "type": "object",
+        "properties": {
+          "barrier": {
+            "type": "string",
+            "enum": [
+              "stopped",
+              "expired"
+            ],
+            "description": "The barrier it was excluded on.",
+            "x-grpc-field": "barrier"
+          },
+          "stated_by": {
+            "type": "string",
+            "description": "The identifier of the caller that stated it.",
+            "x-grpc-field": "stated_by"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "RFC 3339.",
+            "x-grpc-field": "at"
+          },
+          "approval": {
+            "$ref": "#/components/schemas/FenceExclusionApproval",
+            "description": "Under `operations.dual_control`: the plan a second principal approved, recorded whole.",
+            "x-grpc-field": "approval"
+          }
+        },
+        "required": [
+          "barrier",
+          "stated_by",
+          "at"
+        ],
+        "additionalProperties": false,
+        "description": "A replica's exclusion.",
+        "x-grpc-message": "permguard.control.v1.FenceExclusion"
+      },
+      "FenceParticipant": {
+        "type": "object",
+        "properties": {
+          "data_plane": {
+            "type": "string",
+            "description": "The Data Plane's identifier.",
+            "x-grpc-field": "data_plane"
+          },
+          "host_id": {
+            "type": "string",
+            "description": "The replica's Host.",
+            "x-grpc-field": "host_id"
+          },
+          "plane_id": {
+            "type": "string",
+            "description": "The replica's space on its Host.",
+            "x-grpc-field": "plane_id"
+          },
+          "acknowledged_generation": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The highest generation it acknowledged in a mirror round of its own session; 0 for none.",
+            "x-grpc-field": "acknowledged_generation"
+          },
+          "cleanup": {
+            "type": "string",
+            "enum": [
+              "cleaned",
+              "excluded",
+              "pending"
+            ],
+            "description": "Under `deleting` only.",
+            "x-grpc-field": "cleanup"
+          },
+          "exclusion": {
+            "$ref": "#/components/schemas/FenceExclusion",
+            "description": "When it is excluded.",
+            "x-grpc-field": "exclusion"
+          }
+        },
+        "required": [
+          "data_plane",
+          "host_id",
+          "plane_id",
+          "acknowledged_generation"
+        ],
+        "additionalProperties": false,
+        "description": "One replica of a Data Plane, one Host's space of it: listed until cleaned or excluded, whatever happens to its memberships and sessions.",
+        "x-grpc-message": "permguard.control.v1.FenceParticipant"
+      },
+      "Fence": {
+        "type": "object",
+        "properties": {
+          "tenant": {
+            "type": "string",
+            "description": "The tenant.",
+            "x-grpc-field": "tenant"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "suspended",
+              "deleting"
+            ],
+            "description": "Its state.",
+            "x-grpc-field": "state"
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Rises with every change; 0 for a tenant never fenced.",
+            "x-grpc-field": "generation"
+          },
+          "in_force": {
+            "type": "boolean",
+            "description": "Whether every participant replica has acknowledged this generation, or under `deleting` is excluded.",
+            "x-grpc-field": "in_force"
+          },
+          "deletion": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "out_of_service",
+              "deleted"
+            ],
+            "description": "Under `deleting`: `pending` until every participant replica is cleaned or excluded, `out_of_service` from then, `deleted` once `gc tenant run` left the tenant's tombstone.",
+            "x-grpc-field": "deletion"
+          },
+          "participants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FenceParticipant"
+            },
+            "description": "Every replica that has mirrored a zone of the tenant, or held a session of a membership whose selector covers it.",
+            "x-grpc-field": "participants"
+          },
+          "plans": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FencePlan"
+            },
+            "description": "The `stopped` exclusions planned under `operations.dual_control`, each until it is run or expires: what an approver approves. Absent when none.",
+            "x-grpc-field": "plans"
+          }
+        },
+        "required": [
+          "tenant",
+          "state",
+          "generation",
+          "in_force",
+          "participants"
+        ],
+        "additionalProperties": false,
+        "description": "A tenant's fence on this Control Plane.",
+        "x-grpc-message": "permguard.control.v1.Fence"
+      },
+      "FenceAnswer": {
+        "type": "object",
+        "properties": {
+          "answer": {
+            "$ref": "common.json#/components/schemas/ManagementAnswer",
+            "description": "The change: `revision` the new generation, `propagation` `complete` once every participant replica acknowledged it.",
+            "x-grpc-field": "answer"
+          },
+          "fence": {
+            "$ref": "#/components/schemas/Fence",
+            "description": "The fence as the change left it.",
+            "x-grpc-field": "fence"
+          }
+        },
+        "required": [
+          "answer",
+          "fence"
+        ],
+        "additionalProperties": false,
+        "description": "What a fence change answers.",
+        "x-grpc-message": "permguard.control.v1.FenceResponse"
+      },
+      "GetFenceAnswer": {
+        "type": "object",
+        "properties": {
+          "fence": {
+            "$ref": "#/components/schemas/Fence",
+            "description": "The fence.",
+            "x-grpc-field": "fence"
+          }
+        },
+        "required": [
+          "fence"
+        ],
+        "additionalProperties": false,
+        "description": "A tenant's fence.",
+        "x-grpc-message": "permguard.control.v1.GetFenceResponse"
+      },
+      "FenceExclusionApproval": {
+        "type": "object",
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "description": "The plan run.",
+            "x-grpc-field": "plan_id"
+          },
+          "planned_by": {
+            "type": "string",
+            "description": "Its planner, who stated the exclusion.",
+            "x-grpc-field": "planned_by"
+          },
+          "approved_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every principal whose approval stood, in the order they approved.",
+            "x-grpc-field": "approved_by"
+          },
+          "approved_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "RFC 3339: when the last of them approved.",
+            "x-grpc-field": "approved_at"
+          }
+        },
+        "required": [
+          "plan_id",
+          "planned_by",
+          "approved_by",
+          "approved_at"
+        ],
+        "additionalProperties": false,
+        "description": "What an exclusion run under a plan records of it.",
+        "x-grpc-message": "permguard.control.v1.FenceExclusionApproval"
+      },
+      "FencePlanApproval": {
+        "type": "object",
+        "properties": {
+          "principal": {
+            "type": "string",
+            "description": "The approver.",
+            "x-grpc-field": "principal"
+          },
+          "approved_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "RFC 3339.",
+            "x-grpc-field": "approved_at"
+          }
+        },
+        "required": [
+          "principal",
+          "approved_at"
+        ],
+        "additionalProperties": false,
+        "description": "One approval of a plan.",
+        "x-grpc-message": "permguard.control.v1.FencePlanApproval"
+      },
+      "FencePlan": {
+        "type": "object",
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "description": "The plan.",
+            "x-grpc-field": "plan_id"
+          },
+          "data_plane": {
+            "type": "string",
+            "description": "The Data Plane of the exclusion planned.",
+            "x-grpc-field": "data_plane"
+          },
+          "host_id": {
+            "type": "string",
+            "description": "The replica's Host, when one is named.",
+            "x-grpc-field": "host_id"
+          },
+          "barrier": {
+            "type": "string",
+            "enum": [
+              "stopped"
+            ],
+            "description": "The barrier, `stopped`.",
+            "x-grpc-field": "barrier"
+          },
+          "planned_by": {
+            "type": "string",
+            "description": "The planner, who alone runs it.",
+            "x-grpc-field": "planned_by"
+          },
+          "expires": {
+            "type": "string",
+            "format": "date-time",
+            "description": "RFC 3339.",
+            "x-grpc-field": "expires"
+          },
+          "approvals_required": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "How many distinct principals approve it.",
+            "x-grpc-field": "approvals_required"
+          },
+          "approvals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FencePlanApproval"
+            },
+            "description": "The approvals it holds.",
+            "x-grpc-field": "approvals"
+          }
+        },
+        "required": [
+          "plan_id",
+          "data_plane",
+          "barrier",
+          "planned_by",
+          "expires",
+          "approvals_required",
+          "approvals"
+        ],
+        "additionalProperties": false,
+        "description": "A `stopped` exclusion planned under `operations.dual_control`.",
+        "x-grpc-message": "permguard.control.v1.FencePlan"
       }
     }
   },
   "x-grpc-unmapped": [
     {
-      "message": "permguard.control.v1.ZoneResponse",
+      "message": "permguard.control.v1.GetZoneResponse",
       "note": "wraps one `Zone` in `zone`; REST answers the bare `Zone`",
       "fields": [
         "zone"
@@ -2575,17 +3703,39 @@
       ]
     },
     {
-      "message": "permguard.control.v1.ListZonesResponse",
-      "note": "wraps the `Zone` list in `zones`; REST answers the bare array",
-      "fields": [
-        "zones"
-      ]
-    },
-    {
       "message": "permguard.control.v1.ListLedgersResponse",
       "note": "wraps the `Ledger` list in `ledgers`; REST answers the bare array",
       "fields": [
         "ledgers"
+      ]
+    },
+    {
+      "message": "permguard.control.v1.ManagementAnswer",
+      "note": "REST answers it as `common.json`'s `ManagementAnswer`, the shape every management API shares, member for field",
+      "fields": [
+        "operation_id",
+        "state",
+        "revision",
+        "tokens_revoked",
+        "propagation",
+        "bounded_at",
+        "witnessed"
+      ]
+    },
+    {
+      "message": "permguard.control.v1.GetFenceRequest",
+      "note": "its one field is the path parameter `tenant` of `GET /catalog/v1/tenants/{tenant}/fence`",
+      "fields": [
+        "tenant"
+      ]
+    },
+    {
+      "message": "permguard.control.v1.ApproveFencePlanRequest",
+      "note": "its fields are the path parameters `tenant` and `plan` and the header `Idempotency-Key` of `POST /catalog/v1/tenants/{tenant}/fence/plans/{plan}:approve`, which takes no body",
+      "fields": [
+        "tenant",
+        "plan_id",
+        "idempotency_key"
       ]
     }
   ]

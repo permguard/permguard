@@ -9,13 +9,13 @@
 //! | the Host API: `permguard-host/src/api/` | the guard: grant expiry, the replay window |
 //! | signing: `composition.rs`               | the guard: time-sensitive artifacts        |
 //! | `signed_at`: the NOTP engine            | the signing ring's time, the guard's       |
-//! | keys: the server's key rings            | the guard, through `GuardedKeyClock`       |
+//! | keys: the server's key rings            | the guard, the Host's rings' own           |
 //!
 //! Memberships and streams are not at the Host yet; their paths join this list with their
 //! packages. A path here may not read the operating system's wall clock: not directly, not
 //! through the system `Clock`, and not through a guard of its own, except where [`ALLOWED`] says
-//! how many lines may and why. The server may not build a key ring on the system clock. `Instant`
-//! stays allowed: monotonic time is what a duration is measured in, and it cannot step back.
+//! how many lines may and why. `Instant` stays allowed: monotonic time is what a duration is
+//! measured in, and it cannot step back.
 
 #![allow(clippy::expect_used)]
 
@@ -30,13 +30,6 @@ const CLOCK_READS: &[&str] = &[
     "now_utc",
     "SystemClock",
     "TimeGuard::system(",
-];
-
-/// Key rings built on the system clock: `DirectoryKeyManager::new` and `with_algorithm` read
-/// `SystemClock` behind the caller's back.
-const UNGUARDED_RINGS: &[&str] = &[
-    "DirectoryKeyManager::new(",
-    "DirectoryKeyManager::with_algorithm(",
 ];
 
 /// The reads allowed anyway: the file, how many lines may read, and why.
@@ -178,13 +171,12 @@ fn the_hosts_time_paths_read_the_time_guard() {
 }
 
 #[test]
-fn the_server_reads_no_clock_of_its_own_and_builds_no_ring_on_one() {
+fn the_server_reads_no_clock_of_its_own() {
     let server = root().join("crates/permguard-server/src");
     let mut files = Vec::new();
     rust_files(&server, &mut files);
     let mut found = Vec::new();
     for file in &files {
-        found.extend(offending(file, UNGUARDED_RINGS));
         let reads = offending(file, CLOCK_READS);
         if reads.len() > allowed(file) {
             found.extend(reads);
@@ -192,7 +184,7 @@ fn the_server_reads_no_clock_of_its_own_and_builds_no_ring_on_one() {
     }
     assert!(
         found.is_empty(),
-        "the server reads the system clock, or builds a ring on it, outside the guard:\n{}",
+        "the server reads the system clock outside the guard:\n{}",
         found.join("\n")
     );
 }

@@ -45,21 +45,20 @@ pub struct Watching {
 pub fn positions(root: &std::path::Path, task: &MirrorTask) -> Vec<(String, u64)> {
     let authority = layout::authority_name(&task.coordinator);
     let label = super::round::task_label(task);
-    let Ok(held) = layout::on_disk(root) else {
-        return Vec::new();
-    };
-    held.into_iter()
-        .filter(|mirror| mirror.authority.as_deref() == Some(authority.as_str()))
+    permguard_mirror::held::mirrors(root)
+        .into_iter()
+        .filter(|mirror| {
+            mirror.identity.authority.as_deref() == Some(authority.as_str())
+                && mirror.identity.task.as_deref() == Some(label.as_str())
+        })
         .filter_map(|mirror| {
-            let path = mirror.path(root);
-            let identity = permguard_mirror::held::identity_of(&path)?;
-            if identity.task.as_deref() != Some(label.as_str()) {
-                return None;
-            }
-            let store = permguard_mirror::FsStore::new(&path);
+            let store = permguard_mirror::FsStore::new(&mirror.path);
             let checkpoint = permguard_mirror::checkpoint::read(&store, "refs/main").ok()??;
             Some((
-                format!("{}/{}/main", mirror.zone_id, mirror.ledger_id),
+                format!(
+                    "{}/{}/main",
+                    mirror.identity.zone_id, mirror.identity.ledger_id
+                ),
                 checkpoint.counter,
             ))
         })
@@ -302,7 +301,7 @@ mod tests {
         dir
     }
 
-    /// A mirror of `task` at `counter`, one of another task beside it, and one under another
+    /// A mirror of `task` at `counter`, one of another task beside it, and one of another
     /// authority that names the same task.
     fn held(root: &std::path::Path, counter: u64) {
         let own = layout::authority_name(&task().coordinator);
@@ -319,11 +318,17 @@ mod tests {
                 super::super::round::task_label(&task()),
             ),
         ] {
-            let path = root.join(&authority).join("zone-z").join(ledger);
+            let path = layout::Mirror {
+                tenant: permguard_core::identifier::Tenant::Application,
+                zone_id: "zone-z".to_owned(),
+                ledger_id: ledger.to_owned(),
+            }
+            .path(root);
             std::fs::create_dir_all(&path).expect("the mirror");
             permguard_mirror::held::record(
                 &path,
                 &permguard_mirror::held::Identity {
+                    tenant: permguard_core::identifier::Tenant::Application,
                     zone_id: "zone-z".into(),
                     zone_name: "acme".into(),
                     ledger_id: ledger.into(),

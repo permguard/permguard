@@ -40,7 +40,7 @@ use crate::storage::{Dir, StorageError};
 
 use super::checkpoint::{
     Anchor, Checkpoint, Keys, envelope_digest, no_checkpoint, ordered, parse_name, read_unverified,
-    witness_name,
+    silent_at, witness_name,
 };
 use super::record::{TrailMeta, genesis};
 use super::trail::{self, CHECKPOINTS, META};
@@ -106,65 +106,15 @@ pub struct Report {
     /// Whether the keys came from outside the volume.
     pub independent: bool,
     pub trails: Vec<TrailReport>,
-    /// The legacy JSON-lines chain, when the directory or the volume holds one (WP-3.8).
-    pub legacy: Option<LegacyReport>,
     /// What concerns the volume rather than one trail: a volume that keeps no index of its trails
     /// (BUG-0156).
     pub warnings: Vec<String>,
-}
-
-/// What verifying the legacy JSON-lines chain found.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LegacyReport {
-    pub directory: String,
-    /// Its verification, or the problem that stopped it.
-    pub outcome: Result<super::jsonl::Verification, String>,
-}
-
-impl LegacyReport {
-    fn render(&self, out: &mut String) {
-        match &self.outcome {
-            Ok(verified) => {
-                let signed = verified
-                    .seals
-                    .iter()
-                    .filter(|seal| {
-                        matches!(seal.signature, super::jsonl::SealSignature::Verified { .. })
-                    })
-                    .count();
-                let _ = writeln!(
-                    out,
-                    "legacy chain {} ok: {} records over {} days{}, {} seals, {signed} with a \
-                     verified signature",
-                    self.directory,
-                    verified.records,
-                    verified.days,
-                    verified
-                        .first_seq
-                        .map(|first| format!(" from record {first}"))
-                        .unwrap_or_default(),
-                    verified.seals.len()
-                );
-                for warning in &verified.warnings {
-                    let _ = writeln!(out, "  ! {warning}");
-                }
-            }
-            Err(problem) => {
-                let _ = writeln!(out, "legacy chain {} FAILED", self.directory);
-                let _ = writeln!(out, "  - {problem}");
-            }
-        }
-    }
 }
 
 impl Report {
     /// Whether every trail verified.
     pub fn sound(&self) -> bool {
         self.trails.iter().all(|trail| trail.problems.is_empty())
-            && self
-                .legacy
-                .as_ref()
-                .is_none_or(|legacy| legacy.outcome.is_ok())
     }
 
     /// The report as `audit verify` prints it.
@@ -263,9 +213,6 @@ impl Report {
                 let _ = writeln!(out, "  - and {} more", trail.more_problems);
             }
         }
-        if let Some(legacy) = &self.legacy {
-            legacy.render(&mut out);
-        }
         let failed = self
             .trails
             .iter()
@@ -273,86 +220,59 @@ impl Report {
             .count();
         let _ = write!(
             out,
-            "{} trails verified, {failed} failed{}",
-            self.trails.len(),
-            match &self.legacy {
-                None => "",
-                Some(LegacyReport { outcome: Ok(_), .. }) => "; legacy chain verified",
-                Some(LegacyReport {
-                    outcome: Err(_), ..
-                }) => "; legacy chain FAILED",
-            }
+            "{} trails verified, {failed} failed",
+            self.trails.len()
         );
         out
     }
 }
 
-/// Verifies the trails below `directory`, a Host volume or its `host/audit/trails`, with the
-/// key document at `keys` or, without it, the volume's `host.operations` keys; the trail the
-/// checkpoint envelope at `held` names is verified from it as well. A directory holding no
-/// trail is refused.
+/// Verifies the trails below `directory`, a Host volume or one of its `trails` directories, with
+/// the key document at `keys` or, without it, the volume's `host.operations` keys; the trail the
+/// checkpoint envelope at `held` names is verified from it as well. A volume's trails are the
+/// Host's own, `host/audit/trails`, and each space's, `spaces/<plane_id>/audit/trails`, every one
+/// sealed with the Host's keys. A directory holding no trail is refused.
 pub fn verify_directory(
     directory: &Path,
     keys: Option<&Path>,
     held: Option<&Path>,
 ) -> Result<Report, String> {
-    // A legacy JSON-lines directory named directly is verified alone, with the keys of the
-    // volume it lies in when `--keys` names none.
-    if super::jsonl::holds_chain(directory) {
-        let (keys, independent) = match keys {
-            Some(path) => (keys_from(path)?, true),
-            None => {
-                let host = host_above(directory).ok_or_else(|| {
-                    format!(
-                        "{} lies in no Host volume publishing `host.operations` keys; pass --keys \
-                         with the keys kept apart",
-                        directory.display()
-                    )
-                })?;
-                (volume_keys(&host)?, false)
-            }
-        };
-        if held.is_some() {
-            return Err(
-                "--checkpoint verifies a Host trail; the directory holds the legacy chain"
-                    .to_owned(),
-            );
-        }
-        return Ok(Report {
-            independent,
-            trails: Vec::new(),
-            warnings: Vec::new(),
-            legacy: Some(LegacyReport {
-                directory: directory.display().to_string(),
-                outcome: super::jsonl::verify(directory, Some(&keys)),
-            }),
-        });
-    }
-    let volume_trails = directory.join("host").join(DIRECTORY).join(TRAILS);
-    let (trails, host) = if volume_trails.is_dir() {
-        (volume_trails, directory.join("host"))
+    let host_audit = directory.join("host").join(DIRECTORY);
+    let (audits, host) = if host_audit.join(TRAILS).is_dir() {
+        (volume_audits(directory)?, directory.join("host"))
     } else {
-        let host = directory
+        // A `trails` directory named alone: the Host's, or a space's below `spaces/<plane_id>/`.
+        let audit = directory
             .parent()
-            .and_then(Path::parent)
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
-        (directory.to_path_buf(), host)
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        let host = host_above(directory).unwrap_or_else(|| {
+            audit
+                .parent()
+                .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+        });
+        (vec![audit], host)
     };
     let (keys, independent) = match keys {
         Some(path) => (keys_from(path)?, true),
         None => (volume_keys(&host)?, false),
     };
-    let dir = Dir::open(&trails).map_err(|error| error.to_string())?;
-    let mut reports = verify_trails(&dir, &keys).map_err(|error| error.to_string())?;
-    let warnings = whole_trails(&host, &mut reports);
-    // The legacy chain the volume migrated, beside its trails.
-    let migrated = host.join(DIRECTORY).join(super::jsonl::DIRECTORY);
-    let legacy = super::jsonl::holds_chain(&migrated).then(|| LegacyReport {
-        directory: migrated.display().to_string(),
-        outcome: super::jsonl::verify(&migrated, Some(&keys)),
-    });
-    if reports.is_empty() && legacy.is_none() {
+    let mut reports = Vec::new();
+    let mut warnings = Vec::new();
+    let mut roots = Vec::new();
+    for audit in &audits {
+        let trails = if audits.len() == 1 && !audit.join(TRAILS).is_dir() {
+            directory.to_path_buf()
+        } else {
+            audit.join(TRAILS)
+        };
+        let dir = Dir::open(&trails).map_err(|error| error.to_string())?;
+        let mut found = verify_trails(&dir, &keys).map_err(|error| error.to_string())?;
+        warnings.extend(indexed_trails(audit, &mut found));
+        reports.extend(found);
+        roots.push(dir);
+    }
+    provisioned_trail(&host, &mut reports);
+    if reports.is_empty() {
         return Err(format!(
             "{} holds no audit trail: name a Host volume or its `host/audit/trails`",
             directory.display()
@@ -377,10 +297,15 @@ pub fn verify_directory(
                     directory.display()
                 )
             })?;
-        let trail_dir = dir
-            .subdir(class, false)
-            .and_then(|class_dir| class_dir.subdir(&trail::resource_digest(resource), false))
-            .map_err(|error| error.to_string())?;
+        let digest = trail::resource_digest(resource);
+        let trail_dir = roots
+            .iter()
+            .find_map(|dir| {
+                dir.subdir(class, false)
+                    .and_then(|class_dir| class_dir.subdir(&digest, false))
+                    .ok()
+            })
+            .ok_or_else(|| format!("the trail `{}` is not found", checkpoint.trail))?;
         match verify_from(&trail_dir, &envelope) {
             Ok(last) => {
                 report.held = Some(format!(
@@ -394,18 +319,34 @@ pub fn verify_directory(
     Ok(Report {
         independent,
         trails: reports,
-        legacy,
         warnings,
     })
 }
 
-/// Adds to `reports` what the trails present cannot say about themselves (BUG-0156): a trail the
-/// index of the volume whose `host/` directory is `host` names and the volume no longer holds, a
-/// trail a Host found deleted whole, and a `security:host` trail missing from a volume with a Host
-/// identity. Answers the warnings about the volume itself.
-fn whole_trails(host: &Path, reports: &mut Vec<TrailReport>) -> Vec<String> {
+/// The audit directories of the volume at `root`: the Host's own, `host/audit`, then each space's
+/// that holds trails, `spaces/<plane_id>/audit`, by plane id.
+fn volume_audits(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut audits = vec![root.join("host").join(DIRECTORY)];
+    let spaces = root.join(crate::spaces::DIRECTORY);
+    if spaces.is_dir() {
+        let mut held: Vec<PathBuf> = std::fs::read_dir(&spaces)
+            .map_err(|error| format!("reading {}: {error}", spaces.display()))?
+            .flatten()
+            .map(|entry| entry.path().join(DIRECTORY))
+            .filter(|audit| audit.join(TRAILS).is_dir())
+            .collect();
+        held.sort();
+        audits.extend(held);
+    }
+    Ok(audits)
+}
+
+/// Adds to `reports`, the trails of the audit directory `audit`, what the trails present cannot
+/// say about themselves (BUG-0156): a trail its index names and the volume no longer holds, and a
+/// trail a Host found deleted whole. Answers the warnings about the directory itself.
+fn indexed_trails(audit: &Path, reports: &mut Vec<TrailReport>) -> Vec<String> {
     let mut warnings = Vec::new();
-    let index_path = host.join(DIRECTORY).join(super::index::DIRECTORY);
+    let index_path = audit.join(super::index::DIRECTORY);
     let entries = if index_path.is_dir() {
         Dir::open(&index_path)
             .and_then(|dir| super::index::entries(&dir))
@@ -460,7 +401,12 @@ fn whole_trails(host: &Path, reports: &mut Vec<TrailReport>) -> Vec<String> {
             }
         }
     }
-    // The provisioning of a Host identity is the first record of its `security:host` trail.
+    warnings
+}
+
+/// Adds to `reports` the `security:host` trail missing from a volume, whose `host/` directory is
+/// `host`, with a Host identity: its provisioning is that trail's first record.
+fn provisioned_trail(host: &Path, reports: &mut Vec<TrailReport>) {
     let provisioned = host
         .join(crate::identity::DIRECTORY)
         .join(crate::identity::INIT)
@@ -480,7 +426,6 @@ fn whole_trails(host: &Path, reports: &mut Vec<TrailReport>) -> Vec<String> {
         );
         reports.push(report);
     }
-    warnings
 }
 
 /// The key document at `path`.
@@ -493,11 +438,13 @@ fn keys_from(path: &Path) -> Result<Keys, String> {
 /// The `host.operations` keys the volume whose `host/` directory is `host` holds: its own ring,
 /// and every ring an identity reset retired under `keys/retired/<host_id>/`, whose keys signed the
 /// checkpoints sealed before it (BUG-0107).
-fn volume_keys(host: &Path) -> Result<Keys, String> {
+pub fn volume_keys(host: &Path) -> Result<Keys, String> {
     let keys_dir = host.join(crate::keys::ring::DIRECTORY);
     let mut keys = Keys::default();
     let mut unread = Vec::new();
-    match crate::keys::ring::export(&keys_dir.join(crate::keys::ring::HOST_OPERATIONS)) {
+    match crate::keys::ring::export(&keys_dir.join(crate::keys::ring::set_of(
+        crate::keys::ring::HOST_OPERATIONS,
+    ))) {
         Ok(text) => keys.absorb(Keys::from_document(&text)?, "this Host's ring"),
         Err(error) => unread.push(error.to_string()),
     }
@@ -541,7 +488,9 @@ fn volume_keys(host: &Path) -> Result<Keys, String> {
 fn host_above(directory: &Path) -> Option<PathBuf> {
     let ring = |host: &Path| {
         host.join(crate::keys::ring::DIRECTORY)
-            .join(crate::keys::ring::HOST_OPERATIONS)
+            .join(crate::keys::ring::set_of(
+                crate::keys::ring::HOST_OPERATIONS,
+            ))
             .is_dir()
     };
     directory.ancestors().find_map(|ancestor| {
@@ -627,6 +576,47 @@ pub fn verify_trail_on(
     report
 }
 
+/// What a record names of where it is shipped and what seals it (`req1-iam-community.md` Audit
+/// Plane, Bound): the `host.operations` key set, at an epoch no later than the one of the first
+/// checkpoint that covers it; and, once a record of the trail named its Audit Plane, every later
+/// one names one too.
+fn bound(
+    record: &super::record::AuditRecord,
+    verified: &[Verified],
+    named_audit_plane: &mut bool,
+    report: &mut TrailReport,
+) {
+    match (&record.audit_plane, *named_audit_plane) {
+        (Some(_), _) => *named_audit_plane = true,
+        (None, true) => report.problem(format!(
+            "record {} names no Audit Plane, after a record of the trail named one",
+            record.seq
+        )),
+        (None, false) => {}
+    }
+    let Some(key) = &record.key else {
+        return;
+    };
+    if key.purpose != crate::keys::ring::HOST_OPERATIONS {
+        report.problem(format!(
+            "record {} names the key purpose `{}`, and its trail is sealed under `{}`",
+            record.seq,
+            key.purpose,
+            crate::keys::ring::HOST_OPERATIONS
+        ));
+    }
+    if let Some(sealing) = verified
+        .iter()
+        .find(|entry| entry.checkpoint.last_seq >= record.seq)
+        && sealing.checkpoint.key_set_epoch < key.epoch
+    {
+        report.problem(format!(
+            "record {} names the key epoch {}, after the epoch {} of {}, which seals it",
+            record.seq, key.epoch, sealing.checkpoint.key_set_epoch, sealing.file
+        ));
+    }
+}
+
 /// One checkpoint whose signature verified.
 struct Verified {
     file: String,
@@ -703,6 +693,20 @@ fn check(
         if checkpoint.previous_checkpoint != previous {
             report.problem(format!(
                 "checkpoint {file} does not chain to the checkpoint before it"
+            ));
+        }
+        // A silent checkpoint repeats the head the one before it sealed: nothing was recorded
+        // between them.
+        if silent_at(&file).is_some()
+            && verified.last().is_none_or(|before| {
+                checkpoint.first_seq != before.checkpoint.last_seq
+                    || checkpoint.last_seq != before.checkpoint.last_seq
+                    || checkpoint.head_digest != before.checkpoint.head_digest
+            })
+        {
+            report.problem(format!(
+                "checkpoint {file} is silent and does not repeat the head of the checkpoint \
+                 before it"
             ));
         }
         if verified
@@ -810,9 +814,11 @@ fn check(
     let mut ranges: BTreeMap<String, (u64, u64)> = BTreeMap::new();
     let mut expected: Option<(u64, Digest)> = None;
     let mut foreign = false;
+    let mut named_audit_plane = false;
     for day in trail::days(dir).map_err(storage)? {
         let records = trail::read_day(dir, &day).map_err(storage)?;
         for record in records {
+            bound(&record, &verified, &mut named_audit_plane, report);
             if record.trail != name && !foreign {
                 foreign = true;
                 report.problem(format!(
@@ -887,8 +893,12 @@ fn check(
         }
     }
 
-    // Each checkpoint against the records it covers.
-    for entry in &verified {
+    // Each checkpoint against the records it covers; a silent one covers none, its head checked
+    // against the checkpoint before it.
+    for entry in verified
+        .iter()
+        .filter(|entry| silent_at(&entry.file).is_none())
+    {
         let (file, checkpoint) = (&entry.file, &entry.checkpoint);
         let seal = parse_name(file).is_some_and(|(_, seq)| seq.is_none());
         match ranges.get(&checkpoint.period) {

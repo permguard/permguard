@@ -2,12 +2,12 @@
   "comment": [
     "Golden vectors of today's evidence and stream formats (WP-0.7); the head statement's are in notp.json (WP-7.1). Computed independently of the Rust codecs, from the published rules; every codec crate reproduces them.",
     "A vector changes only with a protocol version. Target formats are frozen by the packages that design them (status.md, Deferred format freezes).",
-    "Signing key: RFC 8032 section 7.1 test 1 (`seed`), Ed25519, deterministic; `kid` is its RFC 7638 thumbprint (RFC 8037 appendix A.3)."
+    "Signing key: RFC 8032 section 7.1 test 1 (`seed`), Ed25519, deterministic; `kid` is `data.attest:` and its RFC 7638 thumbprint (RFC 8037 appendix A.3), the ring that seals a Data Plane's evidence."
   ],
   "key": {
     "seed": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
     "public": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
-    "kid": "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"
+    "kid": "data.attest:kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"
   },
   "decision_record": [
     {
@@ -180,9 +180,9 @@
       "at": "2026-10-05T10:00:02Z"
     },
     "envelope_jcs": "{\"at\":\"2026-10-05T10:00:02Z\",\"count\":2,\"first_seq\":1,\"head\":\"sha256:94233d455159781748b0d650ff016d812b2e7695a826a18f6ecd87555d615922\",\"last_seq\":2,\"merkle_root\":\"sha256:d093b6850a9eec1b5f879da59ce48864107933d8d807b47d839309a9d628d127\",\"previous_head\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"sampling\":{\"permits\":\"1\"},\"stream\":{\"id\":\"data-plane-7f3a\",\"instance\":\"01931f2c\"}}",
-    "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6ImtQcktfcW14VldhWVZBOXd3QkY2SXVvM3ZWeno3VHhIQ1R3WEJ5Z3JTNGsifQ",
+    "protected": "eyJhbGciOiJFZERTQSIsImtpZCI6ImRhdGEuYXR0ZXN0OmtQcktfcW14VldhWVZBOXd3QkY2SXVvM3ZWeno3VHhIQ1R3WEJ5Z3JTNGsifQ",
     "payload": "eyJhdCI6IjIwMjYtMTAtMDVUMTA6MDA6MDJaIiwiY291bnQiOjIsImZpcnN0X3NlcSI6MSwiaGVhZCI6InNoYTI1Njo5NDIzM2Q0NTUxNTk3ODE3NDhiMGQ2NTBmZjAxNmQ4MTJiMmU3Njk1YTgyNmExOGY2ZWNkODc1NTVkNjE1OTIyIiwibGFzdF9zZXEiOjIsIm1lcmtsZV9yb290Ijoic2hhMjU2OmQwOTNiNjg1MGE5ZWVjMWI1Zjg3OWRhNTljZTQ4ODY0MTA3OTMzZDhkODA3YjQ3ZDgzOTMwOWE5ZDYyOGQxMjciLCJwcmV2aW91c19oZWFkIjoic2hhMjU2OjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJzYW1wbGluZyI6eyJwZXJtaXRzIjoiMSJ9LCJzdHJlYW0iOnsiaWQiOiJkYXRhLXBsYW5lLTdmM2EiLCJpbnN0YW5jZSI6IjAxOTMxZjJjIn19",
-    "signature": "sqIYbrVBGp0gDDFeuaTMw9Uc5yCsZVEgfXX0Ct8ifbATdSEv9_ars6k1S22MqieShwmT-rX8wvxNSo_l32QFCQ"
+    "signature": "FEzfc2ceimXThb6j690JOZF7TTXoOUJRvOflLnVI4GtraguLBs1qRPZ8GF41lktPRRaq70CHd4IXHcjTQCh1BA"
   },
   "input_tag": {
     "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
@@ -340,10 +340,10 @@
       "at": "2026-10-05T10:00:01Z"
     },
     "envelope_jcs": "{\"at\":\"2026-10-05T10:00:01Z\",\"count\":1,\"event_types\":[\"permguard.dogwood.event.v1\"],\"first_seq\":1,\"head\":\"sha256:0d8757b00221a435de2020113a38782c996cc5f397b1770d3151c82e3b8e2303\",\"last_seq\":1,\"merkle_root\":\"sha256:067337c6299ab2f690c183833dbb5734c15c5df5806667f0b34e33d310ff57ef\",\"previous_head\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"record_version\":1,\"stream\":{\"ledger\":\"ledger-1\",\"producer\":{\"class\":\"permguard.event.producer.data-plane.v1\",\"id\":\"data-plane-7f3a\",\"instance\":\"01931f2c\"},\"zone\":\"zone-a\"}}",
-    "protected": "eyJhbGciOiJFZERTQSIsInR5cCI6InBlcm1ndWFyZC5ldmVudC5iYXRjaC52MSIsImtpZCI6ImtQcktfcW14VldhWVZBOXd3QkY2SXVvM3ZWeno3VHhIQ1R3WEJ5Z3JTNGsifQ",
+    "protected": "eyJhbGciOiJFZERTQSIsInR5cCI6InBlcm1ndWFyZC5ldmVudC5iYXRjaC52MSIsImtpZCI6ImRhdGEuYXR0ZXN0OmtQcktfcW14VldhWVZBOXd3QkY2SXVvM3ZWeno3VHhIQ1R3WEJ5Z3JTNGsifQ",
     "payload": "eyJhdCI6IjIwMjYtMTAtMDVUMTA6MDA6MDFaIiwiY291bnQiOjEsImV2ZW50X3R5cGVzIjpbInBlcm1ndWFyZC5kb2d3b29kLmV2ZW50LnYxIl0sImZpcnN0X3NlcSI6MSwiaGVhZCI6InNoYTI1NjowZDg3NTdiMDAyMjFhNDM1ZGUyMDIwMTEzYTM4NzgyYzk5NmNjNWYzOTdiMTc3MGQzMTUxYzgyZTNiOGUyMzAzIiwibGFzdF9zZXEiOjEsIm1lcmtsZV9yb290Ijoic2hhMjU2OjA2NzMzN2M2Mjk5YWIyZjY5MGMxODM4MzNkYmI1NzM0YzE1YzVkZjU4MDY2NjdmMGIzNGUzM2QzMTBmZjU3ZWYiLCJwcmV2aW91c19oZWFkIjoic2hhMjU2OjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJyZWNvcmRfdmVyc2lvbiI6MSwic3RyZWFtIjp7ImxlZGdlciI6ImxlZGdlci0xIiwicHJvZHVjZXIiOnsiY2xhc3MiOiJwZXJtZ3VhcmQuZXZlbnQucHJvZHVjZXIuZGF0YS1wbGFuZS52MSIsImlkIjoiZGF0YS1wbGFuZS03ZjNhIiwiaW5zdGFuY2UiOiIwMTkzMWYyYyJ9LCJ6b25lIjoiem9uZS1hIn19",
-    "signature": "VuZhVXfVz6d2b2-TG1mj7Y7laWvBibGBIAecNzlJ_vuxoey-bnSCF_9Le1XMZtyGEqKihRHgcLWNrJ94aaoACA",
-    "compact": "eyJhbGciOiJFZERTQSIsInR5cCI6InBlcm1ndWFyZC5ldmVudC5iYXRjaC52MSIsImtpZCI6ImtQcktfcW14VldhWVZBOXd3QkY2SXVvM3ZWeno3VHhIQ1R3WEJ5Z3JTNGsifQ.eyJhdCI6IjIwMjYtMTAtMDVUMTA6MDA6MDFaIiwiY291bnQiOjEsImV2ZW50X3R5cGVzIjpbInBlcm1ndWFyZC5kb2d3b29kLmV2ZW50LnYxIl0sImZpcnN0X3NlcSI6MSwiaGVhZCI6InNoYTI1NjowZDg3NTdiMDAyMjFhNDM1ZGUyMDIwMTEzYTM4NzgyYzk5NmNjNWYzOTdiMTc3MGQzMTUxYzgyZTNiOGUyMzAzIiwibGFzdF9zZXEiOjEsIm1lcmtsZV9yb290Ijoic2hhMjU2OjA2NzMzN2M2Mjk5YWIyZjY5MGMxODM4MzNkYmI1NzM0YzE1YzVkZjU4MDY2NjdmMGIzNGUzM2QzMTBmZjU3ZWYiLCJwcmV2aW91c19oZWFkIjoic2hhMjU2OjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJyZWNvcmRfdmVyc2lvbiI6MSwic3RyZWFtIjp7ImxlZGdlciI6ImxlZGdlci0xIiwicHJvZHVjZXIiOnsiY2xhc3MiOiJwZXJtZ3VhcmQuZXZlbnQucHJvZHVjZXIuZGF0YS1wbGFuZS52MSIsImlkIjoiZGF0YS1wbGFuZS03ZjNhIiwiaW5zdGFuY2UiOiIwMTkzMWYyYyJ9LCJ6b25lIjoiem9uZS1hIn19.VuZhVXfVz6d2b2-TG1mj7Y7laWvBibGBIAecNzlJ_vuxoey-bnSCF_9Le1XMZtyGEqKihRHgcLWNrJ94aaoACA"
+    "signature": "rWK2T1WGM4O4scOp843sE-oFUaGpd081NVQjhiATNm7nUso0nKbr4m2VszsxhiyO1PmyZMOCPZMp_2TSqvpcBg",
+    "compact": "eyJhbGciOiJFZERTQSIsInR5cCI6InBlcm1ndWFyZC5ldmVudC5iYXRjaC52MSIsImtpZCI6ImRhdGEuYXR0ZXN0OmtQcktfcW14VldhWVZBOXd3QkY2SXVvM3ZWeno3VHhIQ1R3WEJ5Z3JTNGsifQ.eyJhdCI6IjIwMjYtMTAtMDVUMTA6MDA6MDFaIiwiY291bnQiOjEsImV2ZW50X3R5cGVzIjpbInBlcm1ndWFyZC5kb2d3b29kLmV2ZW50LnYxIl0sImZpcnN0X3NlcSI6MSwiaGVhZCI6InNoYTI1NjowZDg3NTdiMDAyMjFhNDM1ZGUyMDIwMTEzYTM4NzgyYzk5NmNjNWYzOTdiMTc3MGQzMTUxYzgyZTNiOGUyMzAzIiwibGFzdF9zZXEiOjEsIm1lcmtsZV9yb290Ijoic2hhMjU2OjA2NzMzN2M2Mjk5YWIyZjY5MGMxODM4MzNkYmI1NzM0YzE1YzVkZjU4MDY2NjdmMGIzNGUzM2QzMTBmZjU3ZWYiLCJwcmV2aW91c19oZWFkIjoic2hhMjU2OjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJyZWNvcmRfdmVyc2lvbiI6MSwic3RyZWFtIjp7ImxlZGdlciI6ImxlZGdlci0xIiwicHJvZHVjZXIiOnsiY2xhc3MiOiJwZXJtZ3VhcmQuZXZlbnQucHJvZHVjZXIuZGF0YS1wbGFuZS52MSIsImlkIjoiZGF0YS1wbGFuZS03ZjNhIiwiaW5zdGFuY2UiOiIwMTkzMWYyYyJ9LCJ6b25lIjoiem9uZS1hIn19.rWK2T1WGM4O4scOp843sE-oFUaGpd081NVQjhiATNm7nUso0nKbr4m2VszsxhiyO1PmyZMOCPZMp_2TSqvpcBg"
   },
   "merkle": [
     {

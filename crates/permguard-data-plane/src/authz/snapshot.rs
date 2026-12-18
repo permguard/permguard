@@ -507,7 +507,7 @@ mod tests {
             Refusal::NotMirrored,
             "followed, never confirmed"
         );
-        permguard_mirror::held::touch_synced(&mirror);
+        permguard_mirror::held::touch_synced(&mirror, std::time::SystemTime::now());
         assert_eq!(
             head(&mirror).expect_err("no ref"),
             Refusal::Empty,

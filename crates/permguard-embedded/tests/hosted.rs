@@ -12,6 +12,7 @@
 //! | awaits the handle, decides        | the pipeline both transports use, with no transport      |
 //! | asks without the public grant     | the Host's authorization decides, default deny           |
 //! | resolves its shutdown future      | drained and stopped in order, the volume released        |
+//! | composes the shared Planes, its file names neither | both dormant: no space, no facade        |
 //!
 //! A binary of its own: the evaluation path is composed once per process.
 
@@ -30,6 +31,8 @@ const ZONE_ID: &str = "01a1a166-5743-7014-b7bf-197ed0437363";
 const LEDGER_ID: &str = "01a1a166-5747-7d8c-a96a-6e17f5281a37";
 /// A second ledger of the same example, which the configuration grants nobody.
 const CLOSED_LEDGER_ID: &str = "01a1a166-5747-7d8c-a96a-6e17f5281a38";
+/// The Data Plane the configuration runs, attested as.
+const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/local";
 
 /// A configuration file and the volume it names, each the test's own: the server's contract,
 /// with no listener asked for and one public grant, the evaluations of one ledger.
@@ -44,11 +47,38 @@ fn fixture() -> (PathBuf, PathBuf) {
         format!(
             "assurance:\n  profile: development\nworking_dir: {}\nhost:\n  addr: \"off\"\n  \
              authz:\n    public:\n      - operations: [decision.evaluate]\n        selector: \
-             \"plane/data/zone/{ZONE_ID}/ledger/{LEDGER_ID}\"\n",
-            volume.to_str().expect("a UTF-8 path")
+             \"plane/data/tenant/application/profile/native/zone/{ZONE_ID}/ledger/{LEDGER_ID}\"\n\
+             attestation:\n  cert: {}\n  key: {}\n\
+             platform:\n  url: https://localhost:1\n  \
+             identifier: permguard://localhost/global/local/platform-plane\n  anchor: {}\n\
+             dataPlane:\n  attestation:\n    cert: {}\n    key: {}\n",
+            volume.to_str().expect("a UTF-8 path"),
+            dir.join("host.pem").to_str().expect("a UTF-8 path"),
+            dir.join("host.key").to_str().expect("a UTF-8 path"),
+            dir.join("anchor.pem").to_str().expect("a UTF-8 path"),
+            dir.join("data-plane.pem").to_str().expect("a UTF-8 path"),
+            dir.join("data-plane.key").to_str().expect("a UTF-8 path"),
         ),
     )
     .expect("the configuration file");
+    // The Platform Plane names the partition's Planes: its document read before, kept on the
+    // volume, which the Host works on while the Platform Plane does not answer.
+    std::fs::write(
+        dir.join("anchor.pem"),
+        permguard_host::x509::testing::Ca::new("the test's platform anchor", None).pem(),
+    )
+    .expect("the anchor");
+    permguard_host::platform::testing::record("https://localhost:8443")
+        .and_then(|record| permguard_host::platform::testing::keep(&volume, &record))
+        .expect("the platform record");
+    // Every space starts with its attestation: the Data Plane's here, the Host's once its
+    // identity is open.
+    permguard_host::attestation::testing::write_attestation(
+        &dir.join("data-plane.pem"),
+        &dir.join("data-plane.key"),
+        DATA_PLANE,
+    )
+    .expect("the Data Plane's attestation");
     (file, volume)
 }
 
@@ -61,11 +91,26 @@ async fn test_an_application_embeds_the_data_plane_over_a_host_composed_for_it()
     )
     .build()
     .expect("the build's languages are registered once");
+    // The Host's attestation, written once its identity is open, and the client it reads its
+    // Platform Plane with.
+    let embedded = embedded.with_authority_refresh().compose(|composition| {
+        composition.with_host_attestation_provisioner(|config, host_id| {
+            permguard_host::attestation::testing::provision_host(config, host_id)
+                .map_err(anyhow::Error::msg)
+        })
+    });
+    // The partition's Audit and Inventory Planes, composed as the all-in-one composes them: the
+    // file names neither's attestation, so both stay dormant.
+    let (embedded, audit) = embedded.with_audit_plane();
+    let (embedded, inventory) = embedded.with_inventory_plane();
     let config = embedded.config(&file).expect("the server's configuration");
-    examples::provision_as(&config.mirrors_directory(), "basics", ZONE_ID, LEDGER_ID);
+    // The mirrors live in the Data Plane's space: recorded before the Host's first start.
+    let (_, mirrors) = permguard_host::spaces::testing::registered(&volume, DATA_PLANE)
+        .expect("the Data Plane's space");
+    examples::provision_as(&mirrors, "basics", ZONE_ID, LEDGER_ID);
     // The same example again, as a ledger the configuration grants nobody.
     examples::provision_named(
-        &config.mirrors_directory(),
+        &mirrors,
         "basics",
         examples::manifest("basics"),
         (ZONE_ID, examples::ZONE),
@@ -77,6 +122,14 @@ async fn test_an_application_embeds_the_data_plane_over_a_host_composed_for_it()
         // Nothing started when the Host ended first: its own result, below, says why.
         let handle = started.handle().await?;
         assert!(handle.health().is_ready(), "ready once its services run");
+        assert!(
+            audit.plane().await.is_none(),
+            "a dormant Audit Plane composes nothing"
+        );
+        assert!(
+            inventory.plane().await.is_none(),
+            "a dormant Inventory Plane composes nothing"
+        );
 
         let mut decided = 0;
         for (name, case) in examples::cases("basics") {
@@ -124,6 +177,18 @@ async fn test_an_application_embeds_the_data_plane_over_a_host_composed_for_it()
     served.expect("the Host started, drained and stopped");
     let handle = handle.expect("the Plane started on the Host composed for it");
     assert!(!handle.health().is_ready(), "a stopped Host takes no work");
+
+    // Dormant, neither shared Plane was given a space.
+    for kind in [
+        permguard_core::identifier::Kind::AuditPlane,
+        permguard_core::identifier::Kind::InventoryPlane,
+    ] {
+        assert_eq!(
+            permguard_host::spaces::space_at(&volume, kind).expect("the registry reads"),
+            None,
+            "a space for a dormant {kind:?}"
+        );
+    }
 
     // The volume is released, and holds the identity the start provisioned under `development`.
     let claimed = permguard_host::storage::volume::Volume::claim(

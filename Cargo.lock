@@ -2504,22 +2504,78 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 name = "permguard-all-in-one"
 version = "0.1.0"
 dependencies = [
+ "async-stream",
  "base64 0.23.1",
+ "futures-core",
+ "http",
+ "permguard-audit-plane",
+ "permguard-audit-plane-server",
+ "permguard-authority-plane",
  "permguard-authority-plane-server",
+ "permguard-cli",
  "permguard-client",
+ "permguard-conformance",
+ "permguard-contracts",
  "permguard-control-plane-server",
  "permguard-core",
  "permguard-data-plane-server",
  "permguard-host",
+ "permguard-inventory-plane",
+ "permguard-inventory-plane-server",
  "permguard-languages",
+ "permguard-platform-plane-server",
+ "permguard-postgres",
  "permguard-s3",
  "permguard-server",
  "rcgen",
  "ring",
+ "rustls",
  "serde_json",
  "tikv-jemallocator",
  "tokio",
+ "tonic",
+ "tonic-prost",
+ "tower",
+ "x509-parser",
  "zeroize",
+]
+
+[[package]]
+name = "permguard-audit-plane"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "permguard-core",
+ "permguard-host",
+ "permguard-objects",
+ "permguard-postgres",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "permguard-audit-plane-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "permguard-audit-plane",
+ "permguard-client",
+ "permguard-contracts",
+ "permguard-core",
+ "permguard-host",
+ "permguard-s3",
+ "permguard-server",
+ "permguard-transport",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tonic",
+ "tracing",
 ]
 
 [[package]]
@@ -2532,8 +2588,10 @@ dependencies = [
  "permguard-core",
  "permguard-host",
  "permguard-objects",
+ "permguard-owner-only",
  "permguard-postgres",
  "permguard-std",
+ "rcgen",
  "ring",
  "serde",
  "serde_json",
@@ -2551,19 +2609,28 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.23.1",
+ "bytes",
  "http",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "permguard-authority-plane",
  "permguard-contracts",
  "permguard-core",
  "permguard-host",
  "permguard-s3",
  "permguard-server",
+ "permguard-tls",
  "permguard-transport",
  "prost",
+ "rcgen",
+ "ring",
+ "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-rustls",
  "tonic",
  "tonic-prost",
  "tower",
@@ -2590,6 +2657,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "globset",
+ "permguard-audit-plane",
  "permguard-authority-plane",
  "permguard-authority-plane-server",
  "permguard-client",
@@ -2599,11 +2667,13 @@ dependencies = [
  "permguard-decisions",
  "permguard-events",
  "permguard-host",
+ "permguard-inventory-plane",
  "permguard-languages",
  "permguard-notp",
  "permguard-objects",
  "permguard-offline",
  "permguard-owner-only",
+ "permguard-postgres",
  "permguard-s3",
  "permguard-server",
  "permguard-std",
@@ -2646,6 +2716,7 @@ dependencies = [
  "permguard-notp",
  "permguard-objects",
  "permguard-tls",
+ "permguard-transport",
  "prost",
  "prost-types",
  "rcgen",
@@ -2660,6 +2731,7 @@ dependencies = [
  "tonic-prost",
  "tower",
  "tracing",
+ "x509-parser",
  "zeroize",
 ]
 
@@ -2668,6 +2740,7 @@ name = "permguard-conformance"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "bytes",
  "clap",
  "http",
@@ -2688,6 +2761,7 @@ dependencies = [
  "proc-macro2",
  "prost",
  "prost-types",
+ "ring",
  "serde",
  "serde_json",
  "serde_norway",
@@ -2764,12 +2838,16 @@ dependencies = [
  "permguard-server",
  "permguard-std",
  "permguard-stream",
+ "permguard-tls",
  "permguard-transport",
  "prost",
+ "rcgen",
  "ring",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-rustls",
  "tonic",
  "tonic-prost",
  "tower",
@@ -2887,11 +2965,14 @@ name = "permguard-embedded"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "permguard-audit-plane",
  "permguard-client",
  "permguard-core",
  "permguard-data-plane",
+ "permguard-embedded",
  "permguard-events",
  "permguard-host",
+ "permguard-inventory-plane",
  "permguard-languages",
  "permguard-mirror",
  "permguard-objects",
@@ -2962,17 +3043,55 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "hmac",
+ "permguard-canonical",
  "permguard-core",
  "permguard-objects",
  "permguard-owner-only",
+ "rcgen",
  "ring",
  "rustix",
  "serde",
  "serde_json",
+ "serde_norway",
  "sha2",
  "tokio",
  "tracing",
+ "x509-parser",
  "zeroize",
+]
+
+[[package]]
+name = "permguard-inventory-plane"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "permguard-core",
+ "permguard-host",
+ "permguard-postgres",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "tracing",
+]
+
+[[package]]
+name = "permguard-inventory-plane-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "permguard-contracts",
+ "permguard-core",
+ "permguard-host",
+ "permguard-inventory-plane",
+ "permguard-s3",
+ "permguard-server",
+ "permguard-transport",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tonic",
+ "tracing",
 ]
 
 [[package]]
@@ -3105,8 +3224,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "permguard-core",
- "permguard-decisions",
- "permguard-events",
  "permguard-host",
  "permguard-std",
  "ring",
@@ -3128,6 +3245,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "permguard-platform-plane"
+version = "0.1.0"
+dependencies = [
+ "permguard-core",
+ "permguard-host",
+ "serde_norway",
+]
+
+[[package]]
+name = "permguard-platform-plane-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "http-body-util",
+ "permguard-core",
+ "permguard-host",
+ "permguard-platform-plane",
+ "permguard-server",
+ "serde_json",
+ "serde_norway",
+ "tokio",
+ "tower",
+ "tracing",
+]
+
+[[package]]
 name = "permguard-postgres"
 version = "0.1.0"
 dependencies = [
@@ -3139,6 +3283,7 @@ dependencies = [
  "postgres",
  "rustls",
  "serde_json",
+ "serde_norway",
  "tokio",
  "tokio-postgres-rustls",
  "zeroize",
@@ -3156,6 +3301,7 @@ dependencies = [
  "permguard-offline",
  "permguard-std",
  "permguard-stream",
+ "rcgen",
  "serde_json",
  "tokio",
  "tracing",
@@ -3172,10 +3318,12 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "permguard-audit-plane",
  "permguard-authority-plane",
  "permguard-control-plane",
  "permguard-core",
  "permguard-host",
+ "permguard-inventory-plane",
  "permguard-notp",
  "permguard-objects",
  "permguard-postgres",
@@ -3231,6 +3379,7 @@ dependencies = [
  "permguard-std",
  "permguard-stream",
  "permguard-telemetry",
+ "permguard-tls",
  "permguard-transport",
  "prost",
  "rcgen",
@@ -3261,6 +3410,7 @@ dependencies = [
  "hmac",
  "permguard-core",
  "permguard-host",
+ "permguard-owner-only",
  "permguard-std",
  "rcgen",
  "ring",
@@ -3270,6 +3420,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "x509-parser",
  "zeroize",
 ]
 
@@ -3331,6 +3482,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "permguard-core",
+ "rcgen",
+ "ring",
  "rustls",
  "x509-parser",
 ]

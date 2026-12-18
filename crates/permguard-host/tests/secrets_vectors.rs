@@ -6,12 +6,27 @@
 
 #![allow(clippy::expect_used)]
 
+use std::sync::Arc;
+
+use permguard_core::identifier::Tenant;
+use permguard_host::secrets::files::FileSpaceSecrets;
 use permguard_host::secrets::{
-    Coordinator, HostLocal, HostPurpose, KeyVersion, Root, ZoneHandle, ZonePurpose, host_pseudonym,
-    witness_of,
+    Coordinator, HostLocal, HostPurpose, KeyVersion, Root, SpaceSecrets as _, ZoneHandle,
+    ZonePurpose, host_pseudonym, witness_of,
 };
+use permguard_host::spaces::PlaneId;
 use permguard_objects::crypto::kdf;
 use serde_json::Value;
+
+fn scratch(tag: &str) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "permguard-secrets-vectors-{tag}-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&path);
+    path
+}
 
 fn vectors() -> Value {
     let text = std::fs::read_to_string(concat!(
@@ -98,15 +113,31 @@ fn the_zone_root_the_distributed_keys_and_what_they_compute_are_the_generators()
             .to_vec(),
         hex(&v["zone_root"]["key"])
     );
-    let coordinator = || {
-        Coordinator::new(
-            Root::from_material(&coordinator_root, v1()).expect("a root"),
-            authority,
+    // The tenant's zone root, kept in a Control Plane's space as one minted is.
+    let volume = permguard_host::storage::volume::Volume::claim(
+        &scratch("zone-root"),
+        permguard_core::assurance::AssuranceProfile::Development,
+    )
+    .expect("claimed");
+    let secrets = Arc::new(
+        FileSpaceSecrets::open(&volume, PlaneId::from_bytes([0xc1; 16])).expect("the secrets"),
+    );
+    secrets
+        .keep_root(
+            Tenant::Application,
+            v1(),
+            &coordinator_root.clone().try_into().expect("256 bits"),
         )
-    };
+        .expect("kept");
+    let coordinator = || Coordinator::new(Arc::clone(&secrets) as _, authority, v1());
     assert_eq!(
         coordinator()
-            .distributed(ZonePurpose::AuditPseudonym, &zone, &zone)
+            .distributed(
+                Tenant::Application,
+                ZonePurpose::AuditPseudonym,
+                &zone,
+                &zone
+            )
             .expect("derived")
             .to_vec(),
         hex(&v["zone_pseudonym"]["key"])
@@ -114,13 +145,18 @@ fn the_zone_root_the_distributed_keys_and_what_they_compute_are_the_generators()
     let pseudonyms = ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator());
     assert_eq!(
         pseudonyms
-            .pseudonym(&zone, "subject", "alice")
+            .pseudonym(Tenant::Application, &zone, "subject", "alice")
             .expect("a pseudonym"),
         text(&v["zone_pseudonym"]["pseudonym"])
     );
     assert_eq!(
         coordinator()
-            .distributed(ZonePurpose::DecisionCommitment, &zone, &ledger)
+            .distributed(
+                Tenant::Application,
+                ZonePurpose::DecisionCommitment,
+                &zone,
+                &ledger
+            )
             .expect("derived")
             .to_vec(),
         hex(&v["input_tag"]["key"])
@@ -128,6 +164,7 @@ fn the_zone_root_the_distributed_keys_and_what_they_compute_are_the_generators()
     let tags = ZoneHandle::coordinated(ZonePurpose::DecisionCommitment, coordinator());
     assert_eq!(
         tags.mac(
+            Tenant::Application,
             &zone,
             &ledger,
             &[

@@ -17,7 +17,7 @@ description: The zone is the security boundary; a zone has one or more ledgers, 
 
 A [zone](./glossary#zone) is the security boundary: everything inside it is governed together, and nothing crosses it unless it is allowed to.
 A zone has one or more [ledgers](./glossary#ledger), and a ledger is the versioned history of a set of policies.
-A ledger belongs to exactly one zone, for life: nothing moves it to another.
+A ledger belongs to exactly one zone, and a zone to exactly one [tenant](./glossary#tenant), for life: nothing moves either.
 
 <figure class="pgx-zl" role="img" aria-label="Two zones, acme and billing, each a security boundary. Zone acme has the ledgers main-ledger and sessions; zone billing has the ledger invoices. A request naming zone acme and ledger main-ledger reaches that one ledger.">
   <svg class="pgx-zl__wide" viewBox="0 0 760 320" aria-hidden="true" focusable="false">
@@ -40,7 +40,7 @@ A ledger belongs to exactly one zone, for life: nothing moves it to another.
     <text class="pgx-zl__m" x="558" y="70">another boundary</text>
     <rect class="pgx-zl__ledger" x="558" y="92" width="178" height="76" rx="12"/>
     <text class="pgx-zl__s" x="574" y="124">invoices</text>
-    <text class="pgx-zl__m" x="574" y="148">outside acme's grants</text>
+    <text class="pgx-zl__m" x="574" y="148">outside acme's rights</text>
     <path class="pgx-zl__flow" d="M188 158 H204 V130 H232"/>
     <path class="pgx-zl__head" d="M232 124 L240 130 L232 136 Z"/>
   </svg>
@@ -64,7 +64,7 @@ A ledger belongs to exactly one zone, for life: nothing moves it to another.
     <text class="pgx-zl__k" x="32" y="432">ZONE · BILLING</text>
     <rect class="pgx-zl__ledger" x="32" y="460" width="296" height="76" rx="12"/>
     <text class="pgx-zl__s" x="48" y="492">invoices</text>
-    <text class="pgx-zl__m" x="48" y="516">outside acme's grants</text>
+    <text class="pgx-zl__m" x="48" y="516">outside acme's rights</text>
   </svg>
 </figure>
 
@@ -79,27 +79,76 @@ Inside a ledger there is one more level: the partition, where the policies of on
 The manifest is the ledger's contract: which languages it uses, which partitions exist, and which partitions each profile asks.
 How partitions and profiles work is in [Policy as Code](./policy-languages).
 
+### Tenants
+
+Every zone belongs to one tenant, given when the zone is created and never changed.
+Community has two tenants, there from the first start: `administration`, whoever runs the platform, and `application`.
+A new zone is `application`'s unless `--tenant` names another, and no zone is ever `administration`'s.
+A person or an application of `application` reaches only the zones of `application`, and only inside them; `administration` reaches every tenant.
+
+Between the tenant and the zone sits the [resource profile](./glossary#resource-profile), `native`, the only one in Community.
+Every selector and every reference writes it, and one without it, or with another profile, is refused:
+
+| Where     | Example                                                                                                                         |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Selector  | `plane/control/tenant/application/profile/native/zone/<zone id>/*`                                                              |
+| Reference | `permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/acme/ledgers/main-ledger` |
+
+A selector is what a right reaches, a reference is how a workspace names a ledger: the Control Plane's identifier, then the tenant, the profile, the zone and the ledger.
+
+### Fences
+
+An administrator can fence a tenant on a Control Plane, and the Control Plane passes the fence to its Data Planes with the policies they mirror.
+
+| State       | What is served of the tenant                                         |
+| ----------- | -------------------------------------------------------------------- |
+| `open`      | what the tokens allow                                                |
+| `suspended` | reads by `administration`, audit reads, cleanup and the fence itself |
+| `deleting`  | the deletion of its ledgers and zones, and audit reads; final        |
+
+`permguard tenants fence status` lists every Data Plane that has not yet acknowledged the fence.
+
 ## In practice
 
-Create a zone and a ledger in it, then bind a workspace to that ledger:
+Create a zone and a ledger in it, on the Control Plane the CLI names, then bind a workspace to that ledger:
 
 ```sh
+permguard config set control-plane.identifier \
+  permguard://acme.com/global/eu-west-1/control-plane/billing
+
 permguard zones create acme
-permguard ledgers create main-ledger --zone acme
-permguard remote add origin https://permguard.internal:6443
-permguard checkout origin/acme/main-ledger
+permguard ledgers create main-ledger --zone acme --tenant application
+permguard remote add origin permguard://acme.com/global/eu-west-1/control-plane/billing
+permguard checkout origin/tenants/application/profile/native/zones/acme/ledgers/main-ledger
 ```
 
-Your application names both in every check:
+`--tenant` stands beside `--zone` wherever a zone is named, and is `application` when left out.
+Your application names the zone and the ledger in every check:
 
 <!--@include: ../snippets/sdk-check.md-->
+
+Give a person the right to push into that zone only, at the Authority Plane:
+
+```sh
+permguard authority rights set \
+  permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia \
+  --resource permguard://acme.com/global/eu-west-1/control-plane/billing \
+  --scope "ledger-pusher@plane/control/tenant/application/profile/native/zone/<zone id>/*"
+```
+
+Fence the tenant when it must stop:
+
+```sh
+permguard tenants fence application --state suspended
+permguard tenants fence status application
+```
 
 ## Why it matters
 
 <div class="pgx-principles">
   <article><span>Developers</span><h3>One address for your rules.</h3><p>A zone and a ledger name exactly the policies your application is checked against.</p></article>
   <article><span>Platform &amp; IT</span><h3>One zone per blast radius.</h3><p>Put together what one team governs, and split what must never share a token.</p></article>
-  <article><span>Security &amp; CISO</span><h3>Access stops at the boundary.</h3><p>A grant on one zone never spills into another zone.</p></article>
+  <article><span>Security &amp; CISO</span><h3>Access stops at the boundary.</h3><p>A right on one zone never reaches another zone, and a tenant never reaches another tenant.</p></article>
 </div>
 
 ## Go deeper
@@ -107,7 +156,7 @@ Your application names both in every check:
 <div class="pgx-link-grid">
   <a href="./policy-storage"><strong>Git-like Versioning</strong><span>the history inside a ledger</span></a>
   <a href="./policy-languages"><strong>Policy as Code</strong><span>partitions and profiles</span></a>
-  <a href="../authority-plane"><strong>Authority Plane</strong><span>grants, scoped to a zone</span></a>
+  <a href="../authority-plane"><strong>Authority Plane</strong><span>rights, scoped to a zone</span></a>
   <a href="./glossary"><strong>Glossary</strong><span>every term, in one line</span></a>
 </div>
 

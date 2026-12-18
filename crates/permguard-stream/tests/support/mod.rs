@@ -18,6 +18,10 @@ use permguard_core::keys::Jwk;
 use permguard_host::identity::{Identity, Suite, directories, is_provisioned};
 use permguard_host::keys::FileKeyProvider;
 use permguard_host::keys::ring::{DATA_ATTEST, HOST_OPERATIONS, Policy, Ring};
+use permguard_host::spaces::PlaneId;
+
+/// The space the tests' streams are registered in.
+pub const SPACE: PlaneId = PlaneId::from_bytes([0x5a; 16]);
 use permguard_host::membership::record::TaskType;
 use permguard_host::storage::volume::Volume;
 use permguard_host::time::TimeGuard;
@@ -61,7 +65,12 @@ pub fn descriptor() -> Descriptor {
 }
 
 pub fn ledger(n: u8) -> Resource {
-    Resource::ledger("data", "zone-a", format!("ledger-{n}"))
+    Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        "zone-a",
+        format!("ledger-{n}"),
+    )
 }
 
 pub fn unhex(text: &str) -> [u8; 16] {
@@ -123,7 +132,7 @@ impl Host {
             ring
         };
         let operations = ring(HOST_OPERATIONS);
-        let attest = ring(DATA_ATTEST);
+        let attest = ring(permguard_host::keys::ring::testing::DATA_ATTEST);
         Self {
             root: root.to_path_buf(),
             volume,
@@ -148,7 +157,7 @@ impl Host {
             Arc::clone(&self.time),
         )
         .expect("the engine opens")
-        .register_producer(descriptor(), Text)
+        .register_producer(SPACE, descriptor(), Text)
         .expect("registered")
         .with_signer(Arc::clone(&self.attest))
         .expect("the descriptor's ring")
@@ -160,9 +169,9 @@ impl Host {
             .key(resource, self.identity.host_id())
             .expect("a key");
         self.root
-            .join("host")
+            .join("spaces")
+            .join(SPACE.to_string())
             .join(STREAMS)
-            .join("data")
             .join("decisions")
             .join("1")
             .join("producer")

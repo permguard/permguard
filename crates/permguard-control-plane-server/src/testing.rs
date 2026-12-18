@@ -140,24 +140,11 @@ pub fn head_signer_for_tests(keys: TestRing) -> Signer<HeadStatementV1> {
         .unwrap_or_else(|| unreachable!("a declared signer over a composed ring"))
 }
 
-/// A ring on disk under `root`, published and active, for a test that signs with it.
-pub fn ring_for_tests(root: &std::path::Path) -> TestRing {
-    use permguard_core::keys::KeyManager as _;
-
-    let keys = Arc::new(permguard_std::keys::DirectoryKeyManager::new(
-        root.join("keys"),
-        permguard_std::keys::KeyPolicy {
-            publish_ahead: std::time::Duration::ZERO,
-            rotate_every: std::time::Duration::from_secs(3600),
-            retain: std::time::Duration::from_secs(3600),
-            verify_retain: std::time::Duration::from_secs(3600),
-        },
-    ));
-    keys.maintain()
-        .unwrap_or_else(|error| unreachable!("the ring publishes: {error}"));
-    keys.maintain()
-        .unwrap_or_else(|error| unreachable!("the ring activates: {error}"));
-    keys
+/// A ring, its key active, for a test that signs with it.
+pub fn ring_for_tests() -> TestRing {
+    Arc::new(permguard_std::keys::testing::TestRing::new(
+        "control.attest",
+    ))
 }
 
 /// An export manifest signer over `keys`, composed as the Host's `host.operations`, for a test
@@ -203,6 +190,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
     fn create_zone_with(
         &self,
         _: &str,
+        _: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
         panic!("looked up before the gate")
@@ -210,12 +198,14 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn list_zones(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
     ) -> Result<Vec<permguard_core::catalog::Zone>, permguard_core::catalog::CatalogError> {
         panic!("looked up before the gate")
     }
 
     fn get_zone(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
     ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
         panic!("looked up before the gate")
@@ -223,6 +213,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn rename_zone_with(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
         _: &str,
         _: &permguard_core::catalog::Write<'_>,
@@ -232,6 +223,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn delete_zone_with(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Zone, permguard_core::catalog::CatalogError> {
@@ -240,6 +232,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn create_ledger_with(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
         _: &str,
         _: &permguard_core::catalog::Write<'_>,
@@ -249,6 +242,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn list_ledgers(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
     ) -> Result<Vec<permguard_core::catalog::Ledger>, permguard_core::catalog::CatalogError> {
         panic!("looked up before the gate")
@@ -256,6 +250,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn get_ledger(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
         _: &permguard_core::catalog::Selector,
     ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
@@ -264,6 +259,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn rename_ledger_with(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
         _: &permguard_core::catalog::Selector,
         _: &str,
@@ -274,6 +270,7 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn delete_ledger_with(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
         _: &permguard_core::catalog::Selector,
         _: &permguard_core::catalog::Write<'_>,
@@ -283,11 +280,19 @@ impl permguard_core::catalog::Catalog for Untouchable {
 
     fn set_ledger_state_with(
         &self,
+        _tenant: permguard_core::identifier::Tenant,
         _: &permguard_core::catalog::Selector,
         _: &permguard_core::catalog::Selector,
         _: permguard_core::catalog::LedgerState,
         _: &permguard_core::catalog::Write<'_>,
     ) -> Result<permguard_core::catalog::Ledger, permguard_core::catalog::CatalogError> {
+        panic!("looked up before the gate")
+    }
+
+    fn tenants(
+        &self,
+    ) -> Result<Vec<permguard_core::identifier::Tenant>, permguard_core::catalog::CatalogError>
+    {
         panic!("looked up before the gate")
     }
 }
@@ -334,12 +339,21 @@ pub mod exports {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let catalog = Arc::new(FileCatalog::new(root.join("zones")));
-        let zone = catalog.create_zone("delivery").expect("a zone");
+        let zone = catalog
+            .create_zone("delivery", permguard_core::identifier::Tenant::Application)
+            .expect("a zone");
         let ledger = catalog
-            .create_ledger(&Selector::Id(zone.id.clone()), "release")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(zone.id.clone()),
+                "release",
+            )
             .expect("a ledger");
         let store = FileObjectStore::new(
             root.join("zones")
+                .join("tenants")
+                .join("application")
+                .join("zones")
                 .join(&zone.id)
                 .join("ledgers")
                 .join(&ledger.id),
@@ -393,7 +407,7 @@ pub mod exports {
         store
             .write_signature("main", b"a head statement")
             .expect("the statement");
-        let ring = super::ring_for_tests(&root.join("ring"));
+        let ring = super::ring_for_tests();
         Fixture {
             catalog,
             exports: Exports::new(
@@ -420,7 +434,7 @@ pub mod events {
     use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
     use permguard_control_plane::decisions::cursorkey::CursorKeys;
-    use permguard_control_plane::events::store::EventStore;
+    use permguard_control_plane::events::EventIndex;
     use permguard_core::authz::Resource;
     use permguard_core::encoding::hex;
     use permguard_host::composition::{
@@ -517,13 +531,22 @@ pub mod events {
                 .collect())
         }
 
-        fn locate(&self, producer: &[u8; 16], run: &[u8; 16]) -> Result<Option<Resource>, String> {
+        fn locate(
+            &self,
+            tenant: permguard_core::identifier::Tenant,
+            producer: &[u8; 16],
+            run: &[u8; 16],
+        ) -> Result<Option<Resource>, String> {
             Ok(self
                 .runs
                 .lock()
                 .unwrap()
                 .iter()
-                .find(|held| held.run.producer == *producer && held.run.run == *run)
+                .find(|held| {
+                    held.resource.tenant() == Some(tenant)
+                        && held.run.producer == *producer
+                        && held.run.run == *run
+                })
                 .map(|held| held.resource.clone()))
         }
 
@@ -629,17 +652,23 @@ pub mod events {
     }
 
     pub struct Fixture {
-        pub store: Arc<EventStore>,
+        /// The type index, in the Control Plane's data in its space.
+        pub index: Arc<EventIndex>,
         pub consumer: StreamConsumer,
         pub held: Arc<Held>,
         pub keys: CursorKeys,
     }
 
     impl Fixture {
-        /// Two producers holding runs of the ledger; no legacy record.
+        /// Two producers holding runs of the ledger.
         pub fn new(tag: &str) -> Self {
             let root = scratch(tag);
-            let resource = Resource::ledger("data", ZONE, LEDGER);
+            let resource = Resource::ledger(
+                "data",
+                permguard_core::identifier::Tenant::Application,
+                ZONE,
+                LEDGER,
+            );
             let held = Arc::new(Held {
                 runs: Mutex::new(vec![
                     run(&resource, 2, 9, &[LOGIN, "other.v1", LOGIN]),
@@ -647,7 +676,7 @@ pub mod events {
                 ]),
             });
             Self {
-                store: Arc::new(EventStore::open(root.join("store")).expect("a store")),
+                index: Arc::new(EventIndex::new(root.join("data"))),
                 consumer: StreamConsumer::over(Arc::clone(&held) as Arc<dyn StreamConsumerReads>),
                 held,
                 keys: CursorKeys::from_root(ROOT, [1; 16], "events").expect("a cursor key"),
@@ -655,11 +684,12 @@ pub mod events {
         }
     }
 
-    /// The facade a test serves its reads and signers from, over the fixture's store and consumer.
+    /// The facade a test serves its reads and signers from, over the fixture's consumer and index.
     pub fn facade(fixture: &Fixture) -> permguard_control_plane::events::facade::EventFacade {
         permguard_control_plane::events::facade::EventFacade {
+            fences: None,
             members: None,
-            store: Some(Arc::clone(&fixture.store)),
+            index: Some(Arc::clone(&fixture.index)),
             host: Some(fixture.consumer.clone()),
             cursor_key: fixture.keys.clone(),
             catalog: None,

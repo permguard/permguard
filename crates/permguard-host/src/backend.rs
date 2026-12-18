@@ -13,16 +13,18 @@
 //! | the clock's high-water mark   | [`ClockMark`]                                    |
 //! | the identity, its key slots   | [`IdentityStore`], [`SlotStore`]                 |
 //! | the rings                     | [`Home`]                                         |
-//! | the memberships               | [`MemberStore`]                                  |
-//! | the peers' epochs             | [`SeenStore`]                                    |
-//! | the witnesses, delivered keys | [`WitnessStore`], [`DeliveredKeys`], sealed      |
+//! | the memberships, by space     | [`MemberStore`]                                  |
+//! | the witnesses, space secrets  | [`WitnessStore`], [`SpaceSecrets`], sealed       |
 //! | the version witnesses         | [`VersionWitnesses`]                             |
 //! | what is held of the authority | [`HeldStore`]                                    |
 //! | the bootstrap commitment      | [`BootstrapStore`]                               |
 //! | the holds, the plans          | [`HoldStore`], [`ReplayStore`]                   |
 //! | the audit trails              | [`Trails`]                                       |
-//! | the catalog                   | [`Catalog`](permguard_core::catalog::Catalog)    |
+//! | the catalog, by space         | [`Catalog`](permguard_core::catalog::Catalog)    |
 //! | the mutation engine           | [`Engine`], made over the audit's [`Projection`] |
+//! | the space registry            | [`SpaceStore`], under the Host's lease           |
+//! | the platform record           | [`PlatformStore`], under the Host's lease        |
+//! | the backups                   | [`BackupStore`], over the mutation engine        |
 
 use std::sync::Arc;
 
@@ -36,18 +38,39 @@ use crate::identity::witness::VersionWitnesses;
 use crate::keys::registry::Home;
 use crate::keys::slots::SlotStore;
 use crate::membership::store::MemberStore;
+use crate::operations::backup::BackupStore;
 use crate::operations::mutation::{Engine, Projection};
+use crate::platform::PlatformStore;
 use crate::secrets::sealed::Sealer;
-use crate::secrets::{DeliveredKeys, WitnessStore};
-use crate::session::peers::SeenStore;
+use crate::secrets::{SpaceSecrets, WitnessStore};
+use crate::spaces::SpaceStore;
 use crate::time::ClockMark;
+
+/// The space registry of a backend, opened for one start: the lease it takes to add a space is
+/// held until the store is dropped.
+pub type Spaces = Box<dyn Fn() -> Box<dyn SpaceStore> + Send + Sync>;
+
+/// A space's side of its memberships on a backend, made for that space: every row it keeps names
+/// its plane id (`req1-iam-community.md` Host Space Capabilities, Membership sides).
+pub type Members = Box<dyn Fn(crate::spaces::PlaneId) -> Arc<dyn MemberStore> + Send + Sync>;
+
+/// The catalog of a backend, made for the Control Plane's space it is of: every row it keeps names
+/// that space's plane id.
+pub type Catalogs =
+    Box<dyn Fn(crate::spaces::PlaneId) -> Arc<dyn permguard_core::catalog::Catalog> + Send + Sync>;
 
 /// The mutation engine of a backend, made once the audit engine it projects through exists.
 pub type Mutations = Box<dyn Fn(Arc<dyn Projection>) -> Arc<dyn Engine> + Send + Sync>;
 
-/// The delivered zone keys of a backend, sealed by what seals the Host's secrets: made once the
-/// identity is open, since the seal binds its `host_id`.
-pub type Delivered = Box<dyn Fn(Arc<Sealer>) -> Arc<dyn DeliveredKeys> + Send + Sync>;
+/// The Host's backups on a backend, made over the mutation engine whose operations hold with
+/// their barrier and record them.
+pub type Backups = Box<dyn Fn(Arc<dyn Engine>) -> Arc<dyn BackupStore> + Send + Sync>;
+
+/// A space's secrets on a backend, sealed by what seals the Host's secrets and made for that
+/// space: every row names its plane id and tenant (`req1-iam-community.md` Tenants on the volume,
+/// Every backend). Made once the identity is open, since the seal binds its `host_id`.
+pub type Secrets =
+    Box<dyn Fn(Arc<Sealer>, crate::spaces::PlaneId) -> Arc<dyn SpaceSecrets> + Send + Sync>;
 
 /// The root the cursors of the Host's audit queries are issued under, sealed by what seals the
 /// Host's secrets: one root every instance reads, minted once, so a cursor one instance issued
@@ -103,10 +126,11 @@ pub struct Shared {
     pub identity: Arc<dyn IdentityStore>,
     pub identity_slots: Arc<dyn SlotStore>,
     pub rings: Arc<dyn Home + Send + Sync>,
-    pub members: Arc<dyn MemberStore>,
-    pub seen: Arc<dyn SeenStore>,
+    /// Each space's side of its memberships, made for its plane id.
+    pub members: Members,
     pub witnesses: Arc<dyn WitnessStore>,
-    pub delivered: Delivered,
+    /// Each space's secrets, its tenants' zone roots and delivered keys, made for its plane id.
+    pub secrets: Secrets,
     pub versions: Arc<dyn VersionWitnesses>,
     pub held: Arc<dyn HeldStore>,
     pub bootstrap: Arc<dyn BootstrapStore>,
@@ -118,9 +142,18 @@ pub struct Shared {
     /// Whether the backend does not answer now: held by the check that asks [`Shared::ready`],
     /// read by the mutation engine and the token endpoint.
     pub outage: Outage,
-    /// The catalog of zones and ledgers the Control Plane serves.
-    pub catalog: Arc<dyn permguard_core::catalog::Catalog>,
+    /// The catalog of zones and ledgers a Control Plane serves, made for its space.
+    pub catalog: Catalogs,
     pub mutations: Mutations,
+    /// The space registry, a table of the Host's shared state written under its lease.
+    pub spaces: Spaces,
+    /// The platform record, a row of the Host's shared state written under its lease.
+    pub platform: Arc<dyn PlatformStore>,
+    /// The restore marker, a row of the Host's shared state written under its lease.
+    pub restore: Arc<dyn crate::restore::RestoreStore>,
+    /// The Host's application-consistent backups: a barrier every instance holds with, and the
+    /// manifest of the database's rows and the bucket's objects.
+    pub backups: Backups,
     /// What the stores of other crates are made of over the same connection, each found by its
     /// type: the stream consumers' runs, a Plane's stores. Every store of the process is over the
     /// one database and the one bucket.
@@ -142,10 +175,27 @@ impl Shared {
             .map_or(self.home, |provisioned| provisioned.host_id);
         let stamp =
             crate::audit::Stamp::draw(host, build, revision).map_err(|error| error.to_string())?;
-        let audit =
+        Ok((self.mutations)(self.offline_audit(stamp, time)?))
+    }
+
+    /// The audit engine of an offline command on this backend, over the backend's trails, its
+    /// records stamped `stamp`: what [`Shared::offline_engine`] projects through, and what an
+    /// offline command that seals checkpoints, an emergency reset's, holds itself.
+    pub fn offline_audit(
+        &self,
+        stamp: crate::audit::Stamp,
+        time: Arc<crate::time::TimeGuard>,
+    ) -> Result<Arc<crate::audit::Engine>, String> {
+        let engine =
             crate::audit::Engine::over(Arc::clone(&self.trails), Vec::new(), stamp, time, None)
                 .map_err(|error| error.to_string())?;
-        Ok((self.mutations)(Arc::new(audit)))
+        // Every record names the Audit Plane of the platform record the Host holds, an offline
+        // command's too, as on a volume (`req1-iam-community.md` Audit Plane, Bound): a trail that
+        // named one never names none. None is named while the Host holds no record.
+        if let Ok(Some(record)) = self.platform.load() {
+            engine.name_audit_plane(record.audit().identifier.to_string());
+        }
+        Ok(Arc::new(engine))
     }
 
     /// The handle of type `T`, when the backend made one.

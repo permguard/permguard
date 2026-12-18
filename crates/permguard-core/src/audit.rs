@@ -33,8 +33,6 @@ pub enum AuditDestination {
     /// be altered after the fact.
     #[default]
     Tracing,
-    /// Into a file the process appends to, chained so that a later edit is detectable.
-    File,
 }
 
 impl AuditDestination {
@@ -42,12 +40,11 @@ impl AuditDestination {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Tracing => "tracing",
-            Self::File => "file",
         }
     }
 
     /// Every destination a configuration may name.
-    pub const ALL: [Self; 2] = [Self::Tracing, Self::File];
+    pub const ALL: [Self; 1] = [Self::Tracing];
 }
 
 impl FromStr for AuditDestination {
@@ -56,7 +53,12 @@ impl FromStr for AuditDestination {
     fn from_str(value: &str) -> anyhow::Result<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "tracing" | "log" | "" => Ok(Self::Tracing),
-            "file" | "directory" => Ok(Self::File),
+            // D-1109: the JSON-lines file sink is gone, and no alias of it stays.
+            removed @ ("file" | "directory") => anyhow::bail!(
+                "the audit sink `{removed}` is removed: the Host's trails on the volume hold every \
+                 record whatever the sink is; leave `operations.audit.sink` out, or name `tracing`, \
+                 which also writes each record to the log stream"
+            ),
             other => anyhow::bail!(
                 "`{other}` is not an audit destination: expected one of {}",
                 Self::ALL.map(|destination| destination.as_str()).join(", ")
@@ -205,6 +207,7 @@ impl fmt::Display for Subject<'_> {
 pub struct AuditEvent<'a> {
     action: &'a str,
     subject: Subject<'a>,
+    issuer: Option<&'a str>,
     target: Option<&'a str>,
     continuity_id: Option<&'a str>,
     continuity_position: Option<u64>,
@@ -212,6 +215,7 @@ pub struct AuditEvent<'a> {
     outcome: Option<AuditOutcome>,
     facts: &'a [(&'a str, Fact<'a>)],
     operation: Option<(&'a [u8; 16], AuditPhase)>,
+    space: Option<[u8; 16]>,
 }
 
 /// How the recorded action ended (WP-3.5).
@@ -271,6 +275,7 @@ impl<'a> AuditEvent<'a> {
         Self {
             action,
             subject,
+            issuer: None,
             target: None,
             continuity_id: None,
             continuity_position: None,
@@ -278,7 +283,36 @@ impl<'a> AuditEvent<'a> {
             outcome: None,
             facts: &[],
             operation: None,
+            space: None,
         }
+    }
+
+    /// Names the space that acted, by its plane id: set by the Host on every record of a Plane it
+    /// runs, never by the Plane, so the record is kept in that space's trails whatever Plane of
+    /// its kind the Host runs beside it (`req1-iam-community.md` Host Space Capabilities, Audit).
+    pub fn in_space(mut self, plane_id: [u8; 16]) -> Self {
+        self.space = Some(plane_id);
+
+        self
+    }
+
+    /// The space that acted, by its plane id, when the Host named one.
+    pub fn space(&self) -> Option<[u8; 16]> {
+        self.space
+    }
+
+    /// Names who vouched for a principal subject: the issuer of the token that names it, beside
+    /// the identifier, since a principal is the pair (`iss`, `sub`); `None` for a subject no token
+    /// named ([`crate::authz::Principal::issuer`]). Never a credential or a token.
+    pub fn issued_by(mut self, issuer: Option<&'a str>) -> Self {
+        self.issuer = issuer;
+
+        self
+    }
+
+    /// Who vouched for the principal subject, when a token did.
+    pub fn issuer(&self) -> Option<&'a str> {
+        self.issuer
     }
 
     /// Narrows the resource the event concerns below the one the Host assigns its recorder: a

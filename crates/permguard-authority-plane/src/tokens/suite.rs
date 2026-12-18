@@ -11,22 +11,21 @@
 //! | Case                            | Rule of the contract                                       |
 //! | ------------------------------- | ---------------------------------------------------------- |
 //! | `an_empty_store`                | nothing held, revision 0                                   |
-//! | `a_token_draws_an_entry`        | an issue opens the list it needs and draws a free entry    |
-//! | `the_invalid_is_refused`        | a token expires after it is issued and carries a scope     |
+//! | `a_token_draws_an_entry`        | an issue opens a list while fewer than [`OPEN_LISTS`](super::OPEN_LISTS) are, and draws the next of a list's counter |
+//! | `the_invalid_is_refused`        | a token expires after it is issued and carries an element  |
 //! | `a_status_changes_and_ends`     | a change is counted and shown in the list; `INVALID` ends  |
 //! | `an_expired_token_is_left`      | past a clock skew after its expiry a token is not changed  |
-//! | `the_open_list_never_retires`   | whatever expired in it                                     |
+//! | `the_open_list_never_retires`   | an open list never retires, whatever expired in it         |
 //! | `the_newest_token_reads_first`  | live tokens newest first; a key's last use                 |
 //! | `an_operation_is_found`         | a status changed in an operation is found by it            |
 //!
-//! The suite does not retire a closed list: closing one takes [`OPEN_UNTIL`](super::OPEN_UNTIL)
-//! issues.
+//! The suite does not retire a closed list: closing one takes every entry of a list drawn.
 
 #![allow(clippy::expect_used, clippy::panic)]
 
 use std::sync::Arc;
 
-use permguard_core::authz::{Selector, TokenScope};
+use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_host::authz::access_tokens::CLOCK_SKEW;
 use permguard_host::identity::record::uuid_text;
 use permguard_host::operations::journal::OperationId;
@@ -38,14 +37,21 @@ use super::{IssuedToken, TokenDraft, TokenError, TokenStore, status};
 const NOW: u64 = 1_800_000_000;
 const KEY: &str = "pgak_AAAAAAAAAAAAAAAAAAAA";
 
-fn draft(account: &str) -> TokenDraft {
+fn draft(subject: &str) -> TokenDraft {
     TokenDraft {
-        account: account.to_owned(),
+        subject: subject.to_owned(),
         access_key: KEY.to_owned(),
-        scopes: vec![TokenScope {
-            operations: std::iter::once("decision.evaluate".to_owned()).collect(),
+        audience: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned(),
+        details: vec![AuthorizationDetail {
+            actions: std::iter::once("decision.evaluate".to_owned()).collect(),
             selector: Selector::parse("plane/data/*").expect("a selector"),
         }],
+        authority: Some("platform/acme-ca".to_owned()),
+        anchor: Some("ab".repeat(32)),
+        certificate: Some("x5t".to_owned()),
+        key: Some("jkt".to_owned()),
+        serial: Some("0a1b2c".to_owned()),
+        spiffe_id: Some("spiffe://acme.com/ns/billing/sa/billing".to_owned()),
         expires_at: NOW + 3_600,
     }
 }
@@ -72,8 +78,8 @@ fn entry<S: TokenStore + ?Sized>(store: &S, token: &IssuedToken) -> u8 {
         .expect("the entry is in the list")
 }
 
-fn of<'a>(account: &'a str) -> impl Fn(&IssuedToken) -> bool + 'a {
-    move |token| token.account == account
+fn of<'a>(subject: &'a str) -> impl Fn(&IssuedToken) -> bool + 'a {
+    move |token| token.subject == subject
 }
 
 /// How a suite runs something inside one operation of the mutation engine: the token it is
@@ -91,6 +97,68 @@ pub fn run<S: TokenStore + ?Sized>(make: &dyn Fn() -> Arc<S>, operate: Operate<'
     an_expired_token_is_left(&*make());
     the_open_list_never_retires(&*make());
     the_newest_token_reads_first(&*make());
+    a_dr_retires_every_list(&*make());
+    a_deleted_tenant_is_forgotten(&*make());
+}
+
+/// Tenants on the volume, deleting a tenant (D-885): a tenant's tokens are refused forgetting
+/// while one is live, kept while a revoked one has not expired, since its list entry must keep
+/// saying so, and forgotten once every one has expired; the lists keep every entry's status, so
+/// no entry is drawn again, and another tenant's tokens stay.
+fn a_deleted_tenant_is_forgotten<S: TokenStore + ?Sized>(store: &S) {
+    let tenant = "0198f2aa-0000-7000-8000-0000000000d1";
+    let theirs = format!(
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/{tenant}/service-account/payroll"
+    );
+    let gone = permguard_core::identifier::Tenant::parse(tenant).expect("a tenant");
+    let token = store.issue(draft(&theirs), NOW).expect("issued");
+    let kept = store.issue(draft("billing"), NOW).expect("issued");
+    assert!(
+        matches!(store.remove_tenant(gone, NOW), Err(TokenError::Invalid(_))),
+        "a live token of the tenant is revoked before it is forgotten"
+    );
+    store
+        .set_status(None, &of(&theirs), status::INVALID, "t", NOW)
+        .expect("revoked");
+    assert_eq!(
+        store.remove_tenant(gone, NOW).expect("kept"),
+        0,
+        "a revoked token not yet expired is kept"
+    );
+    assert_eq!(entry(store, &token), status::INVALID);
+    let past = token.expires_at;
+    assert_eq!(store.remove_tenant(gone, past).expect("forgotten"), 1);
+    assert!(store.token(&token.jti).expect("the token reads").is_none());
+    assert_eq!(held(store, &kept).status, status::VALID);
+    assert_eq!(store.remove_tenant(gone, past).expect("nothing more"), 0);
+    let next = store.issue(draft("billing"), NOW).expect("issued");
+    assert_ne!(
+        (next.list_id, next.index),
+        (token.list_id, token.index),
+        "no entry is drawn twice"
+    );
+}
+
+/// Restore and clone: a `dr` of the Authority Plane opens new status lists and no list entry is
+/// drawn twice: every list is retired, the open ones too, with the tokens they hold, and the next
+/// token opens a new list at its first entry; a run again retires nothing.
+fn a_dr_retires_every_list<S: TokenStore + ?Sized>(store: &S) {
+    let before = store.issue(draft("billing"), NOW).expect("issued");
+    store.issue(draft("payroll"), NOW).expect("issued");
+    let open = store.list_ids().expect("the lists read").len();
+    assert!(open >= 1, "open lists");
+    let revision_before = revision(store);
+    assert_eq!(
+        store.retire_every_list("restore", NOW).expect("retired"),
+        open
+    );
+    assert!(revision(store) > revision_before, "a change");
+    assert!(store.list_ids().expect("the lists read").is_empty());
+    assert_eq!(store.token(&before.jti).expect("the token reads"), None);
+    assert_eq!(store.retire_every_list("restore", NOW).expect("again"), 0);
+    let after = store.issue(draft("billing"), NOW).expect("issued");
+    assert_ne!(after.list_id, before.list_id, "a new list");
+    assert_eq!(after.index, 0, "from its first entry");
 }
 
 fn an_empty_store<S: TokenStore + ?Sized>(store: &S) {
@@ -116,13 +184,33 @@ fn an_empty_store<S: TokenStore + ?Sized>(store: &S) {
 
 fn a_token_draws_an_entry<S: TokenStore + ?Sized>(store: &S) {
     let first = store.issue(draft("billing"), NOW).expect("issued");
-    let after_first = revision(store);
-    assert!(after_first > 0, "an issue is a change");
     let second = store.issue(draft("payroll"), NOW).expect("issued");
-    assert!(revision(store) > after_first, "and so is the next");
-    assert_eq!(first.list_id, second.list_id, "one open list");
-    assert_ne!(first.index, second.index, "an entry is drawn once");
+    assert_ne!(first.list_id, second.list_id, "several lists open at once");
+    assert_eq!(
+        (first.index, second.index),
+        (0, 0),
+        "each list's counter, from its first entry"
+    );
     assert_ne!(first.jti, second.jti);
+    let mut drawn = vec![(first.list_id, first.index), (second.list_id, second.index)];
+    for _ in 0..super::OPEN_LISTS * 2 {
+        let token = store.issue(draft("more"), NOW).expect("issued");
+        drawn.push((token.list_id, token.index));
+    }
+    let lists: std::collections::BTreeSet<_> = drawn.iter().map(|(list, _)| *list).collect();
+    assert_eq!(
+        lists.len(),
+        super::OPEN_LISTS,
+        "no more lists than open at once"
+    );
+    let mut unique = drawn.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(
+        unique.len(),
+        drawn.len(),
+        "an entry is drawn once in its list"
+    );
     for token in [&first, &second] {
         assert!(usize::try_from(token.index).expect("an index") < ENTRIES);
         assert_eq!(token.status, status::VALID);
@@ -132,10 +220,12 @@ fn a_token_draws_an_entry<S: TokenStore + ?Sized>(store: &S) {
         assert_eq!(&held(store, token), token);
         assert_eq!(entry(store, token), status::VALID);
     }
-    assert_eq!(first.account, "billing");
+    assert_eq!(first.subject, "billing");
+    assert_eq!(first.authority.as_deref(), Some("platform/acme-ca"));
+    assert_eq!(first.certificate.as_deref(), Some("x5t"));
     assert_eq!(
-        store.list_ids().expect("the lists read"),
-        vec![first.list_id]
+        store.list_ids().expect("the lists read").len(),
+        super::OPEN_LISTS
     );
     assert!(
         store
@@ -153,7 +243,7 @@ fn the_invalid_is_refused<S: TokenStore + ?Sized>(store: &S) {
         Err(TokenError::Invalid(_))
     ));
     let mut bare = draft("billing");
-    bare.scopes.clear();
+    bare.details.clear();
     assert!(matches!(
         store.issue(bare, NOW),
         Err(TokenError::Invalid(_))

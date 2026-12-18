@@ -10,15 +10,11 @@ use permguard_core::{ApiError, Disclosure, ErrorClass, Metrics};
 use permguard_stream::Window;
 use serde::Serialize;
 
-use super::read;
-use super::store::{DecisionStore, Scope};
+use super::read::{self, Scope};
 
 /// Everything the routes need, resolved once.
 #[derive(Clone)]
 pub struct DecisionFacade {
-    /// Where records are kept.
-    /// The legacy store; `None` on a backend with no volume, which keeps none (decision X125).
-    pub store: Option<Arc<DecisionStore>>,
     /// What a record may carry in clear to be kept here: `None` leaves it to the producers'
     /// inclusion (see [`permguard_core::Config::decision_ceiling`]).
     pub ceiling: Option<permguard_core::decisions::IncludeSection>,
@@ -33,12 +29,15 @@ pub struct DecisionFacade {
     pub disclosure: Disclosure,
     /// What to count.
     pub metrics: Metrics,
-    /// The Host's consumer of the decision stream: what the public reads answer from besides the
-    /// legacy store (WP-6.1b). `None` when the Host composes none.
+    /// The Host's consumer of the decision stream: the runs it received, the only copy of their
+    /// records, which the public reads answer from (WP-6.1b). `None` when the Host composes none.
     pub host: Option<permguard_host::composition::StreamConsumer>,
-    /// The catalog, turning a tenant route's names into the ids the consumer's streams are keyed
-    /// by (owner decision of 2026-10-18).
+    /// The catalog, turning a tenant route's names into the ids, and the tenant, the consumer's
+    /// runs are filed by (owner decision of 2026-10-18).
     pub catalog: Option<Arc<dyn permguard_core::catalog::Catalog>>,
+    /// The tenants' fences, composed with the catalog: a read of a zone's evidence is served
+    /// only as its tenant's fence serves it (Tenants).
+    pub fences: Option<Arc<crate::fences::Fences>>,
     /// Where this plane is reached, what its discovery document's endpoints are built on.
     pub base_url: String,
     /// Who serves the interface, its build and its phase: the discovery document's common header
@@ -69,6 +68,7 @@ impl DecisionFacade {
     /// `until_seq` of zero means "from `from_seq` onward"; both zero means the whole history.
     pub fn signers_of(
         &self,
+        tenant: permguard_core::identifier::Tenant,
         pdp_id: &str,
         instance: &str,
         from_seq: u64,
@@ -84,74 +84,27 @@ impl DecisionFacade {
             ));
         }
         // A Host run named by its `host_id` and run, as the read names it (WP-6.3b): answered from
-        // the consumer's signer observations of the run's resource.
-        if let Some(view) = self.host_signers(pdp_id, instance, from_seq, until_seq)? {
-            return Ok(view);
-        }
-        // A stream this store never held is a `404`, not an empty manifest: an empty answer
-        // reads as "held, nothing signed yet", and a typo in a producer name must not read as
-        // that.
-        let Some(store) = &self.store else {
-            return Err(ApiError::new(
-                ErrorClass::NotFound,
-                permguard_core::codes::stream::STREAM_UNKNOWN,
-                format!("this store holds no stream for `{pdp_id}/{instance}`"),
-            ));
-        };
-        let exists = store.stream_exists(pdp_id, instance).map_err(|error| {
-            ApiError::new(
-                ErrorClass::Unavailable,
-                permguard_core::codes::stream::STORE_UNAVAILABLE,
-                error.to_string(),
-            )
-        })?;
-        if !exists {
-            return Err(ApiError::new(
-                ErrorClass::NotFound,
-                permguard_core::codes::stream::STREAM_UNKNOWN,
-                format!("this store holds no stream for `{pdp_id}/{instance}`"),
-            ));
-        }
-
-        let until = if until_seq == 0 { u64::MAX } else { until_seq };
-        let state = store.stream_state(pdp_id, instance).map_err(|error| {
-            ApiError::new(
-                ErrorClass::Unavailable,
-                permguard_core::codes::stream::STORE_UNAVAILABLE,
-                error.to_string(),
-            )
-        })?;
-        let signers = store.signers(pdp_id, instance).map_err(|error| {
-            ApiError::new(
-                ErrorClass::Unavailable,
-                permguard_core::codes::stream::STORE_UNAVAILABLE,
-                error.to_string(),
-            )
-        })?;
-
-        let spans = signers.covering(from_seq, until);
-        if spans.len() > permguard_stream::MAX_SIGNER_SPANS {
-            return Err(ApiError::new(
-                ErrorClass::Validation,
-                permguard_core::codes::stream::SIGNER_RANGE_TOO_WIDE,
-                format!(
-                    "this range crosses more than {} signing-key spans; narrow `from_seq` and \
-                     `until_seq`",
-                    permguard_stream::MAX_SIGNER_SPANS
-                ),
-            ));
-        }
-
-        Ok(StreamSignersView {
-            acked: state.acked,
-            spans: spans.to_vec(),
-        })
+        // the consumer's signer observations of the run's resource, among the runs of `tenant`
+        // alone. A run it does not hold is a `404`, not an empty manifest: an empty answer reads
+        // as "held, nothing signed yet", and a typo in a producer name must not read as that.
+        self.host_signers(tenant, pdp_id, instance, from_seq, until_seq)?
+            .ok_or_else(|| {
+                ApiError::new(
+                    ErrorClass::NotFound,
+                    permguard_core::codes::stream::STREAM_UNKNOWN,
+                    format!(
+                        "the Host's stream holds no run `{pdp_id}/{instance}` in the tenant \
+                         `{tenant}`"
+                    ),
+                )
+            })
     }
 
     /// The signers of the Host run `pdp_id`/`instance` names in hex, when the consumer holds it
-    /// (WP-6.3b); `None` for a pair naming no run it holds, which the legacy store then answers.
+    /// among `tenant`'s runs (WP-6.3b); `None` for a pair naming no run it holds there.
     fn host_signers(
         &self,
+        tenant: permguard_core::identifier::Tenant,
         pdp_id: &str,
         instance: &str,
         from_seq: u64,
@@ -171,7 +124,7 @@ impl DecisionFacade {
                 error,
             )
         };
-        let Some(resource) = host.locate(&producer, &run).map_err(unavailable)? else {
+        let Some(resource) = host.locate(tenant, &producer, &run).map_err(unavailable)? else {
             return Ok(None);
         };
         let Some(held) = host
@@ -209,25 +162,25 @@ impl DecisionFacade {
         }))
     }
 
-    /// Reads one bounded block of `scope` from the legacy store and the Host's consumer
-    /// (WP-6.1b): what both transports answer.
+    /// Where its reads find their records: the Host's consumer, and the catalog.
+    fn sources(&self) -> read::Sources<'_> {
+        read::Sources {
+            host: self.host.as_ref(),
+            catalog: self.catalog.as_ref(),
+        }
+    }
+
+    /// Reads one bounded block of `scope` from the Host's consumer (WP-6.1b), in its tenant alone:
+    /// what both transports answer.
     pub fn read(&self, scope: &Scope, window: &Window) -> Result<read::Page, read::ReadError> {
-        read::read_with(
-            &read::Sources {
-                store: self.store.as_deref(),
-                host: self.host.as_ref(),
-                catalog: self.catalog.as_ref(),
-            },
-            scope,
-            &self.cursor_key,
-            window,
-        )
+        read::read_with(&self.sources(), scope, &self.cursor_key, window)
     }
 
     /// The scope `actor` may read under `evidence.read`, resolved to ids (WP-6.3c): refused before
-    /// any lookup when nothing is granted under the plane; an unknown scope `not_found` only
-    /// under a whole-plane grant; a tenant on its ledger; a stream on the ledger of the Host run
-    /// it names, or on the whole plane for a legacy stream mixing tenants.
+    /// any lookup when nothing is granted under the plane, or nothing in the scope's tenant; an
+    /// unknown scope `not_found` only under a whole-plane grant; a tenant on its ledger; a stream
+    /// on the ledger of the Host run it names, or, for a run the consumer does not hold,
+    /// `not_found` only under a whole-plane grant, as an unknown scope.
     pub fn gate(
         &self,
         actor: &permguard_core::authz::Actor,
@@ -235,13 +188,8 @@ impl DecisionFacade {
     ) -> Result<Scope, crate::evidence::Gated<read::ReadError>> {
         use crate::evidence::{self, Gated};
 
-        evidence::admitted(&self.authorization, actor).map_err(Gated::Denied)?;
-        let sources = read::Sources {
-            store: self.store.as_deref(),
-            host: self.host.as_ref(),
-            catalog: self.catalog.as_ref(),
-        };
-        let scope = match read::canonical(&sources, scope) {
+        evidence::admitted_in(&self.authorization, actor, scope.tenant()).map_err(Gated::Denied)?;
+        let scope = match read::canonical(&self.sources(), scope) {
             Ok(scope) => scope,
             Err(error @ read::ReadError::Unknown(_)) => {
                 evidence::unknown(&self.authorization, actor).map_err(Gated::Denied)?;
@@ -250,14 +198,35 @@ impl DecisionFacade {
             Err(error) => return Err(Gated::Refused(error)),
         };
         let allowed = match &scope {
-            Scope::Tenant { zone, ledger } => {
-                evidence::on_ledger(&self.authorization, actor, zone, ledger)
-            }
-            Scope::Stream { pdp_id, instance } => {
-                match self.run_ledger(pdp_id, instance).map_err(Gated::Refused)? {
-                    Some((zone_id, ledger_id)) => {
-                        evidence::on_ledger(&self.authorization, actor, &zone_id, &ledger_id)
-                    }
+            Scope::Tenant {
+                tenant,
+                zone,
+                ledger,
+            } => evidence::on_ledger(
+                &self.authorization,
+                self.fences.as_deref(),
+                actor,
+                *tenant,
+                zone,
+                ledger,
+            ),
+            Scope::Stream {
+                tenant,
+                pdp_id,
+                instance,
+            } => {
+                match self
+                    .run_ledger(*tenant, pdp_id, instance)
+                    .map_err(Gated::Refused)?
+                {
+                    Some((zone_id, ledger_id)) => evidence::on_ledger(
+                        &self.authorization,
+                        self.fences.as_deref(),
+                        actor,
+                        *tenant,
+                        &zone_id,
+                        &ledger_id,
+                    ),
                     None => evidence::on_plane(&self.authorization, actor),
                 }
             }
@@ -266,9 +235,11 @@ impl DecisionFacade {
         Ok(scope)
     }
 
-    /// The ledger of the Host run `pdp_id`/`instance` names in hex, when the consumer holds it.
+    /// The ledger of the Host run `pdp_id`/`instance` names in hex, when the consumer holds it
+    /// among `tenant`'s runs.
     fn run_ledger(
         &self,
+        tenant: permguard_core::identifier::Tenant,
         pdp_id: &str,
         instance: &str,
     ) -> Result<Option<(String, String)>, read::ReadError> {
@@ -281,7 +252,7 @@ impl DecisionFacade {
         };
         Ok(
             match host
-                .locate(&producer, &run)
+                .locate(tenant, &producer, &run)
                 .map_err(read::ReadError::Unavailable)?
             {
                 Some(permguard_core::authz::Resource::Ledger {

@@ -6,21 +6,20 @@
 //!
 //! | Record             | Shape                                                                                         |
 //! | ------------------ | --------------------------------------------------------------------------------------------- |
-//! | host_ref           | {1 host_id, 2 epoch, 3 fingerprint}                                                           |
+//! | space_ref          | {1 host_id, 2 epoch, 3 fingerprint, 4 identifier, 5 plane_id}: a membership's party, a space of a Host |
 //! | limits             | {1 max_body_bytes, 2 max_concurrency, 3 max_rate_per_minute, 4 max_batch_records, 5 retention_seconds} |
 //! | task               | {1 task_id, 2 type, 3 provider_role, 4 consumer_role, 5 selector, 6 resource_types, 7 required, 8 limits, 9 assurance_requirements, 10 version} (10: WP-4.4) |
 //! | capability         | {1 type, 2 version, 3 role}: a contract a Host registered, `provider` or `consumer` (WP-4.4) |
 //! | lease_policy       | {1 max_session_seconds, 2 offline_grace_seconds, 3 clock_skew_seconds, 4 dormant_after_seconds, 5 revoke_after_seconds} |
-//! | ring_pin           | {1 owner, 2 ring, 3 epoch, 4 key_set_digest, 5 binding, 6? retiring} (6: WP-4.5)             |
 //! | ring_statement     | {1 ring, 2 epoch, 3 suite, 4 keys, 5 binding}                                                 |
-//! | manifest payload   | {1 membership_id, 2 coordinator, 3 member, 4 selector, 5 tasks, 6 member_assurance, 7? min_assurance, 8? assurance_binding, 9 ring_pins, 10 epoch, 11 lease_policy, 12? previous_manifest_digest, 13 issued_at, 14 not_after, 15 status} |
+//! | manifest payload   | {1 membership_id, 2 coordinator, 3 member, 4 selector, 5 tasks, 6 member_assurance, 7? min_assurance, 8? assurance_binding, 10 epoch, 11 lease_policy, 12? previous_manifest_digest, 13 issued_at, 14 not_after, 15 status} |
 //! | claim              | {1 control, 2 class, 3 by, 4? record} (WP-4.2)                                                |
 //! | assurance_binding  | {1 member, 2 task_ids, 3 policy_revision, 4 claims, 5 result_digest, 6 appraised_by, 7 issued_at, 8 expires_at, 9 verdict} (WP-4.2) |
 //! | assurance_result   | {1 member, 2 task_ids, 3 policy_revision, 4 claims}, digested (WP-4.2)                       |
-//! | operator_approval  | {1 membership_id, 2 control, 3 principal, 4 task_ids, 5 reason, 6 expires_at, 7 approved_at}, digested and audited (WP-4.2) |
+//! | operator_approval  | {1 membership_id, 2 control, 3 principal, 4 task_ids, 5 reason, 6 expires_at, 7 approved_at, 8 issuer when a token names the operator}, digested and audited (WP-4.2) |
 //! | assurance_evidence | [verifier, evidence], digested and never kept (WP-4.2)                                        |
 //! | lease_request      | {1 membership_id, 2 task_id, 3 epoch, 4 resource, 5 member_boot_id, 6? evidence} (WP-4.3)     |
-//! | lease payload      | {1 membership_id, 2 task_id, 3 epoch, 4 coordinator, 5 member, 6 coordinator_boot_id, 7 member_boot_id, 8 selector, 9 resource, 10 limits, 11 issued_at, 12 expires_at, 13 channel_binding, 14? binding_digest} (WP-4.3) |
+//! | lease payload      | {1 membership_id, 2 task_id, 3 epoch, 4 coordinator, 5 member, 6 coordinator_boot_id, 7 member_boot_id, 8 selector, 9 resource, 10 limits, 11 issued_at, 12 expires_at, 13 channel_binding, 14? binding_digest, 15 coordinator_plane_id, 16 member_plane_id} (WP-4.3) |
 //! | lease_answer       | {1 lease, 2? manifest} (WP-4.3)                                                               |
 //! | task_message       | {1 membership_id, 2 task_id, 3 epoch, 4 request_id, 5 body, 6? kind} (WP-4.3; 6: WP-4.4)      |
 //! | task_answer        | {1 request_id, 2 body} (WP-4.3)                                                               |
@@ -31,14 +30,12 @@
 //! | last_session       | {1 at, 2 member_boot_id}: `progress/<membership_id>/<task_id>.session` (WP-4.4)               |
 //! | watch_request      | {1 positions [{1 key, 2 counter}]} (WP-4.4)                                                   |
 //! | watch_event        | {1 hints [{1 key, 2 head, 3 counter}]}, empty a heartbeat (WP-4.4)                            |
-//! | cutover            | {1 ring, 2 epoch, 3 streams [{1 stream, 2 from_seq}]} (WP-4.5)                              |
-//! | acknowledgement    | {1 ring, 2 epoch, 3 stream, 4 through_seq} (WP-4.5)                                         |
-//! | delivered          | {1 epoch, 2 at}: `progress/<membership_id>/manifest.delivered` (WP-4.5)                     |
 //! | replay_entry       | {1 task_id, 2 request_id, 3 message_digest, 4 answer, 5 seq}: `replay/<membership_id>/` (WP-4.4) |
-//! | invitation         | {1 invite_id, 2 token_key, 3 selector, 4 tasks, 5 expires, 6? expected_fingerprint, 7? min_assurance, 8 max_uses, 9 created_at, 10 created_by} |
-//! | enrollment request | {1 invite_id, 2 token_proof, 3 selector, 4 tasks, 5 member, 6 ring_statements, 7 capabilities} (7: WP-4.4) |
-//! | pending membership | {1 membership_id, 2 invite_id, 3 coordinator, 4 member, 5 selector, 6 tasks, 7 member_assurance, 8 ring_statements, 9 requested_at, 10? coordinator_address, 11? identity, 12 capabilities} (12: WP-4.4) |
-//! | enroll answer      | {1 membership_id, 2 status}                                                                   |
+//! | grant              | {1 grant_id, 2? parent, 3 prefix, 4 selector, 5 tasks, 6 approval, 7? auto_approve_limit, 8? max_instances, 9 max_depth, 10? expires, 11? min_assurance, 12 created_at, 13 created_by, 14? issuer} |
+//! | enrollment request | {5 member, 7 capabilities, 10? authority, 11? endpoints}                                      |
+//! | pending membership | {1 membership_id, 2 grant_id, 3 coordinator, 4 member, 5 selector, 6 tasks, 7 member_assurance, 9 requested_at, 10? coordinator_address, 11? identity, 12 capabilities} (12: WP-4.4) |
+//! | joined             | {1 membership_id, 2 grant_id, 3 status, 4 selector, 5 tasks}                                  |
+//! | enroll answer      | {1 joined, 3 coordinator}                                                                     |
 //! | membership request | {1 action, 2 membership_id, 3? held_epoch}                                                    |
 //! | membership answer  | {1 status, 2 manifests, 3 ring_statements}                                                    |
 //! | journal entry      | {1 seq, 2 kind, 3 subject, 4? epoch, 5 at, 6? operation_id, 7 previous, 8? detail, 9? statements} |
@@ -51,18 +48,19 @@ use std::str::FromStr;
 use permguard_core::assurance::{AssuranceProfile, Control, EvidenceClass};
 use permguard_core::authz::Selector;
 use permguard_core::domains::digest;
+use permguard_core::identifier::{Identifier, Prefix};
 use permguard_objects::cbor::Value;
 use permguard_objects::crypto::suite::Suite;
 use permguard_objects::digest::Digest;
 
 use crate::identity::record::{Labelled, RecordError, encode, is_uuid_v7, uint};
 
-/// The most bytes one record takes: a manifest with its pins, a pending membership with its ring
+/// The most bytes one record takes: a manifest with its tasks, a journal entry with its ring
 /// statements.
 pub const MAX_RECORD_BYTES: usize = 256 * 1024;
 /// The most tasks one membership grants.
 pub const MAX_TASKS: usize = 32;
-/// The most rings one membership pins, or one request presents.
+/// The most ring statements one record carries.
 pub const MAX_RINGS: usize = 16;
 /// The most keys one ring statement carries.
 pub const MAX_KEYS: usize = 64;
@@ -120,17 +118,15 @@ pub enum TaskType {
     DecisionsShip,
     EventsShip,
     EventsImport,
-    AuditCheckpoints,
     ZoneSecrets,
 }
 
 impl TaskType {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::PolicyMirror,
         Self::DecisionsShip,
         Self::EventsShip,
         Self::EventsImport,
-        Self::AuditCheckpoints,
         Self::ZoneSecrets,
     ];
 
@@ -140,7 +136,6 @@ impl TaskType {
             Self::DecisionsShip => "decisions.ship",
             Self::EventsShip => "events.ship",
             Self::EventsImport => "events.import",
-            Self::AuditCheckpoints => "audit.checkpoints",
             Self::ZoneSecrets => "zone.secrets",
         }
     }
@@ -149,7 +144,7 @@ impl TaskType {
     pub fn provider(self) -> Role {
         match self {
             Self::PolicyMirror | Self::EventsImport | Self::ZoneSecrets => Role::Coordinator,
-            Self::DecisionsShip | Self::EventsShip | Self::AuditCheckpoints => Role::Member,
+            Self::DecisionsShip | Self::EventsShip => Role::Member,
         }
     }
 
@@ -161,8 +156,7 @@ impl TaskType {
         }
     }
 
-    /// The kind of membership a grant of the task makes (iteration 05, decision C1):
-    /// `audit.checkpoints` makes none, so it may ride along in any membership.
+    /// The kind of membership a grant of the task makes (iteration 05, decision C1).
     pub fn kind(self) -> Option<MembershipKind> {
         match self {
             Self::PolicyMirror
@@ -170,7 +164,6 @@ impl TaskType {
             | Self::EventsShip
             | Self::EventsImport
             | Self::ZoneSecrets => Some(MembershipKind::Control),
-            Self::AuditCheckpoints => None,
         }
     }
 }
@@ -302,39 +295,61 @@ impl fmt::Display for Status {
     }
 }
 
-/// A Host as a membership pins it: its id, its identity epoch and that epoch's fingerprint.
+/// A membership's party (`req1-iam-community.md` Memberships, Key registration): the space, by
+/// its identifier and its plane id, and its Host, by its id, its identity epoch and the
+/// fingerprint of that identity's first key. The coordinator is a Control Plane's space, the member
+/// the space its registration at that Control Plane names.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HostRef {
+pub struct SpaceRef {
+    pub identifier: Identifier,
     pub host_id: [u8; 16],
+    pub plane_id: [u8; 16],
     pub epoch: u64,
     pub fingerprint: String,
 }
 
-impl HostRef {
+impl SpaceRef {
+    /// Whether this party is the space of `member`, a session's registration: the same
+    /// identifier, Host and plane id.
+    pub fn is(&self, member: &crate::session::Member) -> bool {
+        self.identifier == member.identifier
+            && self.host_id == member.host_id
+            && self.plane_id == member.plane_id
+    }
+
     fn value(&self) -> Result<Value, RecordError> {
         Ok(Value::Map(vec![
             (Value::Int(1), Value::Bytes(self.host_id.to_vec())),
             (Value::Int(2), uint(self.epoch)?),
             (Value::Int(3), Value::Text(self.fingerprint.clone())),
+            (Value::Int(4), Value::Text(self.identifier.to_string())),
+            (Value::Int(5), Value::Bytes(self.plane_id.to_vec())),
         ]))
     }
 
     fn read(value: Value) -> Result<Self, RecordError> {
-        let mut map = Labelled::from_value(value, "a host reference")?;
-        let host = Self {
-            host_id: map.id(1)?,
-            epoch: map.uint(2)?,
-            fingerprint: map.text(3)?,
-        };
+        let mut map = Labelled::from_value(value, "a space reference")?;
+        let host_id = map.id(1)?;
+        let epoch = map.uint(2)?;
+        let fingerprint = map.text(3)?;
+        let identifier = Identifier::parse(&map.text(4)?)
+            .map_err(|error| RecordError(format!("a space reference's identifier: {error}")))?;
+        let plane_id = map.id(5)?;
         map.finish()?;
-        if !is_uuid_v7(&host.host_id) || host.epoch == 0 {
+        if !is_uuid_v7(&host_id) || epoch == 0 {
             return Err(RecordError(
-                "a host reference names a UUIDv7 Host and an epoch from 1".to_owned(),
+                "a space reference names a UUIDv7 Host and an epoch from 1".to_owned(),
             ));
         }
-        Digest::parse(&host.fingerprint)
+        Digest::parse(&fingerprint)
             .map_err(|_| RecordError("a fingerprint is `sha256:` and 64 hex digits".to_owned()))?;
-        Ok(host)
+        Ok(Self {
+            identifier,
+            host_id,
+            plane_id,
+            epoch,
+            fingerprint,
+        })
     }
 }
 
@@ -620,34 +635,6 @@ fn capabilities_value(capabilities: &[Capability]) -> Result<Value, RecordError>
     ))
 }
 
-/// A manifest's pins: one current set per owner and ring, and at most one retiring set beside
-/// it, of a lower epoch (WP-4.5).
-fn check_pins(pins: Vec<RingPin>) -> Result<Vec<RingPin>, RecordError> {
-    for pin in &pins {
-        let same = |retiring: bool| {
-            pins.iter()
-                .filter(|other| {
-                    other.owner == pin.owner && other.ring == pin.ring && other.retiring == retiring
-                })
-                .collect::<Vec<_>>()
-        };
-        if same(pin.retiring).len() != 1 {
-            return Err(RecordError(format!(
-                "the {} `{}` is pinned twice",
-                pin.owner.as_str(),
-                pin.ring
-            )));
-        }
-        if pin.retiring && !same(false).iter().any(|current| current.epoch > pin.epoch) {
-            return Err(RecordError(format!(
-                "a retiring `{}` needs a current set of a later epoch",
-                pin.ring
-            )));
-        }
-    }
-    Ok(pins)
-}
-
 /// Reads the tasks of a record: at most [`MAX_TASKS`], ids unique.
 fn read_tasks(values: Vec<Value>) -> Result<Vec<Task>, RecordError> {
     if values.len() > MAX_TASKS {
@@ -846,60 +833,7 @@ impl MemberRecord {
     }
 }
 
-/// A ring a membership pins: whose, which, at what epoch and set, and the identity-signed
-/// binding that vouches for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RingPin {
-    pub owner: Role,
-    pub ring: String,
-    pub epoch: u64,
-    pub key_set_digest: [u8; 32],
-    pub binding: Vec<u8>,
-    /// The set a re-pin replaced, kept to verify the spans below each stream's cutover until
-    /// they are acknowledged (WP-4.5, owner decision); label 6 present only when set.
-    pub retiring: bool,
-}
-
-impl RingPin {
-    pub(crate) fn value(&self) -> Result<Value, RecordError> {
-        Ok(Value::Map(
-            vec![
-                (Value::Int(1), Value::Text(self.owner.as_str().to_owned())),
-                (Value::Int(2), Value::Text(self.ring.clone())),
-                (Value::Int(3), uint(self.epoch)?),
-                (Value::Int(4), Value::Bytes(self.key_set_digest.to_vec())),
-                (Value::Int(5), Value::Bytes(self.binding.clone())),
-            ]
-            .into_iter()
-            .chain(self.retiring.then_some((Value::Int(6), Value::Bool(true))))
-            .collect(),
-        ))
-    }
-
-    pub(crate) fn read(value: Value) -> Result<Self, RecordError> {
-        let mut map = Labelled::from_value(value, "a ring pin")?;
-        let pin = Self {
-            owner: map.text(1)?.parse()?,
-            ring: map.text(2)?,
-            epoch: map.uint(3)?,
-            key_set_digest: map.fixed(4)?,
-            binding: map.bytes(5)?,
-            retiring: match map.optional_value(6)? {
-                None => false,
-                Some(Value::Bool(true)) => true,
-                Some(_) => {
-                    return Err(RecordError(
-                        "a ring pin's label 6 is `true` or absent".to_owned(),
-                    ));
-                }
-            },
-        };
-        map.finish()?;
-        Ok(pin)
-    }
-}
-
-/// A ring as a Host presents it for pinning: its keys and the binding of their set.
+/// A key set as a Host presents it: its keys and the binding of their set to its identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RingStatement {
     pub ring: String,
@@ -1008,15 +942,14 @@ impl RestoreAnchor {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     pub membership_id: [u8; 16],
-    pub coordinator: HostRef,
-    pub member: HostRef,
+    pub coordinator: SpaceRef,
+    pub member: SpaceRef,
     pub selector: Selector,
     pub tasks: Vec<Task>,
     pub member_assurance: AssuranceProfile,
     pub min_assurance: Option<AssuranceProfile>,
     /// The coordinator's appraisal of the controls the tasks require; `None` when none does.
     pub assurance_binding: Option<AssuranceBinding>,
-    pub ring_pins: Vec<RingPin>,
     pub epoch: u64,
     pub lease_policy: LeasePolicy,
     /// The digest of the manifest this one succeeds; `None` at genesis.
@@ -1051,15 +984,6 @@ impl Manifest {
         if let Some(binding) = &self.assurance_binding {
             pairs.push((Value::Int(8), binding.value()?));
         }
-        pairs.push((
-            Value::Int(9),
-            Value::Array(
-                self.ring_pins
-                    .iter()
-                    .map(RingPin::value)
-                    .collect::<Result<_, _>>()?,
-            ),
-        ));
         pairs.push((Value::Int(10), uint(self.epoch)?));
         pairs.push((Value::Int(11), self.lease_policy.value()?));
         if let Some(previous) = &self.previous {
@@ -1078,14 +1002,10 @@ impl Manifest {
     pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
         bounded(bytes, "a membership manifest")?;
         let mut map = Labelled::read(bytes, "a membership manifest")?;
-        let pins = map.array(9)?;
-        if pins.len() > MAX_RINGS {
-            return Err(RecordError(format!("at most {MAX_RINGS} ring pins")));
-        }
         let manifest = Self {
             membership_id: map.id(1)?,
-            coordinator: HostRef::read(map.value(2)?)?,
-            member: HostRef::read(map.value(3)?)?,
+            coordinator: SpaceRef::read(map.value(2)?)?,
+            member: SpaceRef::read(map.value(3)?)?,
             selector: selector(&map.text(4)?)?,
             tasks: read_tasks(map.array(5)?)?,
             member_assurance: profile(&map.text(6)?)?,
@@ -1094,11 +1014,6 @@ impl Manifest {
                 .optional_value(8)?
                 .map(AssuranceBinding::read)
                 .transpose()?,
-            ring_pins: check_pins(
-                pins.into_iter()
-                    .map(RingPin::read)
-                    .collect::<Result<_, _>>()?,
-            )?,
             epoch: map.uint(10)?,
             lease_policy: LeasePolicy::read(map.value(11)?)?,
             previous: map.optional_digest(12)?,
@@ -1259,7 +1174,7 @@ impl FromStr for Verdict {
 /// A coordinator's appraisal of a member's controls, signed in the manifest (WP-4.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssuranceBinding {
-    pub member: HostRef,
+    pub member: SpaceRef,
     /// The tasks requiring controls, sorted, each once.
     pub task_ids: Vec<String>,
     pub policy_revision: Digest,
@@ -1274,7 +1189,7 @@ pub struct AssuranceBinding {
 
 /// The canonical bytes of an appraisal's result: the member, the tasks, the policy and the claims.
 pub fn result_bytes(
-    member: &HostRef,
+    member: &SpaceRef,
     task_ids: &[String],
     policy_revision: &Digest,
     claims: &[Claim],
@@ -1292,7 +1207,7 @@ pub fn result_bytes(
 
 /// The digest of an appraisal's result, which the binding names.
 pub fn result_digest(
-    member: &HostRef,
+    member: &SpaceRef,
     task_ids: &[String],
     policy_revision: &Digest,
     claims: &[Claim],
@@ -1335,7 +1250,7 @@ impl AssuranceBinding {
             )));
         }
         let binding = Self {
-            member: HostRef::read(map.value(1)?)?,
+            member: SpaceRef::read(map.value(1)?)?,
             task_ids: map.texts(2)?,
             policy_revision: map.digest(3)?,
             claims: claims
@@ -1425,11 +1340,14 @@ pub struct OperatorApproval {
     pub reason: String,
     pub expires_at: u64,
     pub approved_at: u64,
+    /// The Authority Plane that vouched for the operator: a principal is the pair (`iss`,
+    /// `sub`); `None` for one no token names, the recovery principal.
+    pub issuer: Option<String>,
 }
 
 impl OperatorApproval {
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
-        encode(vec![
+        let mut pairs = vec![
             (Value::Int(1), Value::Bytes(self.membership_id.to_vec())),
             (Value::Int(2), Value::Text(self.control.name().to_owned())),
             (Value::Int(3), Value::Text(self.principal.clone())),
@@ -1437,7 +1355,11 @@ impl OperatorApproval {
             (Value::Int(5), Value::Text(self.reason.clone())),
             (Value::Int(6), uint(self.expires_at)?),
             (Value::Int(7), uint(self.approved_at)?),
-        ])
+        ];
+        if let Some(issuer) = &self.issuer {
+            pairs.push((Value::Int(8), Value::Text(issuer.clone())));
+        }
+        encode(pairs)
     }
 
     /// The digest the claim cites the approval by.
@@ -1478,20 +1400,19 @@ pub fn check_reason(reason: &str) -> Result<(), RecordError> {
 }
 
 /// The Authority Plane a Host trusts (iteration 05, decision C7): the issuer, normalized
-/// without a trailing slash, none when the Host trusts none, and the audience. Two Hosts of one
-/// `control` relationship trust one.
+/// without a trailing slash, none when the Host trusts none. Two Hosts of one `control`
+/// relationship trust one. A token names its one destination in `aud`, never a cluster's audience
+/// (`req1-iam-community.md` After the token: every API, One audience a Plane).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Authority {
     pub issuer: Option<String>,
-    pub audience: String,
 }
 
 impl Authority {
-    /// The pair `issuer` and `audience` name, the issuer normalized.
-    pub fn new(issuer: Option<&str>, audience: &str) -> Self {
+    /// The Authority Plane of `issuer`, normalized.
+    pub fn new(issuer: Option<&str>) -> Self {
         Self {
             issuer: issuer.map(crate::authz::authority::normalized),
-            audience: audience.to_owned(),
         }
     }
 
@@ -1500,34 +1421,30 @@ impl Authority {
         if let Some(issuer) = &self.issuer {
             pairs.push((Value::Int(1), Value::Text(issuer.clone())));
         }
-        pairs.push((Value::Int(2), Value::Text(self.audience.clone())));
         Value::Map(pairs)
     }
 
     pub(crate) fn read(value: Value) -> Result<Self, RecordError> {
         let mut map = Labelled::from_value(value, "an authority")?;
         let issuer = map.optional_text(1)?;
-        let audience = map.text(2)?;
         map.finish()?;
-        if audience.trim().is_empty()
-            || issuer
-                .as_deref()
-                .is_some_and(|issuer| issuer.trim().is_empty())
+        if issuer
+            .as_deref()
+            .is_some_and(|issuer| issuer.trim().is_empty())
         {
             return Err(RecordError(
-                "an authority names an audience, and an issuer only when it has one".to_owned(),
+                "an authority names an issuer only when it has one".to_owned(),
             ));
         }
-        Ok(Self::new(issuer.as_deref(), &audience))
+        Ok(Self::new(issuer.as_deref()))
     }
 
-    /// The pair as an operator reads it: `<issuer> (audience <audience>)`.
+    /// The Authority Plane as an operator reads it: its issuer.
     pub fn describe(&self) -> String {
-        format!(
-            "{} (audience {})",
-            self.issuer.as_deref().unwrap_or("no Authority Plane"),
-            self.audience
-        )
+        self.issuer
+            .as_deref()
+            .unwrap_or("no Authority Plane")
+            .to_owned()
     }
 }
 
@@ -1611,121 +1528,238 @@ fn optional_endpoints(map: &mut Labelled, label: i64) -> Result<Option<Endpoints
     map.optional_value(label)?.map(Endpoints::read).transpose()
 }
 
-/// An invitation, as the coordinator keeps it: never the token, only its hash.
+/// Whom a grant admits (`req1-iam-community.md` Memberships, Prefix): every identifier under an
+/// identifier prefix, whole segments ending with `/`, or one identifier.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Invitation {
-    pub invite_id: [u8; 16],
-    /// The public key the invitation's token derives: nothing the coordinator holds signs.
-    pub token_key: [u8; 32],
-    pub selector: Selector,
-    pub tasks: Vec<Task>,
-    pub expires: u64,
-    pub expected_fingerprint: Option<String>,
-    pub min_assurance: Option<AssuranceProfile>,
-    pub max_uses: u64,
-    pub created_at: u64,
-    pub created_by: String,
-    /// The member name requested, or fixed by the invitation; the approval decides.
-    pub name: Option<String>,
-    /// The groups requested, or fixed by the invitation; the approval decides.
-    pub groups: Option<Vec<String>>,
+pub enum Admits {
+    Prefix(Prefix),
+    One(Identifier),
 }
 
-impl Invitation {
-    pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
-        let mut pairs = vec![
-            (Value::Int(1), Value::Bytes(self.invite_id.to_vec())),
-            (Value::Int(2), Value::Bytes(self.token_key.to_vec())),
-            (Value::Int(3), Value::Text(self.selector.to_string())),
-            (Value::Int(4), tasks_value(&self.tasks)?),
-            (Value::Int(5), uint(self.expires)?),
-        ];
-        if let Some(fingerprint) = &self.expected_fingerprint {
-            pairs.push((Value::Int(6), Value::Text(fingerprint.clone())));
+impl Admits {
+    /// Reads a prefix, ending with `/`, or one identifier, each in its canonical form.
+    pub fn parse(text: &str) -> Result<Self, permguard_core::identifier::ParseError> {
+        if text.ends_with('/') {
+            Prefix::parse(text).map(Self::Prefix)
+        } else {
+            Identifier::parse(text).map(Self::One)
         }
-        if let Some(min) = self.min_assurance {
-            pairs.push((Value::Int(7), Value::Text(min.as_str().to_owned())));
+    }
+
+    /// Whether `identifier` is one this admits.
+    pub fn admits(&self, identifier: &Identifier) -> bool {
+        match self {
+            Self::Prefix(prefix) => prefix.covers(identifier),
+            Self::One(one) => one == identifier,
+        }
+    }
+
+    /// Whether everything `inner` admits this admits too: what a grant under another keeps.
+    pub fn within(&self, outer: &Self) -> bool {
+        match (self, outer) {
+            (Self::Prefix(inner), Self::Prefix(outer)) => {
+                inner == outer || outer.covers_prefix(inner)
+            }
+            (Self::One(one), outer) => outer.admits(one),
+            (Self::Prefix(_), Self::One(_)) => false,
+        }
+    }
+}
+
+impl fmt::Display for Admits {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Prefix(prefix) => write!(f, "{prefix}"),
+            Self::One(one) => write!(f, "{one}"),
+        }
+    }
+}
+
+/// How a request inside a grant is approved: at once, within the grant's limit, or by an
+/// operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Approval {
+    Automatic,
+    Manual,
+}
+
+impl Approval {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Automatic => "automatic",
+            Self::Manual => "manual",
+        }
+    }
+}
+
+impl FromStr for Approval {
+    type Err = RecordError;
+
+    fn from_str(text: &str) -> Result<Self, RecordError> {
+        match text {
+            "automatic" => Ok(Self::Automatic),
+            "manual" => Ok(Self::Manual),
+            _ => Err(RecordError(format!(
+                "`{text}` is not an approval: `automatic` or `manual`"
+            ))),
+        }
+    }
+}
+
+/// The most levels of grants a lineage may hold.
+pub const MAX_DEPTH: u64 = 8;
+
+/// A grant of a coordinating space (`req1-iam-community.md` Grants and delegation): the instances
+/// it admits, what their memberships reach and run, and how they are approved; made under
+/// `parent`, or with no parent inside its maker's own `members.grant`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grant {
+    pub grant_id: [u8; 16],
+    /// The grant it was made under: every dimension of this one keeps within it.
+    pub parent: Option<[u8; 16]>,
+    pub admits: Admits,
+    pub selector: Selector,
+    pub tasks: Vec<Task>,
+    pub approval: Approval,
+    /// With `automatic`: the joins approved at once, shared by every grant under it.
+    pub auto_approve_limit: Option<u64>,
+    /// When set, a join beyond it is refused outright.
+    pub max_instances: Option<u64>,
+    /// The levels of grants its lineage may hold from it down, itself included: 1, no grant of a
+    /// grant, by default.
+    pub max_depth: u64,
+    pub expires: Option<u64>,
+    pub min_assurance: Option<AssuranceProfile>,
+    pub created_at: u64,
+    /// Who made it: the principal's identifier, and the Authority Plane that vouched for it.
+    pub created_by: String,
+    pub issuer: Option<String>,
+}
+
+impl Grant {
+    pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
+        let mut pairs = vec![(Value::Int(1), Value::Bytes(self.grant_id.to_vec()))];
+        if let Some(parent) = &self.parent {
+            pairs.push((Value::Int(2), Value::Bytes(parent.to_vec())));
         }
         pairs.extend([
-            (Value::Int(8), uint(self.max_uses)?),
-            (Value::Int(9), uint(self.created_at)?),
-            (Value::Int(10), Value::Text(self.created_by.clone())),
+            (Value::Int(3), Value::Text(self.admits.to_string())),
+            (Value::Int(4), Value::Text(self.selector.to_string())),
+            (Value::Int(5), tasks_value(&self.tasks)?),
+            (
+                Value::Int(6),
+                Value::Text(self.approval.as_str().to_owned()),
+            ),
         ]);
-        if let Some(name) = &self.name {
-            pairs.push((Value::Int(11), Value::Text(name.clone())));
+        if let Some(limit) = self.auto_approve_limit {
+            pairs.push((Value::Int(7), uint(limit)?));
         }
-        if let Some(groups) = &self.groups {
-            pairs.push((Value::Int(12), groups_value(groups)));
+        if let Some(limit) = self.max_instances {
+            pairs.push((Value::Int(8), uint(limit)?));
+        }
+        pairs.push((Value::Int(9), uint(self.max_depth)?));
+        if let Some(expires) = self.expires {
+            pairs.push((Value::Int(10), uint(expires)?));
+        }
+        if let Some(min) = self.min_assurance {
+            pairs.push((Value::Int(11), Value::Text(min.as_str().to_owned())));
+        }
+        pairs.extend([
+            (Value::Int(12), uint(self.created_at)?),
+            (Value::Int(13), Value::Text(self.created_by.clone())),
+        ]);
+        if let Some(issuer) = &self.issuer {
+            pairs.push((Value::Int(14), Value::Text(issuer.clone())));
         }
         encode(pairs)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
-        bounded(bytes, "an invitation")?;
-        let mut map = Labelled::read(bytes, "an invitation")?;
-        let invitation = Self {
-            invite_id: map.id(1)?,
-            token_key: map.fixed(2)?,
-            selector: selector(&map.text(3)?)?,
-            tasks: read_tasks(map.array(4)?)?,
-            expires: map.uint(5)?,
-            expected_fingerprint: map.optional_text(6)?,
-            min_assurance: map.optional_text(7)?.as_deref().map(profile).transpose()?,
-            max_uses: map.uint(8)?,
-            created_at: map.uint(9)?,
-            created_by: map.text(10)?,
-            name: map.optional_text(11)?.map(member_name).transpose()?,
-            groups: map.optional_array(12)?.map(read_groups).transpose()?,
+        bounded(bytes, "a grant")?;
+        let mut map = Labelled::read(bytes, "a grant")?;
+        let grant = Self {
+            grant_id: map.id(1)?,
+            parent: map.optional_id(2)?,
+            admits: Admits::parse(&map.text(3)?)
+                .map_err(|error| RecordError(format!("a grant's prefix: {error}")))?,
+            selector: selector(&map.text(4)?)?,
+            tasks: read_tasks(map.array(5)?)?,
+            approval: map.text(6)?.parse()?,
+            auto_approve_limit: map.optional_uint(7)?,
+            max_instances: map.optional_uint(8)?,
+            max_depth: map.uint(9)?,
+            expires: map.optional_uint(10)?,
+            min_assurance: map.optional_text(11)?.as_deref().map(profile).transpose()?,
+            created_at: map.uint(12)?,
+            created_by: map.text(13)?,
+            issuer: map.optional_text(14)?,
         };
         map.finish()?;
-        if invitation.max_uses != 1 {
-            return Err(RecordError("an invitation is used once".to_owned()));
+        grant.check()?;
+        Ok(grant)
+    }
+
+    /// What every grant holds whatever its lineage: a depth from 1, a limit only with
+    /// `automatic` and an expiry with it, tasks within its selector.
+    pub fn check(&self) -> Result<(), RecordError> {
+        if self.max_depth == 0 || self.max_depth > MAX_DEPTH {
+            return Err(RecordError(format!(
+                "a grant's `max_depth` is 1 to {MAX_DEPTH}"
+            )));
         }
-        Ok(invitation)
+        if self.approval == Approval::Manual && self.auto_approve_limit.is_some() {
+            return Err(RecordError(
+                "an `auto_approve_limit` is a limit of an `automatic` grant".to_owned(),
+            ));
+        }
+        if self.approval == Approval::Automatic
+            && (self.auto_approve_limit.is_none() || self.expires.is_none())
+        {
+            return Err(RecordError(
+                "an `automatic` grant is bounded: an `auto_approve_limit` and an expiry".to_owned(),
+            ));
+        }
+        if self.max_instances == Some(0) {
+            return Err(RecordError(
+                "a grant's `max_instances` is from 1".to_owned(),
+            ));
+        }
+        if self.tasks.is_empty() || self.tasks.len() > MAX_TASKS {
+            return Err(RecordError(format!("a grant gives 1 to {MAX_TASKS} tasks")));
+        }
+        for task in &self.tasks {
+            task.check()?;
+            if !self.selector.covers(&task.selector) {
+                return Err(RecordError(format!(
+                    "the task `{}` reaches outside the grant's selector",
+                    task.task_id
+                )));
+            }
+        }
+        name(&self.created_by, "a grant's maker")?;
+        Ok(())
     }
 }
 
-/// What an enrolling member asks for, its bytes bound into the session transcript.
+/// What a joining space asks: nothing it names but itself, the grants that admit it deciding
+/// what each of its memberships reaches and runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnrollRequest {
-    pub invite_id: [u8; 16],
-    /// The token key's Ed25519 signature over the coordinator, the member and the exporter.
-    pub token_proof: [u8; 64],
-    pub selector: Selector,
-    pub tasks: Vec<Task>,
-    pub member: HostRef,
-    pub ring_statements: Vec<RingStatement>,
+    pub member: SpaceRef,
     /// The contracts the member registered (WP-4.4).
     pub capabilities: Vec<Capability>,
-    /// The member name requested, or fixed by the invitation; the approval decides.
-    pub name: Option<String>,
-    /// The groups requested, or fixed by the invitation; the approval decides.
-    pub groups: Option<Vec<String>>,
-    /// The Authority Plane the member trusts, when the invitation named the coordinator's
-    /// (iteration 05, decision C7).
+    /// The Authority Plane the member trusts (iteration 05, decision C7).
     pub authority: Option<Authority>,
-    /// Where the member is reached, when the invitation named the coordinator's pair: a
-    /// coordinator of iteration 05 (decisions C8 and I5).
+    /// Where the member is reached (iteration 05, decisions C8 and I5).
     pub endpoints: Option<Endpoints>,
 }
 
 impl EnrollRequest {
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
         let mut pairs = vec![
-            (Value::Int(1), Value::Bytes(self.invite_id.to_vec())),
-            (Value::Int(2), Value::Bytes(self.token_proof.to_vec())),
-            (Value::Int(3), Value::Text(self.selector.to_string())),
-            (Value::Int(4), tasks_value(&self.tasks)?),
             (Value::Int(5), self.member.value()?),
-            (Value::Int(6), statements_value(&self.ring_statements)?),
             (Value::Int(7), capabilities_value(&self.capabilities)?),
         ];
-        if let Some(name) = &self.name {
-            pairs.push((Value::Int(8), Value::Text(name.clone())));
-        }
-        if let Some(groups) = &self.groups {
-            pairs.push((Value::Int(9), groups_value(groups)));
-        }
         if let Some(authority) = &self.authority {
             pairs.push((Value::Int(10), authority.value()));
         }
@@ -1739,15 +1773,8 @@ impl EnrollRequest {
         bounded(bytes, "an enrollment request")?;
         let mut map = Labelled::read(bytes, "an enrollment request")?;
         let request = Self {
-            invite_id: map.id(1)?,
-            token_proof: map.fixed(2)?,
-            selector: selector(&map.text(3)?)?,
-            tasks: read_tasks(map.array(4)?)?,
-            member: HostRef::read(map.value(5)?)?,
-            ring_statements: read_statements(map.array(6)?)?,
+            member: SpaceRef::read(map.value(5)?)?,
             capabilities: read_capabilities(map.array(7)?)?,
-            name: map.optional_text(8)?.map(member_name).transpose()?,
-            groups: map.optional_array(9)?.map(read_groups).transpose()?,
             authority: optional_authority(&mut map, 10)?,
             endpoints: optional_endpoints(&mut map, 11)?,
         };
@@ -1756,24 +1783,17 @@ impl EnrollRequest {
     }
 }
 
-/// The digest the session `hello` and transcript cite a request by: over its bytes.
-pub fn request_digest(bytes: &[u8]) -> Digest {
-    let mut input = digest::MEMBERSHIP_REQUEST.as_bytes().to_vec();
-    input.extend_from_slice(bytes);
-    Digest::compute(&input)
-}
-
 /// A membership waiting for approval, as the enrollment created it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pending {
     pub membership_id: [u8; 16],
-    pub invite_id: [u8; 16],
-    pub coordinator: HostRef,
-    pub member: HostRef,
+    /// The one grant the membership was made under (Grants and delegation, Lineage).
+    pub grant_id: [u8; 16],
+    pub coordinator: SpaceRef,
+    pub member: SpaceRef,
     pub selector: Selector,
     pub tasks: Vec<Task>,
     pub member_assurance: AssuranceProfile,
-    pub ring_statements: Vec<RingStatement>,
     pub requested_at: u64,
     /// Where the member reaches its coordinator: the member's copy only.
     pub coordinator_address: Option<String>,
@@ -1782,9 +1802,9 @@ pub struct Pending {
     pub identity: Option<Vec<u8>>,
     /// The contracts the member declared in its request (WP-4.4).
     pub capabilities: Vec<Capability>,
-    /// The member name requested, or fixed by the invitation; the approval decides.
+    /// The member name the approval gave; none before it.
     pub name: Option<String>,
-    /// The groups requested, or fixed by the invitation; the approval decides.
+    /// The groups the approval gave; none before it.
     pub groups: Option<Vec<String>>,
     /// The Authority Plane the other Host trusts (iteration 05, decision C7): the member's on
     /// the coordinator's copy, the coordinator's on the member's.
@@ -1795,7 +1815,7 @@ impl Pending {
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
         let mut pairs = vec![
             (Value::Int(1), Value::Bytes(self.membership_id.to_vec())),
-            (Value::Int(2), Value::Bytes(self.invite_id.to_vec())),
+            (Value::Int(2), Value::Bytes(self.grant_id.to_vec())),
             (Value::Int(3), self.coordinator.value()?),
             (Value::Int(4), self.member.value()?),
             (Value::Int(5), Value::Text(self.selector.to_string())),
@@ -1804,7 +1824,6 @@ impl Pending {
                 Value::Int(7),
                 Value::Text(self.member_assurance.as_str().to_owned()),
             ),
-            (Value::Int(8), statements_value(&self.ring_statements)?),
             (Value::Int(9), uint(self.requested_at)?),
         ];
         if let Some(address) = &self.coordinator_address {
@@ -1831,13 +1850,12 @@ impl Pending {
         let mut map = Labelled::read(bytes, "a pending membership")?;
         let pending = Self {
             membership_id: map.id(1)?,
-            invite_id: map.id(2)?,
-            coordinator: HostRef::read(map.value(3)?)?,
-            member: HostRef::read(map.value(4)?)?,
+            grant_id: map.id(2)?,
+            coordinator: SpaceRef::read(map.value(3)?)?,
+            member: SpaceRef::read(map.value(4)?)?,
             selector: selector(&map.text(5)?)?,
             tasks: read_tasks(map.array(6)?)?,
             member_assurance: profile(&map.text(7)?)?,
-            ring_statements: read_statements(map.array(8)?)?,
             requested_at: map.uint(9)?,
             coordinator_address: map.optional_text(10)?,
             identity: map.optional_bytes(11)?,
@@ -1851,18 +1869,65 @@ impl Pending {
     }
 }
 
-/// What the coordinator answers an enrollment.
+/// One membership an enrollment made or found under a grant that admits the member.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Joined {
+    pub membership_id: [u8; 16],
+    pub grant_id: [u8; 16],
+    /// `pending`, or `active` once approved at once inside an automatic grant.
+    pub status: Status,
+    pub selector: Selector,
+    pub tasks: Vec<Task>,
+}
+
+impl Joined {
+    fn value(&self) -> Result<Value, RecordError> {
+        Ok(Value::Map(vec![
+            (Value::Int(1), Value::Bytes(self.membership_id.to_vec())),
+            (Value::Int(2), Value::Bytes(self.grant_id.to_vec())),
+            (Value::Int(3), Value::Text(self.status.as_str().to_owned())),
+            (Value::Int(4), Value::Text(self.selector.to_string())),
+            (Value::Int(5), tasks_value(&self.tasks)?),
+        ]))
+    }
+
+    fn read(value: Value) -> Result<Self, RecordError> {
+        let mut map = Labelled::from_value(value, "a joined membership")?;
+        let joined = Self {
+            membership_id: map.id(1)?,
+            grant_id: map.id(2)?,
+            status: map.text(3)?.parse()?,
+            selector: selector(&map.text(4)?)?,
+            tasks: read_tasks(map.array(5)?)?,
+        };
+        map.finish()?;
+        Ok(joined)
+    }
+}
+
+/// What the coordinator answers an enrollment: every membership of the member under the grants
+/// that admit it, made now or held before, none when no grant admits it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnrollAnswer {
-    pub membership_id: [u8; 16],
-    pub status: Status,
+    pub joined: Vec<Joined>,
+    /// The coordinating party the memberships record: the Control Plane's space, on the Host the
+    /// session proved.
+    pub coordinator: SpaceRef,
 }
 
 impl EnrollAnswer {
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
         encode(vec![
-            (Value::Int(1), Value::Bytes(self.membership_id.to_vec())),
-            (Value::Int(2), Value::Text(self.status.as_str().to_owned())),
+            (
+                Value::Int(1),
+                Value::Array(
+                    self.joined
+                        .iter()
+                        .map(Joined::value)
+                        .collect::<Result<_, _>>()?,
+                ),
+            ),
+            (Value::Int(3), self.coordinator.value()?),
         ])
     }
 
@@ -1870,8 +1935,12 @@ impl EnrollAnswer {
         bounded(bytes, "an enrollment answer")?;
         let mut map = Labelled::read(bytes, "an enrollment answer")?;
         let answer = Self {
-            membership_id: map.id(1)?,
-            status: map.text(2)?.parse()?,
+            joined: map
+                .array(1)?
+                .into_iter()
+                .map(Joined::read)
+                .collect::<Result<_, _>>()?,
+            coordinator: SpaceRef::read(map.value(3)?)?,
         };
         map.finish()?;
         Ok(answer)
@@ -1956,8 +2025,8 @@ impl MembershipRequest {
 }
 
 /// What the coordinator answers a `membership` session: the status, the manifests the member
-/// does not hold yet, oldest first, and the statements of the coordinator's pinned rings, which
-/// verify them.
+/// does not hold yet, oldest first, and the statements of the coordinator's `host.operations` set
+/// each was signed under.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MembershipAnswer {
     pub status: Status,
@@ -2001,14 +2070,19 @@ impl MembershipAnswer {
 /// What a journal entry records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// An invitation was issued; the detail is the invitation.
-    Invited,
-    /// An invitation was revoked before use.
-    InviteRevoked,
-    /// A member enrolled, consuming its invitation; the detail is the pending membership.
+    /// A grant was made; the detail is the grant.
+    Granted,
+    /// A grant was suspended: it, every grant and every membership under it serve nothing until
+    /// resumed.
+    GrantSuspended,
+    /// A suspended grant was resumed.
+    GrantResumed,
+    /// A grant was revoked, for good, with every grant under it.
+    GrantRevoked,
+    /// A member enrolled under a grant; the detail is the pending membership.
     Enrolled,
     /// A manifest was issued or accepted: approval, rejection, suspension, resumption, fence,
-    /// revocation, expiry or a re-pin; the detail is the signed manifest.
+    /// revocation or expiry; the detail is the signed manifest.
     Manifest,
     /// The member side joined a coordinator: the detail is the pending membership as the member
     /// keeps it.
@@ -2018,25 +2092,24 @@ pub enum Kind {
     /// The coordinator saw an epoch it never issued: the membership is held for review until
     /// revoked (WP-4.3); the entry's epoch is the one seen.
     Held,
-    /// A member's cutover to a re-pinned set; the detail is the [`Cutover`] (WP-4.5).
-    Cutover,
-    /// A stream's spans under a retiring set acknowledged; the detail is the
-    /// [`Acknowledgement`] (WP-4.5).
-    Acknowledged,
+    /// The coordinator learnt that the Authority Plane revoked the Host its subject names, by
+    /// `host_id`: held revoked from then on, across restarts (Revocation, Host compromised).
+    HostRevoked,
 }
 
 impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Invited => "invited",
-            Self::InviteRevoked => "invite_revoked",
+            Self::Granted => "granted",
+            Self::GrantSuspended => "grant_suspended",
+            Self::GrantResumed => "grant_resumed",
+            Self::GrantRevoked => "grant_revoked",
             Self::Enrolled => "enrolled",
             Self::Manifest => "manifest",
             Self::Joined => "joined",
             Self::Orphaned => "orphaned",
             Self::Held => "held",
-            Self::Cutover => "cutover",
-            Self::Acknowledged => "acknowledged",
+            Self::HostRevoked => "host_revoked",
         }
     }
 }
@@ -2046,15 +2119,16 @@ impl FromStr for Kind {
 
     fn from_str(text: &str) -> Result<Self, RecordError> {
         [
-            Self::Invited,
-            Self::InviteRevoked,
+            Self::Granted,
+            Self::GrantSuspended,
+            Self::GrantResumed,
+            Self::GrantRevoked,
             Self::Enrolled,
             Self::Manifest,
             Self::Joined,
             Self::Orphaned,
             Self::Held,
-            Self::Cutover,
-            Self::Acknowledged,
+            Self::HostRevoked,
         ]
         .into_iter()
         .find(|kind| kind.as_str() == text)
@@ -2067,7 +2141,7 @@ impl FromStr for Kind {
 pub struct Entry {
     pub seq: u64,
     pub kind: Kind,
-    /// The invitation or membership the entry is about.
+    /// The grant or membership the entry is about.
     pub subject: [u8; 16],
     pub epoch: Option<u64>,
     pub at: u64,
@@ -2287,6 +2361,9 @@ pub struct Lease {
     pub epoch: u64,
     pub coordinator: [u8; 16],
     pub member: [u8; 16],
+    /// The coordinating Control Plane's space, and the member's, beside their Hosts.
+    pub coordinator_plane_id: [u8; 16],
+    pub member_plane_id: [u8; 16],
     pub coordinator_boot_id: [u8; 16],
     pub member_boot_id: [u8; 16],
     pub selector: Selector,
@@ -2322,6 +2399,11 @@ impl Lease {
         if let Some(binding) = &self.binding_digest {
             pairs.push((Value::Int(14), Value::Text(binding.to_string())));
         }
+        pairs.push((
+            Value::Int(15),
+            Value::Bytes(self.coordinator_plane_id.to_vec()),
+        ));
+        pairs.push((Value::Int(16), Value::Bytes(self.member_plane_id.to_vec())));
         encode(pairs)
     }
 
@@ -2343,6 +2425,8 @@ impl Lease {
             expires_at: map.uint(12)?,
             channel_binding: map.fixed(13)?,
             binding_digest: map.optional_digest(14)?,
+            coordinator_plane_id: map.id(15)?,
+            member_plane_id: map.id(16)?,
         };
         map.finish()?;
         if lease.epoch == 0 || lease.expires_at <= lease.issued_at {
@@ -2423,10 +2507,6 @@ pub enum MessageKind {
     Progress,
     /// A [`WatchRequest`]: the session then belongs to the watch.
     Watch,
-    /// A [`RingStatement`] the member's ring moved to: the re-pin (WP-4.5).
-    Repin,
-    /// A [`Cutover`] fixing each stream's first sequence under the new set (WP-4.5).
-    Cutover,
 }
 
 impl MessageKind {
@@ -2435,8 +2515,6 @@ impl MessageKind {
             Self::Handler => None,
             Self::Progress => Some("progress"),
             Self::Watch => Some("watch"),
-            Self::Repin => Some("repin"),
-            Self::Cutover => Some("cutover"),
         }
     }
 
@@ -2445,8 +2523,6 @@ impl MessageKind {
             None => Ok(Self::Handler),
             Some("progress") => Ok(Self::Progress),
             Some("watch") => Ok(Self::Watch),
-            Some("repin") => Ok(Self::Repin),
-            Some("cutover") => Ok(Self::Cutover),
             Some(other) => Err(RecordError(format!("`{other}` is not a task message kind"))),
         }
     }
@@ -2931,13 +3007,8 @@ impl ReplayEntry {
     }
 }
 
-/// The most streams one cutover names (WP-4.5).
-pub const MAX_STREAMS: usize = 64;
-/// The longest stream name.
-pub const MAX_STREAM_BYTES: usize = 256;
-
 impl RingStatement {
-    /// The statement's bytes, as a re-pin carries it (WP-4.5).
+    /// The statement's bytes, as a session's proof, a shipped batch or a journal entry carries it.
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
         let Value::Map(pairs) = self.value()? else {
             return Err(RecordError("a ring statement is a map".to_owned()));
@@ -2951,147 +3022,4 @@ impl RingStatement {
             .map_err(|error| RecordError(format!("a ring statement: {error}")))?;
         Self::read(value)
     }
-}
-
-fn ring_name(text: String) -> Result<String, RecordError> {
-    bounded_text(text, MAX_NAME_BYTES, "a ring")
-}
-
-/// A member's cutover to the set a re-pin accepted: the first sequence each stream signs under
-/// it (WP-4.5, owner decision); the old set verifies only below.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Cutover {
-    pub ring: String,
-    /// The ring epoch the re-pin accepted.
-    pub epoch: u64,
-    /// `(stream, from_seq)`, in stream order, each once.
-    pub streams: Vec<(String, u64)>,
-}
-
-impl Cutover {
-    pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
-        let mut streams = self.streams.clone();
-        streams.sort();
-        encode(vec![
-            (Value::Int(1), Value::Text(self.ring.clone())),
-            (Value::Int(2), uint(self.epoch)?),
-            (
-                Value::Int(3),
-                Value::Array(
-                    streams
-                        .iter()
-                        .map(|(stream, from)| {
-                            Ok(Value::Map(vec![
-                                (Value::Int(1), Value::Text(stream.clone())),
-                                (Value::Int(2), uint(*from)?),
-                            ]))
-                        })
-                        .collect::<Result<_, RecordError>>()?,
-                ),
-            ),
-        ])
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
-        bounded(bytes, "a cutover")?;
-        let mut map = Labelled::read(bytes, "a cutover")?;
-        let ring = ring_name(map.text(1)?)?;
-        let epoch = map.uint(2)?;
-        let values = map.array(3)?;
-        map.finish()?;
-        // None when the member signs no stream under the ring (owner decision, after the review).
-        if values.len() > MAX_STREAMS {
-            return Err(RecordError(format!(
-                "a cutover names at most {MAX_STREAMS} streams"
-            )));
-        }
-        let mut streams = Vec::with_capacity(values.len());
-        for value in values {
-            let mut stream = Labelled::from_value(value, "a cutover stream")?;
-            let name = bounded_text(stream.text(1)?, MAX_STREAM_BYTES, "a stream")?;
-            let from = stream.uint(2)?;
-            stream.finish()?;
-            streams.push((name, from));
-        }
-        if !streams.windows(2).all(|pair| pair[0].0 < pair[1].0) {
-            return Err(RecordError(
-                "a cutover names its streams in order, each once".to_owned(),
-            ));
-        }
-        Ok(Self {
-            ring,
-            epoch,
-            streams,
-        })
-    }
-}
-
-/// One stream's spans under a retiring set, acknowledged through `through_seq` (WP-4.5).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Acknowledgement {
-    pub ring: String,
-    pub epoch: u64,
-    pub stream: String,
-    pub through_seq: u64,
-}
-
-impl Acknowledgement {
-    pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
-        encode(vec![
-            (Value::Int(1), Value::Text(self.ring.clone())),
-            (Value::Int(2), uint(self.epoch)?),
-            (Value::Int(3), Value::Text(self.stream.clone())),
-            (Value::Int(4), uint(self.through_seq)?),
-        ])
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
-        small_bounded(bytes, "an acknowledgement")?;
-        let mut map = Labelled::read(bytes, "an acknowledgement")?;
-        let acknowledgement = Self {
-            ring: ring_name(map.text(1)?)?,
-            epoch: map.uint(2)?,
-            stream: bounded_text(map.text(3)?, MAX_STREAM_BYTES, "a stream")?,
-            through_seq: map.uint(4)?,
-        };
-        map.finish()?;
-        Ok(acknowledgement)
-    }
-}
-
-/// The last manifest epoch a coordinator delivered to its member, by a lease or a sync (WP-4.5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Delivered {
-    pub epoch: u64,
-    pub at: u64,
-}
-
-impl Delivered {
-    pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
-        encode(vec![
-            (Value::Int(1), uint(self.epoch)?),
-            (Value::Int(2), uint(self.at)?),
-        ])
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
-        small(bytes, "a delivery")?;
-        let mut map = Labelled::read(bytes, "a delivery")?;
-        let delivered = Self {
-            epoch: map.uint(1)?,
-            at: map.uint(2)?,
-        };
-        map.finish()?;
-        Ok(delivered)
-    }
-}
-
-/// The most bytes an acknowledgement takes: two names and two numbers.
-const MAX_ACKNOWLEDGEMENT_BYTES: usize = 1024;
-
-fn small_bounded(bytes: &[u8], what: &str) -> Result<(), RecordError> {
-    if bytes.len() > MAX_ACKNOWLEDGEMENT_BYTES {
-        return Err(RecordError(format!("{what} is out of its bound")));
-    }
-    Ok(())
 }

@@ -4,13 +4,15 @@
 //! Legal and incident holds (WP-7.3c, owner decisions of 2026-10-21).
 //!
 //! A hold is an explicit Host file that keeps what a ledger, or every ledger of a zone, holds
-//! from the garbage collection: `host/holds/<hold-id>.json`, naming the resource by ids, never by
-//! names, with who owns it, why, and either when it expires or when it is due for review.
+//! from the garbage collection, or a batch the Audit Plane quarantined past its retention
+//! (`req1-iam-community.md` Audit Plane, Hold): `host/holds/<hold-id>.json`, naming the resource
+//! by ids, never by names, with who owns it, why, and either when it expires or when it is due
+//! for review.
 //!
 //! | Field        | Meaning                                                                   |
 //! | ------------ | ------------------------------------------------------------------------- |
 //! | `id`         | a UUIDv7, the file's name                                                 |
-//! | `resource`   | `plane/control/zone/<id>/ledger/<id>`, or `plane/control/zone/<id>`       |
+//! | `resource`   | `plane/control/tenant/<tenant>/profile/native/zone/<id>/ledger/<id>`, or `plane/control/tenant/<tenant>/profile/native/zone/<id>`, or a quarantined batch, `plane/audit/quarantine/<host_id>/sha256:<hex>` ([`quarantined_batch`]) |
 //! | `owner`      | who answers for it, free text                                             |
 //! | `reason`     | why, free text                                                            |
 //! | `created_at` | seconds since the Unix epoch                                              |
@@ -26,10 +28,11 @@
 //! [`digest_of`]): a time and a digest, never the text (BUG-0365). A release removes the file.
 //!
 //! A hold's file is read whole or refused: at most [`MAX_HOLD_BYTES`], closed, its ids lowercase
-//! GUIDs of a Control Plane zone or ledger, exactly one deadline, times no later than the year
-//! 9999. Recovery reads an add whose file lacks its operation as failed, and stops at a hold that
-//! does not read: a hold that does not read is not a hold that is not there, and a store that
-//! does not read keeps the garbage collection from sweeping.
+//! GUIDs of a Control Plane zone or ledger, or a Host's id and a batch's digest, exactly one
+//! deadline, times no later than the year 9999. Recovery reads an add whose file lacks its
+//! operation as failed, and stops at a hold that does not read: a hold that does not read is not
+//! a hold that is not there, and a store that does not read keeps the garbage collection from
+//! sweeping.
 //!
 //! Beside the files, `INDEX.json` records the SHA-256 of every hold's file, written by the same
 //! operation that writes or removes it (BUG-0172): an add writes its file and then the index, a
@@ -84,6 +87,11 @@ pub const FACT_DIGEST: &str = "digest";
 
 /// The Plane whose ledgers a hold keeps.
 const PLANE: &str = "control";
+
+/// What a hold of a quarantined batch names before the Host's id and the batch's digest: the
+/// Audit Plane's quarantine, kept at its space's root, of no tenant (`req1-iam-community.md`
+/// Tenants on the volume, the Audit Plane's row).
+const QUARANTINE: &str = "plane/audit/quarantine/";
 
 /// The longest `owner` or `reason`, in bytes.
 pub const MAX_TEXT: usize = 1024;
@@ -165,15 +173,41 @@ impl Hold {
             return false;
         }
         match Resource::parse(&self.resource) {
-            Ok(Resource::Zone { plane, zone_id: z }) => plane == PLANE && z == zone_id,
+            Ok(Resource::Zone {
+                plane, zone_id: z, ..
+            }) => plane == PLANE && z == zone_id,
             Ok(Resource::Ledger {
                 plane,
                 zone_id: z,
                 ledger_id: l,
+                ..
             }) => plane == PLANE && z == zone_id && l == ledger_id,
             _ => false,
         }
     }
+
+    /// Whether the hold keeps the bytes of the batch `digest` the Audit Plane quarantined from the
+    /// Host `host_id` at `now`, past their retention: the one it names, unless it expired.
+    pub fn keeps_batch(&self, host_id: &str, digest: &str, now: u64) -> bool {
+        self.status(now) != Status::Expired && batch_of(&self.resource) == Some((host_id, digest))
+    }
+}
+
+/// The resource a hold names the batch `digest`, `sha256:<hex>`, the Audit Plane quarantined from
+/// the Host `host_id` with: the two as `permguard audit hosts` prints them.
+pub fn quarantined_batch(host_id: &str, digest: &str) -> String {
+    format!("{QUARANTINE}{host_id}/{digest}")
+}
+
+/// The Host's id and the batch's digest a quarantined batch's resource names, when it is one.
+fn batch_of(resource: &str) -> Option<(&str, &str)> {
+    let (host_id, digest) = resource.strip_prefix(QUARANTINE)?.split_once('/')?;
+    let hex = digest.strip_prefix("sha256:")?;
+    let lowercase_hex = hex.len() == 64
+        && hex
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+    (is_catalog_id(host_id) && lowercase_hex).then_some((host_id, digest))
 }
 
 /// Why a hold operation did not happen.
@@ -225,18 +259,20 @@ fn is_format(c: char) -> bool {
     )
 }
 
-/// The ids a resource names, when it is a Control Plane zone or ledger named by catalog ids.
-pub(crate) fn resource_ids(resource: &str) -> Option<Vec<String>> {
+/// Whether a hold may name `resource`: a Control Plane zone or ledger named by catalog ids, or a
+/// quarantined batch named by its Host's id and its digest.
+pub(crate) fn holdable(resource: &str) -> bool {
     let ids = match Resource::parse(resource) {
-        Ok(Resource::Zone { plane, zone_id }) if plane == PLANE => vec![zone_id],
+        Ok(Resource::Zone { plane, zone_id, .. }) if plane == PLANE => vec![zone_id],
         Ok(Resource::Ledger {
             plane,
             zone_id,
             ledger_id,
+            ..
         }) if plane == PLANE => vec![zone_id, ledger_id],
-        _ => return None,
+        _ => return batch_of(resource).is_some(),
     };
-    ids.iter().all(|id| is_catalog_id(id)).then_some(ids)
+    ids.iter().all(|id| is_catalog_id(id))
 }
 
 /// Whether `text` is an owner or a reason a hold carries.
@@ -247,28 +283,41 @@ pub(crate) fn is_text(text: &str) -> bool {
 }
 
 /// Refuses a hold this Host would never keep: a resource that is not a zone or a ledger of the
-/// Control Plane by ids, an empty or overlong owner or reason, or a deadline already past.
+/// Control Plane by ids, nor a quarantined batch by its Host's id and its digest, an empty or
+/// overlong owner or reason, or a deadline already past.
 pub fn validate(new: &NewHold, now: u64) -> Result<(), HoldError> {
     let ids = match Resource::parse(&new.resource) {
-        Ok(Resource::Zone { plane, zone_id }) if plane == PLANE => vec![zone_id],
+        Ok(Resource::Zone { plane, zone_id, .. }) if plane == PLANE => Some(vec![zone_id]),
         Ok(Resource::Ledger {
             plane,
             zone_id,
             ledger_id,
-        }) if plane == PLANE => vec![zone_id, ledger_id],
+            ..
+        }) if plane == PLANE => Some(vec![zone_id, ledger_id]),
+        _ if new.resource.starts_with(QUARANTINE) => None,
         _ => {
             return Err(HoldError::Invalid(format!(
-                "`{}` is not `plane/control/zone/<id>` or `plane/control/zone/<id>/ledger/<id>`",
+                "`{}` is not `plane/control/tenant/<tenant>/profile/native/zone/<id>`, `plane/control/tenant/<tenant>/profile/native/zone/<id>/ledger/<id>` or `{QUARANTINE}<host_id>/sha256:<hex>`",
                 new.resource
             )));
         }
     };
-    if !ids.iter().all(|id| is_catalog_id(id)) {
-        return Err(HoldError::Invalid(
-            "a hold names its zone and ledger by their ids, lowercase as the catalog mints them, \
-             never by names"
-                .to_owned(),
-        ));
+    match ids {
+        Some(ids) if !ids.iter().all(|id| is_catalog_id(id)) => {
+            return Err(HoldError::Invalid(
+                "a hold names its zone and ledger by their ids, lowercase as the catalog mints \
+                 them, never by names"
+                    .to_owned(),
+            ));
+        }
+        None if batch_of(&new.resource).is_none() => {
+            return Err(HoldError::Invalid(
+                "a hold names a quarantined batch by its Host's id and its digest, `sha256:<hex>`, \
+                 lowercase as `permguard audit hosts` prints them"
+                    .to_owned(),
+            ));
+        }
+        _ => {}
     }
     for (what, text) in [("owner", &new.owner), ("reason", &new.reason)] {
         if !is_text(text) {
@@ -462,7 +511,7 @@ pub fn add(
                     &AuditEvent::new(
                         AUDIT_ADDED,
                         match &subject {
-                            Initiator::Principal(name) => Subject::Principal(name),
+                            Initiator::Principal { name, .. } => Subject::Principal(name),
                             Initiator::System(name) => Subject::System(name),
                         },
                     )

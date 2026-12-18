@@ -407,12 +407,10 @@ impl<'a> Workspace<'a> {
             manifest_name,
             languages,
             ledger: config.ledger.clone(),
-            remote_url: config.ledger.as_ref().and_then(|ledger| {
-                config
-                    .remotes
-                    .get(&ledger.remote)
-                    .map(|remote| remote.url.clone())
-            }),
+            origin: config
+                .ledger
+                .as_ref()
+                .and_then(|ledger| config.remotes.get(&ledger.remote).cloned()),
             r#ref,
             checkpoint,
             plan,
@@ -427,7 +425,8 @@ pub struct Status {
     pub manifest_name: String,
     pub languages: Vec<String>,
     pub ledger: Option<crate::engine::workspace::config::LedgerConfig>,
-    pub remote_url: Option<String>,
+    /// The tracked ledger's remote, as the workspace records it.
+    pub origin: Option<crate::engine::workspace::config::RemoteConfig>,
     pub r#ref: String,
     pub checkpoint: Option<crate::engine::workspace::config::Checkpoint>,
     /// `None` when the sources do not even build — status still answers.

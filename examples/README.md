@@ -31,7 +31,7 @@ and what a decision must carry for somebody to reproduce it later.
 
 The reasoning behind the release pipeline example, written for a reader who has
 never used Permguard, is in
-**[docs/use-cases/release-pipeline.md](../docs/use-cases/release-pipeline.md)**.
+**[release-pipeline/release-pipeline.md](release-pipeline/release-pipeline.md)**.
 
 ## Check what an example decides
 
@@ -65,6 +65,6 @@ happens there stays there.
 
 ## Not to be confused with `lab/`
 
-`lab/` at the repository root is something else: the configuration of the local observability stack — Prometheus, Grafana, Loki, Tempo — that `task lab:observability` starts, and the Compose lab's profiles and authority under `lab/compose`.
+`lab/` at the repository root is something else: the configuration of the local observability stack — Prometheus, Grafana, Loki, Tempo — that `task lab:observability` starts, and the Compose lab under `lab/compose`, a partition of several Hosts with a local CA of its own, a certificate for every Host and every Plane, and the Platform Plane started first.
 These examples are policy workspaces; that is the environment they can be watched
 in.

@@ -193,9 +193,7 @@ impl Signed {
         }
         let key = keys
             .iter()
-            .find(|candidate| {
-                permguard_objects::crypto::thumbprint::selects(candidate, &protected.kid)
-            })
+            .find(|candidate| candidate.kid == protected.kid)
             .ok_or_else(|| EnvelopeError::UnknownKey(protected.kid.clone()))?;
         let public = B64
             .decode(&key.x)
@@ -295,8 +293,8 @@ pub trait BatchSigner: Send + Sync {
     fn published(&self) -> permguard_core::keys::Result<Vec<permguard_core::keys::Jwk>>;
 }
 
-/// A Host's typed signer, in a build that reaches a Host: with `storage` or `stream`.
-#[cfg(any(feature = "storage", feature = "stream"))]
+/// A Host's typed signer, in a build that reaches a Host: with `stream`.
+#[cfg(feature = "stream")]
 impl BatchSigner
     for permguard_host::composition::Signer<permguard_host::composition::DecisionBatchV1>
 {

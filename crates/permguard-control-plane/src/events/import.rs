@@ -41,6 +41,13 @@ pub struct Import {
     pub signer: Signer<ImportCheckpointV1>,
     /// This coordinator's `host_id`.
     pub coordinator: [u8; 16],
+    /// The keys the members of this plane's space registered here: what each origin's batches
+    /// verify under, signed into the checkpoint (Key registration).
+    pub keys: Arc<dyn permguard_host::composition::MemberKeys>,
+    /// The tenants' fences: no history of a tenant its fence does not serve (Tenants; an
+    /// `events.import` session is a call on the ledger it names). `None` where the plane keeps no
+    /// data, and so holds no ledger to import from either.
+    pub fences: Option<Arc<dyn crate::fences::FenceStore>>,
 }
 
 fn refusal(code: &'static str, reason: impl Into<String>) -> Refusal {
@@ -55,6 +62,26 @@ fn unavailable(reason: impl Into<String>) -> Refusal {
 }
 
 impl Import {
+    /// Refused `tenant_fenced` when the fence of the ledger's tenant serves no import of it: only
+    /// an `open` tenant's history is imported, under `suspended` and `deleting` none.
+    fn fenced(&self, resource: &Resource) -> Result<(), Refusal> {
+        let (Some(fences), Some(tenant)) = (&self.fences, resource.tenant()) else {
+            return Ok(());
+        };
+        let state = fences
+            .get(tenant)
+            .map_err(|error| unavailable(format!("the fences did not answer: {error}")))?
+            .map(|fence| fence.state)
+            .unwrap_or_default();
+        if state.serves(permguard_core::fence::FencedCall::Other) {
+            return Ok(());
+        }
+        Err(refusal(
+            codes::iam::TENANT_FENCED,
+            format!("the tenant `{tenant}` is fenced `{state}`: none of its history is imported"),
+        ))
+    }
+
     /// The ledger the session reads: its lease's resource, which must name one ledger.
     fn ledger(context: &TaskContext) -> Result<Resource, Refusal> {
         let resource = Resource::parse(&context.resource).map_err(|error| {
@@ -119,12 +146,13 @@ impl Import {
             origins.push(CheckpointOrigin {
                 host_id: origin.host_id,
                 runs,
-                pins: set
-                    .pins
-                    .iter()
-                    .find(|(host, _)| *host == origin.host_id)
-                    .map(|(_, pins)| pins.clone())
-                    .unwrap_or_default(),
+                keys: match set.spaces.iter().find(|(host, _)| *host == origin.host_id) {
+                    Some((_, space)) => self
+                        .keys
+                        .keys(space, permguard_host::keys::ring::DATA_ATTEST)
+                        .map_err(unavailable)?,
+                    None => Vec::new(),
+                },
             });
         }
         let issued_at = u64::try_from(self.signer.signing_time())
@@ -235,6 +263,7 @@ impl TaskHandler for Import {
             )
         })?;
         let resource = Self::ledger(context)?;
+        self.fenced(&resource)?;
         match request {
             Request::Origins => self.origins(&resource, context),
             Request::Batch { host_id, run, seq } => {

@@ -39,10 +39,18 @@ host:
 # Where this Server verifies access tokens (`2-security/8`): the Authority Plane's URL, which every
 # token names as its issuer; its keys and status lists are fetched from there over HTTPS, checked
 # against `tls.ca` beside the system's authorities. Without it every token is refused here.
-# authority:
-#   url: "https://permguard-control-plane:8443"
 #   tls:
 #     ca: tls/ca.pem
+
+# The partition's Platform Plane (`req1-iam-community.md` Platform Plane): where this Host reads which
+# Authority, Audit and Inventory Plane the partition uses, for every space it runs, never from this
+# file. Whoever answers at `url` must prove `identifier` by its attestation under `anchor`; a Host
+# that has never read its document is not ready, and one that holds it keeps working while the
+# Platform Plane is unreachable. Read again every `refresh`, 5 minutes unless stated.
+platform:
+  url: "https://localhost:11443"
+  identifier: "permguard://localhost/global/local/platform-plane"
+  anchor: tls/ca.pem
 
 dataPlane:
   public:
@@ -58,8 +66,8 @@ dataPlane:
     interval: "15s"
     timeout: "1m"
     parallelism: "4"
-    # The `policy.mirror` tasks of this Host's memberships: enroll it with its Control Plane's
-    # Host (`permguard host members invite` there, `permguard host members join` here) and every
+    # The `policy.mirror` tasks of this Host's memberships: grant it on its Control Plane
+    # (`permguard host members grants create` there), its Host joins at start, and every
     # task is followed. No URL, TLS root or key here: the membership binds them (WP-7.7). Narrow
     # them with `tasks: [{ membership: <id>, task: <id>, zones: [...], ledgers: [...] }]`.
 
@@ -72,7 +80,6 @@ dataPlane:
     log:
       enabled: "true"
       spool:
-        directory: "data/decisions/spool"
         bytes: "64M"
         age: "24h"
       mode: "required"           # every answered decision has a durable record; one that cannot be is refused
@@ -90,11 +97,9 @@ dataPlane:
   events:
     enabled: "true"
     # Recorded on the Host's stream, named by its `host_id` and run: no producer id is configured.
-    directory: data/events
 
     stream:
       max_bytes: "1G"              # EVENT RECORDS ONLY; the reserve is kept outside this bound
-      segment_bytes: "32M"
       max_record_bytes: "256K"
       # A latency budget, never a durability one: a receipt is still withheld until the record is
       # on disk. What it buys is that submissions arriving together cost one flush instead of one
@@ -125,10 +130,7 @@ operations:
     retain: 1d
   secrets:
     provider: directory
-    # The root the per-zone keys derive from: decision input tags and pseudonyms (WP-3.3).
-    coordinator_root_ref: zone-root
   audit:
-    sink: file
     retention: 7d
     pseudonym:
       enabled: true

@@ -20,6 +20,10 @@ use permguard_transport::{AdmissionLayer, AdmittedRoute, Requirement};
 /// holds the list to the directory.
 pub const CONTRACTS: &[(&str, &str)] = &[
     (
+        "audit.json",
+        include_str!("../../../../contracts/openapi/audit.json"),
+    ),
+    (
         "authority.json",
         include_str!("../../../../contracts/openapi/authority.json"),
     ),
@@ -48,6 +52,10 @@ pub const CONTRACTS: &[(&str, &str)] = &[
         include_str!("../../../../contracts/openapi/host.json"),
     ),
     (
+        "inventory.json",
+        include_str!("../../../../contracts/openapi/inventory.json"),
+    ),
+    (
         "notp.json",
         include_str!("../../../../contracts/openapi/notp.json"),
     ),
@@ -58,6 +66,10 @@ pub const CONTRACTS: &[(&str, &str)] = &[
     (
         "pdp-temporal-v1alpha1.json",
         include_str!("../../../../contracts/openapi/pdp-temporal-v1alpha1.json"),
+    ),
+    (
+        "platform.json",
+        include_str!("../../../../contracts/openapi/platform.json"),
     ),
 ];
 
@@ -186,6 +198,44 @@ pub fn routes_of(plane: &str) -> Vec<AdmittedRoute> {
         .collect()
 }
 
+/// The paths of `plane`'s routes the contracts open to a caller without a token, served to one
+/// where a listener that asks a client certificate otherwise refuses it (BUG-0263): its open
+/// routes, its peer sessions, and their gRPC twins. A templated path is opened as the prefix
+/// before its first parameter; a closed route under that prefix still asks its standing.
+pub fn open_paths_of(plane: &str) -> Vec<String> {
+    let mut open = Vec::new();
+    for (name, text) in CONTRACTS {
+        let document: serde_json::Value = serde_json::from_str(text)
+            .unwrap_or_else(|error| panic!("{name} is not JSON: {error}"));
+        let Some(paths) = document["paths"].as_object() else {
+            continue;
+        };
+        for (path, operations) in paths {
+            let Some(operations) = operations.as_object() else {
+                continue;
+            };
+            for operation in operations.values() {
+                let endpoint = &operation["x-permguard-endpoint"];
+                if endpoint["plane"].as_str() != Some(plane)
+                    || endpoint["credential"].as_str() == Some(ACCESS_TOKEN)
+                {
+                    continue;
+                }
+                open.push(
+                    path.find('{')
+                        .map_or_else(|| path.clone(), |at| path[..at].to_owned()),
+                );
+                if let Some(rpc) = operation["x-grpc-rpc"].as_str() {
+                    open.push(format!("/{rpc}"));
+                }
+            }
+        }
+    }
+    open.sort();
+    open.dedup();
+    open
+}
+
 /// `router`, every closed route of `plane` asked only by a caller with standing under it.
 pub fn admitted(router: Router, plane: &str, admission: Arc<dyn Admission>) -> Router {
     // A Plane that serves nothing over a transport hands in a router with no route: there is
@@ -236,19 +286,26 @@ mod tests {
         let authority = routes_of("authority");
         assert_eq!(
             authority.len(),
-            14 * 2,
-            "14 routes, each with its gRPC twin"
+            36 * 2,
+            "36 routes, each with its gRPC twin"
         );
         let create = authority
             .iter()
             .find(|route| {
-                route.method == Some(Method::POST) && route.path == "/authority/v1/service-accounts"
+                route.method == Some(Method::POST)
+                    && route.path == "/authority/v1/tenants/{tenant}/service-accounts"
             })
             .expect("the create route");
         assert_eq!(create.requires, Requirement::of("accounts.write"));
         assert_eq!(create.scopes, vec![Resource::plane("authority")]);
         assert!(authority.iter().any(|route| route.method.is_none()
             && route.path == "/permguard.authority.v1.ServiceAccountService/CreateServiceAccount"));
+        let disable = authority
+            .iter()
+            .find(|route| route.path == "/authority/v1/attestations/{id}:disable")
+            .expect("an action on an authority");
+        assert_eq!(disable.requires, Requirement::of("attestations.write"));
+        assert_eq!(disable.scopes, vec![Resource::plane("authority")]);
         let host = routes_of("host");
         let streams = host
             .iter()
@@ -285,8 +342,24 @@ mod tests {
             .expect("the import route");
         assert_eq!(
             import.requires,
-            Requirement::All(vec!["catalog.write".to_owned(), "policy.push".to_owned()])
+            Requirement::All(vec!["zones.write".to_owned(), "policy.push".to_owned()])
         );
+        // A zone is the platform's to create, rename, delete and import into (`zone-manager`).
+        let zones = routes_of("control");
+        for (method, path) in [
+            (Some(Method::POST), "/catalog/v1/zones"),
+            (Some(Method::PATCH), "/catalog/v1/zones/{zone}"),
+            (Some(Method::DELETE), "/catalog/v1/zones/{zone}"),
+            (None, "/permguard.control.v1.ZoneCatalog/CreateZone"),
+            (None, "/permguard.control.v1.ZoneCatalog/RenameZone"),
+            (None, "/permguard.control.v1.ZoneCatalog/DeleteZone"),
+        ] {
+            let route = zones
+                .iter()
+                .find(|route| route.method == method && route.path == path)
+                .unwrap_or_else(|| panic!("{path}"));
+            assert_eq!(route.requires, Requirement::of("zones.write"), "{path}");
+        }
         assert!(
             routes_of("every surface").is_empty(),
             "open routes are not admitted here"
@@ -297,7 +370,9 @@ mod tests {
                 .all(|route| { route.scopes == vec![Resource::plane("control")] })
         );
         assert_eq!(
-            scopes_of("host | plane/<data|control>[/zone/<zone_id>[/ledger/<ledger_id>]]"),
+            scopes_of(
+                "host | plane/<data|control>[/tenant/<tenant>/profile/native/zone/<zone_id>[/ledger/<ledger_id>]]"
+            ),
             vec![
                 Resource::host(),
                 Resource::plane("control"),
@@ -306,9 +381,30 @@ mod tests {
         );
         assert_eq!(
             scopes_of(
-                "plane/control/zone/<zone_id>/ledger/<ledger_id> | plane/control (a legacy stream)"
+                "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id> | plane/control (a legacy stream)"
             ),
             vec![Resource::plane("control")]
         );
+    }
+
+    /// The Operations API's open routes, as its contract states them, are what a listener asking
+    /// a certificate still serves to a caller without one: the public rings and the peer sessions,
+    /// never a route a token's standing admits.
+    #[test]
+    fn the_open_paths_are_the_contracts_routes_without_a_token() {
+        let open = open_paths_of("host");
+        for path in [
+            "/host/v1/keys/",
+            "/host/v1/members/enroll",
+            "/host/v1/sessions/hello",
+            "/host/v1/sessions/prove",
+            "/host/v1/tasks/",
+            "/permguard.host.v1.KeyService/GetKeyRing",
+        ] {
+            assert!(open.iter().any(|held| held == path), "{path} in {open:?}");
+        }
+        for closed in ["/host/v1/status", "/host/v1/keys", "/host/v1/backups"] {
+            assert!(!open.iter().any(|held| held == closed), "{closed}");
+        }
     }
 }

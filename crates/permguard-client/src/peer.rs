@@ -1,16 +1,32 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The peer channel, the initiator's half (WP-2.3): how a member Host reaches its coordinators
-//! over `permguard.host.v1.IdentityService/PeerChannel`, one bidirectional stream per peer
-//! session, on one TLS 1.3 connection.
+//! The membership session, the member's half (`req1-iam-community.md` Memberships, Transport, Who
+//! the server is): how a member space reaches the Control Plane it follows over
+//! `permguard.host.v1.IdentityService/PeerChannel`, one bidirectional stream per session, on one
+//! TLS 1.3 connection.
+//!
+//! ```text
+//! member ── TLS 1.3, the space's attestation shown ── the server proved `control.identifier`
+//!           under the authorities the Authority Plane publishes, before any byte is sent
+//!        ── authorization: Bearer <the space's token toward that Control Plane>
+//!        ── open { operation, membership, task, challenge, declared profile } ──────────▶
+//!        ◀── proved { first-contact proof, Host identity, key ring } ── checked
+//!        ── the request, or the lease request and the task messages ───────────────────▶
+//! ```
+//!
+//! | Rule              | Here                                                                   |
+//! | ----------------- | ---------------------------------------------------------------------- |
+//! | who answers       | the server's attestation and its first-contact proof name the identifier the space's configuration names, never the name it was dialled by |
+//! | one token         | the space's own, from its attestation, its `aud` the Control Plane, bound to the certificate the connection shows (`cnf.x5t#S256`); the Host's own for `prove` |
+//! | the coordinator   | the Host identity the proof binds to that identifier, handed to what builds the request before anything else is sent |
 //!
 //! [`Connection`] is one TCP connection and one TLS handshake, handed to the gRPC client by a
 //! connector that answers once and never again, so a channel can never be moved to another
 //! connection by a pool or a reconnect (H-11). Each side takes its RFC 9266 exporter from its own
 //! connection; none ever travels in a frame.
 //!
-//! The responder's half, the stream a Host listener serves, is the server's. This half is a
+//! The coordinator's half, the stream a Peer API listener serves, is the server's. This half is a
 //! client: a Host that only ever dials out, embedded in an application or served, links it and no
 //! listener (the crate boundaries refactoring).
 
@@ -18,6 +34,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use anyhow::Context as _;
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
 use tokio::net::TcpStream;
@@ -25,25 +42,28 @@ use tokio::sync::mpsc;
 use tonic::Streaming;
 use tonic::transport::Endpoint;
 
+use permguard_core::assurance::AssuranceProfile;
 use permguard_core::{ChannelBinding, codes};
+use permguard_host::authz::AuthorityTrust;
+use permguard_host::authz::server::UnderPublished;
 use permguard_host::identity::Verified;
 use permguard_host::membership::member::{
     Connector, Exchange, Exchanged, ProvedPeer, Target, TaskChannel, TaskOpen, TaskOpened,
 };
 use permguard_host::session::record::Operation;
-use permguard_host::session::{
-    Context, Frame, Initiator, NONCE_LIFETIME, Refusal, Request, Session,
-};
+use permguard_host::session::{Frame, ProvedRings, Refusal, check_proved, open_frame};
 
+use crate::credentials::Listener;
 use crate::host_v1 as v1;
 use crate::host_v1::identity_service_client::IdentityServiceClient;
 use crate::host_v1::peer_frame::Frame as Wire;
+use crate::registration::{Sources, SpaceSources};
+use crate::token_source::TokenSource;
 
-/// How long the handshake may take, every frame of it, before the channel is given up.
-pub const HANDSHAKE: Duration = NONCE_LIFETIME;
-/// How long an established session may stay silent before the channel is closed: nothing uses
-/// a session yet (WP-11 brings memberships and their leases), and a stream nobody speaks on is
-/// a stream held for nothing.
+/// How long the opening may take: the connection, the `open` and the `proved` that answers it.
+pub const HANDSHAKE: Duration = Duration::from_secs(60);
+/// How long an established session may stay silent before the channel is closed: a stream nobody
+/// speaks on is a stream held for nothing.
 pub const IDLE: Duration = Duration::from_secs(15 * 60);
 /// The largest message the PeerChannel decodes: a frame and its protobuf envelope.
 pub const MAX_MESSAGE_BYTES: usize = permguard_host::session::record::MAX_FRAME_BYTES + 1024;
@@ -64,10 +84,8 @@ const WATCH_SILENCE: Duration = Duration::from_secs(45);
 /// A frame as the session reads it; `None` for a frame that carries nothing.
 pub fn frame_of(frame: v1::PeerFrame) -> Option<Frame> {
     Some(match frame.frame? {
-        Wire::Identity(bytes) => Frame::Identity(bytes),
-        Wire::Hello(bytes) => Frame::Hello(bytes),
-        Wire::Challenge(bytes) => Frame::Challenge(bytes),
-        Wire::Proof(bytes) => Frame::Proof(bytes),
+        Wire::Open(bytes) => Frame::Open(bytes),
+        Wire::Proved(bytes) => Frame::Proved(bytes),
         Wire::Task(bytes) => Frame::Task(bytes),
         Wire::Refusal(refusal) => Frame::Refusal { code: refusal.code },
     })
@@ -77,10 +95,8 @@ pub fn frame_of(frame: v1::PeerFrame) -> Option<Frame> {
 pub fn wire_of(frame: Frame) -> v1::PeerFrame {
     v1::PeerFrame {
         frame: Some(match frame {
-            Frame::Identity(bytes) => Wire::Identity(bytes),
-            Frame::Hello(bytes) => Wire::Hello(bytes),
-            Frame::Challenge(bytes) => Wire::Challenge(bytes),
-            Frame::Proof(bytes) => Wire::Proof(bytes),
+            Frame::Open(bytes) => Wire::Open(bytes),
+            Frame::Proved(bytes) => Wire::Proved(bytes),
             Frame::Task(bytes) => Wire::Task(bytes),
             Frame::Refusal { code } => Wire::Refusal(v1::PeerRefusal { code }),
         }),
@@ -88,7 +104,7 @@ pub fn wire_of(frame: Frame) -> v1::PeerFrame {
 }
 
 /// What a channel's receiver yields, as a stream: the response body of the served half, the
-/// request body of the initiator's.
+/// request body of the member's.
 pub struct Receiving<T>(pub mpsc::Receiver<T>);
 
 impl<T> futures_core::Stream for Receiving<T> {
@@ -109,10 +125,10 @@ pub fn refused(refusal: &Refusal) -> v1::PeerFrame {
     })
 }
 
-/// Why an initiated session did not establish.
+/// Why a channel did not open or a frame did not pass.
 #[derive(Debug)]
 pub enum PeerError {
-    /// The session protocol refused: this side, or the peer.
+    /// The session protocol refused: this side, or the coordinator.
     Refused(Refusal),
     /// The connection or the stream failed.
     Transport(String),
@@ -133,9 +149,13 @@ fn transport(error: impl std::fmt::Display) -> PeerError {
     PeerError::Transport(error.to_string())
 }
 
-/// The initiator's channel: one connection, one stream, the exporter of that connection.
+/// The member's channel: one connection, one stream, the exporter of that connection and the
+/// certificate its server showed.
 pub struct Connection {
     binding: ChannelBinding,
+    /// The end entity the TLS server showed, DER: what the coordinator's proof must be signed
+    /// under.
+    server: Vec<u8>,
     outbound: mpsc::Sender<v1::PeerFrame>,
     inbound: Streaming<v1::PeerFrame>,
 }
@@ -147,13 +167,16 @@ impl std::fmt::Debug for Connection {
 }
 
 impl Connection {
-    /// Connects to the Host listener at `address`, verified as `server_name` under `tls` (a
-    /// client certificate in it, mutual TLS being what the listener asks), and opens the
-    /// PeerChannel stream. Refused unless the connection is TLS 1.3.
+    /// Connects to the Peer API at `address` under `tls`, which shows the client certificate and
+    /// proves the server, and opens the PeerChannel stream with `bearer`, the token the session
+    /// acts with, as its `authorization`. Refused unless the connection is TLS 1.3; a server
+    /// whose certificate `tls` refuses, and a stream the listener refuses, are refused with their
+    /// code, never taken for a connection that could not be opened.
     pub async fn open(
         address: SocketAddr,
         server_name: ServerName<'static>,
         tls: &rustls::ClientConfig,
+        bearer: Option<&str>,
     ) -> Result<Self, PeerError> {
         let mut tls = tls.clone();
         tls.alpn_protocols = vec![b"h2".to_vec()];
@@ -164,13 +187,33 @@ impl Connection {
         let stream = tokio_rustls::TlsConnector::from(Arc::new(tls))
             .connect(server_name.clone(), tcp)
             .await
-            .map_err(transport)?;
+            .map_err(|error| {
+                // A server whose attestation does not prove who was asked answered, and is
+                // refused: never a connection that could not be opened.
+                match error
+                    .get_ref()
+                    .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+                {
+                    Some(rustls::Error::InvalidCertificate(_)) => PeerError::Refused(Refusal {
+                        code: codes::host::SESSION_REFUSED,
+                        reason: format!("the server's attestation is refused: {error}"),
+                    }),
+                    _ => transport(error),
+                }
+            })?;
         let binding = permguard_tls::channel_binding(&**stream.get_ref().1).ok_or_else(|| {
             PeerError::Refused(Refusal {
                 code: codes::host::PEER_SESSIONS_UNSERVEABLE,
                 reason: "the connection is not TLS 1.3: it exports no channel binding".to_owned(),
             })
         })?;
+        let server = stream
+            .get_ref()
+            .1
+            .peer_certificates()
+            .and_then(<[_]>::first)
+            .map(|certificate| certificate.as_ref().to_vec())
+            .ok_or_else(|| transport("the server showed no certificate"))?;
         // Handed over once: a second call, a reconnect or a pool growing, finds nothing, so the
         // channel lives and dies with this connection.
         let connector = once(TokioIo::new(stream));
@@ -184,13 +227,24 @@ impl Connection {
             .await
             .map_err(transport)?;
         let (outbound, receiver) = mpsc::channel(QUEUE);
+        let mut request = tonic::Request::new(Receiving(receiver));
+        if let Some(bearer) = bearer {
+            let value = tonic::metadata::AsciiMetadataValue::try_from(format!("Bearer {bearer}"))
+                .map_err(|_| transport("the token is not one printable word"))?;
+            request.metadata_mut().insert("authorization", value);
+        }
         let inbound = IdentityServiceClient::new(channel)
-            .peer_channel(Receiving(receiver))
+            .max_decoding_message_size(MAX_MESSAGE_BYTES)
+            .peer_channel(request)
             .await
-            .map_err(transport)?
+            .map_err(|status| {
+                let failure = crate::grpc::failure_of(status);
+                PeerError::Refused(answered(&failure.reason, &failure.detail))
+            })?
             .into_inner();
         Ok(Self {
             binding,
+            server,
             outbound,
             inbound,
         })
@@ -199,6 +253,11 @@ impl Connection {
     /// The exporter of this connection.
     pub fn exporter(&self) -> [u8; 32] {
         *self.binding.exporter()
+    }
+
+    /// The end entity the server showed on this connection, DER.
+    pub fn server(&self) -> &[u8] {
+        &self.server
     }
 
     /// Sends one frame.
@@ -221,8 +280,8 @@ impl Connection {
 }
 
 /// A connector that hands `connection` over once and refuses every later call: a reconnect, or
-/// a pool growing, finds nothing, so a channel lives and dies with the one connection whose
-/// exporter its session signs (H-11).
+/// a pool growing, finds nothing, so a channel lives and dies with the one connection its session
+/// was opened on (H-11).
 fn once<T: Send + 'static>(
     connection: T,
 ) -> impl tower::Service<
@@ -245,234 +304,53 @@ fn once<T: Send + 'static>(
     })
 }
 
-/// A session this Host initiated, the peer as its pin verified it, and the connection it runs on.
-#[derive(Debug)]
-pub struct Established {
-    pub session: Session,
-    pub peer: Verified,
-    pub connection: Connection,
+/// What a session with one Control Plane shows and sends: the TLS of its connection and the token
+/// it acts with, and the source the token came from.
+struct Presenting {
+    tls: Arc<rustls::ClientConfig>,
+    bearer: String,
+    source: Arc<TokenSource>,
 }
 
-/// Runs the initiator's handshake over `connection`, bounded by [`HANDSHAKE`].
-pub async fn initiate(
-    connection: Connection,
-    context: Context,
-    request: Request,
-) -> Result<Established, PeerError> {
-    handshake(connection, context, request)
-        .await
-        .map_err(|unestablished| unestablished.error)
-}
-
-/// Why a handshake did not establish, and whether the responder had proved the identity asked
-/// for when it ended.
-struct Unestablished {
-    error: PeerError,
-    proved: bool,
-}
-
-/// [`initiate`], saying whether the responder had proved the identity asked for when it failed.
-async fn handshake(
-    mut connection: Connection,
-    context: Context,
-    request: Request,
-) -> Result<Established, Unestablished> {
-    let unproved = |error| Unestablished {
-        error,
-        proved: false,
-    };
-    let mut initiator = Initiator::new(context, connection.exporter(), request);
-    for frame in initiator
-        .start()
-        .map_err(|refusal| unproved(PeerError::Refused(refusal)))?
-    {
-        connection.send(frame).await.map_err(unproved)?;
-    }
-    let deadline = tokio::time::Instant::now() + HANDSHAKE;
-    while initiator.session().is_none() {
-        let proved = initiator.proved();
-        let ended = |error| Unestablished { error, proved };
-        let frame = match tokio::time::timeout_at(deadline, connection.receive()).await {
-            Ok(Ok(Some(frame))) => frame,
-            Ok(Ok(None)) => {
-                return Err(ended(PeerError::Refused(initiator.abort(
-                    "the responder closed the channel before the session was established",
-                ))));
-            }
-            Ok(Err(error)) => {
-                initiator.abort(error.to_string());
-                return Err(ended(error));
-            }
-            Err(_) => {
-                return Err(ended(PeerError::Refused(
-                    initiator.abort("the handshake took too long"),
-                )));
-            }
-        };
-        match initiator.receive(frame) {
-            Ok(frames) => {
-                let proved = initiator.proved();
-                for frame in frames {
-                    connection
-                        .send(frame)
-                        .await
-                        .map_err(|error| Unestablished { error, proved })?;
-                }
-            }
-            Err(refusal) => {
-                let _ = connection
-                    .send(Frame::Refusal {
-                        code: refusal.code.to_owned(),
-                    })
-                    .await;
-                return Err(ended(PeerError::Refused(refusal)));
-            }
-        }
-    }
-    let session = initiator.session().cloned().ok_or_else(|| Unestablished {
-        error: transport("no session"),
-        proved: true,
-    })?;
-    let peer = initiator.peer().cloned().ok_or_else(|| Unestablished {
-        error: transport("no verified peer"),
-        proved: true,
-    })?;
-    Ok(Established {
-        session,
-        peer,
-        connection,
-    })
-}
-
-/// The client a member reaches its coordinators with (WP-4.1, owner decision of 2026-10-09): the
-/// Host listener's own certificate and key as its client identity, the listener's `client_ca` as
-/// the anchors a coordinator's certificate is verified against, and TLS 1.3 only, since the
-/// session signs the connection's exporter. With the listener's `crl`, a coordinator whose
-/// certificate the list names is refused, the list's own expiry enforced as the listener does
-/// (WP-2.11, owner decision of 2026-10-10). The configuration is built again for every
-/// connection, so a renewed certificate or a new list reaches the next session without a restart.
-#[derive(Debug, Clone)]
-pub struct PeerClient {
-    settings: permguard_core::TlsSettings,
-}
-
-impl PeerClient {
-    /// The configuration of the next connection, read from the material as it is now.
-    pub fn config(&self) -> anyhow::Result<Arc<rustls::ClientConfig>> {
-        let settings = &self.settings;
-        let client_ca = settings
-            .client_ca()
-            .ok_or_else(|| anyhow::anyhow!("the peer client has no client CA"))?;
-        let mut roots = rustls::RootCertStore::empty();
-        let authorities = permguard_tls::load_certificates(client_ca)?;
-        for certificate in authorities.iter().cloned() {
-            roots.add(certificate).map_err(|error| {
-                anyhow::anyhow!(
-                    "adding {} to the peer anchors: {error}",
-                    client_ca.display()
-                )
-            })?;
-        }
-        let mut verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
-            Arc::new(roots),
-            permguard_tls::provider(),
-        );
-        if let Some(crl) = settings.crl() {
-            // The coordinator's own certificate, as the listener checks its clients: the
-            // authority above it is trusted by configuration, and a list past its `nextUpdate`
-            // refuses rather than vouches.
-            verifier = verifier
-                .with_crls(permguard_tls::load_revocations_signed_by(
-                    crl,
-                    &authorities,
-                )?)
-                .only_check_end_entity_revocation()
-                .enforce_revocation_expiration();
-        }
-        let verifier = verifier
-            .build()
-            .map_err(|error| anyhow::anyhow!("the peer client's verifier: {error}"))?;
-        let config = rustls::ClientConfig::builder_with_provider(permguard_tls::provider())
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(|error| anyhow::anyhow!("the TLS versions of the peer client: {error}"))?
-            .with_webpki_verifier(verifier)
-            .with_client_auth_cert(
-                permguard_tls::load_certificates(settings.certificate())?,
-                permguard_tls::load_key(settings.key())?,
-            )
-            .map_err(|error| anyhow::anyhow!("the client identity of the peer client: {error}"))?;
-        Ok(Arc::new(config))
-    }
-}
-
-impl PeerClient {
-    /// The configuration of the next connection, its files read off the async runtime. Material
-    /// this Host cannot read is its own fault, never the coordinator's: `peer_client_unconfigured`
-    /// (WP-2.11). It is read for every connection whatever `tls.reload` says, a renewal reaching
-    /// the next session.
-    async fn connection_config(&self) -> Result<Arc<rustls::ClientConfig>, Refusal> {
-        let client = self.clone();
-        let built = tokio::task::spawn_blocking(move || client.config())
-            .await
-            .map_err(|error| anyhow::anyhow!("reading the peer client's material: {error}"))
-            .and_then(|built| built);
-        built.map_err(|error| Refusal {
-            code: codes::host::PEER_CLIENT_UNCONFIGURED,
-            reason: format!("the peer client's TLS material cannot be used: {error:#}"),
-        })
-    }
-}
-
-/// The peer client of the Host listener's `settings`, its material read once here so a mistake
-/// stops the start. `None` without a client CA: a join is then `peer_client_unconfigured`.
-pub fn member_client(
-    settings: Option<&permguard_core::TlsSettings>,
-) -> anyhow::Result<Option<PeerClient>> {
-    let Some(settings) = settings else {
-        return Ok(None);
-    };
-    if settings.client_ca().is_none() {
-        return Ok(None);
-    }
-    let client = PeerClient {
-        settings: settings.clone(),
-    };
-    client.config()?;
-    Ok(Some(client))
-}
-
-/// How a member reaches its coordinators (WP-4.1): one connection, one session and one request
-/// per exchange, the request's digest signed by the session's transcript and its token proof, if
-/// any, bound to the connection's exporter.
+/// How a member reaches the Control Plane its space follows: one connection, one session and one
+/// request per exchange, each with the token of the space it acts for, the server proved by its
+/// attestation and its first-contact proof as the identifier the space's configuration names.
 pub struct PeerConnector {
-    context: Context,
-    tls: PeerClient,
-    /// Where each coordinator is reached besides the address its memberships name (WP-28.7).
+    sources: Sources,
+    trust: Arc<AuthorityTrust>,
+    declared_assurance: AssuranceProfile,
+    /// Where each coordinator is reached besides the address its Control Plane names (WP-28.7).
     endpoints: std::collections::BTreeMap<[u8; 16], Endpoints>,
 }
 
 /// The endpoints of one coordinator, and the one a connection opened on last: where the next
-/// session starts, whichever address its membership names.
+/// session starts, whichever address its Control Plane names.
 struct Endpoints {
     named: Vec<String>,
     last: Mutex<Option<String>>,
 }
 
 impl PeerConnector {
-    /// A connector initiating with `context` over `tls`.
-    pub fn new(context: Context, tls: PeerClient) -> Self {
+    /// A connector whose sessions carry the tokens of `sources`, each server proved under the
+    /// authorities `trust` holds, the member declaring `declared_assurance`.
+    pub fn new(
+        sources: Sources,
+        trust: Arc<AuthorityTrust>,
+        declared_assurance: AssuranceProfile,
+    ) -> Self {
         Self {
-            context,
-            tls,
+            sources,
+            trust,
+            declared_assurance,
             endpoints: std::collections::BTreeMap::new(),
         }
     }
 
-    /// This connector, reaching each coordinator `coordinators` names at its endpoints besides
-    /// the address its memberships name (iteration 03, WP-28.7): a session opens on the one a
-    /// connection opened on last, and on the next when it cannot connect. Only the connection
-    /// moves: nothing is sent before it opens, so no request reaches two instances, and the peer
-    /// proves the pinned identity on whichever endpoint answers.
+    /// This connector, reaching each coordinator Host `coordinators` names at its endpoints
+    /// besides the address its Control Plane names (iteration 03, WP-28.7): a session opens on the
+    /// one a connection opened on last, and on the next when it cannot connect. Only the
+    /// connection moves: nothing is sent before it opens, so no request reaches two instances, and
+    /// whichever endpoint answers proves the Control Plane's identifier.
     pub fn with_endpoints(
         mut self,
         coordinators: &[permguard_core::peer::CoordinatorEndpoints],
@@ -492,10 +370,18 @@ impl PeerConnector {
         self
     }
 
+    /// The endpoints of the coordinator Host `target` names, when its configuration gives some.
+    fn endpoints_of(&self, target: &Target) -> Option<&Endpoints> {
+        target
+            .coordinator
+            .as_ref()
+            .and_then(|host_id| self.endpoints.get(host_id))
+    }
+
     /// Where a session to `target` may open, in order: the coordinator's configured endpoints,
-    /// then the address its membership names when they leave it out; and the index to start at.
+    /// then the address its Control Plane names when they leave it out; and the index to start at.
     fn candidates(&self, target: &Target) -> (Vec<String>, usize) {
-        let Some(endpoints) = self.endpoints.get(&target.host_id) else {
+        let Some(endpoints) = self.endpoints_of(target) else {
             return (vec![target.address.clone()], 0);
         };
         let mut candidates = endpoints.named.clone();
@@ -515,17 +401,36 @@ impl PeerConnector {
         (candidates, start)
     }
 
-    /// The bound of a whole exchange with `target`: the connection's attempts, the handshake and
-    /// the answer.
+    /// The bound of a whole exchange with `target`: the token, the connection's attempts, the
+    /// opening and the answer.
     fn bound(&self, target: &Target) -> Duration {
         let attempts = u32::try_from(self.candidates(target).0.len()).unwrap_or(u32::MAX);
         HANDSHAKE.saturating_mul(attempts.saturating_add(2))
     }
 
-    /// A connection to `target`, and the endpoint it opened at: the first of its candidates that
-    /// opens one, each attempt bounded: resolution, TCP and TLS. The endpoint that opened is where
-    /// the next starts.
-    async fn connect(&self, target: &Target, late: &str) -> Result<(Connection, String), Refusal> {
+    /// What a session with `target` shows and sends, read off the async runtime: the attestation
+    /// of the space it acts for, as its files hold it now, and that space's token toward
+    /// `target.identifier`, bound to its certificate. Material this Host cannot read is its own
+    /// fault, never the coordinator's: `peer_client_unconfigured` (WP-2.11).
+    async fn presenting(&self, target: &Target) -> Result<Presenting, Refusal> {
+        let sources = Arc::clone(&self.sources);
+        let trust = Arc::clone(&self.trust);
+        let target = target.clone();
+        tokio::task::spawn_blocking(move || presenting(&sources, trust, &target))
+            .await
+            .map_err(|error| unreachable_peer(format!("reading the session's credential: {error}")))
+            .and_then(|made| made)
+    }
+
+    /// A connection to `target` showing `presenting`, and the endpoint it opened at: the first of
+    /// its candidates that opens one, each attempt bounded: resolution, TCP and TLS. The endpoint
+    /// that opened is where the next starts.
+    async fn connect(
+        &self,
+        target: &Target,
+        presenting: &Presenting,
+        late: &str,
+    ) -> Result<(Connection, String), Refusal> {
         let (candidates, start) = self.candidates(target);
         let mut failed = None;
         for step in 0..candidates.len() {
@@ -534,19 +439,25 @@ impl PeerConnector {
             // Every address the name resolves to, in turn: a name several instances share
             // resolves to one that stopped as well, until it is gone from the name.
             let opened = tokio::time::timeout(HANDSHAKE, async {
-                let (addresses, name) = endpoint(address).await?;
-                let tls = self.tls.connection_config().await?;
+                let (addresses, name) = endpoint(address).await.map_err(Unreached)?;
                 let mut refused = None;
                 // Each address bounded on its own: one whose packets are dropped does not take
                 // the endpoint's whole bound from the next.
                 for resolved in addresses {
                     match tokio::time::timeout(
                         ADDRESS_BOUND,
-                        Connection::open(resolved, name.clone(), &tls),
+                        Connection::open(
+                            resolved,
+                            name.clone(),
+                            &presenting.tls,
+                            Some(&presenting.bearer),
+                        ),
                     )
                     .await
                     {
                         Ok(Ok(connection)) => return Ok(connection),
+                        // A server that answered: no other address is asked.
+                        Ok(Err(PeerError::Refused(refusal))) => return Err(Answered(refusal)),
                         Ok(Err(error)) => refused = Some(refusal_of(error)),
                         Err(_) => {
                             refused = Some(unreachable_peer(format!(
@@ -555,14 +466,14 @@ impl PeerConnector {
                         }
                     }
                 }
-                Err(refused.unwrap_or_else(|| unreachable_peer(late)))
+                Err(Unreached(refused.unwrap_or_else(|| unreachable_peer(late))))
             })
             .await
-            .map_err(|_| unreachable_peer(late))
+            .map_err(|_| Unreached(unreachable_peer(late)))
             .and_then(|opened| opened);
             match opened {
                 Ok(connection) => {
-                    if let Some(endpoints) = self.endpoints.get(&target.host_id) {
+                    if let Some(endpoints) = self.endpoints_of(target) {
                         *endpoints
                             .last
                             .lock()
@@ -570,11 +481,16 @@ impl PeerConnector {
                     }
                     return Ok((connection, address.clone()));
                 }
-                // The peer client's own material refuses on every endpoint alike.
-                Err(refusal) if refusal.code == codes::host::PEER_CLIENT_UNCONFIGURED => {
-                    return Err(refusal);
+                // An endpoint that answered, another server or a refusal, is said as the
+                // endpoint's and never passed over; a token refused is forgotten, the next
+                // session asking another.
+                Err(Answered(refusal)) => {
+                    if refusal.code == codes::common::UNAUTHENTICATED {
+                        presenting.source.forget();
+                    }
+                    return Err(unproved(address, &target.identifier, refusal));
                 }
-                Err(refusal) => failed = Some((address.clone(), refusal)),
+                Err(Unreached(refusal)) => failed = Some((address.clone(), refusal)),
             }
         }
         Err(match failed {
@@ -592,66 +508,135 @@ impl PeerConnector {
         })
     }
 
+    /// A session of `operation` with `target`, naming `membership_id` and `task`: the connection,
+    /// the member's `open`, and the coordinator's `proved` checked as the identifier
+    /// `target.identifier` names. Answers the connection and the coordinator Host identity the
+    /// proof bound to that identifier. A failure before it, another Host answering there or a
+    /// refusal, is said as the endpoint's, not as the coordinator's answer (BUG-0436); the
+    /// session moves to the next endpoint only when a connection cannot be opened (owner decision
+    /// X164).
+    async fn opened(
+        &self,
+        target: &Target,
+        operation: Operation,
+        membership_id: Option<String>,
+        task: Option<String>,
+    ) -> Result<(Connection, Verified, ProvedRings), Refusal> {
+        let presenting = self.presenting(target).await?;
+        let (mut connection, address) = self
+            .connect(
+                target,
+                &presenting,
+                "the coordinator could not be reached in time",
+            )
+            .await?;
+        let unproved = |refusal: Refusal| unproved(&address, &target.identifier, refusal);
+        let (challenge, open) =
+            open_frame(operation, membership_id, task, self.declared_assurance)?;
+        connection
+            .send(open)
+            .await
+            .map_err(|error| unproved(refusal_of(error)))?;
+        let proved = match tokio::time::timeout(HANDSHAKE, connection.receive()).await {
+            Ok(Ok(Some(Frame::Proved(proved)))) => proved,
+            Ok(Ok(Some(Frame::Refusal { code }))) => {
+                if code == codes::common::UNAUTHENTICATED {
+                    presenting.source.forget();
+                }
+                return Err(unproved(answered(
+                    &code,
+                    "the coordinator refused the session",
+                )));
+            }
+            Ok(Ok(Some(_))) => {
+                let refusal = Refusal {
+                    code: codes::host::SESSION_REFUSED,
+                    reason: "the coordinator answered the opening with another frame than its \
+                             proof"
+                        .to_owned(),
+                };
+                let _ = connection
+                    .send(Frame::Refusal {
+                        code: refusal.code.to_owned(),
+                    })
+                    .await;
+                return Err(unproved(refusal));
+            }
+            Ok(Ok(None)) => {
+                return Err(unproved(unreachable_peer(
+                    "the coordinator closed the channel before it proved its identifier",
+                )));
+            }
+            Ok(Err(error)) => return Err(unproved(refusal_of(error))),
+            Err(_) => {
+                return Err(unproved(unreachable_peer(
+                    "the coordinator did not prove its identifier in time",
+                )));
+            }
+        };
+        let trust = UnderPublished::new(Arc::clone(&self.trust), target.identifier.clone());
+        match check_proved(
+            &proved,
+            &challenge,
+            &target.identifier,
+            connection.server(),
+            &trust,
+            permguard_core::time::unix_now(),
+        ) {
+            Ok((peer, rings)) => Ok((connection, peer, rings)),
+            Err(refusal) => {
+                let _ = connection
+                    .send(Frame::Refusal {
+                        code: refusal.code.to_owned(),
+                    })
+                    .await;
+                Err(unproved(refusal))
+            }
+        }
+    }
+
     async fn exchange_once(
         &self,
         target: Target,
         exchange: Exchange,
     ) -> Result<Exchanged, Refusal> {
-        // A configured pin wins over the fingerprint an operator types: a join naming another
-        // one is refused before the invitation is spent.
-        if exchange.operation == Operation::Enroll
-            && let Some(pinned) = self
-                .context
-                .peers
-                .pinned_for(&target.host_id, Some(Operation::Membership))
-            && pinned != target.fingerprint
-        {
-            return Err(Refusal {
-                code: codes::common::INVALID_ARGUMENT,
-                reason: "a pin already names this coordinator by another fingerprint".to_owned(),
-            });
-        }
-        // Resolution, TCP, TLS and the stream bounded together: an address that drops packets
-        // never holds a request.
-        let (connection, address) = self
-            .connect(&target, "the coordinator could not be reached in time")
+        let (mut connection, peer, rings) = self
+            .opened(
+                &target,
+                exchange.operation,
+                exchange
+                    .membership_id
+                    .as_ref()
+                    .map(permguard_host::identity::record::uuid_text),
+                None,
+            )
             .await?;
-        let bytes = (exchange.build)(&connection.exporter())?;
-        let request = Request {
-            peer: target.host_id,
-            operation: exchange.operation,
-            membership_id: exchange
-                .membership_id
-                .as_ref()
-                .map(permguard_host::identity::record::uuid_text),
-            task: None,
-            request_digest: Some(permguard_host::membership::record::request_digest(&bytes)),
-            // Only a join brings its own pin: every other exchange reaches the coordinator by
-            // the pin its membership holds, gated by the membership's status.
-            pin: (exchange.operation == Operation::Enroll)
-                .then(|| (target.host_id, target.fingerprint.clone())),
+        // Built for the coordinator the proof bound, on this connection: a coordinator other than
+        // the one the membership names is refused before the request leaves.
+        let bytes = match (exchange.build)(&peer, &connection.exporter()) {
+            Ok(bytes) => bytes,
+            Err(refusal) => {
+                let _ = connection
+                    .send(Frame::Refusal {
+                        code: refusal.code.to_owned(),
+                    })
+                    .await;
+                return Err(refusal);
+            }
         };
-        let Established {
-            peer,
-            mut connection,
-            ..
-        } = initiate_at(connection, self.context.clone(), request, &address).await?;
         connection
             .send(Frame::Task(bytes))
             .await
             .map_err(refusal_of)?;
         match tokio::time::timeout(HANDSHAKE, connection.receive()).await {
-            Ok(Ok(Some(Frame::Task(answer)))) => Ok(Exchanged { peer, answer }),
-            Ok(Ok(Some(Frame::Refusal { code }))) => Err(Refusal {
-                // A registered code is kept, so the operator reads why; anything else is not
-                // repeated.
-                code: codes::all()
-                    .into_iter()
-                    .map(|(_, registered)| registered)
-                    .find(|registered| *registered == code)
-                    .unwrap_or(codes::host::SESSION_REFUSED),
-                reason: "the coordinator refused the request".to_owned(),
+            Ok(Ok(Some(Frame::Task(answer)))) => Ok(Exchanged {
+                peer,
+                rings,
+                answer,
             }),
+            Ok(Ok(Some(Frame::Refusal { code }))) => {
+                Err(answered(&code, "the coordinator refused the request"))
+            }
             Ok(Ok(_)) => Err(unreachable_peer("the coordinator answered no request")),
             Ok(Err(error)) => Err(refusal_of(error)),
             Err(_) => Err(unreachable_peer("the coordinator did not answer in time")),
@@ -659,57 +644,151 @@ impl PeerConnector {
     }
 
     async fn prove_once(&self, target: Target) -> Result<ProvedPeer, Refusal> {
-        let (connection, address) = self
-            .connect(&target, "the peer could not be reached in time")
-            .await?;
-        let request = Request {
-            peer: target.host_id,
-            operation: Operation::Enroll,
-            membership_id: None,
-            task: None,
-            // `enroll` is the pre-membership proof scope. The digest names an empty request
-            // because identity verification deliberately sends no enrollment Task frame.
-            request_digest: Some(permguard_host::membership::record::request_digest(b"")),
-            pin: Some((target.host_id, target.fingerprint)),
-        };
-        let Established { peer, .. } =
-            initiate_at(connection, self.context.clone(), request, &address).await?;
+        let (_, peer, _) = self.opened(&target, Operation::Prove, None, None).await?;
         Ok(ProvedPeer {
+            identifier: target.identifier,
             host_id: peer.host_id,
             epoch: peer.epoch,
             fingerprint: peer.fingerprint().to_owned(),
             first_fingerprint: peer.first_fingerprint().to_owned(),
         })
     }
+
+    async fn open_task_once(&self, target: Target, open: TaskOpen) -> Result<TaskOpened, Refusal> {
+        // A task session names the one membership and the one task it serves.
+        let (mut connection, peer, rings) = self
+            .opened(
+                &target,
+                Operation::Task,
+                Some(permguard_host::identity::record::uuid_text(
+                    &open.membership_id,
+                )),
+                Some(open.task_id),
+            )
+            .await?;
+        let exporter = connection.exporter();
+        let request = match (open.build)(&peer, &exporter) {
+            Ok(request) => request,
+            Err(refusal) => {
+                let _ = connection
+                    .send(Frame::Refusal {
+                        code: refusal.code.to_owned(),
+                    })
+                    .await;
+                return Err(refusal);
+            }
+        };
+        connection
+            .send(Frame::Task(request))
+            .await
+            .map_err(refusal_of)?;
+        match tokio::time::timeout(HANDSHAKE, connection.receive()).await {
+            Ok(Ok(Some(Frame::Task(answer)))) => Ok(TaskOpened {
+                peer,
+                rings,
+                exporter,
+                answer,
+                channel: Box::new(PeerTask { connection }),
+            }),
+            Ok(Ok(Some(Frame::Refusal { code }))) => {
+                Err(answered(&code, "the coordinator refused the lease"))
+            }
+            Ok(Ok(_)) => Err(unreachable_peer("the coordinator answered no lease")),
+            Ok(Err(error)) => Err(refusal_of(error)),
+            Err(_) => Err(unreachable_peer("the coordinator did not answer in time")),
+        }
+    }
 }
 
-/// [`initiate`] over a connection opened at the endpoint `address`. A failure before the
-/// endpoint proved the coordinator's identity, another Host answering there or refusing first, is
-/// said as the endpoint's, not as the coordinator's answer (BUG-0436). The session does not move to
-/// the next endpoint for it: it moves only when a connection cannot be opened, and a refusal is
-/// answered as it is (owner decision X164).
-async fn initiate_at(
-    connection: Connection,
-    context: Context,
-    request: Request,
+/// What a session with `target` shows and sends: the attestation of `target.space`, the Host's
+/// own under `None`, its token toward `target.identifier` from `sources`, and a TLS 1.3 client
+/// that shows the attestation and proves the server under `trust` as `target.identifier`.
+fn presenting(
+    sources: &Sources,
+    trust: Arc<AuthorityTrust>,
+    target: &Target,
+) -> Result<Presenting, Refusal> {
+    let unconfigured = |reason: String| Refusal {
+        code: codes::host::PEER_CLIENT_UNCONFIGURED,
+        reason,
+    };
+    let source = sources(target.space).map_err(unreachable_peer)?;
+    let attested = source
+        .attested()
+        .map_err(|failure| {
+            unconfigured(format!(
+                "the attestation the session shows cannot be used: {}",
+                failure.detail
+            ))
+        })?
+        .ok_or_else(|| unconfigured("the session's credential is not an attestation".to_owned()))?;
+    let issued = source
+        .token(
+            Some(&target.identifier.to_string()),
+            Listener::Mtls,
+            Some(&attested),
+        )
+        .map_err(|failure| {
+            let reason = format!(
+                "no token toward `{}` for `{}`: {}",
+                target.identifier, attested.identifier, failure.detail
+            );
+            // An attestation past its dates asks no token: this Host's own to renew.
+            if failure.usage {
+                unconfigured(reason)
+            } else {
+                answered(&failure.reason, &reason)
+            }
+        })?;
+    let bearer = std::str::from_utf8(issued.token.expose())
+        .ok()
+        .filter(|token| token.bytes().all(|byte| (0x21..0x7f).contains(&byte)))
+        .ok_or_else(|| unreachable_peer("the token is not one printable word"))?
+        .to_owned();
+    let base = rustls::ClientConfig::builder_with_provider(permguard_tls::provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|error| unconfigured(format!("the TLS versions of the session: {error}")))?
+        .dangerous()
+        .with_custom_certificate_verifier(permguard_tls::AttestedServer::new(Arc::new(
+            UnderPublished::new(trust, target.identifier.clone()),
+        )))
+        .with_no_client_auth();
+    let (tls, _) = crate::credentials::showing(&Arc::new(base), Some(&attested))
+        .map_err(|error| unconfigured(format!("the attestation the session shows: {error}")))?;
+    Ok(Presenting {
+        tls,
+        bearer,
+        source,
+    })
+}
+
+/// How an attempt to connect to one endpoint ended without a connection.
+enum Failed {
+    /// Something answered: a server that proved another identifier, a listener that refused,
+    /// an address that is not one.
+    Answered(Refusal),
+    /// Nothing answered: the next endpoint is tried.
+    Unreached(Refusal),
+}
+
+use Failed::{Answered, Unreached};
+
+/// `refusal`, met at the endpoint `address` before it proved `identifier`: said as the
+/// endpoint's, not as the coordinator's answer (BUG-0436), since a session moves to the next
+/// endpoint only when one cannot connect (owner decision X164).
+fn unproved(
     address: &str,
-) -> Result<Established, Refusal> {
-    handshake(connection, context, request)
-        .await
-        .map_err(|unestablished| {
-            let refusal = refusal_of(unestablished.error);
-            if unestablished.proved {
-                return refusal;
-            }
-            Refusal {
-                code: refusal.code,
-                reason: format!(
-                    "the endpoint `{address}` did not prove the coordinator's identity, and a \
-                     session moves to the next endpoint only when one cannot connect: {}",
-                    refusal.reason
-                ),
-            }
-        })
+    identifier: &permguard_core::identifier::Identifier,
+    refusal: Refusal,
+) -> Refusal {
+    Refusal {
+        code: refusal.code,
+        reason: format!(
+            "the endpoint `{address}` did not prove the Control Plane `{identifier}`, and a \
+             session moves to the next endpoint only when one cannot connect: {}",
+            refusal.reason
+        ),
+    }
 }
 
 /// The refusal a coordinator answered, its code kept when registered.
@@ -768,56 +847,12 @@ impl TaskChannel for PeerTask {
     }
 }
 
-impl PeerConnector {
-    async fn open_task_once(&self, target: Target, open: TaskOpen) -> Result<TaskOpened, Refusal> {
-        let (connection, address) = self
-            .connect(&target, "the coordinator could not be reached in time")
-            .await?;
-        // A task session reaches the coordinator by the pin its membership holds, and names the
-        // one membership and the one task it serves.
-        let request = Request {
-            peer: target.host_id,
-            operation: Operation::Task,
-            membership_id: Some(permguard_host::identity::record::uuid_text(
-                &open.membership_id,
-            )),
-            task: Some(open.task_id),
-            request_digest: None,
-            pin: None,
-        };
-        let Established {
-            peer,
-            mut connection,
-            ..
-        } = initiate_at(connection, self.context.clone(), request, &address).await?;
-        let exporter = connection.exporter();
-        connection
-            .send(Frame::Task(open.request))
-            .await
-            .map_err(refusal_of)?;
-        match tokio::time::timeout(HANDSHAKE, connection.receive()).await {
-            Ok(Ok(Some(Frame::Task(answer)))) => Ok(TaskOpened {
-                peer,
-                exporter,
-                answer,
-                channel: Box::new(PeerTask { connection }),
-            }),
-            Ok(Ok(Some(Frame::Refusal { code }))) => {
-                Err(answered(&code, "the coordinator refused the lease"))
-            }
-            Ok(Ok(_)) => Err(unreachable_peer("the coordinator answered no lease")),
-            Ok(Err(error)) => Err(refusal_of(error)),
-            Err(_) => Err(unreachable_peer("the coordinator did not answer in time")),
-        }
-    }
-}
-
 impl Connector for PeerConnector {
     fn prove(&self, target: Target) -> permguard_core::BoxFuture<'_, Result<ProvedPeer, Refusal>> {
         Box::pin(async move {
             tokio::time::timeout(self.bound(&target), self.prove_once(target))
                 .await
-                .map_err(|_| unreachable_peer("the peer did not prove in time"))?
+                .map_err(|_| unreachable_peer("the Control Plane did not prove in time"))?
         })
     }
 
@@ -838,7 +873,7 @@ impl Connector for PeerConnector {
         target: Target,
         exchange: Exchange,
     ) -> permguard_core::BoxFuture<'_, Result<Exchanged, Refusal>> {
-        // The connection, the handshake and the answer each have their bound; the whole exchange
+        // The connection, the opening and the answer each have their bound; the whole exchange
         // has one too, so no step a peer slows holds a request past it.
         Box::pin(async move {
             tokio::time::timeout(self.bound(&target), self.exchange_once(target, exchange))
@@ -901,20 +936,27 @@ async fn endpoint(address: &str) -> Result<(Vec<SocketAddr>, ServerName<'static>
     Ok((resolved, name))
 }
 
-/// How a Host reaches its coordinators under `settings`, the Host listener's TLS block,
-/// initiating with `context`, at the endpoints `coordinators` names besides their memberships'
-/// address (WP-28.7): what a composition hands the membership side. `None` without a
-/// client CA, and a join is then `peer_client_unconfigured`; material that cannot be read stops
-/// the start.
+/// How the Host composed under `context` reaches the Control Planes its spaces follow: each
+/// session with the token of the space it acts for, the Host's own for `prove`, at the Authority
+/// Plane its platform record names, proved under `platform.anchor`; each server proved under the
+/// authorities that Authority Plane publishes; at the endpoints `host.coordinators` names besides
+/// the address of the Control Plane (WP-28.7). What a composition hands the membership side.
 pub fn connector(
-    settings: Option<&permguard_core::TlsSettings>,
-    context: &Context,
-    coordinators: &[permguard_core::peer::CoordinatorEndpoints],
-) -> anyhow::Result<Option<Arc<dyn Connector>>> {
-    Ok(member_client(settings)?.map(|tls| {
-        Arc::new(PeerConnector::new(context.clone(), tls).with_endpoints(coordinators))
-            as Arc<dyn Connector>
-    }))
+    config: &permguard_core::Config,
+    context: &permguard_core::ServerContext<'_>,
+) -> anyhow::Result<Arc<dyn Connector>> {
+    let sources = Arc::new(SpaceSources::of(config, context).map_err(anyhow::Error::msg)?);
+    let trust = context
+        .extension::<AuthorityTrust>()
+        .context("the Host holds no published authorities")?;
+    Ok(Arc::new(
+        PeerConnector::new(
+            Arc::new(move |space| sources.source(space)),
+            trust,
+            config.assurance().profile(),
+        )
+        .with_endpoints(config.host_coordinator_endpoints()),
+    ))
 }
 
 #[cfg(test)]
@@ -954,6 +996,7 @@ mod tests {
             "127.0.0.1:9".parse().expect("an address"),
             ServerName::try_from("localhost").expect("a name"),
             &tls,
+            None,
         ))
         .await
         .expect_err("refused on the decision path");

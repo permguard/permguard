@@ -22,6 +22,14 @@ controlPlane:
   # ingress or a mesh sidecar that terminates TLS, `terminatedUpstream: true` instead.
   tls:
     secretName: permguard-control-plane-tls
+  # Each attestation's certificate from its Secret, its key in the Host's custody: from `production`
+  # a key file a Secret mounts, readable by the Pod's group, is refused (The key is the identity).
+  # The `pkcs11` or `kms` custody itself is configured under `assurance.custody` or
+  # `extraConfig.operations.keys`, as for the Host's rings.
+  attestations:
+    host: { secretName: permguard-control-plane-host-attestation, key: "pkcs11:control-plane-host" }
+    control: { secretName: permguard-control-plane-attestation, key: "pkcs11:control-plane" }
+    authority: { secretName: permguard-authority-plane-attestation, key: "pkcs11:authority-plane" }
   # One on a volume, and not a compromise: see the note beside `controlPlane.replicaCount` in
   # values.yaml. The budget below and a fast restart are what availability means there; on
   # `storage.backend: postgresql-s3` the state is in what arbitrates and several replicas serve.
@@ -47,12 +55,11 @@ controlPlane:
     controlPlane:
       # The signing ring. Without it a control plane serves no NOTP and no decision routes at all
       # — fail-closed, by design — so a "production" install that leaves it out is three healthy
-      # pods that no data plane can pull from and no producer can ship to. The directory is on the
-      # volume below; the material itself is what a cluster's secret manager should place there,
-      # and `autogenerate` stays off for exactly that reason.
+      # pods that no data plane can pull from and no producer can ship to. Its key sets are kept
+      # in the Control Plane's space on the volume below, `spaces/<plane_id>/keys/<set>`, which no
+      # setting moves.
       keys:
         enabled: "true"
-        directory: "operations/keys"
       # The data plane groups below record every decision (`evidence.mode: required`, the
       # `production` floor) on their Host's stream and ship it to this Host over their
       # membership's `decisions.ship` task: nothing here names their keys. Their own material —
@@ -64,6 +71,10 @@ dataPlane:
   # TLS from a `kubernetes.io/tls` Secret, as the control plane (WP-2.11).
   tls:
     secretName: permguard-data-plane-tls
+  # Each replica its own, by its ordinal: `<ordinal>.crt` in the Secrets, `{ordinal}` in the key.
+  attestations:
+    host: { secretName: permguard-data-plane-host-attestations, key: "pkcs11:data-plane-host-{ordinal}" }
+    data: { secretName: permguard-data-plane-attestations, key: "pkcs11:data-plane-{ordinal}" }
   resources:
     requests:
       cpu: 500m

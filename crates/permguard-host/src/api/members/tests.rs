@@ -6,12 +6,11 @@
 use super::*;
 use crate::api::testing::{actor, admin, reopen, scratch};
 use crate::identity::verify_published;
-use crate::keys::ring::{DATA_ATTEST, HOST_OPERATIONS};
+use crate::keys::ring::HOST_OPERATIONS;
+use crate::membership::Enrolling;
 use crate::membership::record::{EnrollRequest, Pending};
-use crate::membership::tests::{EXPORTER, Host, decisions};
-use crate::membership::{Enrolling, token_proof};
+use crate::membership::tests::{Host, decisions};
 use crate::operations::mutation::Applying;
-use permguard_core::encoding::hex;
 
 fn json_of(value: &impl serde::Serialize) -> String {
     serde_json::to_string(value).expect("serializes")
@@ -25,23 +24,27 @@ pub(crate) fn task_view() -> TaskView {
     TaskView::from(&decisions("plane/data/*"))
 }
 
-fn create(request_id: &str, member: Option<&Host>) -> CreateInvite {
-    CreateInvite {
-        request_id: request_id.to_owned(),
+/// A grant of decisions under `plane/data/*` to every Data Plane of the partition, approved by
+/// an operator, for Hosts declaring `production` at least.
+fn create(request_id: &str) -> CreateGrant {
+    CreateGrant {
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
+        parent: None,
+        prefix: "permguard://localhost/global/local/data-plane/".to_owned(),
         selector: "plane/data/*".to_owned(),
         tasks: vec![task_view()],
+        approval: "manual".to_owned(),
+        auto_approve_limit: None,
+        max_instances: None,
+        max_depth: None,
         expires: None,
-        expected_fingerprint: member.map(|m| m.identity.first_fingerprint().to_owned()),
         min_assurance: Some("production".to_owned()),
-        max_uses: 1,
-        groups: None,
-        name: None,
     }
 }
 
 fn change(request_id: &str, expected_revision: u64) -> ChangeMember {
     ChangeMember {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         expected_revision,
         reason: None,
     }
@@ -58,7 +61,41 @@ struct DownConnector {
     calls: std::sync::atomic::AtomicUsize,
 }
 
+impl DownConnector {
+    fn down<T>(&self) -> permguard_core::BoxFuture<'_, Result<T, crate::session::Refusal>>
+    where
+        T: Send + 'static,
+    {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(std::future::ready(Err(crate::session::Refusal {
+            code: codes::common::UNAVAILABLE,
+            reason: "the coordinator is down".to_owned(),
+        })))
+    }
+}
+
 impl Connector for DownConnector {
+    fn prove(
+        &self,
+        _target: crate::membership::member::Target,
+    ) -> permguard_core::BoxFuture<
+        '_,
+        Result<crate::membership::member::ProvedPeer, crate::session::Refusal>,
+    > {
+        self.down()
+    }
+
+    fn open_task(
+        &self,
+        _target: crate::membership::member::Target,
+        _open: crate::membership::member::TaskOpen,
+    ) -> permguard_core::BoxFuture<
+        '_,
+        Result<crate::membership::member::TaskOpened, crate::session::Refusal>,
+    > {
+        self.down()
+    }
+
     fn exchange(
         &self,
         _target: crate::membership::member::Target,
@@ -67,11 +104,7 @@ impl Connector for DownConnector {
         '_,
         Result<crate::membership::member::Exchanged, crate::session::Refusal>,
     > {
-        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Box::pin(std::future::ready(Err(crate::session::Refusal {
-            code: codes::common::UNAVAILABLE,
-            reason: "the coordinator is down".to_owned(),
-        })))
+        self.down()
     }
 }
 
@@ -109,20 +142,23 @@ async fn member_verification_replays_and_validates_the_request_before_contacting
         .expect("joined twice");
     let down = Arc::new(DownConnector::default());
     {
-        let service = Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+        let service = Arc::get_mut(api.memberships.first_mut().expect("memberships"))
             .expect("the test owns the membership service");
         service.store = Arc::clone(&member.store);
         service.connector = Some(down.clone());
     }
-    let memberships = Arc::clone(api.memberships.as_ref().expect("memberships"));
+    let memberships = Arc::clone(api.memberships.first().expect("memberships"));
 
     let verify = VerifyMember {
-        request_id: "member-verify-1".to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed("member-verify-1".to_owned()),
     };
     let membership_id = id_of(&id).expect("an id");
     let held = member.store.membership(&membership_id).expect("held");
-    let principal = permguard_core::authz::Principal::new(crate::api::testing::ADMIN)
-        .expect("an administrator principal");
+    let principal = permguard_core::authz::Principal::of_subject(
+        "https://authority.test",
+        crate::api::testing::ADMIN,
+    )
+    .expect("an administrator principal");
     let first = api
         .transact(
             DOMAIN,
@@ -130,7 +166,7 @@ async fn member_verification_replays_and_validates_the_request_before_contacting
             VERIFY,
             AUDIT_VERIFIED,
             &Mutation {
-                request_id: verify.request_id.clone(),
+                idempotency: verify.idempotency.clone(),
                 expected_revision: None,
             },
             &(&id, &verify),
@@ -167,7 +203,7 @@ async fn member_verification_replays_and_validates_the_request_before_contacting
         .verify_member(&admin(), &other_id, verify)
         .await
         .expect_err("the same request id cannot name another member");
-    assert_eq!(code(&reused), codes::host::REQUEST_ID_REUSED);
+    assert_eq!(code(&reused), codes::iam::IDEMPOTENCY_CONFLICT);
     assert_eq!(down.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
@@ -184,7 +220,7 @@ async fn coordinator_verification_is_durable_across_restart_and_replay() {
             &admin(),
             &id,
             VerifyMember {
-                request_id: "verify-1".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("verify-1".to_owned()),
             },
         )
         .await
@@ -194,10 +230,10 @@ async fn coordinator_verification_is_durable_across_restart_and_replay() {
     assert_eq!(first.receipt.revision, first.member.revision);
     assert!(
         api.memberships
-            .as_ref()
+            .first()
             .expect("memberships")
             .store
-            .satisfy_verification(&id_of(&id).expect("an id"), &member.identity.host_id(),)
+            .satisfy_verification(&id_of(&id).expect("an id"), &member.member())
             .expect("consumed")
     );
     let consumed_replay = api
@@ -205,7 +241,7 @@ async fn coordinator_verification_is_durable_across_restart_and_replay() {
             &admin(),
             &id,
             VerifyMember {
-                request_id: "verify-1".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("verify-1".to_owned()),
             },
         )
         .await
@@ -220,7 +256,7 @@ async fn coordinator_verification_is_durable_across_restart_and_replay() {
             &admin(),
             &id,
             VerifyMember {
-                request_id: "verify-1".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("verify-1".to_owned()),
             },
         )
         .await
@@ -231,12 +267,12 @@ async fn coordinator_verification_is_durable_across_restart_and_replay() {
             &admin(),
             &other_id,
             VerifyMember {
-                request_id: "verify-1".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("verify-1".to_owned()),
             },
         )
         .await
         .expect_err("one request id cannot verify another target");
-    assert_eq!(code(&reused), codes::host::REQUEST_ID_REUSED);
+    assert_eq!(code(&reused), codes::iam::IDEMPOTENCY_CONFLICT);
 }
 
 /// [`enrolled`], the task requiring `controls` (WP-4.2).
@@ -248,29 +284,27 @@ pub(crate) async fn enrolled_requiring(
 ) -> (String, Pending) {
     let mut task = decisions("plane/data/*");
     task.assurance_requirements = controls.iter().map(|name| (*name).to_owned()).collect();
-    enrolled_asking(api, member, request_id, task.clone(), task).await
+    enrolled_asking(api, member, request_id, task).await
 }
 
-/// Invites `member` to `offered` through the facade and enrolls it asking for `asked`, as the
-/// coordinator's session would.
+/// Grants `offered` through the facade and joins `member` under it, as the coordinator's session
+/// would.
 async fn enrolled_asking(
     api: &HostApi,
     member: &Host,
     request_id: &str,
     offered: crate::membership::record::Task,
-    task: crate::membership::record::Task,
 ) -> (String, Pending) {
     let created = api
-        .create_invite(
+        .create_grant(
             &admin(),
-            CreateInvite {
+            CreateGrant {
                 tasks: vec![TaskView::from(&offered)],
-                ..create(request_id, Some(member))
+                ..create(request_id)
             },
         )
         .await
-        .expect("invited");
-    let token = URL_SAFE_NO_PAD.decode(&created.token).expect("base64url");
+        .expect("granted");
     let identity = api.identity.as_deref().expect("an identity");
     let coordinator = Coordinator {
         identity,
@@ -279,209 +313,329 @@ async fn enrolled_asking(
     let request = EnrollRequest {
         endpoints: None,
         capabilities: crate::membership::tests::member_capabilities(),
-        invite_id: id_of(&created.invite_id).expect("an id"),
-        token_proof: token_proof(
-            &token,
-            &identity.host_id(),
-            &member.identity.host_id(),
-            &EXPORTER,
-        ),
-        selector: selector("plane/data/*").expect("a selector"),
-        tasks: vec![task],
         member: member.host_ref(),
-        ring_statements: vec![member.statement(DATA_ATTEST)],
-        groups: None,
-        name: None,
         authority: None,
     };
-    let store = &api.memberships.as_deref().expect("memberships").store;
-    let pending = store
-        .check_enroll(
+    let store = &api
+        .memberships
+        .first()
+        .map(AsRef::as_ref)
+        .expect("memberships")
+        .store;
+    let (pending, _) = store
+        .check_join(
             &coordinator,
             &Enrolling {
+                member: &member.member(),
+                space: &crate::membership::sides::testing::space(),
                 peer: &member.verified(),
                 presentation: &member.presentation(),
                 declared_assurance: AssuranceProfile::Production,
-                exporter: &EXPORTER,
             },
             &request,
             permguard_core::time::unix_now(),
         )
-        .expect("the enrollment checks");
+        .expect("the join checks")
+        .new
+        .into_iter()
+        .find(|(pending, _)| uuid_text(&pending.grant_id) == created.grant.grant_id)
+        .expect("a membership under the grant");
     store
         .enroll(
             &Applying::for_tests(70),
-            &pending,
+            std::slice::from_ref(&pending),
             permguard_core::time::unix_now(),
         )
         .expect("enrolled");
     (uuid_text(&pending.membership_id), pending)
 }
 
-/// Every file under `root`.
-fn files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let mut found = Vec::new();
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(&dir).expect("readable").flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                pending.push(path);
-            } else {
-                found.push(path);
-            }
-        }
-    }
-    found
-}
-
-/// Iteration 05, decisions C7 and I5: every invitation names the Authority Plane this Host
-/// trusts, for the member to compare before it sends anything when the membership is of the
-/// `control` kind; a Host holding no trust names none, `null`.
+/// Grants and delegation (`grants list`, `get`: `membership.read` on the space's selector): a
+/// grant is read only under `membership.read` on its whole selector, never on the Host's own.
 #[tokio::test]
-async fn every_invitation_names_the_authority_plane_the_host_trusts() {
-    let root = scratch("members-invite-authority");
-    let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
-    let none = api
-        .create_invite(&admin(), create("invite-none", None))
-        .await
-        .expect("invited");
-    assert_eq!(none.authority, None, "no trust held, nothing named");
-    let json = serde_json::to_value(&none).expect("serializes");
-    assert_eq!(json["authority"], serde_json::Value::Null, "named null");
+async fn a_grant_is_read_under_membership_read_on_its_selector() {
+    use crate::api::testing::{HOST, bearer_toward};
+    use permguard_core::authz::{AuthorizationDetail, Resource, Selector, operations};
 
-    api.memberships
-        .as_deref()
-        .expect("memberships")
-        .store
-        .hold_authority(Arc::new(crate::authz::AuthorityTrust::in_memory(
-            Some("https://authority.acme/"),
-            "permguard",
-        )));
-    let control = api
-        .create_invite(&admin(), create("invite-control", None))
-        .await
-        .expect("invited");
-    assert_eq!(
-        control.authority,
-        Some(AuthorityView {
-            issuer: Some("https://authority.acme".to_owned()),
-            audience: "permguard".to_owned(),
-        })
-    );
-    let json = serde_json::to_value(&control).expect("serializes");
-    assert_eq!(
-        json["authority"],
-        serde_json::json!({ "issuer": "https://authority.acme", "audience": "permguard" })
-    );
-
-    let audit = api
-        .create_invite(
-            &admin(),
-            CreateInvite {
-                tasks: vec![TaskView::from(&crate::membership::tests::granting(
-                    crate::membership::record::TaskType::AuditCheckpoints,
-                    "plane/data/*",
-                ))],
-                ..create("invite-audit", None)
-            },
-        )
-        .await
-        .expect("invited");
-    assert_eq!(
-        audit.authority, control.authority,
-        "an invitation of no kind names it too: it is how a member knows the labels are read"
-    );
-}
-
-#[tokio::test]
-async fn an_invitation_shows_its_token_once_lists_by_hash_and_keeps_it_in_no_file() {
-    let root = scratch("members-invite");
+    let root = scratch("members-grants-read");
     let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
     let created = api
-        .create_invite(&admin(), create("invite-1", None))
+        .create_grant(&admin(), create("grant-read"))
         .await
-        .expect("invited");
-    let token = URL_SAFE_NO_PAD.decode(&created.token).expect("base64url");
-    assert_eq!(token.len(), 32);
-
-    let listed = api.invites(&admin()).expect("listed");
-    assert_eq!(listed.invites.len(), 1);
-    assert_eq!(listed.invites[0].invite_id, created.invite_id);
-    // Listed by id: nothing in a listing signs an enrollment.
-    assert!(!json_of(&listed).contains(&hex(&token)));
-    assert_eq!(listed.invites[0].status, "issued");
-    assert_eq!(listed.invites[0].created_by, crate::api::testing::ADMIN);
-    let json = serde_json::to_string(&listed).expect("serializes");
-    assert!(!json.contains(&created.token));
-
-    // A retry is answered from the replay window, which holds no token: refused, not re-shown.
-    let retried = api
-        .create_invite(&admin(), create("invite-1", None))
-        .await
-        .expect_err("the token was shown once");
-    assert_eq!(code(&retried), codes::host::INVITE_TOKEN_SHOWN);
-    assert_eq!(api.invites(&admin()).expect("listed").invites.len(), 1);
-
-    // No file of the volume carries the token, in any spelling.
-    let spellings = [
-        token.clone(),
-        created.token.clone().into_bytes(),
-        hex(&token).into_bytes(),
-    ];
-    for path in files(&root) {
-        let bytes = crate::storage::testing::read_held(&path).expect("readable");
-        for spelling in &spellings {
-            assert!(
-                !bytes
-                    .windows(spelling.len())
-                    .any(|w| w == spelling.as_slice()),
-                "{} carries the token",
-                path.display()
-            );
-        }
-    }
-
-    api.delete_invite(&admin(), &created.invite_id, "invite-2".to_owned())
-        .await
-        .expect("deleted");
-    assert_eq!(
-        api.invites(&admin()).expect("listed").invites[0].status,
-        "revoked"
+        .expect("granted");
+    let id = created.grant.grant_id;
+    let reading = |name: &str, selector: Selector| {
+        bearer_toward(
+            name,
+            vec![AuthorizationDetail {
+                actions: [operations::MEMBERSHIP_READ.to_owned()].into(),
+                selector,
+            }],
+            HOST,
+        )
+    };
+    let on_host = reading("host-reader", Selector::under(Resource::host()));
+    assert!(api.grants(&on_host, None, None, None).is_err());
+    assert!(api.grant(&on_host, &id).is_err());
+    let other_tree = reading(
+        "control-reader",
+        Selector::parse("plane/control/*").expect("a selector"),
     );
-    let unknown = api
-        .delete_invite(&admin(), &uuid_text(&[0x11; 16]), "invite-3".to_owned())
-        .await
-        .expect_err("no such invitation");
-    assert_eq!(code(&unknown), codes::host::INVITE_UNKNOWN);
+    assert!(
+        api.grants(&other_tree, None, None, None)
+            .expect("a list")
+            .grants
+            .is_empty(),
+        "a grant on `plane/data/*` is not listed under `plane/control/*`"
+    );
+    assert!(api.grant(&other_tree, &id).is_err());
+    let reader = reading(
+        "data-reader",
+        Selector::parse("plane/data/*").expect("a selector"),
+    );
+    let listed = api.grants(&reader, None, None, None).expect("a list");
+    assert_eq!(listed.grants.len(), 1);
+    assert_eq!(api.grant(&reader, &id).expect("read").grant_id, id);
+}
 
-    let wide = api
-        .create_invite(
+/// ARCH-006 (Management APIs): the memberships keep the contract of every management API, as the
+/// grants do: the list is paginated by id, `page_size` 100 by default and at most 1 000, with
+/// `page_token`; every change answers how far it went, `committed` and `complete` at commit, its
+/// revision the membership's, and a retry with its key the same answer.
+#[tokio::test]
+async fn arch_006_the_memberships_keep_the_management_api_contract() {
+    let root = scratch("members-contract");
+    let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let mut ids = Vec::new();
+    for n in 1..=3 {
+        let member = Host::new(&format!("api-contract-member-{n}"));
+        ids.push(enrolled(&api, &member, &format!("contract-{n}")).await.0);
+    }
+    ids.sort();
+
+    let first = api.members(&admin(), None, Some(2), None).expect("a page");
+    let listed: Vec<&str> = first
+        .members
+        .iter()
+        .map(|view| view.membership_id.as_str())
+        .collect();
+    assert_eq!(listed, [ids[0].as_str(), ids[1].as_str()]);
+    assert_eq!(first.next_page_token, ids[1]);
+    let last = api
+        .members(&admin(), None, Some(2), Some(&first.next_page_token))
+        .expect("the next page");
+    assert_eq!(last.members.len(), 1);
+    assert_eq!(last.members[0].membership_id, ids[2]);
+    assert!(last.next_page_token.is_empty(), "the last page");
+    let whole = api
+        .members(&admin(), None, None, None)
+        .expect("a page of 100");
+    assert_eq!(whole.members.len(), 3);
+    assert!(whole.next_page_token.is_empty());
+    assert_eq!(
+        code(
+            &api.members(&admin(), None, Some(1_001), None)
+                .expect_err("past 1 000")
+        ),
+        codes::common::INVALID_ARGUMENT
+    );
+
+    let revision = api.member(&admin(), &ids[0]).expect("read").revision;
+    let approve = |key: &str| ApproveMember {
+        idempotency: permguard_core::idempotency::Idempotency::keyed(key.to_owned()),
+        expected_revision: revision,
+        narrow: None,
+        lease_policy: None,
+        assurance: None,
+        groups: None,
+        name: None,
+    };
+    let approved = api
+        .approve_member(&admin(), &ids[0], approve("contract-approve"))
+        .await
+        .expect("approved");
+    let held = api.member(&admin(), &ids[0]).expect("read");
+    assert_eq!(
+        (
+            approved.answer.state.as_str(),
+            approved.answer.propagation.as_str(),
+            approved.answer.bounded_at.as_deref(),
+            approved.answer.revision,
+            approved.answer.tokens_revoked,
+            approved.answer.witnessed,
+        ),
+        ("committed", "complete", None, held.revision, 0, false)
+    );
+    assert!(!approved.answer.operation_id.is_empty());
+    let again = api
+        .approve_member(&admin(), &ids[0], approve("contract-approve"))
+        .await
+        .expect("answered from the replay window");
+    assert_eq!(again.answer, approved.answer);
+
+    let suspended = api
+        .suspend_member(&admin(), &ids[0], change("contract-suspend", held.revision))
+        .await
+        .expect("suspended");
+    assert_eq!(
+        (
+            suspended.answer.state.as_str(),
+            suspended.answer.propagation.as_str(),
+            suspended.answer.revision,
+        ),
+        (
+            "committed",
+            "complete",
+            api.member(&admin(), &ids[0]).expect("read").revision
+        )
+    );
+    assert_ne!(suspended.answer.operation_id, approved.answer.operation_id);
+}
+
+/// ARCH-006 (Management APIs): the grants keep the contract of every management API: a create
+/// answers `committed`, its propagation `complete` at commit, and a retry with its key the same
+/// answer; a list is paginated; a change names the revision it read and is refused another;
+/// what the change reached is answered.
+#[tokio::test]
+async fn arch_006_the_grants_keep_the_management_api_contract() {
+    let root = scratch("members-grants");
+    let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let created = api
+        .create_grant(&admin(), create("grant-1"))
+        .await
+        .expect("granted");
+    assert_eq!(created.answer.state, "committed");
+    assert_eq!(created.answer.propagation, "complete");
+    assert_eq!(created.answer.revision, 1);
+    assert_eq!(created.grant.status, "active");
+    assert_eq!(created.grant.max_depth, 1);
+    assert_eq!(created.grant.created_by, crate::api::testing::ADMIN);
+    let again = api
+        .create_grant(&admin(), create("grant-1"))
+        .await
+        .expect("answered from the replay window");
+    assert_eq!(again.grant.grant_id, created.grant.grant_id);
+    assert_eq!(again.answer.operation_id, created.answer.operation_id);
+    for n in 2..=3 {
+        api.create_grant(&admin(), create(&format!("grant-{n}")))
+            .await
+            .expect("granted");
+    }
+    let first = api.grants(&admin(), None, Some(2), None).expect("a page");
+    assert_eq!(first.grants.len(), 2);
+    assert!(!first.next_page_token.is_empty());
+    let rest = api
+        .grants(&admin(), None, Some(2), Some(&first.next_page_token))
+        .expect("the next page");
+    assert_eq!(rest.grants.len(), 1);
+    assert!(rest.next_page_token.is_empty());
+    assert_eq!(
+        api.grant(&admin(), &created.grant.grant_id).expect("read"),
+        created.grant
+    );
+    let change = |key: &str, revision: Option<u64>| ChangeGrant {
+        idempotency: permguard_core::idempotency::Idempotency::keyed(key.to_owned()),
+        expected_revision: revision,
+    };
+    let stale = api
+        .change_grant(
             &admin(),
-            CreateInvite {
-                max_uses: 2,
-                ..create("invite-4", None)
-            },
+            &created.grant.grant_id,
+            crate::membership::grants::GrantChange::Suspend,
+            change("suspend-stale", Some(7)),
         )
         .await
-        .expect_err("used once");
-    assert_eq!(code(&wide), codes::common::INVALID_ARGUMENT);
+        .expect_err("another revision");
+    assert_eq!(code(&stale), codes::host::REVISION_MISMATCH);
+    let suspended = api
+        .change_grant(
+            &admin(),
+            &created.grant.grant_id,
+            crate::membership::grants::GrantChange::Suspend,
+            change("suspend", Some(1)),
+        )
+        .await
+        .expect("suspended");
+    assert_eq!(suspended.grant.status, "suspended");
+    assert_eq!(suspended.answer.revision, 2);
+    assert_eq!(
+        api.grants(&admin(), Some("suspended"), None, None)
+            .expect("listed")
+            .grants
+            .len(),
+        1
+    );
+    let revoked = api
+        .change_grant(
+            &admin(),
+            &created.grant.grant_id,
+            crate::membership::grants::GrantChange::Revoke,
+            change("revoke", Some(2)),
+        )
+        .await
+        .expect("revoked");
+    assert_eq!(revoked.grant.status, "revoked");
+    let terminal = api
+        .change_grant(
+            &admin(),
+            &created.grant.grant_id,
+            crate::membership::grants::GrantChange::Resume,
+            change("resume", None),
+        )
+        .await
+        .expect_err("revoked for good");
+    assert_eq!(code(&terminal), codes::host::GRANT_TERMINAL);
+    let unknown = api
+        .grant(&admin(), &uuid_text(&[0x11; 16]))
+        .expect_err("no such grant");
+    assert_eq!(code(&unknown), codes::host::GRANT_UNKNOWN);
+}
+
+/// Grants and delegation (`members.grant`): a grant with no parent lies inside the selector of
+/// its maker's own right; one whose selector reaches past it is refused, and so is a caller
+/// holding `membership.admin` alone.
+#[tokio::test]
+async fn a_grant_lies_inside_its_makers_own_members_grant() {
+    let root = scratch("members-grant-right");
+    let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let zone = "plane/data/tenant/application/profile/native/zone/z1/*";
+    let narrow = crate::api::testing::bearer_toward(
+        "permguard://localhost/global/local/authority-plane/tenants/administration/identity/mario",
+        vec![permguard_core::authz::AuthorizationDetail {
+            actions: [operations::MEMBERS_GRANT.to_owned()].into(),
+            selector: Selector::parse(zone).expect("a selector"),
+        }],
+        crate::api::testing::HOST,
+    );
+    let inside = CreateGrant {
+        selector: zone.to_owned(),
+        tasks: vec![TaskView::from(&decisions(zone))],
+        ..create("inside")
+    };
+    api.create_grant(&narrow, inside)
+        .await
+        .expect("inside the right");
+    let outside = api
+        .create_grant(&narrow, create("outside"))
+        .await
+        .expect_err("past the right");
+    assert!(matches!(outside, Refusal::Denied(_)), "{outside:?}");
 }
 
 /// BUG-0361: a limit the signed record cannot carry is refused naming it, before anything is
 /// journaled, so the next mutation is applied as usual.
 #[tokio::test]
 async fn a_limit_beyond_what_is_signed_is_refused_and_stops_no_later_mutation() {
-    let root = scratch("members-invite-bound");
+    let root = scratch("members-grant-bound");
     let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
     let mut task = task_view();
     task.limits.retention_seconds = crate::membership::record::MAX_BOUND + 1;
     let refused = api
-        .create_invite(
+        .create_grant(
             &admin(),
-            CreateInvite {
+            CreateGrant {
                 tasks: vec![task],
-                ..create("invite-1", None)
+                ..create("grant-1")
             },
         )
         .await
@@ -490,10 +644,16 @@ async fn a_limit_beyond_what_is_signed_is_refused_and_stops_no_later_mutation() 
     let message = refused.error().expect("a domain refusal").to_string();
     assert!(message.contains("retention_seconds"), "{message}");
 
-    api.create_invite(&admin(), create("invite-2", None))
+    api.create_grant(&admin(), create("grant-2"))
         .await
         .expect("the next mutation is applied");
-    assert_eq!(api.invites(&admin()).expect("listed").invites.len(), 1);
+    assert_eq!(
+        api.grants(&admin(), None, None, None)
+            .expect("listed")
+            .grants
+            .len(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -508,7 +668,7 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
     let member = Host::new("api-lifecycle-member");
     let (id, pending) = enrolled(&api, &member, "life-1").await;
 
-    let listed = api.members(&admin(), None).expect("listed");
+    let listed = api.members(&admin(), None, None, None).expect("listed");
     assert_eq!(listed.members.len(), 1);
     let view = &listed.members[0];
     assert_eq!(
@@ -524,7 +684,7 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
             &admin(),
             &id,
             ApproveMember {
-                request_id: "life-2".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("life-2".to_owned()),
                 expected_revision: revision + 1,
                 narrow: None,
                 lease_policy: None,
@@ -546,7 +706,7 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
             &admin(),
             &id,
             ApproveMember {
-                request_id: "life-3".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("life-3".to_owned()),
                 expected_revision: revision,
                 narrow: Some(NarrowView {
                     selector: "plane/data/*".to_owned(),
@@ -573,7 +733,7 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
             &admin(),
             &id,
             ApproveMember {
-                request_id: "life-4".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("life-4".to_owned()),
                 expected_revision: revision,
                 narrow: None,
                 lease_policy: Some(LeasePolicyView {
@@ -624,22 +784,22 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
         ("suspended", 2)
     );
     let fenced = api
-        .fence_member(&admin(), &id, change("life-6", suspended.receipt.revision))
+        .fence_member(&admin(), &id, change("life-6", suspended.answer.revision))
         .await
         .expect_err("a suspended membership is not fenced");
     assert_eq!(code(&fenced), codes::host::MEMBERSHIP_TRANSITION_REFUSED);
     let resumed = api
-        .resume_member(&admin(), &id, change("life-7", suspended.receipt.revision))
+        .resume_member(&admin(), &id, change("life-7", suspended.answer.revision))
         .await
         .expect("resumed");
     assert_eq!((resumed.status.as_str(), resumed.epoch), ("active", 3));
     let fenced = api
-        .fence_member(&admin(), &id, change("life-8", resumed.receipt.revision))
+        .fence_member(&admin(), &id, change("life-8", resumed.answer.revision))
         .await
         .expect("fenced");
     assert_eq!((fenced.status.as_str(), fenced.epoch), ("active", 4));
     let again = api
-        .resume_member(&admin(), &id, change("life-9", fenced.receipt.revision))
+        .resume_member(&admin(), &id, change("life-9", fenced.answer.revision))
         .await
         .expect_err("an active membership is not resumed");
     assert_eq!(code(&again), codes::host::MEMBERSHIP_TRANSITION_REFUSED);
@@ -650,9 +810,9 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
             &admin(),
             &id,
             PlanMemberRevoke {
-                request_id: "life-10".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("life-10".to_owned()),
                 reason: "decommissioned".to_owned(),
-                expected_revision: Some(fenced.receipt.revision),
+                expected_revision: Some(fenced.answer.revision),
             },
         )
         .await
@@ -662,7 +822,7 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
             &admin(),
             &id,
             RunMemberRevoke {
-                request_id: "life-11".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("life-11".to_owned()),
                 receipt: crate::api::testing::tampered(&planned.receipt),
             },
         )
@@ -674,7 +834,7 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
             &admin(),
             &id,
             RunMemberRevoke {
-                request_id: "life-12".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("life-12".to_owned()),
                 receipt: planned.receipt.clone(),
             },
         )
@@ -705,7 +865,7 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
             &admin(),
             &id,
             RunMemberRevoke {
-                request_id: "life-13".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("life-13".to_owned()),
                 receipt: planned.receipt,
             },
         )
@@ -714,20 +874,20 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
     assert_eq!(code(&twice), codes::host::PLAN_EXPIRED);
 
     assert_eq!(
-        api.members(&admin(), Some("revoked"))
+        api.members(&admin(), Some("revoked"), None, None)
             .expect("listed")
             .members
             .len(),
         1
     );
     assert!(
-        api.members(&admin(), Some("active"))
+        api.members(&admin(), Some("active"), None, None)
             .expect("listed")
             .members
             .is_empty()
     );
     let bogus = api
-        .members(&admin(), Some("gone"))
+        .members(&admin(), Some("gone"), None, None)
         .expect_err("not a status");
     assert_eq!(code(&bogus), codes::common::INVALID_ARGUMENT);
 
@@ -751,13 +911,14 @@ async fn a_membership_walks_its_lifecycle_and_every_manifest_verifies_at_the_mem
     let membership_id = id_of(&id).expect("an id");
     let answer = api
         .memberships
-        .as_deref()
+        .first()
+        .map(AsRef::as_ref)
         .expect("memberships")
         .store
         .answer(
             &coordinator,
             &membership_id,
-            &member.identity.host_id(),
+            &member.member(),
             Some(0),
             None,
         )
@@ -831,8 +992,8 @@ async fn a_pending_membership_is_rejected_by_a_genesis_and_is_never_resumed_into
             &admin(),
             &id,
             ApproveMember {
-                request_id: "reject-6".to_owned(),
-                expected_revision: rejected.receipt.revision,
+                idempotency: permguard_core::idempotency::Idempotency::keyed("reject-6".to_owned()),
+                expected_revision: rejected.answer.revision,
                 narrow: None,
                 lease_policy: None,
                 assurance: None,
@@ -850,16 +1011,24 @@ async fn the_routes_are_gated_and_the_member_side_needs_a_connector() {
     let root = scratch("members-gates");
     let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
     let stranger = actor("spiffe://acme/operators/stranger");
-    assert!(matches!(api.invites(&stranger), Err(Refusal::Denied(_))));
     assert!(matches!(
-        api.members(&stranger, None),
+        api.grants(&stranger, None, None, None),
         Err(Refusal::Denied(_))
     ));
     assert!(matches!(
-        api.create_invite(&stranger, create("gate-1", None)).await,
+        api.members(&stranger, None, None, None),
         Err(Refusal::Denied(_))
     ));
-    assert!(api.invites(&admin()).expect("listed").invites.is_empty());
+    assert!(matches!(
+        api.create_grant(&stranger, create("gate-1")).await,
+        Err(Refusal::Denied(_))
+    ));
+    assert!(
+        api.grants(&admin(), None, None, None)
+            .expect("listed")
+            .grants
+            .is_empty()
+    );
 
     let malformed = api.member(&admin(), "not-an-id").expect_err("not an id");
     assert_eq!(code(&malformed), codes::common::INVALID_ARGUMENT);
@@ -872,25 +1041,8 @@ async fn the_routes_are_gated_and_the_member_side_needs_a_connector() {
         codes::host::PEER_SESSIONS_UNSERVEABLE
     );
 
-    let join = JoinMembership {
-        request_id: "gate-2".to_owned(),
-        coordinator: CoordinatorView {
-            address: "https://coordinator:7443".to_owned(),
-            host_id: uuid_text(&[0x33; 16]),
-            fingerprint: format!("sha256:{}", "ab".repeat(32)),
-            authority: None,
-        },
-        invite_id: uuid_text(&[0x44; 16]),
-        token: URL_SAFE_NO_PAD.encode([7u8; 32]),
-        requested: NarrowView {
-            selector: "plane/data/*".to_owned(),
-            tasks: vec![task_view()],
-        },
-        groups: None,
-        name: None,
-    };
     let unconfigured = api
-        .join_membership(&admin(), join)
+        .join_followed(crate::membership::sides::testing::SPACE)
         .await
         .expect_err("no outbound client");
     assert_eq!(code(&unconfigured), codes::host::PEER_CLIENT_UNCONFIGURED);
@@ -937,11 +1089,11 @@ fn bundle_of(api: &HostApi, resource: &str) -> (Vec<u8>, Vec<Vec<u8>>) {
     )
 }
 
-/// WP-4.1's done-when: one bundle verifies two pinned producers. A bundle for a resource an
-/// active membership's task covers carries its member, verified offline from this Host's pin
-/// alone, and the member's `data.attest` key verifies what the member signs.
+/// WP-4.1: a bundle for a resource an active membership's task covers carries its member's
+/// manifest and identity, verified offline from this Host's pin alone; the member's keys are its
+/// registration's (`req1-iam-community.md` Key registration).
 #[tokio::test]
-async fn one_bundle_verifies_the_coordinator_and_its_pinned_member() {
+async fn one_bundle_verifies_the_coordinator_and_its_member() {
     use permguard_core::keys::Sign as _;
 
     use crate::keys::bundle::{self, BundleError, Item};
@@ -975,7 +1127,7 @@ async fn one_bundle_verifies_the_coordinator_and_its_pinned_member() {
         &admin(),
         &id,
         ApproveMember {
-            request_id: "bundle-2".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("bundle-2".to_owned()),
             expected_revision: revision,
             narrow: None,
             lease_policy: None,
@@ -993,28 +1145,6 @@ async fn one_bundle_verifies_the_coordinator_and_its_pinned_member() {
     let peer = &verified.peers[0];
     assert_eq!(uuid_text(&peer.membership_id), id);
     assert_eq!(peer.identity.host_id, member.identity.host_id());
-    assert_eq!(peer.rings.len(), 1);
-    assert_eq!(peer.rings[0].ring, DATA_ATTEST);
-
-    // The second producer: what the member's ring signs verifies under the key the bundle
-    // carries for it.
-    let ring = member
-        .rings
-        .iter()
-        .find(|ring| ring.id() == DATA_ATTEST)
-        .expect("the member's ring");
-    let signature = ring.sign(b"a decision the member ships").expect("signed");
-    let jwk: permguard_core::keys::Jwk = peer.rings[0]
-        .keys
-        .iter()
-        .map(|key| serde_json::from_str::<permguard_core::keys::Jwk>(key).expect("a jwk"))
-        .find(|jwk| jwk.kid == signature.key_id().as_str())
-        .expect("the signing key is carried");
-    let public = URL_SAFE_NO_PAD.decode(&jwk.x).expect("base64url");
-    permguard_objects::crypto::suite::Suite::Ed25519Sha256V1
-        .verify(&public, b"a decision the member ships", signature.bytes())
-        .expect("the member's signature verifies under the bundle's key");
-
     // A bundle for a resource no task covers carries no peer.
     let (manifest, items) = bundle_of(&api, "plane/control");
     let verified = bundle::verify(&manifest, &items, &pin, "plane/control").expect("verifies");
@@ -1097,66 +1227,19 @@ async fn one_bundle_verifies_the_coordinator_and_its_pinned_member() {
         refused(edit(&|item| match item {
             Item::Peer {
                 manifest,
-                statements,
                 coordinator,
                 ..
             } => Some(Item::Peer {
                 manifest,
                 presentation: impostor.clone(),
-                statements,
                 coordinator,
             }),
             other => Some(other),
         })),
         BundleError::Anchor(_)
     ));
-    // A ring the manifest does not pin carried beside the pinned one.
-    assert!(matches!(
-        refused(edit(&|item| match item {
-            Item::Peer {
-                manifest,
-                presentation,
-                mut statements,
-                coordinator,
-            } => {
-                let mut extra = statements[0].clone();
-                extra.ring = "control.attest".to_owned();
-                statements.push(extra);
-                Some(Item::Peer {
-                    manifest,
-                    presentation,
-                    statements,
-                    coordinator,
-                })
-            }
-            other => Some(other),
-        })),
-        BundleError::Malformed(_)
-    ));
-    // A pinned ring's statement whose binding is not the member's.
     let other = Host::new("api-bundle-other");
-    let other_binding = other.statement(DATA_ATTEST).binding;
-    let other_statement = other.statement(DATA_ATTEST);
-    assert!(matches!(
-        refused(edit(&|item| match item {
-            Item::Peer {
-                manifest,
-                presentation,
-                mut statements,
-                coordinator,
-            } => {
-                statements[0].binding = other_binding.clone();
-                Some(Item::Peer {
-                    manifest,
-                    presentation,
-                    statements,
-                    coordinator,
-                })
-            }
-            other => Some(other),
-        })),
-        BundleError::Signature(_)
-    ));
+    let other_statement = other.statement(HOST_OPERATIONS);
 
     // The coordinator's operations statement left out: the signer's set is not shown.
     assert!(matches!(
@@ -1164,12 +1247,10 @@ async fn one_bundle_verifies_the_coordinator_and_its_pinned_member() {
             Item::Peer {
                 manifest,
                 presentation,
-                statements,
                 coordinator,
             } => Some(Item::Peer {
                 manifest,
                 presentation,
-                statements,
                 coordinator: coordinator
                     .into_iter()
                     .filter(|statement| statement.ring != HOST_OPERATIONS)
@@ -1180,24 +1261,22 @@ async fn one_bundle_verifies_the_coordinator_and_its_pinned_member() {
         })),
         BundleError::Unbound(_)
     ));
-    // A set whose keys are another ring's under this binding: the signer is not in it.
+    // The signer's set under another Host's binding: not this Host's set.
     assert!(matches!(
         refused(edit(&|item| match item {
             Item::Peer {
                 manifest,
                 presentation,
-                statements,
                 mut coordinator,
             } => {
                 for statement in &mut coordinator {
                     if statement.ring == HOST_OPERATIONS {
-                        statement.keys = other_statement.keys.clone();
+                        statement.binding = other_statement.binding.clone();
                     }
                 }
                 Some(Item::Peer {
                     manifest,
                     presentation,
-                    statements,
                     coordinator,
                 })
             }
@@ -1221,7 +1300,7 @@ async fn one_bundle_verifies_the_coordinator_and_its_pinned_member() {
 }
 
 #[tokio::test]
-async fn every_admin_route_is_denied_without_membership_admin() {
+async fn every_admin_route_is_denied_without_its_right() {
     let root = scratch("members-denied");
     let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
     let member = Host::new("api-denied-member");
@@ -1232,11 +1311,23 @@ async fn every_admin_route_is_denied_without_membership_admin() {
         &[permguard_core::authz::operations::MEMBERSHIP_READ],
         "host",
     );
+    // The grants are read on the space's selector (Grants and delegation).
+    crate::api::testing::grant_to(
+        READER,
+        &[permguard_core::authz::operations::MEMBERSHIP_READ],
+        "plane/data/*",
+    );
     let reader = actor(READER);
     // The reader reads.
-    assert_eq!(api.members(&reader, None).expect("listed").members.len(), 1);
+    assert_eq!(
+        api.members(&reader, None, None, None)
+            .expect("listed")
+            .members
+            .len(),
+        1
+    );
     api.member(&reader, &id).expect("read");
-    api.invites(&reader).expect("listed");
+    api.grants(&reader, None, None, None).expect("listed");
     for who in [reader, actor("spiffe://acme/operators/stranger")] {
         let denied = |result: Result<(), Refusal>| {
             assert!(matches!(result, Err(Refusal::Denied(_))), "{result:?}");
@@ -1246,7 +1337,7 @@ async fn every_admin_route_is_denied_without_membership_admin() {
                 &who,
                 &id,
                 ApproveMember {
-                    request_id: "x".to_owned(),
+                    idempotency: permguard_core::idempotency::Idempotency::keyed("x".to_owned()),
                     expected_revision: 1,
                     narrow: None,
                     lease_policy: None,
@@ -1283,7 +1374,7 @@ async fn every_admin_route_is_denied_without_membership_admin() {
                 &who,
                 &id,
                 PlanMemberRevoke {
-                    request_id: "x".to_owned(),
+                    idempotency: permguard_core::idempotency::Idempotency::keyed("x".to_owned()),
                     reason: "r".to_owned(),
                     expected_revision: None,
                 },
@@ -1296,44 +1387,120 @@ async fn every_admin_route_is_denied_without_membership_admin() {
                 &who,
                 &id,
                 RunMemberRevoke {
-                    request_id: "x".to_owned(),
+                    idempotency: permguard_core::idempotency::Idempotency::keyed("x".to_owned()),
                     receipt: crate::api::testing::unknown_receipt(),
                 },
             )
             .await
             .map(|_| ()),
         );
-        denied(api.create_invite(&who, create("x", None)).await.map(|_| ()));
-        denied(
-            api.delete_invite(&who, &id, "x".to_owned())
-                .await
-                .map(|_| ()),
-        );
+        denied(api.create_grant(&who, create("x")).await.map(|_| ()));
         denied(
             api.sync_membership(
                 &who,
                 &id,
                 SyncMembership {
-                    request_id: "x".to_owned(),
-                },
-            )
-            .await
-            .map(|_| ()),
-        );
-        denied(
-            api.verify_member(
-                &who,
-                &id,
-                VerifyMember {
-                    request_id: "x".to_owned(),
+                    idempotency: permguard_core::idempotency::Idempotency::keyed("x".to_owned()),
                 },
             )
             .await
             .map(|_| ()),
         );
     }
+    // `verify` asks `membership.read` (Grants and delegation): the stranger is denied it.
+    let verify = |key: &str| VerifyMember {
+        idempotency: permguard_core::idempotency::Idempotency::keyed(key.to_owned()),
+    };
+    assert!(matches!(
+        api.verify_member(&actor("spiffe://acme/operators/stranger"), &id, verify("x"))
+            .await,
+        Err(Refusal::Denied(_))
+    ));
     // Nothing moved.
     assert_eq!(api.member(&admin(), &id).expect("read").status, "pending");
+}
+
+/// Grants and delegation (the operation each `host members` command asks, on the space's
+/// selector): a membership this Host coordinates is read under `membership.read`, approved under
+/// `members.approve` and suspended under `members.revoke`, each on its selector, the rights a token
+/// for the space carries; `membership.admin` on the Host alone reaches none of it.
+#[tokio::test]
+async fn a_coordinated_membership_is_managed_under_its_operation_on_its_selector() {
+    use permguard_core::authz::operations;
+    let root = scratch("members-target-operations");
+    let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let member = Host::new("api-target-operations-member");
+    let (id, _) = enrolled(&api, &member, "target-1").await;
+    const OPERATOR: &str = "spiffe://acme/operators/host-wide";
+    crate::api::testing::grant_to(
+        OPERATOR,
+        &[operations::MEMBERSHIP_ADMIN, operations::MEMBERSHIP_READ],
+        "host",
+    );
+    let operator = actor(OPERATOR);
+    assert!(
+        api.members(&operator, None, None, None)
+            .expect("listed")
+            .members
+            .is_empty(),
+        "a coordinated membership is listed only where its selector is read"
+    );
+    assert!(matches!(
+        api.member(&operator, &id),
+        Err(Refusal::Denied(_))
+    ));
+    let approve = |key: &str| ApproveMember {
+        idempotency: permguard_core::idempotency::Idempotency::keyed(key.to_owned()),
+        expected_revision: 1,
+        narrow: None,
+        lease_policy: None,
+        assurance: None,
+        groups: None,
+        name: None,
+    };
+    assert!(matches!(
+        api.approve_member(&operator, &id, approve("target-2"))
+            .await,
+        Err(Refusal::Denied(_))
+    ));
+
+    const MANAGER: &str = "spiffe://acme/operators/membership-manager";
+    crate::api::testing::grant_to(
+        MANAGER,
+        &[
+            operations::MEMBERS_APPROVE,
+            operations::MEMBERS_REVOKE,
+            operations::MEMBERSHIP_READ,
+        ],
+        "plane/data/*",
+    );
+    let manager = actor(MANAGER);
+    assert_eq!(
+        api.members(&manager, None, None, None)
+            .expect("listed")
+            .members
+            .len(),
+        1
+    );
+    let approved = api
+        .approve_member(&manager, &id, approve("target-3"))
+        .await
+        .expect("approved under members.approve on its selector");
+    assert_eq!(approved.status, "active");
+    // Approving is not revoking: a manager of approvals only suspends nothing.
+    const APPROVER: &str = "spiffe://acme/operators/approver";
+    crate::api::testing::grant_to(APPROVER, &[operations::MEMBERS_APPROVE], "plane/data/*");
+    let revision = api.member(&manager, &id).expect("read").revision;
+    assert!(matches!(
+        api.suspend_member(&actor(APPROVER), &id, change("target-4", revision))
+            .await,
+        Err(Refusal::Denied(_))
+    ));
+    let suspended = api
+        .suspend_member(&manager, &id, change("target-5", revision))
+        .await
+        .expect("suspended under members.revoke on its selector");
+    assert_eq!(suspended.status, "suspended");
 }
 
 /// A later page rebuilds the frontier's peers whatever the memberships did since: the one it
@@ -1356,7 +1523,7 @@ async fn a_later_page_rebuilds_the_same_peers_after_the_memberships_moved() {
         &admin(),
         &id,
         ApproveMember {
-            request_id: "pages-2".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("pages-2".to_owned()),
             expected_revision: revision,
             narrow: None,
             lease_policy: None,
@@ -1463,7 +1630,7 @@ async fn an_approval_without_the_evidence_its_tasks_need_is_refused_and_audited(
     assert!(pending.assurance.is_none());
 
     let approve = |request_id: &str, assurance: Option<AssuranceOffer>| ApproveMember {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         expected_revision: pending.revision,
         narrow: None,
         lease_policy: None,
@@ -1605,7 +1772,9 @@ async fn an_approval_without_the_evidence_its_tasks_need_is_refused_and_audited(
             &admin(),
             &id,
             AppraiseMember {
-                request_id: "appraise-1".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "appraise-1".to_owned(),
+                ),
                 expected_revision: active.revision,
                 approvals: vec![ApprovalView {
                     control: permguard_core::domains::assurance::OPERATIONS_DUAL_CONTROL.to_owned(),
@@ -1631,7 +1800,9 @@ async fn an_approval_without_the_evidence_its_tasks_need_is_refused_and_audited(
             &admin(),
             &id,
             AppraiseMember {
-                request_id: "appraise-2".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "appraise-2".to_owned(),
+                ),
                 expected_revision: after.revision,
                 approvals: Vec::new(),
                 evidence: Vec::new(),
@@ -1649,7 +1820,9 @@ async fn an_approval_without_the_evidence_its_tasks_need_is_refused_and_audited(
             &admin(),
             &id,
             AppraiseMember {
-                request_id: "appraise-3".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "appraise-3".to_owned(),
+                ),
                 expected_revision: after.revision,
                 approvals: Vec::new(),
                 evidence: Vec::new(),
@@ -1700,7 +1873,9 @@ async fn an_approval_without_the_evidence_its_tasks_need_is_refused_and_audited(
             &admin(),
             &id,
             AppraiseMember {
-                request_id: "appraise-4".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "appraise-4".to_owned(),
+                ),
                 expected_revision: suspended.revision,
                 approvals: vec![ApprovalView {
                     control: permguard_core::domains::assurance::OPERATIONS_DUAL_CONTROL.to_owned(),
@@ -1748,7 +1923,7 @@ async fn attested_evidence_is_appraised_against_the_nonce_the_member_view_shows(
         }],
     };
     let approve = |request_id: &str, assurance: AssuranceOffer| ApproveMember {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         expected_revision: pending.revision,
         narrow: None,
         lease_policy: None,
@@ -1787,7 +1962,11 @@ async fn the_live_sessions_of_a_membership_name_their_boot_ids() {
     let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
     let member = Host::new("sessions-api-m");
     let (id, pending) = enrolled(&api, &member, "enrol-1").await;
-    let memberships = api.memberships.as_deref().expect("memberships");
+    let memberships = api
+        .memberships
+        .first()
+        .map(AsRef::as_ref)
+        .expect("memberships");
     assert!(
         api.member_sessions(&admin(), &id)
             .expect("listed")
@@ -1801,6 +1980,7 @@ async fn the_live_sessions_of_a_membership_name_their_boot_ids() {
             crate::membership::task::Live {
                 task_id: "decisions".to_owned(),
                 epoch: 1,
+                member_plane_id: [0x24; 16],
                 member_boot_id: [0xB1; 16],
                 coordinator_boot_id: [0xB0; 16],
                 opened_at: 1_800_000_000,
@@ -1837,6 +2017,7 @@ async fn the_live_sessions_of_a_membership_name_their_boot_ids() {
             crate::membership::task::Live {
                 task_id: "decisions".to_owned(),
                 epoch: 1,
+                member_plane_id: [0x24; 16],
                 member_boot_id: [0xB2; 16],
                 coordinator_boot_id: [0xB0; 16],
                 opened_at: 1_000,
@@ -1878,7 +2059,7 @@ async fn a_held_membership_shows_the_epoch_it_was_held_at() {
         &admin(),
         &id,
         ApproveMember {
-            request_id: "approve-1".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("approve-1".to_owned()),
             expected_revision: revision,
             narrow: None,
             lease_policy: None,
@@ -1891,7 +2072,8 @@ async fn a_held_membership_shows_the_epoch_it_was_held_at() {
     .expect("approved");
     assert_eq!(api.member(&admin(), &id).expect("read").held_epoch, None);
     api.memberships
-        .as_deref()
+        .first()
+        .map(AsRef::as_ref)
         .expect("memberships")
         .store
         .hold(
@@ -1910,7 +2092,7 @@ async fn a_held_membership_shows_the_epoch_it_was_held_at() {
 /// report apart from its receipt; a ledger the mirror task covers names the member serving it.
 #[tokio::test]
 async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
-    use crate::keys::ring::CONTROL_ATTEST;
+    use crate::keys::ring::testing::CONTROL_ATTEST;
     use crate::membership::record::{LastSession, ProgressResource, TaskProgress, TaskType};
 
     let root = scratch("members-progress");
@@ -1920,68 +2102,18 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
     mirror.task_id = "mirror".to_owned();
     mirror.task_type = TaskType::PolicyMirror;
     mirror.resource_types = vec!["ledger".to_owned()];
-    let created = api
-        .create_invite(
-            &admin(),
-            CreateInvite {
-                tasks: vec![TaskView::from(&mirror)],
-                ..create("enrol-1", Some(&member))
-            },
-        )
-        .await
-        .expect("invited");
-    let token = URL_SAFE_NO_PAD.decode(&created.token).expect("base64url");
-    let identity = api.identity.as_deref().expect("an identity");
-    let memberships = api.memberships.as_deref().expect("memberships");
-    let pending = memberships
-        .store
-        .check_enroll(
-            &Coordinator {
-                identity,
-                rings: api.keys.rings(),
-            },
-            &Enrolling {
-                peer: &member.verified(),
-                presentation: &member.presentation(),
-                declared_assurance: AssuranceProfile::Production,
-                exporter: &EXPORTER,
-            },
-            &EnrollRequest {
-                endpoints: None,
-                capabilities: crate::membership::tests::member_capabilities(),
-                invite_id: id_of(&created.invite_id).expect("an id"),
-                token_proof: token_proof(
-                    &token,
-                    &identity.host_id(),
-                    &member.identity.host_id(),
-                    &EXPORTER,
-                ),
-                selector: selector("plane/data/*").expect("a selector"),
-                tasks: vec![mirror],
-                member: member.host_ref(),
-                ring_statements: Vec::new(),
-                groups: None,
-                name: None,
-                authority: None,
-            },
-            permguard_core::time::unix_now(),
-        )
-        .expect("the enrollment checks");
-    memberships
-        .store
-        .enroll(
-            &Applying::for_tests(71),
-            &pending,
-            permguard_core::time::unix_now(),
-        )
-        .expect("enrolled");
-    let id = uuid_text(&pending.membership_id);
+    let (id, pending) = enrolled_asking(&api, &member, "enrol-1", mirror).await;
+    let memberships = api
+        .memberships
+        .first()
+        .map(AsRef::as_ref)
+        .expect("memberships");
     let revision = api.member(&admin(), &id).expect("read").revision;
     api.approve_member(
         &admin(),
         &id,
         ApproveMember {
-            request_id: "approve-1".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("approve-1".to_owned()),
             expected_revision: revision,
             narrow: None,
             lease_policy: None,
@@ -2019,7 +2151,7 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
         report_seq: 1,
         reported_at: at - 30,
         resources: vec![ProgressResource {
-            resource: "plane/data/zone/z1".to_owned(),
+            resource: "plane/data/tenant/application/profile/native/zone/z1".to_owned(),
             state: "serving".to_owned(),
             frontier: None,
             checkpoint_digest: Some(permguard_objects::digest::Digest::compute(b"head")),
@@ -2048,7 +2180,10 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
     assert!(!observed.stale);
 
     // The ledger the mirror task covers names its member, member-reported.
-    let ledger = permguard_core::authz::Resource::parse("plane/data/zone/z1").expect("a resource");
+    let ledger = permguard_core::authz::Resource::parse(
+        "plane/data/tenant/application/profile/native/zone/z1",
+    )
+    .expect("a resource");
     let serving = api.serving_members(&ledger);
     assert_eq!(serving.len(), 1);
     let one = &serving[0];
@@ -2066,8 +2201,10 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
         Some(permguard_objects::digest::Digest::compute(b"head").to_string())
     );
     // Outside the task's selector, nobody serves it.
-    let elsewhere =
-        permguard_core::authz::Resource::parse("plane/control/zone/z1").expect("a resource");
+    let elsewhere = permguard_core::authz::Resource::parse(
+        "plane/control/tenant/application/profile/native/zone/z1",
+    )
+    .expect("a resource");
     assert!(api.serving_members(&elsewhere).is_empty());
 
     // A `zone.secrets` receipt shows its coordinates, the epoch and the transcript digest: the
@@ -2088,7 +2225,10 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
                     scope: zone,
                     version: 2,
                 }],
-                resource: format!("plane/data/zone/{}", uuid_text(&zone)),
+                resource: format!(
+                    "plane/data/tenant/application/profile/native/zone/{}",
+                    uuid_text(&zone)
+                ),
             },
         )
         .expect("kept");
@@ -2097,7 +2237,10 @@ async fn the_member_view_shows_member_reported_progress_apart_from_receipt() {
     assert_eq!(receipts.len(), 1);
     assert_eq!(
         receipts[0].resource,
-        format!("plane/data/zone/{}", uuid_text(&zone))
+        format!(
+            "plane/data/tenant/application/profile/native/zone/{}",
+            uuid_text(&zone)
+        )
     );
     assert_eq!(receipts[0].manifest_epoch, 1);
     assert_eq!(receipts[0].confirmed_at, rfc3339(at));
@@ -2130,60 +2273,7 @@ async fn shipping_events(api: &HostApi, member: &Host, request_id: &str) -> Pend
     events.task_id = "events".to_owned();
     events.task_type = TaskType::EventsShip;
     events.resource_types = vec!["ledger".to_owned()];
-    let created = api
-        .create_invite(
-            &admin(),
-            CreateInvite {
-                tasks: vec![TaskView::from(&events)],
-                ..create(request_id, Some(member))
-            },
-        )
-        .await
-        .expect("invited");
-    let token = URL_SAFE_NO_PAD.decode(&created.token).expect("base64url");
-    let identity = api.identity.as_deref().expect("an identity");
-    let store = &api.memberships.as_deref().expect("memberships").store;
-    let pending = store
-        .check_enroll(
-            &Coordinator {
-                identity,
-                rings: api.keys.rings(),
-            },
-            &Enrolling {
-                peer: &member.verified(),
-                presentation: &member.presentation(),
-                declared_assurance: AssuranceProfile::Production,
-                exporter: &EXPORTER,
-            },
-            &EnrollRequest {
-                endpoints: None,
-                capabilities: crate::membership::tests::member_capabilities(),
-                invite_id: id_of(&created.invite_id).expect("an id"),
-                token_proof: token_proof(
-                    &token,
-                    &identity.host_id(),
-                    &member.identity.host_id(),
-                    &EXPORTER,
-                ),
-                selector: selector("plane/data/*").expect("a selector"),
-                tasks: vec![events],
-                member: member.host_ref(),
-                ring_statements: vec![member.statement(DATA_ATTEST)],
-                groups: None,
-                name: None,
-                authority: None,
-            },
-            permguard_core::time::unix_now(),
-        )
-        .expect("the enrollment checks");
-    store
-        .enroll(
-            &Applying::for_tests(72),
-            &pending,
-            permguard_core::time::unix_now(),
-        )
-        .expect("enrolled");
-    pending
+    enrolled_asking(api, member, request_id, events).await.1
 }
 
 /// Approves the pending membership `id`.
@@ -2193,7 +2283,7 @@ async fn approved(api: &HostApi, id: &str, request_id: &str) {
         &admin(),
         id,
         ApproveMember {
-            request_id: request_id.to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
             expected_revision: revision,
             narrow: None,
             lease_policy: None,
@@ -2216,8 +2306,10 @@ async fn the_import_origins_are_the_active_members_shipping_events_over_the_reso
     let member = Host::new("import-origins-m");
     let pending = shipping_events(&api, &member, "origins-1").await;
     let id = uuid_text(&pending.membership_id);
-    let ledger =
-        permguard_core::authz::Resource::parse("plane/data/zone/z1/ledger/l1").expect("a resource");
+    let ledger = permguard_core::authz::Resource::parse(
+        "plane/data/tenant/application/profile/native/zone/z1/ledger/l1",
+    )
+    .expect("a resource");
 
     // Pending: not an origin yet.
     let none = api.import_origins(&ledger).expect("read");
@@ -2236,14 +2328,16 @@ async fn the_import_origins_are_the_active_members_shipping_events_over_the_reso
         "the manifest in force, as signed"
     );
     assert_ne!(active.revision, none.revision);
-    // Its `data.attest` pins over its manifests, what the checkpoint signs for it.
-    assert_eq!(active.pins.len(), 1);
-    assert_eq!(active.pins[0].0, member.identity.host_id());
-    assert_eq!(active.pins[0].1.len(), 1);
-    assert_eq!(active.pins[0].1[0].ring, DATA_ATTEST);
+    // Its space, whose registered `data.attest` keys the checkpoint signs for it.
+    assert_eq!(
+        active.spaces,
+        [(member.identity.host_id(), pending.member.plane_id)]
+    );
     // Outside the task's selector, no origin is required.
-    let elsewhere =
-        permguard_core::authz::Resource::parse("plane/control/zone/z1").expect("a resource");
+    let elsewhere = permguard_core::authz::Resource::parse(
+        "plane/control/tenant/application/profile/native/zone/z1",
+    )
+    .expect("a resource");
     assert!(
         api.import_origins(&elsewhere)
             .expect("read")
@@ -2270,13 +2364,16 @@ async fn a_held_member_is_no_origin_and_one_host_is_never_two() {
     let root = scratch("members-import-held");
     let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
     let member = Host::new("import-held-m");
-    let ledger =
-        permguard_core::authz::Resource::parse("plane/data/zone/z1/ledger/l1").expect("a resource");
+    let ledger = permguard_core::authz::Resource::parse(
+        "plane/data/tenant/application/profile/native/zone/z1/ledger/l1",
+    )
+    .expect("a resource");
     let first = shipping_events(&api, &member, "held-1").await;
     approved(&api, &uuid_text(&first.membership_id), "held-2").await;
     assert_eq!(api.import_origins(&ledger).expect("read").origins.len(), 1);
     api.memberships
-        .as_deref()
+        .first()
+        .map(AsRef::as_ref)
         .expect("memberships")
         .store
         .hold(
@@ -2352,10 +2449,11 @@ async fn a_refused_subscription_is_named_on_health_until_it_ships_again() {
     let (mut api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
     let engine = Arc::new(Refusing::default());
     {
-        let service = Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+        let service = Arc::get_mut(api.memberships.first_mut().expect("memberships"))
             .expect("the test owns the membership service");
         service.shipping = Some(Arc::clone(&engine) as Arc<dyn crate::composition::StreamShipping>);
     }
+    api.shipping = Some(Arc::clone(&engine) as Arc<dyn crate::composition::StreamShipping>);
     let degraded = |api: &HostApi| {
         api.status(&admin())
             .expect("the status")
@@ -2370,7 +2468,7 @@ async fn a_refused_subscription_is_named_on_health_until_it_ships_again() {
     *engine.0.lock().expect("lock") = vec![crate::composition::RefusedShipping {
         membership_id: [0x5a; 16],
         stream: "data/decisions".to_owned(),
-        resource: "plane/data/zone/acme/ledger/main".to_owned(),
+        resource: "plane/data/tenant/application/profile/native/zone/acme/ledger/main".to_owned(),
         task_id: "decisions".to_owned(),
         state: "paused at epoch 1".to_owned(),
     }];
@@ -2379,7 +2477,7 @@ async fn a_refused_subscription_is_named_on_health_until_it_ships_again() {
     for part in [
         "5a5a5a5a-5a5a-5a5a-5a5a-5a5a5a5a5a5a",
         "data/decisions",
-        "plane/data/zone/acme/ledger/main",
+        "plane/data/tenant/application/profile/native/zone/acme/ledger/main",
         "decisions",
         "paused at epoch 1",
     ] {
@@ -2421,11 +2519,12 @@ async fn a_membership_whose_coordinator_answers_as_another_host_is_named_on_heal
         )
         .expect("joined");
     {
-        let service = Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+        let service = Arc::get_mut(api.memberships.first_mut().expect("memberships"))
             .expect("the test owns the membership service");
         service.shipping = Some(Arc::clone(&engine) as Arc<dyn crate::composition::StreamShipping>);
         service.store = Arc::clone(&member.store);
     }
+    api.shipping = Some(Arc::clone(&engine) as Arc<dyn crate::composition::StreamShipping>);
     let degraded = |api: &HostApi| {
         api.status(&admin())
             .expect("the status")
@@ -2486,7 +2585,7 @@ async fn an_ignored_control_membership_is_named_on_health_until_none_is_held() {
             .expect("joined");
     }
     let set_store = |api: &mut HostApi, store: &Arc<crate::membership::Store>| {
-        Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+        Arc::get_mut(api.memberships.first_mut().expect("memberships"))
             .expect("the test owns the membership service")
             .store = Arc::clone(store);
     };
@@ -2533,7 +2632,7 @@ async fn zone_keys_received_from_several_coordinators_are_named_on_health() {
     let root = scratch("members-zone-ambiguous");
     let (mut api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
     let member = Host::new("members-zone-ambiguous-m");
-    Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+    Arc::get_mut(api.memberships.first_mut().expect("memberships"))
         .expect("the test owns the membership service")
         .store = Arc::clone(&member.store);
     let degraded = |api: &HostApi| {
@@ -2591,10 +2690,9 @@ async fn a_drift_of_the_authority_plane_is_named_on_health_until_it_is_corrected
     );
     member
         .store
-        .hold_authority(Arc::new(crate::authz::AuthorityTrust::in_memory(
-            Some("https://authority.acme"),
-            "permguard",
-        )));
+        .hold_authority(Arc::new(crate::authz::AuthorityTrust::in_memory(Some(
+            "https://authority.acme",
+        ))));
     member
         .store
         .join(
@@ -2608,7 +2706,7 @@ async fn a_drift_of_the_authority_plane_is_named_on_health_until_it_is_corrected
             permguard_core::time::unix_now(),
         )
         .expect("joined");
-    Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+    Arc::get_mut(api.memberships.first_mut().expect("memberships"))
         .expect("the test owns the membership service")
         .store = Arc::clone(&member.store);
     let degraded = |api: &HostApi| {
@@ -2622,8 +2720,7 @@ async fn a_drift_of_the_authority_plane_is_named_on_health_until_it_is_corrected
     assert!(api.check_authority().is_empty());
     assert!(degraded(&api).is_none());
 
-    let other =
-        crate::membership::record::Authority::new(Some("https://authority.other"), "permguard");
+    let other = crate::membership::record::Authority::new(Some("https://authority.other"));
     member.store.note_authority(&id, Some(&other));
     assert_eq!(api.check_authority().len(), 1);
     let named = degraded(&api).expect("the membership is named");
@@ -2635,8 +2732,7 @@ async fn a_drift_of_the_authority_plane_is_named_on_health_until_it_is_corrected
         named.reason
     );
 
-    let same =
-        crate::membership::record::Authority::new(Some("https://authority.acme/"), "permguard");
+    let same = crate::membership::record::Authority::new(Some("https://authority.acme/"));
     member.store.note_authority(&id, Some(&same));
     assert!(api.check_authority().is_empty());
     assert!(degraded(&api).is_none(), "restored once the two agree");
@@ -2658,7 +2754,13 @@ async fn the_membership_view_shows_the_kind_the_control_state_and_where_a_member
         None,
     );
     let raw = id_of(&id).expect("an id");
-    let store = Arc::clone(&api.memberships.as_deref().expect("memberships").store);
+    let store = Arc::clone(
+        &api.memberships
+            .first()
+            .map(AsRef::as_ref)
+            .expect("memberships")
+            .store,
+    );
     store.note_endpoints(&raw, Some(&reported), 1_800_000_000);
     let view = api.member(&admin(), &id).expect("the view");
     assert_eq!(view.kind.as_deref(), Some("control"));
@@ -2676,7 +2778,7 @@ async fn the_membership_view_shows_the_kind_the_control_state_and_where_a_member
         })
     );
 
-    // A member's view: two coordinators held from before the rule, and a membership of no kind.
+    // A member's view: two coordinators held from before the rule.
     let (c, o, member) = (
         Host::new("members-view-c"),
         Host::new("members-view-o"),
@@ -2686,14 +2788,6 @@ async fn the_membership_view_shows_the_kind_the_control_state_and_where_a_member
     for (id, coordinator, task) in [
         (0x61, &c, decisions("plane/data/*")),
         (0x62, &o, decisions("plane/data/*")),
-        (
-            0x63,
-            &o,
-            crate::membership::tests::granting(
-                crate::membership::record::TaskType::AuditCheckpoints,
-                "plane/data/*",
-            ),
-        ),
     ] {
         member
             .store
@@ -2706,35 +2800,31 @@ async fn the_membership_view_shows_the_kind_the_control_state_and_where_a_member
     }
     member
         .store
-        .hold_authority(Arc::new(crate::authz::AuthorityTrust::in_memory(
-            Some("https://authority.acme"),
-            "permguard",
-        )));
+        .hold_authority(Arc::new(crate::authz::AuthorityTrust::in_memory(Some(
+            "https://authority.acme",
+        ))));
     member.store.note_authority(
         &[0x61; 16],
-        Some(&crate::membership::record::Authority::new(
-            Some("https://authority.other"),
-            "permguard",
-        )),
+        Some(&crate::membership::record::Authority::new(Some(
+            "https://authority.other",
+        ))),
     );
-    Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+    Arc::get_mut(api.memberships.first_mut().expect("memberships"))
         .expect("the test owns the membership service")
         .store = Arc::clone(&member.store);
-    let views = api.members(&admin(), None).expect("listed").members;
+    let views = api
+        .members(&admin(), None, None, None)
+        .expect("listed")
+        .members;
     let of = |byte: u8| {
         views
             .iter()
             .find(|view| view.membership_id == uuid_text(&[byte; 16]))
             .expect("listed")
     };
-    let (in_force, ignored, audit) = (of(0x61), of(0x62), of(0x63));
+    let (in_force, ignored) = (of(0x61), of(0x62));
     assert_eq!(in_force.control_state.as_deref(), Some("in_force"));
     assert_eq!(ignored.control_state.as_deref(), Some("ignored"));
-    assert_eq!(audit.kind, None);
-    assert_eq!(
-        audit.control_state, None,
-        "a membership of no kind is in no state"
-    );
     assert_eq!(
         in_force.coordinator_address.as_deref(),
         Some("https://coordinator:7443")
@@ -2805,7 +2895,7 @@ fn a_receipt_older_than_the_root_is_shown_behind() {
             scope: [1; 16],
             version: 1,
         }],
-        resource: "plane/data/zone/z".to_owned(),
+        resource: "plane/data/tenant/application/profile/native/zone/z".to_owned(),
     };
     assert!(super::ZoneReceiptView::of(&receipt, Some(2)).behind);
     assert!(!super::ZoneReceiptView::of(&receipt, Some(1)).behind);
@@ -2825,20 +2915,20 @@ async fn a_zone_secrets_task_is_offered_only_when_it_can_be_served() {
         task_type: "zone.secrets".to_owned(),
         provider_role: Some("coordinator".to_owned()),
         consumer_role: Some("member".to_owned()),
-        selector: format!("plane/data/zone/{zone}/*"),
+        selector: format!("plane/data/tenant/application/profile/native/zone/{zone}/*"),
         resource_types: resource_types
             .iter()
             .map(|named| (*named).to_owned())
             .collect(),
         ..task_view()
     };
-    let invite = |task: TaskView, request_id: &str| CreateInvite {
-        selector: format!("plane/data/zone/{zone}/*"),
+    let invite = |task: TaskView, request_id: &str| CreateGrant {
+        selector: format!("plane/data/tenant/application/profile/native/zone/{zone}/*"),
         tasks: vec![task],
-        ..create(request_id, None)
+        ..create(request_id)
     };
     let refused = api
-        .create_invite(&admin(), invite(zone_task(&["*"]), "star"))
+        .create_grant(&admin(), invite(zone_task(&["*"]), "star"))
         .await
         .expect_err("`*` grants nothing");
     assert_eq!(
@@ -2847,7 +2937,7 @@ async fn a_zone_secrets_task_is_offered_only_when_it_can_be_served() {
         "{refused:?}"
     );
     let refused = api
-        .create_invite(
+        .create_grant(
             &admin(),
             invite(
                 zone_task(&[permguard_core::domains::kdf::AUDIT_PSEUDONYM]),
@@ -2896,10 +2986,12 @@ async fn a_members_tasks_stand_live_then_in_grace_then_offline_and_offline_is_na
             epoch: manifest.epoch,
             coordinator: manifest.coordinator.host_id,
             member: manifest.member.host_id,
+            coordinator_plane_id: manifest.coordinator.plane_id,
+            member_plane_id: manifest.member.plane_id,
             coordinator_boot_id: [0x0c; 16],
             member_boot_id: boot_id,
             selector: task.selector.clone(),
-            resource: task.selector.prefix().to_string(),
+            resource: task.selector.resource().expect("a resource").to_string(),
             limits: task.limits,
             issued_at,
             expires_at: issued_at + 30,
@@ -2921,13 +3013,13 @@ async fn a_members_tasks_stand_live_then_in_grace_then_offline_and_offline_is_na
             .keep_lease(&raw, &task.task_id, &envelope)
             .expect("kept");
     };
-    Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+    Arc::get_mut(api.memberships.first_mut().expect("memberships"))
         .expect("the test owns the membership service")
         .store = Arc::clone(&m.host.store);
     let standing = |api: &HostApi| {
         let view = api.member(&admin(), &id).expect("the view");
         let listed = api
-            .members(&admin(), None)
+            .members(&admin(), None, None, None)
             .expect("listed")
             .members
             .into_iter()
@@ -2988,15 +3080,15 @@ async fn a_members_tasks_stand_live_then_in_grace_then_offline_and_offline_is_na
     assert!(offline(&api).is_none(), "cleared by the lease");
 }
 
-/// BUG-0441: an invitation, a join and an approval refuse a ship task whose `max_body_bytes`
+/// BUG-0441: a grant and an approval refuse a ship task whose `max_body_bytes`
 /// cannot carry one batch, `invalid_argument` naming the task, the bound and the floor; a task at
 /// the floor is taken, and a task that ships no stream has none.
 #[tokio::test]
-async fn a_ship_task_that_cannot_carry_one_batch_is_refused_at_invitation_join_and_approval() {
+async fn a_ship_task_that_cannot_carry_one_batch_is_refused_at_grant_and_approval() {
     use crate::membership::record::TaskType;
     use crate::membership::shipping::ship_floor;
     let root = scratch("members-ship-floor");
-    let (mut api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let (api, _, _volume) = reopen(&root, vec![HOST_OPERATIONS]);
     let floor = ship_floor(TaskType::DecisionsShip).expect("a floor");
     assert_eq!(
         ship_floor(TaskType::EventsShip),
@@ -3007,7 +3099,6 @@ async fn a_ship_task_that_cannot_carry_one_batch_is_refused_at_invitation_join_a
         TaskType::PolicyMirror,
         TaskType::EventsImport,
         TaskType::ZoneSecrets,
-        TaskType::AuditCheckpoints,
     ] {
         assert_eq!(ship_floor(task), None, "{} ships no stream", task.as_str());
     }
@@ -3039,42 +3130,26 @@ async fn a_ship_task_that_cannot_carry_one_batch_is_refused_at_invitation_join_a
         }
     };
 
-    // The invitation.
+    // The grant.
     let refused = api
-        .create_invite(
+        .create_grant(
             &admin(),
-            CreateInvite {
+            CreateGrant {
                 tasks: vec![TaskView::from(&bounded(floor - 1))],
-                ..create("floor-invite-short", None)
+                ..create("floor-grant-short")
             },
         )
         .await
         .expect_err("below the floor");
     named(&refused);
-    api.create_invite(
-        &admin(),
-        CreateInvite {
-            tasks: vec![TaskView::from(&bounded(floor))],
-            ..create("floor-invite", None)
-        },
-    )
-    .await
-    .expect("at the floor");
 
-    // The approval: a member may ask a narrower bound at enrollment than it was offered; approved
-    // as asked, or narrowed to it, the task is refused before anything is signed.
+    // The approval: a membership made under a grant at the floor, narrowed below it, is refused
+    // before anything is signed.
     let member = Host::new("members-ship-floor-member");
-    let (id, _) = enrolled_asking(
-        &api,
-        &member,
-        "floor-enroll",
-        bounded(floor),
-        bounded(floor - 1),
-    )
-    .await;
+    let (id, _) = enrolled_asking(&api, &member, "floor-enroll", bounded(floor)).await;
     let revision = api.member(&admin(), &id).expect("read").revision;
     let approve = |request_id: &str, narrow: Option<NarrowView>| ApproveMember {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         expected_revision: revision,
         narrow,
         lease_policy: None,
@@ -3082,23 +3157,6 @@ async fn a_ship_task_that_cannot_carry_one_batch_is_refused_at_invitation_join_a
         groups: None,
         name: None,
     };
-    named(
-        &api.approve_member(&admin(), &id, approve("floor-approve", None))
-            .await
-            .expect_err("asked below the floor"),
-    );
-    named(
-        &api.approve_member(
-            &admin(),
-            &id,
-            ApproveMember {
-                name: Some("edge-1".to_owned()),
-                ..approve("floor-approve-named", None)
-            },
-        )
-        .await
-        .expect_err("named, as asked"),
-    );
     named(
         &api.approve_member(
             &admin(),
@@ -3119,37 +3177,346 @@ async fn a_ship_task_that_cannot_carry_one_batch_is_refused_at_invitation_join_a
         "pending",
         "nothing was signed"
     );
+    api.approve_member(&admin(), &id, approve("floor-approve", None))
+        .await
+        .expect("at the floor");
+}
 
-    // The join: refused before the coordinator is reached.
-    let down = Arc::new(DownConnector::default());
-    Arc::get_mut(api.memberships.as_mut().expect("memberships"))
-        .expect("the test owns the membership service")
-        .connector = Some(down.clone());
-    let join = JoinMembership {
-        request_id: "floor-join".to_owned(),
-        coordinator: CoordinatorView {
-            address: "https://coordinator:7443".to_owned(),
-            host_id: uuid_text(&[0x33; 16]),
-            fingerprint: format!("sha256:{}", "ab".repeat(32)),
-            authority: None,
-        },
-        invite_id: uuid_text(&[0x44; 16]),
-        token: URL_SAFE_NO_PAD.encode([7u8; 32]),
-        requested: NarrowView {
-            selector: "plane/data/*".to_owned(),
-            tasks: vec![TaskView::from(&bounded(floor - 1))],
-        },
-        groups: None,
-        name: None,
+/// SEC-048 (Resource profile, task selectors): a task file's selector is read in the native form
+/// alone. `mirror.json` of the specification, its zone under `profile/native`, is a task; the same
+/// zone with no profile, another profile, or `profile/*` is refused `invalid_selector` and never
+/// read as native.
+#[test]
+fn sec_048_a_task_selector_is_read_in_the_native_form_alone() {
+    let task = |selector: &str| {
+        serde_json::from_value::<TaskView>(serde_json::json!({
+            "version": 1,
+            "task_id": "policy-mirror",
+            "type": "policy.mirror",
+            "provider_role": "coordinator",
+            "consumer_role": "member",
+            "selector": selector,
+            "resource_types": ["policy"],
+            "required": true,
+            "limits": {
+                "max_body_bytes": 1_048_576,
+                "max_concurrency": 4,
+                "max_rate_per_minute": 600,
+                "max_batch_records": 1000,
+                "retention_seconds": 86_400
+            },
+            "assurance_requirements": []
+        }))
+        .expect("a task view")
+        .task()
     };
-    named(
-        &api.join_membership(&admin(), join)
-            .await
-            .expect_err("below the floor"),
+    let zone = "0198f2aa-0000-7000-8000-000000000010";
+    let native = format!("plane/control/tenant/application/profile/native/zone/{zone}/*");
+    assert_eq!(
+        task(&native).expect("the native form").selector.to_string(),
+        native
+    );
+    for refused in [
+        format!("plane/control/tenant/application/zone/{zone}/*"),
+        format!("plane/control/tenant/application/profile/iam/zone/{zone}/*"),
+        "plane/control/tenant/application/profile/*".to_owned(),
+        format!("plane/control/zone/{zone}/*"),
+    ] {
+        match task(&refused) {
+            Err(Refusal::Api(error)) => assert_eq!(
+                error.code(),
+                permguard_core::codes::host::INVALID_SELECTOR,
+                "{refused}"
+            ),
+            other => panic!("`{refused}` is refused invalid_selector, not {other:?}"),
+        }
+    }
+}
+
+/// APIs (`req1-iam-community.md`: "A call to the Operations API carries a token for what it is
+/// about: the space, for its memberships and grants"; D-600): with two sides on one Host, a
+/// membership call is served by the side whose space is its token's audience and by no other; a
+/// token for a space this Host does not run is answered `not_found`; a token for the Host, which
+/// names no side, is refused `invalid_argument` naming the spaces, and nothing is written.
+#[tokio::test]
+async fn sec_018_a_membership_call_is_served_by_the_side_its_token_is_for() {
+    use crate::api::testing::{DATA_PLANE, admin_toward};
+    const BILLING: &str = "permguard://localhost/global/local/control-plane/billing";
+    const ELSEWHERE: &str = "permguard://localhost/global/local/control-plane/elsewhere";
+
+    let root = scratch("members-by-space");
+    let (mut api, _, volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let billing_space = crate::spaces::Space::new(
+        crate::spaces::PlaneId::from_bytes([0x25; 16]),
+        permguard_core::identifier::Identifier::parse(BILLING).expect("an identifier"),
+    )
+    .expect("a space");
+    let billing_store = crate::membership::Store::open(&volume, billing_space.plane_id())
+        .expect("billing's side opens");
+    let data = Arc::clone(&api.memberships[0]);
+    api.memberships.push(Arc::new(MembershipService {
+        space: billing_space,
+        store: Arc::clone(&billing_store),
+        capabilities: data.capabilities.clone(),
+        connector: None,
+        control: None,
+        appraisal: crate::membership::appraisal::tests::appraisal(),
+        live: Arc::default(),
+        shipping: None,
+        importing: None,
+    }));
+
+    // The Host's token names no side of two: refused, naming both, nothing written.
+    let several = api
+        .create_grant(&admin(), create("by-space-host"))
+        .await
+        .expect_err("which side?");
+    assert_eq!(code(&several), codes::common::INVALID_ARGUMENT);
+    let said = format!("{several:?}");
+    assert!(
+        said.contains(BILLING) && said.contains(DATA_PLANE),
+        "{said}"
     );
     assert_eq!(
-        down.calls.load(std::sync::atomic::Ordering::SeqCst),
-        0,
-        "the coordinator is not reached"
+        code(
+            &api.grants(&admin(), None, None, None)
+                .expect_err("which side?")
+        ),
+        codes::common::INVALID_ARGUMENT
     );
+
+    // A token for billing's space acts on billing's side alone.
+    api.create_grant(&admin_toward(BILLING), create("by-space-billing"))
+        .await
+        .expect("billing's grant");
+    assert_eq!(
+        api.grants(&admin_toward(BILLING), None, None, None)
+            .expect("listed")
+            .grants
+            .len(),
+        1
+    );
+    assert!(
+        api.grants(&admin_toward(DATA_PLANE), None, None, None)
+            .expect("listed")
+            .grants
+            .is_empty(),
+        "the other side holds none"
+    );
+    assert!(data.store.grants().is_empty());
+    assert_eq!(billing_store.grants().len(), 1);
+
+    // A token for a space this Host does not run reaches no side.
+    let elsewhere = api
+        .grants(&admin_toward(ELSEWHERE), None, None, None)
+        .expect_err("no such space here");
+    assert_eq!(code(&elsewhere), codes::common::NOT_FOUND);
+    assert_eq!(
+        code(
+            &api.members(&admin_toward(ELSEWHERE), None, None, None)
+                .expect_err("no such space here")
+        ),
+        codes::common::NOT_FOUND
+    );
+    drop(volume);
+}
+
+/// SEC-040, Moving a Data Plane to another cluster (step 5), CL Memberships ("a space whose
+/// `control.identifier` changes drops the mirrors and zone keys of its old Control Plane before it
+/// joins the new one"): a Data Plane's space that still holds memberships of a Control Plane other
+/// than the one its configuration now names drops everything of the old cluster, its data by
+/// tenant, its mirrors' fences and its secrets, and ends those memberships here `orphaned`; a
+/// membership of the Control Plane it follows, and what is not the cluster's, stay. A start after
+/// it drops nothing, so nothing the new Control Plane brings is lost; a side that follows no
+/// Control Plane drops nothing.
+#[tokio::test]
+async fn sec_040_a_space_whose_control_plane_changed_drops_the_old_cluster_before_it_joins() {
+    let root = scratch("members-cluster-left");
+    let (mut api, _, volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let (old, new, member) = (
+        Host::new("cluster-left-old"),
+        Host::new("cluster-left-new"),
+        Host::new("cluster-left-m"),
+    );
+    member.store.join_as_before_the_rule();
+    for (id, coordinator) in [(0x41, &old), (0x42, &new)] {
+        member
+            .store
+            .join(
+                &Applying::for_tests(id),
+                &crate::membership::tests::pending_of(
+                    id,
+                    coordinator,
+                    &member,
+                    vec![decisions("plane/data/*")],
+                ),
+                permguard_core::time::unix_now(),
+            )
+            .expect("joined");
+    }
+    {
+        let side = Arc::get_mut(api.memberships.first_mut().expect("memberships"))
+            .expect("the test owns the membership service");
+        side.store = Arc::clone(&member.store);
+        // The configuration now names the new Control Plane.
+        side.control = Some(permguard_core::planes::settings::FollowedControl {
+            url: "https://new-coordinator:7443".to_owned(),
+            identifier: new.control_space().identifier().clone(),
+        });
+    }
+    let space = api.memberships[0].space.clone();
+    let dir = root
+        .join(crate::spaces::DIRECTORY)
+        .join(space.plane_id().to_string());
+    let planted = [
+        "data/tenants/application/zones/z1/ledgers/l1/LEDGER",
+        "data/tenants/application/ZONE_KEYS",
+        "data/fences/0123/fences.json",
+        "secrets/tenants/application/zone-root/1",
+    ];
+    let kept = "data/temporal/journal";
+    for file in planted.iter().chain([&kept]) {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("created");
+        std::fs::write(&path, b"x").expect("written");
+    }
+    let secrets: Arc<dyn crate::secrets::SpaceSecrets> = Arc::new(
+        crate::secrets::files::FileSpaceSecrets::open(&volume, space.plane_id())
+            .expect("the space's secrets"),
+    );
+    let cluster = crate::composition::ClusterData {
+        tenants: crate::composition::TenantData::of_space(
+            Some(root.clone()),
+            space.clone(),
+            Some(secrets),
+        ),
+        consumers: Vec::new(),
+    };
+
+    let left = api
+        .leave_other_cluster(space.plane_id(), &cluster)
+        .expect("left")
+        .expect("the old cluster's state");
+    assert_eq!(left.control, *new.control_space().identifier());
+    assert_eq!(left.orphaned, vec![uuid_text(&[0x41; 16])]);
+    assert!(left.dropped);
+    for file in planted {
+        assert!(!dir.join(file).exists(), "{file} dropped");
+    }
+    assert!(dir.join(kept).exists(), "what is not the cluster's stays");
+    let status = |id: u8| member.store.membership(&[id; 16]).expect("held").status;
+    assert_eq!(status(0x41), Status::Orphaned);
+    assert_eq!(status(0x42), Status::Pending, "the followed one is kept");
+
+    // Started again: nothing left of another cluster, so what the new one brought stays.
+    let brought = dir.join(planted[0]);
+    std::fs::create_dir_all(brought.parent().expect("a parent")).expect("created");
+    std::fs::write(&brought, b"x").expect("written");
+    assert_eq!(
+        api.leave_other_cluster(space.plane_id(), &cluster)
+            .expect("read"),
+        None
+    );
+    assert!(brought.exists());
+
+    // A side that follows no Control Plane drops nothing.
+    Arc::get_mut(api.memberships.first_mut().expect("memberships"))
+        .expect("the test owns the membership service")
+        .control = None;
+    assert_eq!(
+        api.leave_other_cluster(space.plane_id(), &cluster)
+            .expect("read"),
+        None
+    );
+    drop(volume);
+}
+
+/// Memberships, Membership sides: on a Host that runs both sides of one membership, a Control
+/// Plane and the Data Plane that follows it, the coordinator's side holds the same membership and
+/// never acts as its member: the member's task sessions, its sync and its own revocation are the
+/// member side's, whatever order the sides are composed in.
+#[tokio::test]
+async fn a_membership_held_on_both_sides_of_one_host_acts_from_its_member_side() {
+    let root = scratch("members-both-sides");
+    let (mut api, _, volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    use crate::membership::tests::{enrolling, maker, new_grant, request};
+    let (coordinator, member) = (Host::new("both-sides-c"), Host::new("both-sides-m"));
+    member.store.join_as_before_the_rule();
+    let now = permguard_core::time::unix_now();
+    let grant = coordinator
+        .store
+        .check_grant(
+            &coordinator.control_space(),
+            new_grant(vec![decisions("plane/data/*")]),
+            &maker(),
+            now,
+        )
+        .expect("the grant checks");
+    coordinator
+        .store
+        .record_grant(&Applying::for_tests(0x50), &grant, now)
+        .expect("granted");
+    let (verified, registered, space, presentation) = (
+        member.verified(),
+        member.member(),
+        coordinator.control_space(),
+        member.presentation(),
+    );
+    let (pending, _) = coordinator
+        .store
+        .check_join(
+            &coordinator.coordinator(),
+            &enrolling(&registered, &space, &verified, &presentation),
+            &request(&member),
+            now,
+        )
+        .expect("the join checks")
+        .new
+        .remove(0);
+    coordinator
+        .store
+        .enroll(
+            &Applying::for_tests(0x52),
+            std::slice::from_ref(&pending),
+            now,
+        )
+        .expect("enrolled as its coordinator");
+    member
+        .store
+        .join(&Applying::for_tests(0x51), &pending, now)
+        .expect("joined as its member");
+    let id = pending.membership_id;
+    let data = Arc::clone(&api.memberships[0]);
+    let side = |store: &Arc<crate::membership::Store>, plane: u8| {
+        Arc::new(MembershipService {
+            space: crate::spaces::Space::new(
+                crate::spaces::PlaneId::from_bytes([plane; 16]),
+                data.space.identifier().clone(),
+            )
+            .expect("a space"),
+            store: Arc::clone(store),
+            capabilities: data.capabilities.clone(),
+            connector: None,
+            control: None,
+            appraisal: crate::membership::appraisal::tests::appraisal(),
+            live: Arc::default(),
+            shipping: None,
+            importing: None,
+        })
+    };
+    // The coordinator's side first: what holds the membership of any role finds it.
+    api.memberships = vec![side(&coordinator.store, 0x61), side(&member.store, 0x62)];
+    assert_eq!(
+        api.holding(&id).expect("held").space.plane_id(),
+        crate::spaces::PlaneId::from_bytes([0x61; 16])
+    );
+    assert_eq!(
+        api.holding_as_member(&id)
+            .expect("followed")
+            .space
+            .plane_id(),
+        crate::spaces::PlaneId::from_bytes([0x62; 16]),
+        "the member's side, never the coordinator's"
+    );
+    drop(volume);
 }

@@ -1,18 +1,36 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The command line as a service account (`2-security/7` The client): its access key and secret
-//! key, from the flags or the configuration, obtain a token at the Authority Plane's token
-//! endpoint; every command that reaches a Plane or a Host API sends it when no `--token-file` is
-//! given. The token is kept in `tokens/` beside the configuration file the command reads,
-//! `~/.permguard/cli/tokens/` by default, in a file only its owner reads, keyed by
-//! the access key, whether flagged, configured or named by the key file, its secret key, the
-//! Authority Plane and what it asked for, and reused until a minute before it expires. Nothing here traces a secret or a token: the trace names the access key and the expiry.
+//! The command line's one credential, and the tokens it obtains with it (`req1-iam-community.md`
+//! CLI, Exchange a credential for a token, After the token).
+//!
+//! | Credential   | Configured by                                                         | Toward             |
+//! | ------------ | --------------------------------------------------------------------- | ------------------ |
+//! | access key   | `--access-key`, `--secret-key-file`, `auth.client.access_key`, `auth.client.secret_file` | TLS listeners only, a bearer |
+//! | certificate  | `--tls-cert-file`, `--tls-key-file`, `tls.cert_file`, `tls.key_file`, `tls.key_ref` | the token endpoint, and the certificate on mTLS listeners |
+//! | SVID         | `--spiffe-socket`, `--spiffe-id`, `auth.client.spiffe.socket`, `auth.client.spiffe.id`, never `SPIFFE_ENDPOINT_SOCKET` alone | as a certificate |
+//! | token file   | `--token-file`, `auth.token_file`                                     | TLS listeners only, as given |
+//!
+//! One credential per configuration: two configured together are refused. Every token is asked
+//! for the identifier of the Plane or Host a command talks to, the Authority Plane when it names
+//! none, of the listener's profile, which the handshake tells: a certificate's or an SVID's
+//! `x5t#S256` on mTLS, its `jkt` with a DPoP proof on TLS, an access key's a bearer. A token is
+//! kept in `tokens/` beside the configuration file the command reads, `~/.permguard/cli/tokens/`
+//! by default, in a file only its owner reads, keyed as the token source keys it: the Authority
+//! Plane, the credential, the destination, the scope, the profile and the confirmation; and
+//! reused until a minute before it expires (`Renewal::Cli`). An access key's token bound to a key
+//! the source generated, as the Authority Plane requires under `regulated`, lives in the process
+//! alone, with its key. Nothing here traces a secret or a token.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use permguard_client::credentials::{AttestationFiles, Attested, Authorizer, Listener};
+use permguard_client::failure::Failure as ClientFailure;
 use permguard_client::tls::{Credential, TlsOptions};
-use permguard_client::token_source::{Issued, REFRESH_AHEAD, TokenSource};
+use permguard_client::token_source::{
+    AuthorityPlane, Credentials, Issued, Profile, REFRESH_AHEAD, Renewal, TokenSource,
+};
 use zeroize::Zeroizing;
 
 use crate::args::Globals;
@@ -22,6 +40,39 @@ use crate::trace::Trace;
 
 /// The most a secret or cache file may hold.
 const FILE_MAX: u64 = 64 * 1024;
+
+/// The one credential a run is configured with.
+pub enum Configured {
+    /// A service account's access key and its secret key.
+    AccessKey {
+        access_key: String,
+        secret: Zeroizing<String>,
+    },
+    /// An attestation: a certificate and its key.
+    Certificate { certificate: PathBuf, key: KeyOf },
+    /// The X.509-SVID of a Workload API.
+    Svid { socket: String, id: Option<String> },
+    /// A token given, sent as it is.
+    TokenFile(PathBuf),
+}
+
+/// Where an attestation's key is: a file, or the PEM a `tls.key_ref` variable holds.
+pub enum KeyOf {
+    File(PathBuf),
+    Pem(Zeroizing<Vec<u8>>),
+}
+
+impl Configured {
+    /// The credential as a message names it.
+    pub(crate) fn named(&self) -> &'static str {
+        match self {
+            Self::AccessKey { .. } => "an access key",
+            Self::Certificate { .. } => "a certificate",
+            Self::Svid { .. } => "an SVID",
+            Self::TokenFile(_) => "a token file",
+        }
+    }
+}
 
 /// The access key the flags or the configuration name.
 fn access_key(globals: &Globals, store: &Store) -> Option<String> {
@@ -35,41 +86,104 @@ fn access_key(globals: &Globals, store: &Store) -> Option<String> {
         .filter(|key| !key.is_empty())
 }
 
-/// Where the Authority Plane is: `--authority-endpoint` or `auth.client.authority_endpoint`, read
-/// as an endpoint and refused naming where it was given, the flag, the variable or the
-/// configuration file, rather than as a URL whose origin the operator has to guess (BUG-0371).
-pub fn authority_endpoint(globals: &Globals, store: &Store) -> Result<Option<String>, Failure> {
-    let (value, said) = match &globals.authority_endpoint {
-        Some(value) => (value.clone(), "--authority-endpoint".to_owned()),
-        None => match crate::target::setting_value("auth.client.authority_endpoint", store) {
-            Some((value, crate::settings::Origin::Environment)) => {
-                (value, "PERMGUARD_AUTHORITY_ENDPOINT".to_owned())
-            }
-            Some((value, _)) => (
-                value,
-                format!(
-                    "`auth.client.authority_endpoint` in {}",
-                    store.path().display()
-                ),
-            ),
-            None => return Ok(None),
-        },
+/// The credential the flags, the environment and the configuration name, when they name one:
+/// refused when they name two, an access key, a certificate, an SVID or a token file, which one
+/// configuration never holds together (`req1-iam-community.md` CLI). The SVID is read only when
+/// its socket is named: `SPIFFE_ENDPOINT_SOCKET` alone never changes the credential.
+pub fn configured(
+    globals: &Globals,
+    store: &Store,
+    trace: &Trace,
+) -> Result<Option<Configured>, Failure> {
+    let mut found = Vec::new();
+    let token_file = match &globals.token_file {
+        Some(flag) => Some(crate::target::rooted_at(&globals.workdir, flag)),
+        None => crate::target::configured("auth.token_file", store, globals),
     };
-    permguard_client::Endpoint::parse(&value)
-        .map_err(|error| Failure::usage(format!("{said}: {error}")))?;
-    Ok(Some(value))
+    if let Some(path) = token_file {
+        found.push(Configured::TokenFile(path));
+    }
+    if let Some((access_key, secret)) = credentials(globals, store)? {
+        found.push(Configured::AccessKey { access_key, secret });
+    }
+    if let Some((certificate, key)) = crate::target::attestation_files(globals, store, trace)? {
+        found.push(Configured::Certificate { certificate, key });
+    }
+    let socket = globals
+        .spiffe_socket
+        .clone()
+        .or_else(|| {
+            crate::target::setting_value("auth.client.spiffe.socket", store).map(|(value, _)| value)
+        })
+        .filter(|socket| !socket.trim().is_empty());
+    let id = globals
+        .spiffe_id
+        .clone()
+        .or_else(|| {
+            crate::target::setting_value("auth.client.spiffe.id", store).map(|(value, _)| value)
+        })
+        .filter(|id| !id.trim().is_empty());
+    match (socket, id) {
+        (Some(socket), id) => found.push(Configured::Svid { socket, id }),
+        (None, Some(_)) => {
+            return Err(Failure::usage(
+                "auth.client.spiffe.id names an SVID, and no Workload API is named: set \
+                 auth.client.spiffe.socket (--spiffe-socket), or drop the id",
+            ));
+        }
+        (None, None) => {}
+    }
+    if found.len() > 1 {
+        let named: Vec<&str> = found.iter().map(Configured::named).collect();
+        return Err(Failure::usage(format!(
+            "one credential per configuration: {} are configured together; keep one",
+            named.join(" and ")
+        )));
+    }
+    Ok(found.pop())
+}
+
+/// The Authority Plane the Platform Plane names, and the connection to it: under
+/// `auth.client.platform_anchor` its server proved to be the identifier the document names before
+/// anything is sent, the credential included (`req1-iam-community.md` Who the server is,
+/// Workspace remotes, Resolution); refused when the configuration names no Platform Plane.
+pub fn authority_plane(
+    globals: &Globals,
+    store: &Store,
+    trace: &Trace,
+) -> Result<(permguard_core::platform::PlatformRecord, TlsOptions), Failure> {
+    let (record, anchor) = crate::platform::read(globals, store, trace)?.ok_or_else(|| {
+        Failure::usage(
+            "the Authority Plane is the one the Platform Plane names: reach the Platform Plane at \
+             --platform-endpoint or auth.client.platform_endpoint, or name it with --platform or \
+             auth.client.platform",
+        )
+    })?;
+    crate::target::proved_transport(
+        globals,
+        store,
+        &record.authority().identifier,
+        &record.authority().url,
+    )?;
+    let tls = crate::platform::authority_tls(globals, store, trace, &record, anchor.as_ref())?;
+    trace.say(format!(
+        "the Authority Plane {} at {}",
+        record.authority().identifier,
+        record.authority().url
+    ));
+    Ok((record, tls))
 }
 
 /// The scope a command's token asks: `PERMGUARD_CLIENT_SCOPE` or `auth.client.scope`, comma or
-/// space separated; the account's whole when unset.
-fn scope(store: &Store) -> Option<String> {
+/// space separated; the rights' whole when unset.
+pub(crate) fn scope(store: &Store) -> Option<String> {
     crate::target::setting_value("auth.client.scope", store)
         .map(|(value, _)| value.replace(',', " "))
         .filter(|scope| !scope.trim().is_empty())
 }
 
 /// The Authority Plane's own connection: never a Plane's server name, its own server name and its
-/// own authority when one is stated (BUG-0494), and never a bearer.
+/// own authority when one is stated (BUG-0494), and never a credential: the source presents it.
 pub fn authority_tls(
     globals: &Globals,
     store: &Store,
@@ -84,7 +198,6 @@ pub fn authority_tls(
         "auth.client.tls_server_name",
         store,
     )?;
-    tls.token = None;
     let authority = match &globals.authority_tls_ca_file {
         Some(flag) if flag.is_absolute() => Some(flag.clone()),
         Some(flag) => Some(globals.workdir.join(flag)),
@@ -115,8 +228,8 @@ pub fn access_key_of(text: &str) -> Option<String> {
         .filter(|key| key.starts_with("pgak_"))
 }
 
-/// The client the flags or the configuration name, when there is one: its access key and its
-/// secret key. A key file names its access key itself, so `--secret-key-file` alone is enough.
+/// The access key the flags or the configuration name, when there is one, and its secret key. A
+/// key file names its access key itself, so `--secret-key-file` alone is enough.
 pub fn credentials(
     globals: &Globals,
     store: &Store,
@@ -153,184 +266,353 @@ pub fn credentials(
     Ok(Some((access_key, secret)))
 }
 
-/// The client the flags or the configuration name, when there is one: its token source, and where
-/// its token is kept.
-fn source(
+/// The configured credential's token source, and what its tokens are kept under; `None` without
+/// a credential that obtains tokens: none, or a token file.
+pub struct Client {
+    source: Arc<TokenSource>,
+    /// The Authority Plane's address.
+    authority: String,
+    /// What a kept token's name is keyed by: an access key's secret, an attestation's nothing.
+    secret: Zeroizing<String>,
+    scope: Option<String>,
+    /// `tokens/` beside the configuration file.
+    folder: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client")
+            .field("source", &self.source)
+            .field("authority", &self.authority)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The configured client: its credential's token source at the Authority Plane, `None` without a
+/// credential that obtains tokens.
+pub fn client(globals: &Globals, store: &Store, trace: &Trace) -> Result<Option<Client>, Failure> {
+    let (credentials, secret) = match configured(globals, store, trace)? {
+        None | Some(Configured::TokenFile(_)) => return Ok(None),
+        Some(Configured::AccessKey { access_key, secret }) => {
+            trace.say(format!("credential: the access key {access_key}"));
+            (
+                Credentials::AccessKey {
+                    access_key,
+                    secret_key: secret.clone(),
+                },
+                secret,
+            )
+        }
+        Some(Configured::Certificate { certificate, key }) => {
+            trace.say(format!(
+                "credential: the certificate {}",
+                certificate.display()
+            ));
+            let files = match key {
+                KeyOf::File(key) => AttestationFiles::new(certificate, key),
+                KeyOf::Pem(pem) => AttestationFiles::with_key_pem(certificate, pem),
+            };
+            // The certificate and its key are read before anything is asked of the Platform
+            // Plane or the Authority Plane: a key that does not read is the operator's to fix.
+            let attested = files.current().map_err(Failure::usage)?;
+            if attested.not_after <= permguard_core::time::unix_now() {
+                return Err(Failure::usage(format!(
+                    "the attestation of {} expired at {}: no new token is asked with it; renew \
+                     the certificate",
+                    attested.identifier,
+                    permguard_core::time::to_rfc3339(
+                        i64::try_from(attested.not_after).unwrap_or(0)
+                    )
+                )));
+            }
+            (
+                Credentials::Attestation(files),
+                Zeroizing::new(String::new()),
+            )
+        }
+        Some(Configured::Svid { socket, id }) => {
+            trace.say(format!(
+                "credential: the SVID of the Workload API at {socket}"
+            ));
+            (
+                Credentials::Attestation(
+                    AttestationFiles::svid(&socket, id.as_deref()).map_err(Failure::usage)?,
+                ),
+                Zeroizing::new(String::new()),
+            )
+        }
+    };
+    build(credentials, secret, globals, store, trace).map(Some)
+}
+
+/// The client of `credentials` at the configured Authority Plane.
+fn build(
+    credentials: Credentials,
+    secret: Zeroizing<String>,
     globals: &Globals,
     store: &Store,
     trace: &Trace,
-) -> Result<Option<(TokenSource, Option<PathBuf>)>, Failure> {
-    let Some((access_key, secret)) = credentials(globals, store)? else {
-        return Ok(None);
-    };
-    let endpoint = authority_endpoint(globals, store)?.ok_or_else(|| {
-        Failure::usage(
-            "the client obtains its tokens at the Authority Plane: --authority-endpoint or \
-             auth.client.authority_endpoint",
-        )
-    })?;
-    let tls = authority_tls(globals, store, trace)?;
-    trace.say(format!(
-        "the access key {access_key} obtains its tokens at {endpoint}"
-    ));
+) -> Result<Client, Failure> {
+    let (record, tls) = authority_plane(globals, store, trace)?;
+    let authority = record.authority().url.clone();
     let scope = scope(store);
-    let cache = cache_path(
-        store,
-        &access_key,
-        &secret,
-        &endpoint,
-        scope.as_deref(),
-        &tls,
-    );
-    TokenSource::new(&endpoint, &access_key, secret, scope, tls)
-        .map(|source| Some((source, cache)))
-        .map_err(|failure| Failure::from_client(&failure))
+    let source = TokenSource::new(
+        AuthorityPlane::of_record(&record),
+        credentials,
+        scope.clone(),
+        Renewal::Cli,
+        tls,
+    )
+    .map_err(|failure| Failure::from_client(&failure))?;
+    Ok(Client {
+        source: Arc::new(source),
+        authority,
+        secret,
+        scope,
+        folder: store.path().parent().map(|folder| folder.join("tokens")),
+    })
 }
 
-/// Whether this run sent the configured client's token, so a refusal of it drops the kept copy.
-static SENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The cache files this run sent a token of: what a refusal drops.
+static SENT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-/// The configured client's token, from the cache while it serves, else obtained now: `None`
-/// without a client.
-pub fn token(
-    globals: &Globals,
-    store: &Store,
-    trace: &Trace,
-) -> Result<Option<Credential>, Failure> {
-    let Some((source, cache)) = source(globals, store, trace)? else {
-        return Ok(None);
-    };
-    if let Some(held) = cache.as_deref().and_then(read_cached) {
-        source.hold(held);
+impl Client {
+    /// What a connection toward `resource`, the Authority Plane when `None`, shows and sends:
+    /// the credential's certificate, or none for an access key, and a token of the listener's
+    /// profile, kept for the next commands.
+    pub fn toward(self: &Arc<Self>, resource: Option<&str>) -> Arc<dyn Authorizer> {
+        Arc::new(Kept {
+            client: Arc::clone(self),
+            toward: self.source.toward(resource),
+            resource: resource.map(str::to_owned),
+        })
     }
-    let issued = source
-        .token()
-        .map_err(|failure| Failure::from_client(&failure))?;
-    if let Some(cache) = &cache {
-        write_cached(cache, &issued);
+
+    /// The token toward `resource` for a listener of `listener`'s profile: kept, or obtained now
+    /// and kept; and where it is kept.
+    pub fn token(
+        &self,
+        resource: Option<&str>,
+        listener: Listener,
+    ) -> Result<(Issued, Option<PathBuf>), Failure> {
+        let attested = self
+            .source
+            .attested()
+            .map_err(|failure| Failure::from_client(&failure))?;
+        self.ensure(resource, listener, attested.as_ref())
+            .map_err(|failure| Failure::from_client(&failure))
     }
-    trace.say(format!(
-        "acting with the client's token, valid until {}",
-        permguard_core::time::to_rfc3339(i64::try_from(issued.expires_at).unwrap_or(i64::MAX))
-    ));
-    SENT.store(true, std::sync::atomic::Ordering::Relaxed);
-    Ok(Some(issued.token))
+
+    /// A new token toward `resource`, valid at most `lifetime` seconds, kept nowhere: what
+    /// `authority token` writes out. A certificate's or an SVID's is bound to it, for mTLS
+    /// listeners; an access key's is a bearer.
+    pub fn issue(&self, resource: Option<&str>, lifetime: Option<u64>) -> Result<Issued, Failure> {
+        self.source
+            .issue(resource, self.listener(), lifetime)
+            .map_err(|failure| Failure::from_client(&failure))
+    }
+
+    /// The listener a token is shown for when no connection tells: an access key's TLS, an
+    /// attestation's mTLS, where its certificate travels beside it.
+    pub fn listener(&self) -> Listener {
+        if self.source.access_key().is_some() {
+            Listener::Tls
+        } else {
+            Listener::Mtls
+        }
+    }
+
+    /// The kept token toward the Authority Plane, while it has not expired, and where it is kept.
+    pub fn kept(&self) -> Result<Option<(Issued, PathBuf)>, Failure> {
+        let attested = self
+            .source
+            .attested()
+            .map_err(|failure| Failure::from_client(&failure))?;
+        let profile = self
+            .source
+            .profile(self.listener())
+            .map_err(|failure| Failure::from_client(&failure))?;
+        let Some(path) = self.cache(None, profile, attested.as_ref()) else {
+            return Ok(None);
+        };
+        Ok(read_kept(&path, Some(0)).map(|issued| (issued, path)))
+    }
+
+    /// Where the token toward the Authority Plane is kept for a listener of [`Self::listener`].
+    pub fn cache_toward_authority(&self) -> Result<Option<PathBuf>, Failure> {
+        let attested = self
+            .source
+            .attested()
+            .map_err(|failure| Failure::from_client(&failure))?;
+        let profile = self
+            .source
+            .profile(self.listener())
+            .map_err(|failure| Failure::from_client(&failure))?;
+        Ok(self.cache(None, profile, attested.as_ref()))
+    }
+
+    /// The token toward `resource` for `listener` and `attested`: the one held or kept while it
+    /// serves, else obtained now and kept.
+    fn ensure(
+        &self,
+        resource: Option<&str>,
+        listener: Listener,
+        attested: Option<&Arc<Attested>>,
+    ) -> Result<(Issued, Option<PathBuf>), ClientFailure> {
+        let profile = self.source.profile(listener)?;
+        let path = self.cache(resource, profile, attested);
+        if let Some(held) = path.as_deref().and_then(read_cached) {
+            self.source.hold(resource, held)?;
+        }
+        let issued = self.source.token(resource, listener, attested)?;
+        // An access key's token bound to the key the source generated lives with that key, in
+        // this process alone.
+        let kept = if issued.profile == profile {
+            path
+        } else {
+            None
+        };
+        if let Some(path) = &kept {
+            write_cached(path, &issued);
+            SENT.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(path.clone());
+        }
+        Ok((issued, kept))
+    }
+
+    /// The file the token toward `resource` of `profile`, bound to `attested`, is kept in.
+    fn cache(
+        &self,
+        resource: Option<&str>,
+        profile: Profile,
+        attested: Option<&Arc<Attested>>,
+    ) -> Option<PathBuf> {
+        let folder = self.folder.as_ref()?;
+        let (subject, confirmation) = match (self.source.access_key(), attested, profile) {
+            (Some(access_key), ..) => (access_key.to_owned(), String::new()),
+            (None, Some(attested), Profile::Dpop) => (
+                attested.identifier.clone(),
+                attested.proof_key.jkt().to_owned(),
+            ),
+            (None, Some(attested), _) => (attested.identifier.clone(), attested.x5t.clone()),
+            (None, None, _) => return None,
+        };
+        Some(folder.join(format!(
+            "{}.json",
+            cache_name(
+                &self.secret,
+                &format!(
+                    "{subject}\n{confirmation}\n{}\n{}\n{}\n{profile:?}",
+                    self.authority,
+                    resource.unwrap_or_default(),
+                    self.scope.as_deref().unwrap_or_default()
+                )
+            )
+        )))
+    }
 }
 
-/// Whether this run sent the configured client's token, the one token another can be obtained
-/// for: a token file is sent as it is, and a refusal of it is final (BUG-0467).
-pub fn sent_obtained() -> bool {
-    SENT.load(std::sync::atomic::Ordering::Relaxed)
+/// A client's requests toward one destination, its tokens kept for the next commands.
+#[derive(Debug)]
+struct Kept {
+    client: Arc<Client>,
+    toward: Arc<dyn Authorizer>,
+    resource: Option<String>,
 }
 
-/// After a command failed: when a surface refused the client's token this run sent, revoked,
-/// suspended or expired, the kept copy is dropped, and the next command obtains another rather
-/// than sending it again.
-pub fn forget_refused(globals: &Globals, code: &str) {
-    if code != permguard_core::codes::common::UNAUTHENTICATED
-        || !SENT.load(std::sync::atomic::Ordering::Relaxed)
+impl Kept {
+    /// The profile of `listener` for this client's token. The Authority Plane's own listener asks
+    /// for a client certificate without requiring one (`req1-iam-community.md` Who can use mTLS):
+    /// an access key comes without one, its handshake completes, and its token is a bearer there,
+    /// as on any TLS listener; any other listener that asks for a certificate is mTLS.
+    fn profile_of(&self, listener: Listener) -> Listener {
+        if self.resource.is_none() && self.client.source.access_key().is_some() {
+            Listener::Tls
+        } else {
+            listener
+        }
+    }
+}
+
+impl Authorizer for Kept {
+    fn attested(&self) -> Result<Option<Arc<Attested>>, ClientFailure> {
+        self.toward.attested()
+    }
+
+    fn prepare(
+        &self,
+        listener: Listener,
+        attested: Option<&Arc<Attested>>,
+    ) -> Result<(), ClientFailure> {
+        self.client
+            .ensure(
+                self.resource.as_deref(),
+                self.profile_of(listener),
+                attested,
+            )
+            .map(drop)
+    }
+
+    fn headers(
+        &self,
+        listener: Listener,
+        attested: Option<&Arc<Attested>>,
+        method: &str,
+        url: &str,
+        nonce: Option<&str>,
+    ) -> Result<Vec<(&'static str, String)>, ClientFailure> {
+        let listener = self.profile_of(listener);
+        self.client
+            .ensure(self.resource.as_deref(), listener, attested)?;
+        self.toward.headers(listener, attested, method, url, nonce)
+    }
+
+    fn refused(&self) {
+        forget_sent();
+        self.toward.refused();
+    }
+}
+
+/// Drops every token this run sent and kept: a surface refused one, revoked, suspended or
+/// expired, and the next command obtains another rather than sending it again.
+fn forget_sent() {
+    for path in SENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .drain(..)
     {
-        return;
-    }
-    if let Ok(store) = crate::session::open_store(globals, &Trace::new(false)) {
-        forget(globals, &store);
-    }
-}
-
-/// The client's kept token, while it has not expired, and where it is kept: `None` without a
-/// client or a kept token.
-pub fn kept(globals: &Globals, store: &Store) -> Result<Option<(Issued, PathBuf)>, Failure> {
-    let Some(path) = client_cache(globals, store)? else {
-        return Ok(None);
-    };
-    Ok(read_kept(&path, Some(0)).map(|issued| (issued, path)))
-}
-
-/// Where the configured client's token is kept: `None` without a client or a home directory.
-pub fn client_cache(globals: &Globals, store: &Store) -> Result<Option<PathBuf>, Failure> {
-    let Some((access_key, secret)) = credentials(globals, store)? else {
-        return Ok(None);
-    };
-    let endpoint = authority_endpoint(globals, store)?.ok_or_else(|| {
-        Failure::usage(
-            "the client obtains its tokens at the Authority Plane: --authority-endpoint or \
-             auth.client.authority_endpoint",
-        )
-    })?;
-    let tls = authority_tls(globals, store, &Trace::new(false))?;
-    Ok(cache_path(
-        store,
-        &access_key,
-        &secret,
-        &endpoint,
-        scope(store).as_deref(),
-        &tls,
-    ))
-}
-
-/// Drops the token kept for the configured client: a surface refused it, revoked or suspended,
-/// and the next command obtains another rather than sending it again.
-pub fn forget(globals: &Globals, store: &Store) {
-    if let Ok(Some(path)) = client_cache(globals, store) {
         let _ = std::fs::remove_file(path);
     }
 }
 
-/// The name a client's token is kept under: which access key, where, for what and with which
-/// certificate, keyed by its secret key, so another key file, or the same access key with another
-/// secret, never reads it, and a token bound to one certificate (RFC 8705) is never sent with a
-/// renewed or another one. An HMAC, so the name says nothing of the secret.
-fn cache_name(
-    access_key: &str,
-    secret: &str,
-    endpoint: &str,
-    scope: Option<&str>,
-    certificate: &str,
-) -> String {
+/// Whether this run sent a token it obtained, the kind another can be obtained for: a token file
+/// is sent as it is, and a refusal of it is final (BUG-0467).
+pub fn sent_obtained() -> bool {
+    !SENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_empty()
+}
+
+/// After a command failed: when a surface refused a token this run obtained and sent, the kept
+/// copy is dropped, and the next command obtains another rather than sending it again.
+pub fn forget_refused(_globals: &Globals, code: &str) {
+    if code == permguard_core::codes::common::UNAUTHENTICATED {
+        forget_sent();
+    }
+}
+
+/// The name a token is kept under: an HMAC of what keys it, the Authority Plane, the credential,
+/// the destination, the scope, the profile and the confirmation, keyed by an access key's secret
+/// key, so another key file, or the same access key with another secret, never reads it, and the
+/// name says nothing of the secret.
+fn cache_name(secret: &str, named: &str) -> String {
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
-    let named = format!(
-        "{access_key}\n{endpoint}\n{}\n{certificate}",
-        scope.unwrap_or_default()
-    );
     ring::hmac::sign(&key, named.as_bytes()).as_ref()[..16]
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
-}
-
-/// Where the token for this client is kept: in `tokens/` beside the configuration file the
-/// command reads, so `--config` and `PERMGUARD_CONFIG` move the cache with it; with the default
-/// file, `~/.permguard/cli/tokens/` (BUG-0338).
-fn cache_path(
-    store: &Store,
-    access_key: &str,
-    secret: &str,
-    endpoint: &str,
-    scope: Option<&str>,
-    tls: &TlsOptions,
-) -> Option<PathBuf> {
-    let folder = store.path().parent()?;
-    Some(folder.join("tokens").join(format!(
-        "{}.json",
-        cache_name(access_key, secret, endpoint, scope, &certificate_of(tls))
-    )))
-}
-
-/// The client certificate a token request presents, by content: the SHA-256 of its file, or its
-/// path when the file does not read; empty without one.
-fn certificate_of(tls: &TlsOptions) -> String {
-    tls.cert_file.as_ref().map_or_else(String::new, |path| {
-        std::fs::read(path).map_or_else(
-            |_| path.display().to_string(),
-            |bytes| {
-                ring::digest::digest(&ring::digest::SHA256, &bytes)
-                    .as_ref()
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect()
-            },
-        )
-    })
 }
 
 /// Why a file is refused by its owner, its mode, the reader's user and whether the path named a
@@ -452,8 +734,8 @@ fn private_directory(directory: &Path) -> bool {
     }
 }
 
-/// The kept token while it serves as it did when obtained: until the margin
-/// [`permguard_client::token_source::ahead_of`] gave it before its end, half a short lifetime
+/// The kept token while it serves as it did when obtained: until the margin [`Renewal::Cli`]
+/// gave it before its end, half a short lifetime
 /// rather than a fixed minute, so a short-lived token is reused by the next commands rather than
 /// obtained again for each (BUG-0466).
 fn read_cached(path: &Path) -> Option<Issued> {
@@ -480,8 +762,15 @@ fn read_kept(path: &Path, ahead: Option<u64>) -> Option<Issued> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
+    let profile = match value["profile"].as_str() {
+        None | Some("bearer") => Profile::Bearer,
+        Some("dpop") => Profile::Dpop,
+        Some("certificate") => Profile::Certificate,
+        Some(_) => return None,
+    };
     (expires_at > now + ahead).then(|| Issued {
         token: Credential::new(token.as_bytes().to_vec()),
+        profile,
         expires_at,
         ahead,
     })
@@ -516,6 +805,11 @@ fn write_cached(path: &Path, issued: &Issued) {
         "token": token,
         "expires_at": issued.expires_at,
         "ahead": issued.ahead,
+        "profile": match issued.profile {
+            Profile::Bearer => "bearer",
+            Profile::Dpop => "dpop",
+            Profile::Certificate => "certificate",
+        },
     })
     .to_string();
     let mut suffix = [0u8; 8];
@@ -560,7 +854,7 @@ mod tests {
     #[test]
     fn a_short_lived_kept_token_is_reused_until_half_its_lifetime() {
         use permguard_client::tls::Credential;
-        use permguard_client::token_source::{Issued, ahead_of};
+        use permguard_client::token_source::{Issued, Profile, Renewal};
 
         let dir = std::env::temp_dir().join(format!(
             "permguard-cli-kept-token-{}-{:?}",
@@ -572,8 +866,9 @@ mod tests {
         let now = permguard_core::time::unix_now();
         let issued = Issued {
             token: Credential::new(b"header.payload.signature".to_vec()),
+            profile: Profile::Bearer,
             expires_at: now + 30,
-            ahead: ahead_of(40),
+            ahead: Renewal::Cli.ahead(40),
         };
         super::write_cached(&path, &issued);
         let kept = super::read_cached(&path).expect("reused: 30 s left, 20 s ahead");
@@ -695,33 +990,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    /// A token is kept apart for every access key, secret key, Authority Plane and scope: one
-    /// client's token is never another's, and the name keeps nothing of the secret.
+    /// A token is kept apart for every credential, secret key, Authority Plane, destination,
+    /// scope, profile and confirmation: one client's token is never another's, and the name keeps
+    /// nothing of the secret.
     #[test]
     fn every_client_keeps_its_token_apart() {
-        let name = |key, secret, endpoint, scope| cache_name(key, secret, endpoint, scope, "");
-        let one = name("pgak_A", "pgsk_a", "https://authority:8443", None);
+        let one = cache_name("pgsk_a", "pgak_A\n\nhttps://authority:8443\n\n\nBearer");
         assert_eq!(
             one,
-            name("pgak_A", "pgsk_a", "https://authority:8443", None)
+            cache_name("pgsk_a", "pgak_A\n\nhttps://authority:8443\n\n\nBearer")
         );
         assert_eq!(one.len(), 32);
         for other in [
-            name("pgak_B", "pgsk_a", "https://authority:8443", None),
-            name("pgak_A", "pgsk_b", "https://authority:8443", None),
-            name("pgak_A", "pgsk_a", "https://other:8443", None),
-            name(
-                "pgak_A",
-                "pgsk_a",
-                "https://authority:8443",
-                Some("catalog.read@plane/control"),
-            ),
+            cache_name("pgsk_b", "pgak_A\n\nhttps://authority:8443\n\n\nBearer"),
+            cache_name("pgsk_a", "pgak_B\n\nhttps://authority:8443\n\n\nBearer"),
             cache_name(
-                "pgak_A",
                 "pgsk_a",
-                "https://authority:8443",
-                None,
-                "a certificate",
+                "pgak_A\n\nhttps://authority:8443\npermguard://acme.com/global/eu-west-1/control-plane/billing\n\nBearer",
             ),
         ] {
             assert_ne!(one, other);

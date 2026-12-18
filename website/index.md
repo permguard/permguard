@@ -150,11 +150,14 @@ const { theme } = useData()
       </div>
       <div class="pg-docs-grid">
         <a class="pg-doc" :href="withBase('/how-it-works')"><h3>How it works</h3><p>The concepts behind Permguard.</p><span aria-hidden="true">→</span></a>
-        <a class="pg-doc" :href="withBase('/how-it-works/install')"><h3>Install</h3><p>CLI, native packages and verified releases.</p><span aria-hidden="true">→</span></a>
+        <a class="pg-doc" :href="withBase('/how-it-works/install')"><h3>Install</h3><p>CLI, server binaries, native packages and verified releases.</p><span aria-hidden="true">→</span></a>
         <a class="pg-doc" :href="withBase('/command-line')"><h3>Command Line</h3><p>Integrate and manage Permguard from your terminal.</p><span aria-hidden="true">→</span></a>
+        <a class="pg-doc" :href="withBase('/platform-plane')"><h3>Platform Plane</h3><p>Where every Host and client starts: the partition's shared Planes, named.</p><span aria-hidden="true">→</span></a>
+        <a class="pg-doc" :href="withBase('/authority-plane')"><h3>Authority Plane</h3><p>Who may call Permguard: attestations, rights, tokens.</p><span aria-hidden="true">→</span></a>
+        <a class="pg-doc" :href="withBase('/audit-plane')"><h3>Audit Plane</h3><p>The audit trails of every Host, read by tenant.</p><span aria-hidden="true">→</span></a>
+        <a class="pg-doc" :href="withBase('/inventory-plane')"><h3>Inventory Plane</h3><p>What every Host runs, region by region.</p><span aria-hidden="true">→</span></a>
         <a class="pg-doc" :href="withBase('/control-plane')"><h3>Control Plane</h3><p>Publish and distribute immutable policy history.</p><span aria-hidden="true">→</span></a>
         <a class="pg-doc" :href="withBase('/data-plane')"><h3>Data Plane</h3><p>Decide embedded, as a sidecar, remotely or at your own edge.</p><span aria-hidden="true">→</span></a>
-        <a class="pg-doc" :href="withBase('/authority-plane')"><h3>Authority Plane</h3><p>Who may call Permguard: identities, access keys, tokens.</p><span aria-hidden="true">→</span></a>
       </div>
     </div>
   </section>

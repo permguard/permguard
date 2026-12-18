@@ -35,9 +35,10 @@ const BUCKET_TIMEOUT: Duration = Duration::from_secs(30);
 /// The scope the Host's clock mark is kept under.
 pub(crate) const CLOCK_MARK: &str = "host";
 
-/// The name a stream consumer's runs are kept under: its descriptor's `plane/type/version`.
-pub(crate) fn consumer(plane: &str, stream_type: &str, version: &str) -> String {
-    format!("{plane}/{stream_type}/{version}")
+/// The name a stream consumer's runs are kept under in its space: its descriptor's
+/// `type/version`, the space keyed by its plane id, never by its kind.
+pub(crate) fn consumer(stream_type: &str, version: &str) -> String {
+    format!("{stream_type}/{version}")
 }
 
 /// The one database and the one bucket of a process.
@@ -598,10 +599,12 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
 
     let database = connected.database.clone();
     let home = claim_home(&database, &connected.bucket)?;
-    let delivered = database.clone();
+    let secrets = database.clone();
     let mutations = database.clone();
     let outage = permguard_host::backend::Outage::default();
     let held_off = outage.clone();
+    // This instance, as the Host's lease names it while it writes the Host's shared state.
+    let instance = holder()?;
     Ok(Shared {
         backend: permguard_core::volume::Backend::PostgresqlS3.as_str(),
         home,
@@ -615,13 +618,21 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
             permguard_host::keys::ring::HOST_IDENTITY,
         )),
         rings: Arc::new(PostgresRings::new(database.clone())),
-        members: Arc::new(pg::members::PostgresMembers::new(database.clone())),
-        seen: Arc::new(pg::peers::PostgresSeen::new(database.clone())),
+        members: {
+            let database = database.clone();
+            Box::new(move |plane_id| {
+                Arc::new(pg::members::PostgresMembers::new(
+                    database.clone(),
+                    plane_id,
+                ))
+            })
+        },
         witnesses: Arc::new(pg::witnesses::PostgresWitnesses::new(database.clone())),
-        delivered: Box::new(move |sealer| {
-            Arc::new(pg::delivered::PostgresDeliveredKeys::new(
-                delivered.clone(),
+        secrets: Box::new(move |sealer, plane_id| {
+            Arc::new(pg::space_secrets::PostgresSpaceSecrets::new(
+                secrets.clone(),
                 sealer,
+                plane_id,
             ))
         }),
         versions: Arc::new(pg::witnesses::PostgresVersionWitnesses::new(
@@ -639,9 +650,11 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
             let database = database.clone();
             Box::new(move |sealer| {
                 use permguard_control_plane::decisions::cursorkey::CursorRoots as _;
+                // The Host's own, under its plane id: no Plane's space.
                 permguard_control_plane::decisions::cursorkey::postgres::PostgresCursorRoots::new(
                     database.clone(),
                     sealer,
+                    permguard_host::spaces::PlaneId::HOST,
                     permguard_host::audit::QUERY_CURSORS,
                 )
                 .roots()
@@ -659,18 +672,74 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
             })
         },
         outage: outage.clone(),
-        catalog: Arc::new(pg::catalog::PostgresCatalog::new(database.clone())),
+        // A Control Plane's catalog in its space, every write held to its tenant's fence in its own
+        // transaction (Tenants).
+        catalog: {
+            let database = database.clone();
+            Box::new(move |space| {
+                Arc::new(
+                    pg::catalog::PostgresCatalog::new(database.clone(), space).with_fences(
+                        Arc::new(crate::control_plane::PostgresFences::new(
+                            database.clone(),
+                            space,
+                        )),
+                    ),
+                )
+            })
+        },
         mutations: Box::new(move |projection| {
             Arc::new(
                 pg::mutations::PostgresMutations::new(mutations.clone(), projection)
                     .with_outage(held_off.clone()),
             )
         }),
+        spaces: {
+            let (database, instance) = (database.clone(), instance.clone());
+            Box::new(move || {
+                Box::new(pg::host_state::SharedSpaces::new(
+                    database.clone(),
+                    instance.clone(),
+                ))
+            })
+        },
+        platform: Arc::new(pg::host_state::SharedPlatform::new(
+            database.clone(),
+            instance.clone(),
+        )),
+        restore: Arc::new(pg::host_state::SharedRestore::new(
+            database.clone(),
+            instance.clone(),
+        )),
+        // The Host's backups: the barrier every instance's mutation holds with, and the manifest
+        // of the database's rows and the bucket's objects (CL Storage backends).
+        backups: {
+            let connected = connected.clone();
+            Box::new(move |engine| {
+                Arc::new(crate::backup::SharedBackups::new(
+                    connected.clone(),
+                    home,
+                    engine,
+                )) as _
+            })
+        },
         handles: vec![
             Arc::new(connected.clone()),
             // The task sessions every instance holds, for the clone alarm (WP-28.4).
             Arc::new(permguard_host::membership::task::SharedSessions(Arc::new(
-                pg::sessions::PostgresSessions::new(database.clone()),
+                {
+                    let database = database.clone();
+                    move |plane_id| {
+                        Arc::new(pg::sessions::PostgresSessions::new(
+                            database.clone(),
+                            plane_id,
+                        )) as _
+                    }
+                },
+            ))),
+            // What the Audit Plane acknowledged of the Host's trails, one row every instance
+            // reads, written under the Host's lease (Audit Plane, Kept first).
+            Arc::new(permguard_host::audit::ship::ShippedState(Arc::new(
+                pg::host_state::SharedShipped::new(database.clone(), instance.clone()),
             ))),
             // The hints this instance publishes reach the watches the others hold (WP-28.4).
             Arc::new(permguard_host::membership::watch::Relayed(Arc::new(
@@ -689,37 +758,124 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
                 pg::jobs::PostgresJobs::new(database.clone(), holder()?),
             ))),
             Arc::new(consumer_runs(connected)),
-            Arc::new(permguard_control_plane::plane::ZoneStores {
-                ledgers: Arc::new(crate::control_plane::PostgresLedgers::new(
-                    database.clone(),
-                    connected.bucket.clone(),
-                )),
-                archives: Arc::new(crate::control_plane::PostgresArchives::new(
-                    database.clone(),
-                    connected.bucket.clone(),
-                )),
-            }),
+            Arc::new(zone_stores(connected)),
             Arc::new(evidence(&database)),
+            // The Audit Plane's store, opened for its space by its plane id.
+            Arc::new(permguard_audit_plane::AuditStores {
+                space: {
+                    let database = database.clone();
+                    Box::new(move |plane| {
+                        Ok(
+                            Arc::new(permguard_audit_plane::store::postgres::PostgresStore::new(
+                                database.clone(),
+                                plane,
+                            ))
+                                as Arc<dyn permguard_audit_plane::store::Store>,
+                        )
+                    })
+                },
+            }),
+            // The Authority Plane's state, each store opened for its space by its plane id.
             Arc::new(permguard_authority_plane::plane::AuthorityStores {
-                accounts: Arc::new(
-                    permguard_authority_plane::accounts::postgres::PostgresAccounts::new(
-                        database.clone(),
-                    ),
-                ),
-                tokens: Arc::new(
-                    permguard_authority_plane::tokens::postgres::PostgresTokens::new(
-                        database.clone(),
-                    ),
-                ),
-                marks: Arc::new(
-                    permguard_authority_plane::tokens::postgres::PostgresMarks::new(
-                        database.clone(),
-                    ),
-                ),
+                space: {
+                    let database = database.clone();
+                    Box::new(move |plane| authority_space(&database, plane))
+                },
                 database: database.clone(),
                 outage: outage.clone(),
             }),
+            // The Inventory Plane's Hosts, a row each of its space by its plane id.
+            Arc::new(permguard_inventory_plane::plane::InventoryStores {
+                space: {
+                    let database = database.clone();
+                    Box::new(move |plane| {
+                        Ok(Arc::new(
+                            permguard_inventory_plane::hosts::postgres::PostgresHosts::new(
+                                database.clone(),
+                                plane,
+                            ),
+                        )
+                            as Arc<dyn permguard_inventory_plane::hosts::HostStore>)
+                    })
+                },
+            }),
+            // The registrations: a coordinating space's registry, a row of its plane id, and the
+            // Host's own enrollments and registrations, written under the Host's lease.
+            Arc::new(
+                permguard_host::membership::registration::store::SharedRegistrations {
+                    space: {
+                        let database = database.clone();
+                        Box::new(move |plane| {
+                            Ok(Arc::new(pg::registrations::PostgresRegistrations::new(
+                                database.clone(),
+                                plane,
+                            ))
+                                as Arc<
+                                    dyn permguard_host::membership::registration::registrar::RegistrationStore,
+                                >)
+                        })
+                    },
+                    host: Arc::new(pg::registrations::SharedRegistered::new(
+                        database.clone(),
+                        instance,
+                    )),
+                },
+            ),
         ],
+    })
+}
+
+/// The stores of the Authority Plane's space `plane` in `database`, each keyed by its plane id,
+/// its revision rows made where it has none yet.
+fn authority_space(
+    database: &Database,
+    plane: permguard_host::spaces::PlaneId,
+) -> std::result::Result<permguard_authority_plane::plane::SpaceStores, String> {
+    use permguard_authority_plane::state::postgres::{PostgresTable, open_space};
+    use permguard_authority_plane::{accounts, authorities, authority, revocations, rights};
+    use permguard_authority_plane::{successions, tokens};
+
+    open_space(database, &plane).map_err(|error| error.to_string())?;
+    Ok(permguard_authority_plane::plane::SpaceStores {
+        accounts: Arc::new(accounts::postgres::PostgresAccounts::new(
+            database.clone(),
+            plane,
+        )),
+        tokens: Arc::new(tokens::postgres::PostgresTokens::new(
+            database.clone(),
+            plane,
+        )),
+        marks: Arc::new(tokens::postgres::PostgresMarks::new(
+            database.clone(),
+            plane,
+        )),
+        rights: Arc::new(PostgresTable::new(database.clone(), plane, rights::STORE)),
+        moves: Arc::new(PostgresTable::new(database.clone(), plane, rights::MOVES)),
+        authorities: Arc::new(PostgresTable::new(
+            database.clone(),
+            plane,
+            authorities::STORE,
+        )),
+        published: Arc::new(PostgresTable::new(
+            database.clone(),
+            plane,
+            authority::PUBLISHED_STORE,
+        )),
+        plans: Arc::new(PostgresTable::new(
+            database.clone(),
+            plane,
+            authority::PLANS_STORE,
+        )),
+        revocations: Arc::new(PostgresTable::new(
+            database.clone(),
+            plane,
+            revocations::STORE,
+        )),
+        successions: Arc::new(PostgresTable::new(
+            database.clone(),
+            plane,
+            successions::STORE,
+        )),
     })
 }
 
@@ -755,21 +911,58 @@ pub fn rotate_cursor_root(connected: &Connected, store: &str) -> Result<bool> {
     if store != DECISIONS_API && store != EVENTS_API {
         bail!("`{store}` is no evidence store: `{DECISIONS_API}` or `{EVENTS_API}`");
     }
-    permguard_control_plane::decisions::cursorkey::postgres::rotate(&connected.database, store)
+    // Every Control Plane space the Host's registry holds keeps its own.
+    let spaces = permguard_postgres::host_state::SharedSpaces::read(&connected.database)
+        .map_err(anyhow::Error::msg)
+        .context("reading the Host's spaces")?;
+    let mut rotated = false;
+    for space in spaces
+        .iter()
+        .filter(|space| space.kind() == permguard_core::identifier::Kind::ControlPlane)
+    {
+        rotated |= permguard_control_plane::decisions::cursorkey::postgres::rotate(
+            &connected.database,
+            space.plane_id(),
+            store,
+        )?;
+    }
+    Ok(rotated)
 }
 
-/// The runs of each stream consumer, kept under its descriptor's `plane/type/version`.
+/// The Control Plane's zone stores of each space it runs in: its ledgers and their archives in
+/// the bucket and the database, every ref update held to its tenant's fence in its own transaction
+/// (Tenants), and the fences, each under the space's plane id.
+fn zone_stores(connected: &Connected) -> permguard_control_plane::plane::SharedZoneStores {
+    let connected = connected.clone();
+    permguard_control_plane::plane::SharedZoneStores(Box::new(move |space| {
+        let (database, bucket) = (connected.database.clone(), connected.bucket.clone());
+        let fences = Arc::new(crate::control_plane::PostgresFences::new(
+            database.clone(),
+            space,
+        ));
+        permguard_control_plane::plane::ZoneStores {
+            ledgers: Arc::new(
+                crate::control_plane::PostgresLedgers::new(database.clone(), bucket.clone(), space)
+                    .with_fences(fences.clone()),
+            ),
+            archives: Arc::new(crate::control_plane::PostgresArchives::new(
+                database, bucket, space,
+            )),
+            fences,
+        }
+    }))
+}
+
+/// The runs of each stream consumer, kept under the plane id of the space it lives in and its
+/// descriptor's `type/version`.
 fn consumer_runs(connected: &Connected) -> permguard_stream::engine::consumer::store::ConsumerRuns {
     let connected = connected.clone();
-    permguard_stream::engine::consumer::store::ConsumerRuns(Box::new(move |descriptor| {
+    permguard_stream::engine::consumer::store::ConsumerRuns(Box::new(move |space, descriptor| {
         Arc::new(crate::streams::PostgresRuns::new(
             connected.database.clone(),
             connected.bucket.clone(),
-            &consumer(
-                &descriptor.plane,
-                &descriptor.stream_type,
-                &descriptor.version.to_string(),
-            ),
+            space,
+            &consumer(&descriptor.stream_type, &descriptor.version.to_string()),
         ))
     }))
 }
@@ -792,20 +985,8 @@ impl permguard_host::keys::registry::Home for PostgresRings {
     fn stores(
         &self,
         ring: &'static str,
-        legacy: Option<&std::path::Path>,
     ) -> Result<permguard_host::keys::registry::Stores, permguard_host::keys::registry::OpenError>
     {
-        // A ring written before the registry is a directory of a volume: it reaches this
-        // backend by the import of that volume, never by a start that would leave it behind.
-        if let Some(legacy) = legacy.filter(|legacy| legacy.exists()) {
-            return Err(permguard_host::keys::registry::OpenError::Migration(
-                format!(
-                    "`{ring}` is still at {} on files: import the volume before a start on this \
-                 backend",
-                    legacy.display()
-                ),
-            ));
-        }
         Ok(permguard_host::keys::registry::Stores {
             ring: Arc::new(permguard_postgres::ring::PostgresRing::new(
                 self.database.clone(),
@@ -819,16 +1000,17 @@ impl permguard_host::keys::registry::Home for PostgresRings {
     }
 }
 
-/// The Control Plane's evidence over `database`: the cursor roots of each evidence store, a row
-/// each, sealed.
+/// The Control Plane's evidence over `database`: the cursor roots of each evidence store of its
+/// space, a row each, sealed.
 fn evidence(database: &Database) -> permguard_control_plane::plane::SharedEvidence {
     let database = database.clone();
     permguard_control_plane::plane::SharedEvidence {
-        cursor_roots: Box::new(move |sealer, store| {
+        cursor_roots: Box::new(move |sealer, space, store| {
             Arc::new(
                 permguard_control_plane::decisions::cursorkey::postgres::PostgresCursorRoots::new(
                     database.clone(),
                     sealer,
+                    space,
                     store,
                 ),
             )
@@ -846,8 +1028,10 @@ mod tests {
     /// A hint read back as it was sent, by another instance; the one that sent it reads nothing.
     #[test]
     fn a_hint_travels_whole_to_the_other_instances() {
-        let resource =
-            permguard_core::authz::Resource::parse("plane/control/zone/z1").expect("a resource");
+        let resource = permguard_core::authz::Resource::parse(
+            "plane/control/tenant/application/profile/native/zone/z1",
+        )
+        .expect("a resource");
         let hint = WatchHint {
             key: "ledger/l1".to_owned(),
             head: "sha256:ab".to_owned(),

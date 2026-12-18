@@ -31,11 +31,24 @@ async fn serve() -> ExitCode {
     PlaneServer::new(identity, build_settings(build::VERSION))
         // The postgresql-s3 backend, when the configuration names it (iteration 03, WP-28.1).
         .with_shared_backend(permguard_s3::backend::open)
+        // The Platform Plane first: it needs no other Plane, and every Host of the process reads
+        // the partition's Authority, Audit and Inventory Plane from it (`req1-iam-community.md`
+        // Platform Plane, Starts alone).
+        .with_plane(
+            permguard_platform_plane_server::module(),
+            addresses_for_plane("platform").expect("platform plane addresses are known"),
+        )
         // The Authority Plane beside the others (`2-security/8` Where it runs): `runtime.planes`
         // selects which of them this process serves.
         .with_plane(
             permguard_authority_plane_server::module(),
             addresses_for_plane("authority").expect("authority plane addresses are known"),
+        )
+        // The Audit Plane, dormant without a listener of its own: it serves only when the
+        // platform record names it (`req1-iam-community.md` Audit Plane).
+        .with_plane(
+            permguard_audit_plane_server::module(),
+            addresses_for_plane("audit").expect("audit plane addresses are known"),
         )
         .with_plane(
             permguard_control_plane_server::module(),
@@ -44,6 +57,12 @@ async fn serve() -> ExitCode {
         .with_plane(
             permguard_data_plane_server::module(),
             addresses_for_plane("data").expect("data plane addresses are known"),
+        )
+        // The Inventory Plane, where every Host of the partition reports what it runs: dormant
+        // without its section, as every Plane given no address is.
+        .with_plane(
+            permguard_inventory_plane_server::module(),
+            addresses_for_plane("inventory").expect("inventory plane addresses are known"),
         )
         .run()
         .await

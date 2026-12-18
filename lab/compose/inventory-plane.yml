@@ -1,0 +1,54 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+#
+# The Compose lab's Inventory Plane Host (`req1-iam-community.md` Inventory Plane): the
+# partition's one Inventory Plane, the one the Platform Plane names, started once the Authority
+# Plane serves. Every Host of the lab reports here what it runs (`inventory.report`), with its
+# own token; advisory, never read by an authorization.
+#
+# A lab, on its own network: the development profile and a test authority. Never a template for a
+# deployment.
+
+working_dir: /var/lib/permguard/volume
+development_mode: true
+autogenerate: true
+assurance: { profile: development }
+log: { level: info, format: json }
+
+runtime: { planes: [inventory] }
+
+host: { addr: 0.0.0.0:5443 }
+admin:
+  addr: 0.0.0.0:5444
+  tls: { cert: /var/lib/permguard/attestation/admin.crt, key: /var/lib/permguard/attestation/admin.key, client_auth: attestation }
+# The Peer API, where Hosts reach this Plane: each connection shows its attestation, picked by the
+# DNS name the caller asks.
+peer: { addr: 0.0.0.0:5445, public_url: "https://inventory-plane:5445" }
+
+platform:
+  url: "https://platform-plane:11443"
+  identifier: "permguard://permguard.lab/global/local/platform-plane"
+  anchor: /lab/pki/ca.crt
+attestation:
+  cert: /var/lib/permguard/attestation/host.crt
+  key: /var/lib/permguard/attestation/host.key
+  chain: /lab/pki/ca.crt
+
+inventoryPlane:
+  attestation:
+    cert: /var/lib/permguard/attestation/inventory-plane.crt
+    key: /var/lib/permguard/attestation/inventory-plane.key
+    chain: /lab/pki/ca.crt
+  public:
+    http:
+      addr: 0.0.0.0:10443
+      public_url: "https://inventory-plane:10443"
+      tls: { cert: /var/lib/permguard/attestation/inventory-plane.crt, key: /var/lib/permguard/attestation/inventory-plane.key }
+    grpc:
+      addr: 0.0.0.0:10443
+      tls: { cert: /var/lib/permguard/attestation/inventory-plane.crt, key: /var/lib/permguard/attestation/inventory-plane.key }
+
+operations:
+  keys: { enabled: "true", publish_ahead: 5m, rotate_every: 1h, retain: 1d }
+  secrets: { provider: directory }
+  audit: { pseudonym: { enabled: true, key_ref: audit-pseudonym, key_version: "v1" } }

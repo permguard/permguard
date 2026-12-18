@@ -27,6 +27,11 @@ grpc = [
     "dep:tokio",
     # The TCP connector the channel's connect bound wraps with the TLS handshake (BUG-0444).
     "dep:hyper-util",
+    # A call's body kept for its one retry after a DPoP nonce refusal, and the service that sends it.
+    "dep:http-body-util",
+    "dep:tower",
+    # The TLS a connection showing an attestation makes itself, its key signing wherever it is held.
+    "dep:tokio-rustls",
 ]
 # Surfaces.
 catalog = []
@@ -37,28 +42,39 @@ pdp = []
 temporal = []
 host = ["permguard-contracts?/host-client"]
 authority = ["permguard-contracts?/authority-client"]
-documents = ["permguard-contracts?/authority-client"]
-# The Authority Plane's key set and status lists, fetched into the trust a Host verifies tokens
-# with: one task, never a request. Over REST and over gRPC, the scheme of the source deciding.
+# The Audit Plane's reads, over REST.
+audit = ["http"]
+documents = [
+    "permguard-contracts?/authority-client",
+    "permguard-contracts?/audit-client",
+    "permguard-contracts?/inventory-client",
+]
+# The Inventory Plane's reads, over REST.
+inventory = ["http"]
+# The Platform Plane's document, read into the platform record, and the Authority Plane's key set
+# and status lists it names, fetched into the trust a Host verifies tokens with: tasks, never a
+# request, over https, each server proved by its attestation under `platform.anchor`.
 authority-refresh = [
     "http",
-    "grpc",
     "permguard-contracts?/authority-client",
     "dep:anyhow",
     "dep:hyper",
     "dep:hyper-util",
     "dep:http-body-util",
+    # Its tasks run on the caller's runtime.
+    "dep:tokio",
     "dep:tokio-rustls",
     "dep:tracing",
     "dep:bytes",
-    "dep:tower",
 ]
-# The peer channel's initiator: how a member Host reaches its coordinators, one TLS 1.3 connection
-# and one session per exchange. A Host that only dials out links this and no listener.
+# The membership session's member half: how a member space reaches the Control Plane it follows,
+# one TLS 1.3 connection and one session per exchange, each with the space's token from its
+# attestation. A Host that only dials out links this and no listener.
 peer = [
     "grpc",
+    "http",
+    "authority",
     "permguard-contracts?/host-client",
-    "dep:permguard-tls",
     "dep:anyhow",
     "dep:hyper-util",
     "dep:tokio-rustls",
@@ -68,6 +84,7 @@ peer = [
 # Every surface over both transports: what the command line and Permguard Admin link.
 full = [
     "http",
+    "audit",
     "grpc",
     "catalog",
     "notp",
@@ -79,6 +96,7 @@ full = [
     "authority",
     "documents",
     "authority-refresh",
+    "inventory",
 ]
 
 [dependencies]
@@ -99,8 +117,11 @@ http.workspace = true
 ring.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
-# The algorithms and the material a peer session's connection is built on (`peer`).
-permguard-tls = { workspace = true, optional = true }
+# An attestation's certificate: its identifier, its end and its public key (`credentials.rs`).
+x509-parser.workspace = true
+# The algorithms and the material a peer session's connection is built on (`peer`), and the
+# signer of a key the Host's custody holds (`credentials`).
+permguard-tls.workspace = true
 # The frames of a peer channel, as a stream (`peer`).
 futures-core = { workspace = true, optional = true }
 # The asynchronous fetch of the Authority refresh.
@@ -138,3 +159,5 @@ rcgen.workspace = true
 axum.workspace = true
 axum-server.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+# The Planes' listener the client's DPoP is tested against, with the Host's verifier.
+permguard-transport.workspace = true

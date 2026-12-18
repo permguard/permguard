@@ -1,14 +1,18 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The PostgreSQL backend of [`MemberStore`]: the memberships of the Host of one database.
+//! The PostgreSQL backend of [`MemberStore`]: a space's side of its memberships, on the Host of
+//! one database (`req1-iam-community.md` Host Space Capabilities, Membership sides; CL Storage
+//! backends: `plane_id` in every key of a membership).
 //!
-//! | Record     | Kept in                                                              |
-//! | ---------- | -------------------------------------------------------------------- |
-//! | entry      | `permguard_member_entries`, a row a sequence                         |
-//! | view       | `permguard_member_views`: the summary, the manifests, the invitations |
-//! | document   | `permguard_member_documents`, a row a document, keyed by what names it |
-//! | checkpoint | `permguard_member_checkpoints`, a row a place of a trail             |
+//! | Record     | Kept in                                                                    |
+//! | ---------- | -------------------------------------------------------------------------- |
+//! | entry      | `permguard_member_entries`, a row a space and sequence                     |
+//! | view       | `permguard_member_views`: the summary and the manifests                    |
+//! | document   | `permguard_member_documents`, a row a document, keyed by what names it     |
+//!
+//! Every row names the space it is of first, `plane_id`: two spaces of one Host keep their sides
+//! apart, and one never reads, lists or changes the other's.
 //!
 //! An entry is the one after the last by the table's key: of the transitions that arrive
 //! together, on any instance, one row is written and the others learn the memberships moved. A
@@ -19,6 +23,7 @@ use std::cell::RefCell;
 
 use permguard_host::membership::MembershipError;
 use permguard_host::membership::store::{Change, Doc, Listed, Listing, MemberStore};
+use permguard_host::spaces::PlaneId;
 use permguard_objects::cbor::{self, Value};
 
 use crate::database::{Database, DbError, Failure, Unit};
@@ -31,10 +36,12 @@ impl From<DbError> for MembershipError {
 
 type Step<T> = Result<T, Failure<MembershipError>>;
 
-/// The memberships of the Host of one database.
+/// One space's side of its memberships, in one database.
 #[derive(Debug, Clone)]
 pub struct PostgresMembers {
     database: Database,
+    /// The space whose side this is: every row read and written names it.
+    plane_id: PlaneId,
     /// How long an identity reset waits to fence the memberships: [`FENCE_WAIT`].
     fence_wait: std::time::Duration,
 }
@@ -59,7 +66,6 @@ fn key<'a>(doc: &Doc<'a>) -> Key<'a> {
         Doc::Lease { membership, task } => plain("lease", membership, task),
         Doc::Progress { membership, task } => plain("progress", membership, task),
         Doc::Session { membership, task } => plain("session", membership, task),
-        Doc::Delivered { membership } => plain("delivered", membership, ""),
         Doc::ZoneReceipt {
             membership,
             task,
@@ -82,11 +88,6 @@ fn key<'a>(doc: &Doc<'a>) -> Key<'a> {
         },
         Doc::Verification { membership } => plain("verification", membership, ""),
         Doc::VerificationResult { operation } => plain("verification_result", operation, ""),
-        Doc::Acks { membership, task } => plain("acks", membership, task),
-        Doc::TrailName { membership, trail } => plain("trail_name", membership, trail),
-        Doc::TrailLast { membership, trail } => plain("trail_last", membership, trail),
-        Doc::TrailAnchor { membership, trail } => plain("trail_anchor", membership, trail),
-        Doc::TrailFork { membership, trail } => plain(TRAIL_FORK, membership, trail),
     }
 }
 
@@ -95,7 +96,6 @@ const CHANGES: usize = 16;
 
 const ZONE_RECEIPT: &str = "zone_receipt";
 const REPLAY_SLOT: &str = "replay_slot";
-const TRAIL_FORK: &str = "trail_fork";
 
 fn number(value: u64) -> Step<i64> {
     i64::try_from(value).map_err(|_| {
@@ -105,22 +105,29 @@ fn number(value: u64) -> Step<i64> {
     })
 }
 
-fn held(unit: &Unit, key: &Key<'_>) -> Step<Option<Vec<u8>>> {
+fn held(unit: &Unit, space: &[u8], key: &Key<'_>) -> Step<Option<Vec<u8>>> {
     Ok(unit
         .query_opt(
             "SELECT record FROM permguard_member_documents
-             WHERE kind = $1 AND owner = $2 AND scope = $3 AND name = $4",
-            &[&key.kind, &key.owner.as_slice(), &key.scope, &key.name],
+             WHERE plane_id = $1 AND kind = $2 AND owner = $3 AND scope = $4 AND name = $5",
+            &[
+                &space,
+                &key.kind,
+                &key.owner.as_slice(),
+                &key.scope,
+                &key.name,
+            ],
         )?
         .map(|row| row.get(0)))
 }
 
-fn kept(unit: &Unit, key: &Key<'_>, bytes: &[u8]) -> Step<()> {
+fn kept(unit: &Unit, space: &[u8], key: &Key<'_>, bytes: &[u8]) -> Step<()> {
     unit.execute(
-        "INSERT INTO permguard_member_documents (kind, owner, scope, name, record)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (kind, owner, scope, name) DO UPDATE SET record = EXCLUDED.record",
+        "INSERT INTO permguard_member_documents (plane_id, kind, owner, scope, name, record)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (plane_id, kind, owner, scope, name) DO UPDATE SET record = EXCLUDED.record",
         &[
+            &space,
             &key.kind,
             &key.owner.as_slice(),
             &key.scope,
@@ -132,12 +139,24 @@ fn kept(unit: &Unit, key: &Key<'_>, bytes: &[u8]) -> Step<()> {
 }
 
 impl PostgresMembers {
-    /// The memberships in `database`, whose schema is this build's.
-    pub fn new(database: Database) -> Self {
+    /// The side of the space `plane_id` of its memberships in `database`, whose schema is this
+    /// build's.
+    pub fn new(database: Database, plane_id: PlaneId) -> Self {
         Self {
             database,
+            plane_id,
             fence_wait: FENCE_WAIT,
         }
+    }
+
+    /// The scope of this side's fence.
+    fn fence(&self) -> String {
+        fence_scope(self.plane_id)
+    }
+
+    /// The plane id every row of this side names.
+    fn space(&self) -> &[u8] {
+        self.plane_id.as_bytes().as_slice()
     }
 
     /// These memberships, an identity reset waiting `wait` at most to fence them: what a test
@@ -153,11 +172,13 @@ impl PostgresMembers {
     }
 
     fn view(&self, kind: &str, name: &str, bytes: &[u8]) -> Result<(), MembershipError> {
+        let space = self.space();
         self.unit(|unit| {
             unit.execute(
-                "INSERT INTO permguard_member_views (kind, name, record) VALUES ($1, $2, $3)
-                 ON CONFLICT (kind, name) DO UPDATE SET record = EXCLUDED.record",
-                &[&kind, &name, &bytes],
+                "INSERT INTO permguard_member_views (plane_id, kind, name, record)
+                 VALUES ($1, $2, $3, $4)
+                 ON CONFLICT (plane_id, kind, name) DO UPDATE SET record = EXCLUDED.record",
+                &[&space, &kind, &name, &bytes],
             )?;
             Ok(())
         })
@@ -169,8 +190,14 @@ fn hex(bytes: &[u8; 16]) -> String {
 }
 
 /// The scope every instance's change of the memberships takes shared, and an identity reset takes
-/// alone (iteration 03, X171).
+/// alone (iteration 03, X171), followed by the plane id of the side it fences.
 pub const FENCE: &str = "permguard/membership/fence";
+/// The scope of the fence of the side of the space `plane_id`: each space fenced on its own, so a
+/// reset fences every side of its Host one after the other.
+pub fn fence_scope(plane_id: PlaneId) -> String {
+    format!("{FENCE}/{plane_id}")
+}
+
 /// How long a reset waits for the changes under way, and for a reset before it, by default.
 pub const FENCE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -195,7 +222,7 @@ impl MemberStore for PostgresMembers {
         // change after it out until it is let go; a holder still there past the bound refuses.
         let hold = self
             .database
-            .try_hold(FENCE, self.fence_wait)
+            .try_hold(&self.fence(), self.fence_wait)
             .map_err(|error| MembershipError::Storage(format!("fencing the memberships: {error}")))?
             .ok_or_else(|| {
                 MembershipError::Storage(format!(
@@ -213,7 +240,7 @@ impl MemberStore for PostgresMembers {
             let taken: bool = unit
                 .query_one(
                     "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))",
-                    &[&self.database.scope_key(FENCE)],
+                    &[&self.database.scope_key(&self.fence())],
                 )?
                 .get(0);
             Ok(!taken)
@@ -221,11 +248,13 @@ impl MemberStore for PostgresMembers {
     }
 
     fn entries_after(&self, seq: u64) -> Result<Vec<Value>, MembershipError> {
+        let space = self.space();
         self.unit(|unit| {
             let after = number(seq)?;
             unit.query(
-                "SELECT entry FROM permguard_member_entries WHERE seq > $1 ORDER BY seq",
-                &[&after],
+                "SELECT entry FROM permguard_member_entries
+                 WHERE plane_id = $1 AND seq > $2 ORDER BY seq",
+                &[&space, &after],
             )?
             .into_iter()
             .map(|row| {
@@ -240,10 +269,11 @@ impl MemberStore for PostgresMembers {
     }
 
     fn entries(&self) -> Result<Vec<Value>, MembershipError> {
+        let space = self.space();
         self.unit(|unit| {
             unit.query(
-                "SELECT entry FROM permguard_member_entries ORDER BY seq",
-                &[],
+                "SELECT entry FROM permguard_member_entries WHERE plane_id = $1 ORDER BY seq",
+                &[&space],
             )?
             .into_iter()
             .map(|row| {
@@ -258,11 +288,13 @@ impl MemberStore for PostgresMembers {
     }
 
     fn append(&self, seq: u64, entry: &[u8]) -> Result<(), MembershipError> {
+        let space = self.space();
         self.unit(|unit| {
             let last: i64 = unit
                 .query_one(
-                    "SELECT COALESCE(MAX(seq), 0) FROM permguard_member_entries",
-                    &[],
+                    "SELECT COALESCE(MAX(seq), 0) FROM permguard_member_entries
+                     WHERE plane_id = $1",
+                    &[&space],
                 )?
                 .get(0);
             let moved = |current: i64| {
@@ -277,9 +309,9 @@ impl MemberStore for PostgresMembers {
             // Another instance that read the same last entry writes the same key: one row is
             // written, and this unit of work, run again, reads the entries as they then stand.
             let added = unit.execute(
-                "INSERT INTO permguard_member_entries (seq, entry) VALUES ($1, $2)
-                 ON CONFLICT (seq) DO NOTHING",
-                &[&(last + 1), &entry],
+                "INSERT INTO permguard_member_entries (plane_id, seq, entry) VALUES ($1, $2, $3)
+                 ON CONFLICT (plane_id, seq) DO NOTHING",
+                &[&space, &(last + 1), &entry],
             )?;
             if added == 1 {
                 Ok(())
@@ -309,22 +341,21 @@ impl MemberStore for PostgresMembers {
         )
     }
 
-    fn keep_invitation(&self, invite: &[u8; 16], invitation: &[u8]) -> Result<(), MembershipError> {
-        self.view("invitation", &hex(invite), invitation)
-    }
-
     fn doc(&self, doc: &Doc<'_>) -> Result<Option<Vec<u8>>, MembershipError> {
         let key = key(doc);
-        self.unit(|unit| held(unit, &key))
+        let space = self.space();
+        self.unit(|unit| held(unit, space, &key))
     }
 
     fn keep(&self, doc: &Doc<'_>, bytes: &[u8]) -> Result<(), MembershipError> {
         let key = key(doc);
-        self.unit(|unit| kept(unit, &key, bytes))
+        let space = self.space();
+        self.unit(|unit| kept(unit, space, &key, bytes))
     }
 
     fn change(&self, doc: &Doc<'_>, change: Change<'_>) -> Result<(), MembershipError> {
         let key = key(doc);
+        let space = self.space();
         // Asked again when its unit of work is: it is then given what the document holds then.
         let change = RefCell::new(change);
         let work = |unit: &Unit| {
@@ -332,7 +363,7 @@ impl MemberStore for PostgresMembers {
             // writer that got in between, on any instance and in whatever unit of work, is
             // seen, and the change is asked again on what that writer kept.
             for _ in 0..CHANGES {
-                let before = held(unit, &key)?;
+                let before = held(unit, space, &key)?;
                 let Some(after) =
                     (*change.borrow_mut())(before.as_deref()).map_err(Failure::Refused)?
                 else {
@@ -341,16 +372,19 @@ impl MemberStore for PostgresMembers {
                 let owner = key.owner.as_slice();
                 let written = match &before {
                     None => unit.execute(
-                        "INSERT INTO permguard_member_documents (kind, owner, scope, name, record)
-                         VALUES ($1, $2, $3, $4, $5)
-                         ON CONFLICT (kind, owner, scope, name) DO NOTHING",
-                        &[&key.kind, &owner, &key.scope, &key.name, &after],
+                        "INSERT INTO permguard_member_documents
+                             (plane_id, kind, owner, scope, name, record)
+                         VALUES ($1, $2, $3, $4, $5, $6)
+                         ON CONFLICT (plane_id, kind, owner, scope, name) DO NOTHING",
+                        &[&space, &key.kind, &owner, &key.scope, &key.name, &after],
                     )?,
                     Some(before) => unit.execute(
-                        "UPDATE permguard_member_documents SET record = $5
-                         WHERE kind = $1 AND owner = $2 AND scope = $3 AND name = $4
-                           AND record = $6",
-                        &[&key.kind, &owner, &key.scope, &key.name, &after, before],
+                        "UPDATE permguard_member_documents SET record = $6
+                         WHERE plane_id = $1 AND kind = $2 AND owner = $3 AND scope = $4
+                           AND name = $5 AND record = $7",
+                        &[
+                            &space, &key.kind, &owner, &key.scope, &key.name, &after, before,
+                        ],
                     )?,
                 };
                 if written == 1 {
@@ -368,7 +402,8 @@ impl MemberStore for PostgresMembers {
             return self.database.transaction(work)?;
         }
         let scope = format!(
-            "member-document/{}/{}/{}/{}",
+            "member-document/{}/{}/{}/{}/{}",
+            self.plane_id,
             key.kind,
             hex(key.owner),
             key.scope,
@@ -379,18 +414,24 @@ impl MemberStore for PostgresMembers {
 
     fn remove(&self, doc: &Doc<'_>) -> Result<bool, MembershipError> {
         let key = key(doc);
+        let space = self.space();
         self.unit(|unit| {
             Ok(unit.execute(
                 "DELETE FROM permguard_member_documents
-                 WHERE kind = $1 AND owner = $2 AND scope = $3 AND name = $4",
-                &[&key.kind, &key.owner.as_slice(), &key.scope, &key.name],
+                 WHERE plane_id = $1 AND kind = $2 AND owner = $3 AND scope = $4 AND name = $5",
+                &[
+                    &space,
+                    &key.kind,
+                    &key.owner.as_slice(),
+                    &key.scope,
+                    &key.name,
+                ],
             )? == 1)
         })
     }
 
     fn list(&self, listing: &Listing<'_>) -> Result<Vec<Listed>, MembershipError> {
-        // A receipt is named by its resource and a slot by its number, within their task; a
-        // fork is named by its trail, within its membership.
+        // A receipt is named by its resource and a slot by its number, within their task.
         let (kind, owner, scope, named) = match *listing {
             Listing::ZoneReceipts { membership, task } => {
                 (ZONE_RECEIPT, membership, Some(task), "name")
@@ -398,17 +439,18 @@ impl MemberStore for PostgresMembers {
             Listing::ReplaySlots { membership, task } => {
                 (REPLAY_SLOT, membership, Some(task), "name")
             }
-            Listing::TrailForks { membership } => (TRAIL_FORK, membership, None, "scope"),
         };
+        let space = self.space();
         self.unit(|unit| {
             Ok(unit
                 .query(
                     &format!(
                         "SELECT {named}, record FROM permguard_member_documents
-                         WHERE kind = $1 AND owner = $2 AND ($3::text IS NULL OR scope = $3)
+                         WHERE plane_id = $1 AND kind = $2 AND owner = $3
+                           AND ($4::text IS NULL OR scope = $4)
                          ORDER BY {named} COLLATE \"C\""
                     ),
-                    &[&kind, &owner.as_slice(), &scope],
+                    &[&space, &kind, &owner.as_slice(), &scope],
                 )?
                 .into_iter()
                 .map(|row| Listed {
@@ -416,57 +458,6 @@ impl MemberStore for PostgresMembers {
                     bytes: Ok(row.get(1)),
                 })
                 .collect())
-        })
-    }
-
-    fn checkpoint(
-        &self,
-        membership: &[u8; 16],
-        trail: &str,
-        count: u64,
-    ) -> Result<Option<Vec<u8>>, MembershipError> {
-        self.unit(|unit| {
-            Ok(unit
-                .query_opt(
-                    "SELECT envelope FROM permguard_member_checkpoints
-                     WHERE membership = $1 AND trail = $2 AND count = $3",
-                    &[&membership.as_slice(), &trail, &number(count)?],
-                )?
-                .map(|row| row.get(0)))
-        })
-    }
-
-    fn publish_checkpoint(
-        &self,
-        membership: &[u8; 16],
-        trail: &str,
-        count: u64,
-        envelope: &[u8],
-    ) -> Result<(), MembershipError> {
-        self.unit(|unit| {
-            let count = number(count)?;
-            // Published once: of the checkpoints that arrive together at a place one is kept,
-            // and every other caller is judged against it.
-            unit.execute(
-                "INSERT INTO permguard_member_checkpoints (membership, trail, count, envelope)
-                 VALUES ($1, $2, $3, $4) ON CONFLICT (membership, trail, count) DO NOTHING",
-                &[&membership.as_slice(), &trail, &count, &envelope],
-            )?;
-            let held: Vec<u8> = unit
-                .query_one(
-                    "SELECT envelope FROM permguard_member_checkpoints
-                     WHERE membership = $1 AND trail = $2 AND count = $3",
-                    &[&membership.as_slice(), &trail, &count],
-                )?
-                .get(0);
-            if held == envelope {
-                Ok(())
-            } else {
-                Err(Failure::Refused(MembershipError::Storage(
-                    "another checkpoint is kept at that place of the trail; it is left as it was"
-                        .to_owned(),
-                )))
-            }
         })
     }
 }

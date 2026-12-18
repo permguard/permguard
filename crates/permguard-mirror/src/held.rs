@@ -5,10 +5,10 @@
 //!
 //! # Directories are identities, requests are names
 //!
-//! A mirror lives at `<volume>/data/mirrors/<zone-id>/<ledger-id>` — identities, so
-//! a rename on the control plane never moves a directory and two zones cannot
-//! collide over a reused name. A PEP, on the other hand, names what a human
-//! configured: `zone: "acme"`, `ledger: "main-ledger"`.
+//! A mirror lives at `tenants/<tenant>/zones/<zone-id>/ledgers/<ledger-id>` in its Data Plane's
+//! space ([`crate::layout`]) — identities, so a rename on the control plane never moves a
+//! directory and two zones cannot collide over a reused name. A PEP, on the other hand, names
+//! what a human configured: `zone: "acme"`, `ledger: "main-ledger"`.
 //!
 //! The bridge is the `LEDGER` file the synchronization loop writes beside
 //! every mirror: the identities *and* the names it was told, plus the server
@@ -37,14 +37,17 @@ pub struct Identity {
     pub ledger_name: String,
     /// The server this mirror came from — what the audit record names.
     pub server: String,
-    /// The coordinator Host that serves it, as 32 lowercase hex digits (WP-7.2a): absent in a
-    /// mirror of a configured URL a release up to v0.1.6 wrote, which is never served (WP-7.7).
+    /// The coordinator Host that serves it, as 32 lowercase hex digits (WP-7.2a): what tells its
+    /// coordinator apart, the path naming none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<String>,
     /// The `policy.mirror` task that listed it, `<membership-id>/<task-id>` (WP-7.2a): only that
-    /// task's complete listing is evidence it is no longer served. Absent for a URL's mirror.
+    /// task's complete listing is evidence it is no longer served.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// The tenant of the ledger's zone, as its coordinator listed it: what the resource of a
+    /// call on it names, and whose fence it is served under.
+    pub tenant: permguard_core::identifier::Tenant,
 }
 
 /// The file that carries it, inside the mirror.
@@ -92,8 +95,8 @@ pub fn record(mirror_path: &Path, identity: &Identity) -> Result<(), String> {
         .map_err(|error| format!("writing the ledger identity: {error}"))
 }
 
-/// The freshness marker: its modification time is the moment this mirror was
-/// last confirmed against its control plane.
+/// The freshness marker: its modification time is the moment the round that last confirmed this
+/// mirror against its control plane started.
 ///
 /// Touched by the synchronization loop on every round that ends in a verified
 /// answer — advanced, unchanged, or legitimately empty — because freshness is
@@ -101,19 +104,35 @@ pub fn record(mirror_path: &Path, identity: &Identity) -> Result<(), String> {
 /// fresh as long as somebody keeps asking. Never touched on failure, which is
 /// what lets its age mean something. Beside no ref, it is what tells a ledger
 /// confirmed empty from one never mirrored (BUG-0435).
+///
+/// A mirror's age counts from the start of the round that confirmed it, the instant its first
+/// request was sent, never from the answer's arrival (`req1-iam-community.md`, Revocation
+/// bounds): an answer delayed in transit, or held back on the path, never makes a mirror fresher
+/// than its request.
 pub const SYNCED_FILE: &str = "SYNCED";
 
-/// Marks this mirror as confirmed now.
-pub fn touch_synced(mirror_path: &Path) {
-    // Content-free on purpose: the mtime is the datum, and rewriting one byte
-    // updates it atomically enough for a marker nothing parses.
-    let _ = std::fs::write(mirror_path.join(SYNCED_FILE), b"");
+/// Marks this mirror as confirmed by the round that started at `round_started`.
+pub fn touch_synced(mirror_path: &Path, round_started: std::time::SystemTime) {
+    // Content-free on purpose: the mtime is the datum. Written, then dated back to the round's
+    // start; a marker that cannot be dated keeps the time of its write, the later one, which a
+    // bound reads as fresher: so it is removed instead, and the mirror reads as never confirmed,
+    // which a deployment that sets `expire_after` takes as expired, never as unbounded.
+    let marker = mirror_path.join(SYNCED_FILE);
+    let dated = std::fs::write(&marker, b"").and_then(|()| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&marker)
+            .and_then(|file| file.set_modified(round_started))
+    });
+    if dated.is_err() {
+        let _ = std::fs::remove_file(&marker);
+    }
 }
 
-/// How long ago this mirror was last confirmed, when it ever was.
+/// How long ago this mirror was last confirmed, when it can be dated.
 ///
-/// `None` for a mirror no synchronization loop has confirmed — a volume fed by
-/// other means — where "how stale" is a question this plane cannot answer.
+/// `None` for a mirror with no marker, or one dated after now: how stale it is cannot be told, so
+/// a bound reads it as expired, never as fresh.
 pub fn synced_age(mirror_path: &Path) -> Option<std::time::Duration> {
     let modified = std::fs::metadata(mirror_path.join(SYNCED_FILE))
         .ok()?
@@ -206,52 +225,29 @@ pub fn identity_of(mirror_path: &Path) -> Option<Identity> {
 ///
 /// A directory without a readable identity file is skipped rather than
 /// guessed at: it is a mirror mid-creation, or one written by something that
-/// is not this loop, and either way it is not something to serve from. So is
-/// a mirror of a configured URL, in the first shape (WP-7.7): its authority a
-/// URL never proved, it is never served, and the round removes it.
+/// is not this loop, and either way it is not something to serve from.
 pub fn mirrors(root: &Path) -> Vec<Mirror> {
-    let mut held = Vec::new();
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return held;
-    };
-    for entry in entries.flatten() {
-        if !entry.path().is_dir() {
-            continue;
-        }
-        // An authority's directory holds zones (WP-7.2a); any other is a zone of a configured
-        // URL's mirrors, retired (WP-7.7).
-        if !crate::layout::is_authority(&entry.file_name().to_string_lossy()) {
-            continue;
-        }
-        let Ok(zones) = std::fs::read_dir(entry.path()) else {
-            continue;
-        };
-        for zone in zones.flatten() {
-            identified_in(&zone.path(), &mut held);
-        }
-    }
+    identified(root, crate::layout::on_disk(root).unwrap_or_default())
+}
+
+/// [`mirrors`] of `tenant` alone, reading that tenant's directory and no other
+/// (`req1-iam-community.md` Tenants on the volume, At rest, by directory).
+pub fn mirrors_of(root: &Path, tenant: permguard_core::identifier::Tenant) -> Vec<Mirror> {
+    identified(root, crate::layout::on_disk_of(root, tenant))
+}
+
+/// The mirrors of `on_disk` that carry a readable identity, in path order.
+fn identified(root: &Path, on_disk: Vec<crate::layout::Mirror>) -> Vec<Mirror> {
+    let mut held: Vec<Mirror> = on_disk
+        .into_iter()
+        .filter_map(|mirror| {
+            let path = mirror.path(root);
+            identity_of(&path).map(|identity| Mirror { path, identity })
+        })
+        .collect();
     held.sort_by(|left, right| left.path.cmp(&right.path));
 
     held
-}
-
-/// The mirrors of one zone directory that carry their identity.
-fn identified_in(zone: &Path, held: &mut Vec<Mirror>) {
-    if !zone.is_dir() {
-        return;
-    }
-    let Ok(ledgers) = std::fs::read_dir(zone) else {
-        return;
-    };
-    for ledger in ledgers.flatten() {
-        let path = ledger.path();
-        if !path.is_dir() {
-            continue;
-        }
-        if let Some(identity) = identity_of(&path) {
-            held.push(Mirror { path, identity });
-        }
-    }
 }
 
 /// An alias the configuration assigns (WP-7.2d, F-17): the pair of names a request uses, and the
@@ -260,12 +256,12 @@ fn identified_in(zone: &Path, held: &mut Vec<Mirror>) {
 pub struct Alias {
     pub zone: String,
     pub ledger: String,
-    /// The coordinator Host, as the 32 lowercase hex digits its mirrors live under.
+    /// The coordinator Host, as the 32 lowercase hex digits its mirrors' identity names.
     pub authority: String,
 }
 
 impl Alias {
-    /// The alias as the configuration declares it, its dashed authority as its directory names it.
+    /// The alias as the configuration declares it, its dashed authority as an identity names it.
     pub fn from_config(alias: &permguard_core::mirrors::MirrorAlias) -> Self {
         Self {
             zone: alias.zone.clone(),
@@ -305,25 +301,44 @@ fn alias_of(root: &Path, zone: &str, ledger: &str) -> Option<Alias> {
 }
 
 /// The mirrors that answer to `zone`/`ledger`: every mirror answering to the names, or, where an
-/// alias assigns the pair, only the one under its authority — never another claimant.
-fn answering(root: &Path, zone: &str, ledger: &str) -> Vec<Mirror> {
+/// alias assigns the pair, only the one of its authority — never another claimant. A call that
+/// names its tenant reads that tenant's mirrors alone; one whose route names none, every tenant's.
+fn answering(
+    root: &Path,
+    tenant: Option<permguard_core::identifier::Tenant>,
+    zone: &str,
+    ledger: &str,
+) -> Vec<Mirror> {
     let alias = alias_of(root, zone, ledger);
-    mirrors(root)
-        .into_iter()
-        .filter(|mirror| mirror.answers_to(zone, ledger))
-        .filter(|mirror| {
-            alias.as_ref().is_none_or(|alias| {
-                mirror.identity.authority.as_deref() == Some(alias.authority.as_str())
-            })
+    match tenant {
+        Some(tenant) => mirrors_of(root, tenant),
+        None => mirrors(root),
+    }
+    .into_iter()
+    .filter(|mirror| mirror.answers_to(zone, ledger))
+    .filter(|mirror| {
+        alias.as_ref().is_none_or(|alias| {
+            mirror.identity.authority.as_deref() == Some(alias.authority.as_str())
         })
-        .collect()
+    })
+    .collect()
 }
 
 /// The mirrors that answer to `zone`/`ledger` when more than one does (WP-7.2a): empty when one
 /// or none does. What a refusal names, so a contested ledger is not mistaken for one this plane
 /// never mirrored. An alias settles the pair it assigns (WP-7.2d).
 pub fn contested(root: &Path, zone: &str, ledger: &str) -> Vec<String> {
-    let answering = answering(root, zone, ledger);
+    contested_in(root, None, zone, ledger)
+}
+
+/// [`contested`] among the mirrors of `tenant` alone, when the call names one.
+pub fn contested_in(
+    root: &Path,
+    tenant: Option<permguard_core::identifier::Tenant>,
+    zone: &str,
+    ledger: &str,
+) -> Vec<String> {
+    let answering = answering(root, tenant, zone, ledger);
     if answering.len() > 1 {
         answering
             .into_iter()
@@ -338,7 +353,7 @@ pub fn contested(root: &Path, zone: &str, ledger: &str) -> Vec<String> {
 /// ledger deleted or replaced under the same names, which an alias cannot settle, since an alias
 /// names an authority and both share it.
 pub fn contested_within_one_authority(root: &Path, zone: &str, ledger: &str) -> bool {
-    let answering = answering(root, zone, ledger);
+    let answering = answering(root, None, zone, ledger);
     answering.len() > 1
         && answering
             .windows(2)
@@ -356,7 +371,7 @@ pub fn contests(root: &Path) -> Vec<((String, String), Vec<String>)> {
             mirror.identity.zone_name.clone(),
             mirror.identity.ledger_name.clone(),
         );
-        // A pair an alias assigns is claimed only under its authority (WP-7.2d).
+        // A pair an alias assigns is claimed only by its authority (WP-7.2d).
         if let Some(alias) = alias_of(root, &names.0, &names.1)
             && mirror.identity.authority.as_deref() != Some(alias.authority.as_str())
         {
@@ -372,10 +387,22 @@ pub fn contests(root: &Path) -> Vec<((String, String), Vec<String>)> {
 
 /// The mirror a request names, if this plane holds it.
 pub fn find(root: &Path, zone: &str, ledger: &str) -> Option<Mirror> {
+    find_in(root, None, zone, ledger)
+}
+
+/// The mirror a request names in `tenant`, reading that tenant's mirrors alone, when the call
+/// names its tenant: a mirror of another tenant is, to that call, one this plane does not hold.
+/// `None` reads every tenant's, for a surface whose route names no tenant.
+pub fn find_in(
+    root: &Path,
+    tenant: Option<permguard_core::identifier::Tenant>,
+    zone: &str,
+    ledger: &str,
+) -> Option<Mirror> {
     // Exactly one, or none: two mirrors answering to the same names — two authorities claiming
     // one ledger — are never told apart by the order a directory lists them in (WP-7.2a). Neither is served until one of them goes, or an alias
     // says which authority the names mean (WP-7.2d).
-    let mut answering = answering(root, zone, ledger).into_iter();
+    let mut answering = answering(root, tenant, zone, ledger).into_iter();
     let first = answering.next()?;
     answering.next().is_none().then_some(first)
 }
@@ -408,14 +435,21 @@ mod tests {
             ledger_id: format!("{ledger}-id"),
             ledger_name: ledger.to_owned(),
             server: format!("host:{AUTHORITY}"),
+            tenant: permguard_core::identifier::Tenant::Application,
         }
     }
 
+    fn at(root: &Path, zone_id: &str, ledger_id: &str) -> PathBuf {
+        crate::layout::Mirror {
+            tenant: permguard_core::identifier::Tenant::Application,
+            zone_id: zone_id.to_owned(),
+            ledger_id: ledger_id.to_owned(),
+        }
+        .path(root)
+    }
+
     fn provision(root: &Path, zone: &str, ledger: &str) -> PathBuf {
-        let path = root
-            .join(AUTHORITY)
-            .join(format!("{zone}-id"))
-            .join(format!("{ledger}-id"));
+        let path = at(root, &format!("{zone}-id"), &format!("{ledger}-id"));
         std::fs::create_dir_all(&path).expect("the mirror directory is created");
         record(&path, &identity(zone, ledger)).expect("the identity is recorded");
 
@@ -430,10 +464,7 @@ mod tests {
         provision(&root, "acme", "main-ledger");
         let mut replaced = identity("acme", "main-ledger");
         replaced.ledger_id = "main-ledger-id-2".to_owned();
-        let path = root
-            .join(AUTHORITY)
-            .join("acme-id")
-            .join("main-ledger-id-2");
+        let path = at(&root, "acme-id", "main-ledger-id-2");
         std::fs::create_dir_all(&path).expect("the mirror directory is created");
         record(&path, &replaced).expect("the identity is recorded");
         assert_eq!(contested(&root, "acme", "main-ledger").len(), 2);
@@ -443,7 +474,9 @@ mod tests {
         let mut elsewhere = identity("acme", "main-ledger");
         elsewhere.authority = Some(other.to_owned());
         elsewhere.server = format!("host:{other}");
-        let path = root.join(other).join("acme-id").join("main-ledger-id");
+        // Another coordinator's zone of the same name: another zone id.
+        elsewhere.zone_id = "acme-id-2".to_owned();
+        let path = at(&root, "acme-id-2", "main-ledger-id");
         std::fs::create_dir_all(&path).expect("the mirror directory is created");
         record(&path, &elsewhere).expect("the identity is recorded");
         assert!(!contested_within_one_authority(
@@ -472,7 +505,7 @@ mod tests {
     #[test]
     fn a_directory_with_no_identity_is_not_something_to_serve_from() {
         let root = scratch("half");
-        std::fs::create_dir_all(root.join("zone-id").join("ledger-id"))
+        std::fs::create_dir_all(at(&root, "zone-id", "ledger-id"))
             .expect("the directory is created");
 
         assert!(mirrors(&root).is_empty(), "mid-creation is not ready");
@@ -496,14 +529,21 @@ mod tests {
 
     /// WP-7.2d: an alias as the file declares it names its authority as its mirrors live under.
     #[test]
-    fn an_alias_from_the_file_names_the_authority_as_its_directory() {
+    fn an_alias_from_the_file_names_the_authority_as_an_identity_does() {
         let alias = Alias::from_config(&permguard_core::mirrors::MirrorAlias {
             zone: "acme".to_owned(),
             ledger: "main".to_owned(),
             authority: "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".to_owned(),
         });
         assert_eq!(alias.authority, "0193a1b2c3d47e5f8a9b0c1d2e3f4a5b");
-        assert!(crate::layout::is_authority(&alias.authority));
+        assert_eq!(
+            alias.authority,
+            crate::layout::authority_name(&[
+                0x01, 0x93, 0xa1, 0xb2, 0xc3, 0xd4, 0x7e, 0x5f, 0x8a, 0x9b, 0x0c, 0x1d, 0x2e, 0x3f,
+                0x4a, 0x5b
+            ]),
+            "as a mirror's identity names its coordinator"
+        );
         assert_eq!(
             (alias.zone.as_str(), alias.ledger.as_str()),
             ("acme", "main")

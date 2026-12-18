@@ -1,8 +1,8 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The jobs that run on one instance at a time (iteration 03, WP-28.2): ring maintenance, the
-//! re-pin of memberships, dormancy, the status lists' retirement, the audit sweep, the garbage
+//! The jobs that run on one instance at a time (iteration 03, WP-28.2): ring maintenance,
+//! dormancy, the status lists' retirement, the audit sweep, the garbage
 //! collections, the inventory and the deep verification.
 //!
 //! | Backend         | Who runs a job                                                                         |
@@ -30,6 +30,18 @@ pub trait SingleJobs: Send + Sync {
         every: Duration,
         work: &mut dyn FnMut() -> bool,
     ) -> Result<bool, String>;
+
+    /// The same, `work` told the generation of the holding it runs under: on the shared backend
+    /// the lease's, which rises each time the job changes hands; `None` on a volume, whose claim
+    /// generation fences the one process instead (`req1-iam-community.md` Instances).
+    fn run_fenced(
+        &self,
+        name: &str,
+        every: Duration,
+        work: &mut dyn FnMut(Option<u64>) -> bool,
+    ) -> Result<bool, String> {
+        self.run(name, every, &mut || work(None))
+    }
 
     /// Whether the jobs are held among several instances: what another instance changed is
     /// then read again before a job, or a state held in memory, acts on it.
@@ -84,6 +96,29 @@ impl Jobs {
 }
 
 impl Jobs {
+    /// Runs `work` as [`SingleJobs::run_fenced`] does, logging a hold that could not be asked
+    /// for, as [`Jobs::run`] does.
+    pub fn run_fenced(
+        &self,
+        name: &str,
+        every: Duration,
+        work: &mut dyn FnMut(Option<u64>) -> bool,
+    ) -> bool {
+        match self.0.run_fenced(name, every, work) {
+            Ok(ran) => ran,
+            Err(error) => {
+                tracing::warn!(
+                    event.name = "host.job_unheld",
+                    component = "host",
+                    job = name,
+                    error = %error,
+                    "the job's lease could not be asked for: it runs at a later turn"
+                );
+                false
+            }
+        }
+    }
+
     /// Whether the jobs are held among several instances ([`SingleJobs::shared`]).
     pub fn shared(&self) -> bool {
         self.0.shared()

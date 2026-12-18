@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use permguard_core::BoxFuture;
 use permguard_host::composition::{
-    LapsedTask, MirrorRefusal, MirrorSession, MirrorTask, MirrorTasks, MirrorWatch, PinnedRing,
+    LapsedTask, MirrorRefusal, MirrorSession, MirrorTask, MirrorTasks, MirrorWatch, VerifiedRing,
 };
 use permguard_host::membership::record::ProgressResource;
 use permguard_host::membership::shipping::{Bucket, RATE_LIMITED_WAIT};
@@ -167,7 +167,7 @@ impl MirrorSession for PacedSession {
         })
     }
 
-    fn ring(&self) -> Option<PinnedRing> {
+    fn ring(&self) -> Option<VerifiedRing> {
         self.inner.ring()
     }
 
@@ -226,7 +226,7 @@ mod tests {
             Box::pin(std::future::ready(answer))
         }
 
-        fn ring(&self) -> Option<PinnedRing> {
+        fn ring(&self) -> Option<VerifiedRing> {
             None
         }
 

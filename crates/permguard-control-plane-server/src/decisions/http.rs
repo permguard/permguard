@@ -9,6 +9,9 @@
 //! GET  /decisions/v1/zones/{zone}/ledgers/{ledger}/records       read, one tenant
 //! ```
 //!
+//! Every route takes `?tenant=`, `application` when left out: the read is of that tenant's data
+//! alone, a zone of another tenant or a run filed under another being, to it, one nothing holds.
+//!
 //! The producer-stream route exists because somebody has to be able to verify a
 //! whole producer stream. It is the most powerful read in the system — every
 //! tenant's decisions, which is *who accessed what* — and it is the one place
@@ -26,9 +29,7 @@ use permguard_core::metrics::labels;
 use permguard_core::{ApiError, ErrorClass};
 use permguard_stream::Window;
 
-#[cfg(test)]
-use super::store::DecisionStore;
-use super::store::Scope;
+use super::read::Scope;
 use super::{measure, read};
 
 pub use super::facade::*;
@@ -116,11 +117,17 @@ async fn records(
     Path((pdp_id, instance)): Path<(String, String)>,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let (window, _) = match window_of(query.as_deref(), &[]) {
+    let (window, tenant) = match window_of(query.as_deref(), &["tenant"])
+        .and_then(|(window, query)| Ok((window, tenant_in(&query)?)))
+    {
         Ok(parsed) => parsed,
         Err(error) => return refuse(&facade, error),
     };
-    let scope = Scope::Stream { pdp_id, instance };
+    let scope = Scope::Stream {
+        tenant,
+        pdp_id,
+        instance,
+    };
 
     serve(facade, actor, scope, window, "stream").await
 }
@@ -131,10 +138,15 @@ async fn signers(
     Path((pdp_id, instance)): Path<(String, String)>,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let query = match crate::query::parse(query.as_deref(), &["from_seq", "until_seq"], &[]) {
-        Ok(query) => query,
-        Err(error) => return refuse(&facade, error),
-    };
+    let (query, tenant) =
+        match crate::query::parse(query.as_deref(), &["from_seq", "until_seq", "tenant"], &[])
+            .and_then(|query| {
+                let tenant = tenant_in(&query)?;
+                Ok((query, tenant))
+            }) {
+            Ok(parsed) => parsed,
+            Err(error) => return refuse(&facade, error),
+        };
     let named = |wanted: &str| query.value(wanted);
     let bound = |name: &str| -> Result<u64, String> {
         match named(name) {
@@ -159,7 +171,7 @@ async fn signers(
     let answered = {
         let facade = facade.clone();
         tokio::task::spawn_blocking(move || {
-            facade.signers_of(&pdp_id, &instance, from_seq, until_seq)
+            facade.signers_of(tenant, &pdp_id, &instance, from_seq, until_seq)
         })
         .await
         .unwrap_or_else(|error| {
@@ -182,13 +194,24 @@ async fn tenant_records(
     Path((zone, ledger)): Path<(String, String)>,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let scope = Scope::Tenant { zone, ledger };
-    let (window, _) = match window_of(query.as_deref(), &[]) {
+    let (window, tenant) = match window_of(query.as_deref(), &["tenant"])
+        .and_then(|(window, query)| Ok((window, tenant_in(&query)?)))
+    {
         Ok(parsed) => parsed,
         Err(error) => return refuse(&facade, error),
     };
+    let scope = Scope::Tenant {
+        tenant,
+        zone,
+        ledger,
+    };
 
     serve(facade, actor, scope, window, "tenant").await
+}
+
+/// The tenant a read names, `?tenant=`: `application` when it names none.
+fn tenant_in(query: &crate::query::Query) -> Result<permguard_core::identifier::Tenant, ApiError> {
+    permguard_core::identifier::Tenant::named(query.value("tenant").as_deref())
 }
 
 async fn serve(
@@ -313,10 +336,9 @@ mod openapi {
     use permguard_core::keys::PublicSet as _;
 
     use std::collections::BTreeMap;
-    use std::time::Duration;
 
     use permguard_conformance::schema::Document;
-    use permguard_core::KeyManager;
+
     use permguard_decisions::envelope::{Batch, Envelope, Signed};
     use permguard_decisions::merkle;
     use permguard_decisions::record::{
@@ -324,35 +346,15 @@ mod openapi {
         Inputs, Lost, MarkerBody, Outcome, Party, Predecessor, Reason, Record, Sampling, StoreRef,
         Stream, Trace, VERSION,
     };
-    use permguard_std::keys::{DirectoryKeyManager, KeyPolicy};
+    use permguard_std::keys::testing::TestRing;
     use permguard_stream::{Block, Coverage, Cursor, Frontier, Position, SignerSpan, Signers};
     use serde_json::{Value, json};
 
     use super::*;
     use crate::decisions::read::Inclusion;
 
-    fn ring() -> DirectoryKeyManager {
-        let root = std::env::temp_dir().join(format!(
-            "permguard-decisions-openapi-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|since| since.as_nanos())
-                .unwrap_or_default()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        let keys = DirectoryKeyManager::new(
-            root,
-            KeyPolicy {
-                publish_ahead: Duration::from_secs(0),
-                rotate_every: Duration::from_secs(3600),
-                retain: Duration::from_secs(3600),
-                verify_retain: Duration::from_secs(7200),
-            },
-        );
-        keys.maintain().expect("the ring produces a key");
-
-        keys
+    fn ring() -> TestRing {
+        TestRing::new("data.attest")
     }
 
     fn build(full: bool) -> Build {
@@ -694,18 +696,11 @@ mod openapi {
             oldest_available: "BBBB".to_owned(),
             high_watermark: "CCCC".to_owned(),
             more: true,
-            // Each entry names its format (WP-6.1b): the legacy JWS, and a Host batch's.
-            proof: vec![
-                {
-                    let mut legacy = serde_json::to_value(&signed).expect("a signature serialises");
-                    legacy["format"] = json!(read::LEGACY_FORMAT);
-                    legacy
-                },
-                json!({
-                    "format": read::HOST_FORMAT,
-                    "signature": serde_json::to_value(&signed).expect("a signature serialises"),
-                }),
-            ],
+            // Each entry names its format (WP-6.1b): a Host batch's.
+            proof: vec![json!({
+                "format": read::HOST_FORMAT,
+                "signature": serde_json::to_value(&signed).expect("a signature serialises"),
+            })],
             inclusion: vec![serde_json::to_value(&inclusion).expect("a path serialises")],
             coverage: Coverage {
                 contiguous: false,
@@ -735,7 +730,8 @@ mod openapi {
             .expect("an object")
             .remove("name");
         assert!(!doc.accepts_json("DecisionBlock", &nameless));
-        // A proof entry naming no format, or the other format's members, is not one.
+        // A proof entry naming no format, or another format, is not one: the legacy store's JWS
+        // is gone with the store.
         let mut unnamed = serde_json::to_value(&page).expect("a page serialises");
         unnamed["proof"][0]
             .as_object_mut()
@@ -743,7 +739,7 @@ mod openapi {
             .remove("format");
         assert!(!doc.accepts_json("DecisionBlock", &unnamed));
         let mut crossed = serde_json::to_value(&page).expect("a page serialises");
-        crossed["proof"][1]["format"] = json!(read::LEGACY_FORMAT);
+        crossed["proof"][0]["format"] = json!("legacy-jws-v1");
         assert!(!doc.accepts_json("DecisionBlock", &crossed));
         let bare = Block {
             proof: Vec::new(),
@@ -930,24 +926,48 @@ mod strict {
     const ROOT: &[u8] = b"a-test-cursor-key-of-32-bytes!!!!";
 
     /// The Host's consumer of one run, `a1…`/`01…` over `acme/main`, signed by `k1` from 1 and
-    /// `k2` from 5, acknowledged through 7.
+    /// `k2` from 5, acknowledged through 7; its records are not read here, so its reads hold none.
     struct Signing;
 
     impl permguard_host::composition::StreamConsumerReads for Signing {
         fn runs(
             &self,
-            _: &permguard_core::authz::Resource,
+            resource: &permguard_core::authz::Resource,
         ) -> Result<Vec<permguard_host::composition::ConsumedRun>, String> {
-            Ok(Vec::new())
+            let held = permguard_core::authz::Resource::ledger(
+                "data",
+                permguard_core::identifier::Tenant::Application,
+                "acme",
+                "main",
+            );
+            Ok((*resource == held)
+                .then_some(permguard_host::composition::ConsumedRun {
+                    producer: [0xa1; 16],
+                    run: [0x01; 16],
+                    acked: 0,
+                    oldest_retained: 1,
+                })
+                .into_iter()
+                .collect())
         }
 
         fn locate(
             &self,
+            tenant: permguard_core::identifier::Tenant,
             producer: &[u8; 16],
             run: &[u8; 16],
         ) -> Result<Option<permguard_core::authz::Resource>, String> {
-            Ok((*producer == [0xa1; 16] && *run == [0x01; 16])
-                .then(|| permguard_core::authz::Resource::ledger("data", "acme", "main")))
+            Ok((tenant == permguard_core::identifier::Tenant::Application
+                && *producer == [0xa1; 16]
+                && *run == [0x01; 16])
+                .then(|| {
+                    permguard_core::authz::Resource::ledger(
+                        "data",
+                        permguard_core::identifier::Tenant::Application,
+                        "acme",
+                        "main",
+                    )
+                }))
         }
 
         fn records(
@@ -999,13 +1019,13 @@ mod strict {
         }
     }
 
-    fn signing(tag: &str) -> DecisionFacade {
+    fn signing() -> DecisionFacade {
         DecisionFacade {
             members: None,
             host: Some(permguard_host::composition::StreamConsumer::over(Arc::new(
                 Signing,
             ))),
-            ..facade(tag)
+            ..facade()
         }
     }
 
@@ -1013,7 +1033,7 @@ mod strict {
     /// paths before it answer `404`: moved, never aliased (D18).
     #[tokio::test]
     async fn the_decision_routes_are_at_their_layout_paths_and_the_old_ones_are_gone() {
-        let router = routes(signing("layout"));
+        let router = routes(signing());
         let status = |method: &'static str, path: &'static str| {
             let router = router.clone();
             async move {
@@ -1058,7 +1078,7 @@ mod strict {
     /// consumer, the run's own and no other's, cut to the range asked.
     #[tokio::test]
     async fn the_signers_of_a_host_run_come_from_the_consumer() {
-        let router = routes(signing("host-signers"));
+        let router = routes(signing());
         let (pdp, instance) = (
             permguard_core::encoding::hex(&[0xa1; 16]),
             permguard_core::encoding::hex(&[0x01; 16]),
@@ -1094,7 +1114,7 @@ mod strict {
     async fn a_tail_waits_for_its_next_record_and_an_export_never_waits() {
         use crate::v1::ReadRequest;
         use crate::v1::decision_log_server::DecisionLog;
-        let facade = signing("tail-wait");
+        let facade = signing();
         let router = anonymous(routes(facade.clone()));
         let (pdp, instance) = (
             permguard_core::encoding::hex(&[0xa1; 16]),
@@ -1161,7 +1181,7 @@ mod strict {
     async fn the_decision_document_is_served_beside_the_routes() {
         let router = routes(DecisionFacade {
             base_url: "http://plane:6443".to_owned(),
-            ..facade("document")
+            ..facade()
         });
         let (status, body) = get(&router, super::super::configuration::CONFIGURATION_PATH).await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -1203,7 +1223,7 @@ mod strict {
     /// empty manifest.
     #[tokio::test]
     async fn the_signers_of_a_run_nobody_holds_are_not_found() {
-        let router = routes(signing("host-signers-none"));
+        let router = routes(signing());
         let (status, body) = get(
             &router,
             &format!(
@@ -1222,7 +1242,7 @@ mod strict {
     async fn get_configuration_answers_the_well_known_document_over_grpc() {
         use crate::v1::decision_log_server::DecisionLog as _;
 
-        let facade = facade("configuration-grpc");
+        let facade = facade();
         let router = routes(facade.clone());
         let (status, body) = get(&router, super::super::configuration::CONFIGURATION_PATH).await;
         assert_eq!(status, StatusCode::OK);
@@ -1243,12 +1263,13 @@ mod strict {
     async fn get_signers_answers_a_host_run_over_grpc() {
         use crate::v1::decision_log_server::DecisionLog as _;
 
-        let answered = crate::served::Served(signing("host-signers-grpc"))
+        let answered = crate::served::Served(signing())
             .get_signers(tonic::Request::new(crate::v1::GetDecisionSignersRequest {
                 pdp: permguard_core::encoding::hex(&[0xa1; 16]),
                 instance: permguard_core::encoding::hex(&[0x01; 16]),
                 from_seq: 0,
                 until_seq: 0,
+                tenant: String::new(),
             }))
             .await
             .expect("answered")
@@ -1264,15 +1285,10 @@ mod strict {
         );
     }
 
-    fn facade(tag: &str) -> DecisionFacade {
-        let root = std::env::temp_dir().join(format!(
-            "permguard-decisions-strict-{tag}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
+    fn facade() -> DecisionFacade {
         DecisionFacade {
+            fences: None,
             members: None,
-            store: Some(Arc::new(DecisionStore::open(root).expect("it opens"))),
             ceiling: None,
             cursor_key: crate::decisions::cursorkey::CursorKeys::from_root(
                 ROOT,
@@ -1297,8 +1313,11 @@ mod strict {
     fn auditor() -> Arc<permguard_core::authz::Actor> {
         Arc::new(permguard_core::authz::Actor::Authenticated(
             permguard_core::authz::ActorContext::new(
-                permguard_core::authz::Principal::new("spiffe://acme/auditor")
-                    .expect("a principal"),
+                permguard_core::authz::Principal::of_subject(
+                    "https://authority.test",
+                    "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/auditor",
+                )
+                .expect("a principal"),
                 permguard_core::authz::Credential::Certificate,
                 None,
             ),
@@ -1325,8 +1344,10 @@ mod strict {
     #[tokio::test]
     async fn a_tenant_read_takes_evidence_read_on_its_ledger_and_nothing_else() {
         let held = DecisionFacade {
-            authorization: granted("plane/control/zone/acme/ledger/main"),
-            ..facade("gate-tenant")
+            authorization: granted(
+                "plane/control/tenant/application/profile/native/zone/acme/ledger/main",
+            ),
+            ..facade()
         };
         let router = as_actor(held.clone(), auditor());
         let (status, body) = get(&router, "/decisions/v1/zones/acme/ledgers/main/records").await;
@@ -1357,26 +1378,37 @@ mod strict {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let catalog = permguard_std::catalog::FileCatalog::new(root.join("catalog"));
-        let zone = catalog.create_zone("acme").expect("a zone");
+        let zone = catalog
+            .create_zone("acme", permguard_core::identifier::Tenant::Application)
+            .expect("a zone");
         let main = catalog
-            .create_ledger(&Selector::Id(zone.id.clone()), "main")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(zone.id.clone()),
+                "main",
+            )
             .expect("a ledger");
         catalog
-            .create_ledger(&Selector::Id(zone.id.clone()), "audit")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(zone.id.clone()),
+                "audit",
+            )
             .expect("another");
         let catalog: Arc<dyn permguard_core::catalog::Catalog> = Arc::new(catalog);
         let on = |selector: &str| {
             as_actor(
                 DecisionFacade {
+                    fences: None,
                     authorization: granted(selector),
                     catalog: Some(Arc::clone(&catalog)),
-                    ..facade("gate-unknown")
+                    ..facade()
                 },
                 auditor(),
             )
         };
         let ledger = on(&format!(
-            "plane/control/zone/{}/ledger/{}",
+            "plane/control/tenant/application/profile/native/zone/{}/ledger/{}",
             zone.id, main.id
         ));
         let (status, _) = get(&ledger, "/decisions/v1/zones/acme/ledgers/main/records").await;
@@ -1393,10 +1425,44 @@ mod strict {
         let (status, body) = get(&plane, "/decisions/v1/zones/acme/ledgers/nowhere/records").await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
         assert_eq!(body["code"], permguard_core::codes::stream::SCOPE_UNKNOWN);
+
+        // CL CLI (`--tenant` beside `--zone`): `?tenant=` names the zone's tenant, `application`
+        // when left out; under another tenant the zone is one nothing holds, by name or by ids,
+        // and a ledger grant of `application` reaches nothing of that tenant.
+        let (status, _) = get(
+            &ledger,
+            "/decisions/v1/zones/acme/ledgers/main/records?tenant=application",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let theirs = "0198f2aa-0000-7000-8000-000000000077";
+        for path in [
+            format!("/decisions/v1/zones/acme/ledgers/main/records?tenant={theirs}"),
+            format!(
+                "/decisions/v1/zones/{}/ledgers/{}/records?tenant={theirs}",
+                zone.id, main.id
+            ),
+        ] {
+            let (status, body) = get(&plane, &path).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
+            assert_eq!(body["code"], permguard_core::codes::stream::SCOPE_UNKNOWN);
+            let (status, _) = get(&ledger, &path).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+        }
+        let (status, body) = get(
+            &plane,
+            "/decisions/v1/zones/acme/ledgers/main/records?tenant=Application",
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body["code"],
+            permguard_core::codes::common::INVALID_ARGUMENT
+        );
     }
 
-    /// WP-6.3c: a stream read takes the grant of the ledger of the Host run it names; a legacy
-    /// stream, mixing every tenant, a grant covering the whole plane.
+    /// WP-6.3c: a stream read takes the grant of the ledger of the Host run it names; a pair
+    /// naming no run the consumer holds, and so no ledger, a grant covering the whole plane.
     #[tokio::test]
     async fn a_decision_stream_read_takes_the_runs_ledger_or_the_whole_plane() {
         let host_run = format!(
@@ -1404,20 +1470,24 @@ mod strict {
             permguard_core::encoding::hex(&[0xa1; 16]),
             permguard_core::encoding::hex(&[0x01; 16])
         );
-        let legacy = "/decisions/v1/streams/plane-a/i-1/records";
+        let unheld = "/decisions/v1/streams/plane-a/i-1/records";
         let ledger = as_actor(
             DecisionFacade {
-                authorization: granted("plane/control/zone/acme/ledger/main"),
-                ..signing("gate-stream-ledger")
+                authorization: granted(
+                    "plane/control/tenant/application/profile/native/zone/acme/ledger/main",
+                ),
+                ..signing()
             },
             auditor(),
         );
         assert_eq!(get(&ledger, &host_run).await.0, StatusCode::OK);
-        assert_eq!(get(&ledger, legacy).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(get(&ledger, unheld).await.0, StatusCode::FORBIDDEN);
         let other = as_actor(
             DecisionFacade {
-                authorization: granted("plane/control/zone/acme/ledger/audit"),
-                ..signing("gate-stream-other")
+                authorization: granted(
+                    "plane/control/tenant/application/profile/native/zone/acme/ledger/audit",
+                ),
+                ..signing()
             },
             auditor(),
         );
@@ -1425,12 +1495,12 @@ mod strict {
         let plane = as_actor(
             DecisionFacade {
                 authorization: granted("plane/control/*"),
-                ..signing("gate-stream-plane")
+                ..signing()
             },
             auditor(),
         );
-        // Admitted, and told the legacy stream it names was never held.
-        let (status, body) = get(&plane, legacy).await;
+        // Admitted, and told the run it names is not held.
+        let (status, body) = get(&plane, unheld).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
         assert_eq!(body["code"], permguard_core::codes::stream::STREAM_UNKNOWN);
     }
@@ -1443,12 +1513,13 @@ mod strict {
 
         let registry = Arc::new(permguard_std::metrics::Registry::new());
         let held = DecisionFacade {
+            fences: None,
             authorization: granted("plane/data/*"),
             catalog: Some(Arc::new(crate::testing::Untouchable)),
             metrics: permguard_core::Metrics::new(
                 Arc::clone(&registry) as Arc<dyn permguard_core::Recorder>
             ),
-            ..facade("gate-before")
+            ..facade()
         };
         let path = "/decisions/v1/zones/acme/ledgers/main/records";
         let (status, _) = get(&routes(held.clone()), path).await;
@@ -1479,7 +1550,7 @@ mod strict {
     async fn the_signers_and_the_documents_stay_open() {
         let router = routes(DecisionFacade {
             authorization: Arc::new(permguard_host::composition::Authorization::closed()),
-            ..signing("gate-open")
+            ..signing()
         });
         let (status, body) = get(
             &router,
@@ -1504,8 +1575,10 @@ mod strict {
         use crate::v1::decision_log_server::DecisionLog;
 
         let held = DecisionFacade {
-            authorization: granted("plane/control/zone/acme/ledger/main"),
-            ..facade("gate-grpc")
+            authorization: granted(
+                "plane/control/tenant/application/profile/native/zone/acme/ledger/main",
+            ),
+            ..facade()
         };
         let ask = |ledger: &str, actor: Option<Arc<permguard_core::authz::Actor>>| {
             let mut request = tonic::Request::new(crate::v1::ReadRequest {
@@ -1591,7 +1664,7 @@ mod strict {
                 .map(|responses| responses.keys().cloned().collect())
                 .unwrap_or_default()
         };
-        let router = anonymous(routes(facade("contract")));
+        let router = anonymous(routes(facade()));
         let tenant = "/decisions/v1/zones/{zone}/ledgers/{ledger}/records";
         let stream = "/decisions/v1/streams/{pdp}/{instance}/records";
         for (route, path) in [
@@ -1652,7 +1725,7 @@ mod strict {
     /// API, resource or filter set is `forged`; a malformed one `offset_invalid`.
     #[tokio::test]
     async fn a_read_takes_only_its_parameters_and_only_its_own_cursors() {
-        let facade = facade("query");
+        let facade = facade();
         let keys = facade.cursor_key.clone();
         let router = anonymous(routes(facade));
         let path = "/decisions/v1/zones/acme/ledgers/main/records";

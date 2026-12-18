@@ -32,16 +32,6 @@
     },
     {
       "crate": "permguard-host",
-      "source": "crates/permguard-host/src/audit/jsonl.rs",
-      "item": "verify",
-      "entry": "permguard_host::audit::jsonl::verify",
-      "max_input_bytes": 67108864,
-      "limit": "`audit::jsonl::MAX_DAY_BYTES` per day file and `MAX_SEAL_BYTES` per seal, measured before each is read: the legacy JSON-lines chain of a stopped volume's `host/audit/legacy/`, or a directory `audit verify` is given (WP-3.8)",
-      "enforced_at_decoder": true,
-      "fuzz": "audit_legacy"
-    },
-    {
-      "crate": "permguard-host",
       "source": "crates/permguard-host/src/audit/checkpoint.rs",
       "item": "Checkpoint::decode",
       "entry": "permguard_host::audit::checkpoint::Checkpoint::decode",
@@ -521,6 +511,56 @@
       "fuzz": "text_tokens"
     },
     {
+      "crate": "permguard-core",
+      "source": "crates/permguard-core/src/authz/roles.rs",
+      "item": "Scope::parse",
+      "entry": "permguard_core::authz::Scope::parse",
+      "max_input_bytes": 8388608,
+      "limit": "no length check at the decoder: the roles are names of a closed table and the selector is read by `Selector::parse`; a scope arrives from a rights entry, a manifest `apply` reads or a CLI flag, under the API's body limits",
+      "enforced_at_decoder": false,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-core",
+      "source": "crates/permguard-core/src/identifier/mod.rs",
+      "item": "Identifier::parse",
+      "entry": "permguard_core::identifier::Identifier::parse",
+      "max_input_bytes": 2048,
+      "limit": "`identifier::MAX_BYTES`, checked before the text is split: a certificate's URI SAN, a token's `sub` or `aud`, a rights key or a flag",
+      "enforced_at_decoder": true,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-core",
+      "source": "crates/permguard-core/src/identifier/mod.rs",
+      "item": "Prefix::parse",
+      "entry": "permguard_core::identifier::Prefix::parse",
+      "max_input_bytes": 2048,
+      "limit": "`identifier::MAX_BYTES`, checked before the text is split, as `Identifier::parse`",
+      "enforced_at_decoder": true,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-core",
+      "source": "crates/permguard-core/src/identifier/reference.rs",
+      "item": "Reference::parse",
+      "entry": "permguard_core::identifier::Reference::parse",
+      "max_input_bytes": 2048,
+      "limit": "`identifier::MAX_BYTES`, checked before the text is split, as `Identifier::parse`",
+      "enforced_at_decoder": true,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-core",
+      "source": "crates/permguard-core/src/identifier/parts.rs",
+      "item": "Tenant::parse",
+      "entry": "permguard_core::identifier::Tenant::parse",
+      "max_input_bytes": 8388608,
+      "limit": "no length check at the decoder: a path segment, a query member or a field of the API, under the request line and body limits; matched against the tenants Community defines",
+      "enforced_at_decoder": false,
+      "fuzz": "text_tokens"
+    },
+    {
       "crate": "permguard-host",
       "source": "crates/permguard-host/src/authz/access_tokens.rs",
       "item": "verify",
@@ -532,41 +572,61 @@
     },
     {
       "crate": "permguard-host",
+      "source": "crates/permguard-host/src/authz/dpop.rs",
+      "item": "Replica::check",
+      "entry": "permguard_host::authz::dpop::Replica::check",
+      "max_input_bytes": 8192,
+      "limit": "`authz::dpop::MAX_PROOF_BYTES`, checked before the proof is split: the `DPoP` header under the transport's header limits, or the gRPC `dpop` metadata under its metadata limit. The fuzz target cannot sign with the nonce a fresh replica makes, so it reaches the proof's decoding and its checks up to the nonce; the nonce and `jti` steps are covered by the unit tests",
+      "enforced_at_decoder": true,
+      "fuzz": "dpop_proof"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/first_contact.rs",
+      "item": "verify",
+      "entry": "permguard_host::first_contact::verify",
+      "max_input_bytes": 65536,
+      "limit": "`first_contact::MAX_PROOF_BYTES`, checked before the proof is split: a remote's answer to a workspace's first contact, under the client's response ceiling; its `x5c` chain is decoded, its end entity parsed and the signature checked under its key before the claims are read",
+      "enforced_at_decoder": true,
+      "fuzz": "first_contact_proof"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/platform/document.rs",
+      "item": "decode",
+      "entry": "permguard_host::platform::document::decode",
+      "max_input_bytes": 65536,
+      "limit": "`platform::document::MAX_DOCUMENT_BYTES`, checked by the decoder before it parses: the Platform Plane's document a Host or the CLI reads, or `host/platform.cbor` read back; strict JSON, its members those of the contract, its `digest` recomputed",
+      "enforced_at_decoder": true,
+      "fuzz": "platform_document"
+    },
+    {
+      "crate": "permguard-host",
       "source": "crates/permguard-host/src/session/record.rs",
       "item": "Presentation::decode",
       "entry": "permguard_host::session::record::Presentation::decode",
       "max_input_bytes": 524288,
-      "limit": "`session::record::MAX_FRAME_BYTES`, checked by the decoder before it parses: a peer's frame on the PeerChannel (WP-2.3), inside the gRPC decoding ceiling",
+      "limit": "`session::record::MAX_FRAME_BYTES`, checked by the decoder before it parses: the coordinator Host identity's presentation a `proved` frame carries, inside the gRPC decoding ceiling",
       "enforced_at_decoder": true,
       "fuzz": "peer_session"
     },
     {
       "crate": "permguard-host",
       "source": "crates/permguard-host/src/session/record.rs",
-      "item": "Hello::decode",
-      "entry": "permguard_host::session::record::Hello::decode",
+      "item": "Open::decode",
+      "entry": "permguard_host::session::record::Open::decode",
       "max_input_bytes": 524288,
-      "limit": "`session::record::MAX_FRAME_BYTES`, checked by the decoder before it parses: a peer's frame on the PeerChannel (WP-2.3), inside the gRPC decoding ceiling",
+      "limit": "`session::record::MAX_FRAME_BYTES`, checked by the decoder before it parses: the member's first frame on the PeerChannel, inside the gRPC decoding ceiling, read only once the connection's token reached a coordinating space",
       "enforced_at_decoder": true,
       "fuzz": "peer_session"
     },
     {
       "crate": "permguard-host",
       "source": "crates/permguard-host/src/session/record.rs",
-      "item": "Challenge::decode",
-      "entry": "permguard_host::session::record::Challenge::decode",
+      "item": "Proved::decode",
+      "entry": "permguard_host::session::record::Proved::decode",
       "max_input_bytes": 524288,
-      "limit": "`session::record::MAX_FRAME_BYTES`, checked by the decoder before it parses: a peer's frame on the PeerChannel (WP-2.3), inside the gRPC decoding ceiling",
-      "enforced_at_decoder": true,
-      "fuzz": "peer_session"
-    },
-    {
-      "crate": "permguard-host",
-      "source": "crates/permguard-host/src/session/record.rs",
-      "item": "Transcript::decode",
-      "entry": "permguard_host::session::record::Transcript::decode",
-      "max_input_bytes": 524288,
-      "limit": "`session::record::MAX_FRAME_BYTES`, checked by the decoder before it parses: a peer's frame on the PeerChannel (WP-2.3), inside the gRPC decoding ceiling; the session itself compares the signed bytes with the ones it built and decodes none",
+      "limit": "`session::record::MAX_FRAME_BYTES`, checked by the decoder before it parses: the coordinator's answer a member reads on the PeerChannel, inside the gRPC decoding ceiling; its proof is then bounded by `first_contact::MAX_PROOF_BYTES`",
       "enforced_at_decoder": true,
       "fuzz": "peer_session"
     },
@@ -666,17 +726,17 @@
       "item": "Manifest::decode",
       "entry": "permguard_host::membership::record::Manifest::decode",
       "max_input_bytes": 262144,
-      "limit": "`membership::record::MAX_RECORD_BYTES`, checked by the decoder before it parses: a membership manifest's payload, from the coordinator on a `membership` session and from the member's own `host/members/` (WP-4.1), read once its COSE_Sign1 verified",
+      "limit": "`membership::record::MAX_RECORD_BYTES`, checked by the decoder before it parses: a membership manifest's payload, from the coordinator on a `membership` session and from the member's own `spaces/<plane_id>/members/` (WP-4.1), read once its COSE_Sign1 verified",
       "enforced_at_decoder": true,
       "fuzz": "membership"
     },
     {
       "crate": "permguard-host",
       "source": "crates/permguard-host/src/membership/record.rs",
-      "item": "Invitation::decode",
-      "entry": "permguard_host::membership::record::Invitation::decode",
+      "item": "Grant::decode",
+      "entry": "permguard_host::membership::record::Grant::decode",
       "max_input_bytes": 262144,
-      "limit": "`membership::record::MAX_RECORD_BYTES`, checked by the decoder before it parses: an invitation the coordinator's store keeps under `host/members/invites/` (WP-4.1)",
+      "limit": "`membership::record::MAX_RECORD_BYTES`, checked by the decoder before it parses: a grant the coordinator's journal keeps under `spaces/<plane_id>/members/` (Grants and delegation)",
       "enforced_at_decoder": true,
       "fuzz": "membership"
     },
@@ -696,7 +756,7 @@
       "item": "Pending::decode",
       "entry": "permguard_host::membership::record::Pending::decode",
       "max_input_bytes": 262144,
-      "limit": "`membership::record::MAX_RECORD_BYTES`, checked by the decoder before it parses: a pending membership, in a journal entry of `host/members/` (WP-4.1)",
+      "limit": "`membership::record::MAX_RECORD_BYTES`, checked by the decoder before it parses: a pending membership, in a journal entry of `spaces/<plane_id>/members/` (WP-4.1)",
       "enforced_at_decoder": true,
       "fuzz": "membership"
     },
@@ -736,7 +796,7 @@
       "item": "Entry::decode",
       "entry": "permguard_host::membership::record::Entry::decode",
       "max_input_bytes": 262144,
-      "limit": "`membership::record::MAX_RECORD_BYTES`, checked by the decoder before it parses: a journal entry of `host/members/journal.cborseq`, each chained to the one before (WP-4.1)",
+      "limit": "`membership::record::MAX_RECORD_BYTES`, checked by the decoder before it parses: a journal entry of `spaces/<plane_id>/members/journal.cborseq`, each chained to the one before (WP-4.1)",
       "enforced_at_decoder": true,
       "fuzz": "membership"
     },
@@ -826,7 +886,7 @@
       "item": "KeptProgress::decode",
       "entry": "permguard_host::membership::record::KeptProgress::decode",
       "max_input_bytes": 65600,
-      "limit": "`membership::record::MAX_PROGRESS_BYTES` and 64 bytes of envelope, checked by the decoder before it parses: a report the coordinator keeps under `host/members/progress/` (WP-4.4)",
+      "limit": "`membership::record::MAX_PROGRESS_BYTES` and 64 bytes of envelope, checked by the decoder before it parses: a report the coordinator keeps under `spaces/<plane_id>/members/progress/` (WP-4.4)",
       "enforced_at_decoder": true,
       "fuzz": "membership"
     },
@@ -836,7 +896,7 @@
       "item": "LastSession::decode",
       "entry": "permguard_host::membership::record::LastSession::decode",
       "max_input_bytes": 128,
-      "limit": "`membership::record::MAX_SMALL_RECORD_BYTES`, checked by the decoder before it parses: the coordinator's last session of a task under `host/members/progress/` (WP-4.4)",
+      "limit": "`membership::record::MAX_SMALL_RECORD_BYTES`, checked by the decoder before it parses: the coordinator's last session of a task under `spaces/<plane_id>/members/progress/` (WP-4.4)",
       "enforced_at_decoder": true,
       "fuzz": "membership"
     },
@@ -866,7 +926,7 @@
       "item": "ReplayEntry::decode",
       "entry": "permguard_host::membership::record::ReplayEntry::decode",
       "max_input_bytes": 459776,
-      "limit": "`membership::record::MAX_BODY_BYTES` (448 KiB) and 1 KiB of envelope, checked by the decoder before it parses: an answered request of the replay window under `host/members/replay/` (WP-4.4)",
+      "limit": "`membership::record::MAX_BODY_BYTES` (448 KiB) and 1 KiB of envelope, checked by the decoder before it parses: an answered request of the replay window under `spaces/<plane_id>/members/replay/` (WP-4.4)",
       "enforced_at_decoder": true,
       "fuzz": "membership"
     },
@@ -876,17 +936,7 @@
       "item": "RingStatement::decode",
       "entry": "permguard_host::membership::record::RingStatement::decode",
       "max_input_bytes": 262144,
-      "limit": "`membership::record::MAX_RECORD_BYTES`, checked by the decoder before it parses: the body of a member's `repin` task message (WP-4.5)",
-      "enforced_at_decoder": true,
-      "fuzz": "membership"
-    },
-    {
-      "crate": "permguard-host",
-      "source": "crates/permguard-host/src/membership/record.rs",
-      "item": "Cutover::decode",
-      "entry": "permguard_host::membership::record::Cutover::decode",
-      "max_input_bytes": 262144,
-      "limit": "`membership::record::MAX_RECORD_BYTES`, checked by the decoder before it parses, and at most `MAX_STREAMS` streams: the body of a member's `cutover` task message and the detail of its journal entry (WP-4.5)",
+      "limit": "`membership::record::MAX_RECORD_BYTES`, checked by the decoder before it parses: a statement a session's proof, a shipped batch or a journal entry carries",
       "enforced_at_decoder": true,
       "fuzz": "membership"
     },
@@ -972,63 +1022,83 @@
     },
     {
       "crate": "permguard-host",
-      "source": "crates/permguard-host/src/membership/egress.rs",
-      "item": "Ship::decode",
-      "entry": "permguard_host::membership::egress::Ship::decode",
-      "max_input_bytes": 65536,
-      "limit": "`membership::egress::MAX_RECORD_BYTES` (64 KiB), checked by the decoder before it parses: the body of a member's `audit.checkpoints` task message (WP-5.9)",
-      "enforced_at_decoder": true,
-      "fuzz": "membership"
-    },
-    {
-      "crate": "permguard-host",
-      "source": "crates/permguard-host/src/membership/egress.rs",
-      "item": "Ack::decode",
-      "entry": "permguard_host::membership::egress::Ack::decode",
-      "max_input_bytes": 65536,
-      "limit": "`membership::egress::MAX_RECORD_BYTES` (64 KiB), checked by the decoder before it parses: the coordinator's acknowledgement of a checkpoint (WP-5.9)",
-      "enforced_at_decoder": true,
-      "fuzz": "membership"
-    },
-    {
-      "crate": "permguard-host",
-      "source": "crates/permguard-host/src/membership/egress.rs",
-      "item": "Acks::decode",
-      "entry": "permguard_host::membership::egress::Acks::decode",
+      "source": "crates/permguard-host/src/audit/ship.rs",
+      "item": "Batch::decode",
+      "entry": "permguard_host::audit::ship::Batch::decode",
       "max_input_bytes": 1048576,
-      "limit": "`membership::egress::MAX_ACKS_BYTES` (1 MiB), checked by the decoder before it parses, and at most 4096 trails in order: the member's acknowledgements, read back from its volume (WP-5.9)",
+      "limit": "`audit::ship::MAX_BATCH_BYTES` (1 MiB, the task's `limits.max_body_bytes`), checked by the decoder before it parses, and at most `MAX_BATCH_RECORDS` records: an `audit.ship` batch, what an Audit Plane reads of a Host's trail (WP-19)",
       "enforced_at_decoder": true,
-      "fuzz": "membership"
+      "fuzz": "audit_checkpoint"
     },
     {
       "crate": "permguard-host",
-      "source": "crates/permguard-host/src/membership/egress.rs",
-      "item": "Kept::decode",
-      "entry": "permguard_host::membership::egress::Kept::decode",
-      "max_input_bytes": 128,
-      "limit": "`membership::egress::MAX_KEPT_BYTES` (128 bytes), checked by the decoder before it parses: the coordinator's last checkpoint kept of a trail, read back from its volume (WP-5.9)",
+      "source": "crates/permguard-host/src/audit/ship.rs",
+      "item": "Ack::decode",
+      "entry": "permguard_host::audit::ship::Ack::decode",
+      "max_input_bytes": 4096,
+      "limit": "`audit::ship::MAX_ACK_BYTES` (4 KiB), checked by the decoder before it parses: the Audit Plane's acknowledgement of an `audit.ship` batch (WP-19)",
       "enforced_at_decoder": true,
-      "fuzz": "membership"
+      "fuzz": "audit_checkpoint"
     },
     {
       "crate": "permguard-host",
-      "source": "crates/permguard-host/src/membership/record.rs",
-      "item": "Acknowledgement::decode",
-      "entry": "permguard_host::membership::record::Acknowledgement::decode",
+      "source": "crates/permguard-host/src/audit/ship.rs",
+      "item": "Heartbeat::decode",
+      "entry": "permguard_host::audit::ship::Heartbeat::decode",
+      "max_input_bytes": 1048576,
+      "limit": "`audit::ship::MAX_BATCH_BYTES` (1 MiB), checked by the decoder before it parses, and at most `MAX_HEARTBEAT_TRAILS` trails, each once and in order: an `audit.ship` heartbeat, what an Audit Plane reads of a Host with nothing to ship (WP-26)",
+      "enforced_at_decoder": true,
+      "fuzz": "audit_checkpoint"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/audit/ship.rs",
+      "item": "HeartbeatAck::decode",
+      "entry": "permguard_host::audit::ship::HeartbeatAck::decode",
+      "max_input_bytes": 4096,
+      "limit": "`audit::ship::MAX_ACK_BYTES` (4 KiB), checked by the decoder before it parses: the Audit Plane's answer to an `audit.ship` heartbeat (WP-26)",
+      "enforced_at_decoder": true,
+      "fuzz": "audit_checkpoint"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/audit/ship.rs",
+      "item": "Shipped::decode",
+      "entry": "permguard_host::audit::ship::Shipped::decode",
+      "max_input_bytes": 16777216,
+      "limit": "`audit::ship::MAX_SHIPPED_BYTES` (16 MiB), checked by the decoder before it parses, and at most 65536 trails, each once and in order: the acknowledgements a Host keeps, read back from `host/shipped.cbor` (WP-19)",
+      "enforced_at_decoder": true,
+      "fuzz": "audit_checkpoint"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/inventory.rs",
+      "item": "Report::decode",
+      "entry": "permguard_host::inventory::Report::decode",
+      "max_input_bytes": 1048576,
+      "limit": "`inventory::MAX_REPORT_BYTES` (1 MiB, the task's `limits.max_body_bytes`), checked by the decoder before it parses, and at most `MAX_SPACES` spaces: an `inventory.report`, what an Inventory Plane reads of a Host (WP-23)",
+      "enforced_at_decoder": true,
+      "fuzz": "inventory_report"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/inventory.rs",
+      "item": "Heartbeat::decode",
+      "entry": "permguard_host::inventory::Heartbeat::decode",
       "max_input_bytes": 1024,
-      "limit": "1 KiB, checked by the decoder before it parses: the detail of an `acknowledged` journal entry (WP-4.5)",
+      "limit": "`inventory::MAX_SMALL_BYTES` (1 KiB), checked by the decoder before it parses: an `inventory.report` heartbeat, read by the Inventory Plane (WP-23)",
       "enforced_at_decoder": true,
-      "fuzz": "membership"
+      "fuzz": "inventory_report"
     },
     {
       "crate": "permguard-host",
-      "source": "crates/permguard-host/src/membership/record.rs",
-      "item": "Delivered::decode",
-      "entry": "permguard_host::membership::record::Delivered::decode",
-      "max_input_bytes": 128,
-      "limit": "`membership::record::MAX_SMALL_RECORD_BYTES`, checked by the decoder before it parses: the delivery a coordinator keeps under `host/members/progress/` (WP-4.5)",
+      "source": "crates/permguard-host/src/inventory.rs",
+      "item": "Ack::decode",
+      "entry": "permguard_host::inventory::Ack::decode",
+      "max_input_bytes": 1024,
+      "limit": "`inventory::MAX_SMALL_BYTES` (1 KiB), checked by the decoder before it parses: the Inventory Plane's acknowledgement of a report or a heartbeat, read by the Host (WP-23)",
       "enforced_at_decoder": true,
-      "fuzz": "membership"
+      "fuzz": "inventory_report"
     },
     {
       "crate": "permguard-host",
@@ -1067,6 +1137,26 @@
       "entry": "permguard_host::membership::record::TaskType::from_str",
       "max_input_bytes": 262144,
       "limit": "a token inside a record or a request already bounded: a membership record (`MAX_RECORD_BYTES`), a Host API body or query",
+      "enforced_at_decoder": false,
+      "fuzz": "membership"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/membership/record.rs",
+      "item": "Admits::parse",
+      "entry": "permguard_host::membership::record::Admits::parse",
+      "max_input_bytes": 2048,
+      "limit": "`identifier::MAX_BYTES`, checked by `Prefix::parse` and `Identifier::parse`, which it calls: a grant's prefix in a Host API body or a membership record",
+      "enforced_at_decoder": true,
+      "fuzz": "membership"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/membership/record.rs",
+      "item": "Approval::from_str",
+      "entry": "permguard_host::membership::record::Approval::from_str",
+      "max_input_bytes": 262144,
+      "limit": "a token inside a record or a request already bounded: a membership record (`MAX_RECORD_BYTES`), a Host API body",
       "enforced_at_decoder": false,
       "fuzz": "membership"
     },
@@ -1162,16 +1252,6 @@
     },
     {
       "crate": "permguard-stream",
-      "source": "crates/permguard-stream/src/engine/producer/seal.rs",
-      "item": "Cutover::decode",
-      "entry": "permguard_stream::engine::Cutover::decode",
-      "max_input_bytes": 4096,
-      "limit": "`MAX_CUTOVER_BYTES`, checked by the decoder before it parses: a producer stream's CUTOVER (WP-5.2)",
-      "enforced_at_decoder": true,
-      "fuzz": "stream_engine"
-    },
-    {
-      "crate": "permguard-stream",
       "source": "crates/permguard-stream/src/engine/batch.rs",
       "item": "SealedBatch::decode",
       "entry": "permguard_stream::engine::batch::SealedBatch::decode",
@@ -1247,6 +1327,16 @@
       "entry": "permguard_host::operations::backup::SnapshotManifest::decode",
       "max_input_bytes": 65536,
       "limit": "`operations::backup::MAX_MANIFEST_BYTES`, checked by the decoder before it parses: a snapshot manifest's payload, from the Host's own backups or from the manifest file an operator hands an offline verification (WP-7.8)",
+      "enforced_at_decoder": true,
+      "fuzz": "snapshot_manifest"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/operations/backup.rs",
+      "item": "decode_inventory",
+      "entry": "permguard_host::operations::backup::decode_inventory",
+      "max_input_bytes": 65536,
+      "limit": "`operations::backup::MAX_ITEM` per inventory item, the window cut before the item is parsed: the inventory of a backup on `postgresql-s3`, read from the restored database an offline verification is handed",
       "enforced_at_decoder": true,
       "fuzz": "snapshot_manifest"
     },
@@ -1342,6 +1432,136 @@
     },
     {
       "crate": "permguard-authority-plane",
+      "source": "crates/permguard-authority-plane/src/accounts/recorded.rs",
+      "item": "AccountMutation::decode",
+      "entry": "permguard_authority_plane::accounts::recorded::AccountMutation::decode",
+      "max_input_bytes": 4096,
+      "limit": "no length check at the decoder: the `after` fact of a security record whose trail's seals verified, at most 4 KiB by `authority.account.recorded`'s schema, handed over by `MutationRegistry::decode`",
+      "enforced_at_decoder": false,
+      "fuzz": "account_record"
+    },
+    {
+      "crate": "permguard-authority-plane",
+      "source": "crates/permguard-authority-plane/src/state/files.rs",
+      "item": "Change::decode",
+      "entry": "permguard_authority_plane::state::files::Change::decode",
+      "max_input_bytes": 262144,
+      "limit": "`cbor::MAX_RECORD_BYTES`, checked by the decoder before it parses; read from the Authority Plane's own rights and authorities journals only",
+      "enforced_at_decoder": true,
+      "fuzz": "account_record"
+    },
+    {
+      "crate": "permguard-authority-plane",
+      "source": "crates/permguard-authority-plane/src/key.rs",
+      "item": "Key::parse",
+      "entry": "permguard_authority_plane::key::Key::parse",
+      "max_input_bytes": 2048,
+      "limit": "`identifier::MAX_BYTES`, checked by `Identifier::parse` or `Prefix::parse` before the text is split: a rights key, a destination or an authority's prefix",
+      "enforced_at_decoder": true,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-authority-plane",
+      "source": "crates/permguard-authority-plane/src/authorities.rs",
+      "item": "State::parse",
+      "entry": "permguard_authority_plane::authorities::State::parse",
+      "max_input_bytes": 8388608,
+      "limit": "no length check at the decoder: an authority's `state` in a body `apply` reads, under the API's body limits; matched against three words",
+      "enforced_at_decoder": false,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-authority-plane",
+      "source": "crates/permguard-authority-plane/src/authorities.rs",
+      "item": "Profile::parse",
+      "entry": "permguard_authority_plane::authorities::Profile::parse",
+      "max_input_bytes": 8388608,
+      "limit": "no length check at the decoder: a bundle endpoint's `profile` in a body `set` or `apply` reads, under the API's body limits; matched against two words",
+      "enforced_at_decoder": false,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/x509.rs",
+      "item": "verify",
+      "entry": "permguard_host::x509::verify",
+      "max_input_bytes": 65535,
+      "limit": "no length check at the decoder: the client's chain arrives in the TLS handshake, under rustls's handshake message ceiling of 64 KiB; the end entity and at most `MAX_INTERMEDIATES` certificates above it are parsed",
+      "enforced_at_decoder": false,
+      "fuzz": "x509_chain"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/x509.rs",
+      "item": "verify_server",
+      "entry": "permguard_host::x509::verify_server",
+      "max_input_bytes": 65535,
+      "limit": "no length check at the decoder: the server's chain arrives in the TLS handshake, under rustls's handshake message ceiling of 64 KiB; the end entity and at most `MAX_INTERMEDIATES` certificates above it are parsed",
+      "enforced_at_decoder": false,
+      "fuzz": "x509_chain"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/x509.rs",
+      "item": "verify_svid",
+      "entry": "permguard_host::x509::verify_svid",
+      "max_input_bytes": 65535,
+      "limit": "no length check at the decoder: an X.509-SVID arrives in the TLS handshake of `/token`, under rustls's handshake message ceiling of 64 KiB; the end entity and at most `MAX_INTERMEDIATES` certificates above it are parsed",
+      "enforced_at_decoder": false,
+      "fuzz": "x509_chain"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/x509.rs",
+      "item": "verify_svid_server",
+      "entry": "permguard_host::x509::verify_svid_server",
+      "max_input_bytes": 65535,
+      "limit": "no length check at the decoder: a server's X.509-SVID arrives in the TLS handshake, under rustls's handshake message ceiling of 64 KiB; the end entity and at most `MAX_INTERMEDIATES` certificates above it are parsed",
+      "enforced_at_decoder": false,
+      "fuzz": "x509_chain"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/x509.rs",
+      "item": "crl_of",
+      "entry": "permguard_host::x509::crl_of",
+      "max_input_bytes": 1048576,
+      "limit": "no length check at the decoder: the trust fetcher reads a CRL's answer under `fetcher::MAX_ANSWER_BYTES` (1 MiB) before it calls it",
+      "enforced_at_decoder": false,
+      "fuzz": "x509_chain"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/spiffe.rs",
+      "item": "SpiffeId::parse",
+      "entry": "permguard_host::spiffe::SpiffeId::parse",
+      "max_input_bytes": 2048,
+      "limit": "`attestation::SPIFFE_ID_MAX_BYTES`, checked by the decoder before it splits the text: an X.509-SVID's URI SAN, or `client_id` at `/token`",
+      "enforced_at_decoder": true,
+      "fuzz": "spiffe_bundle"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/spiffe.rs",
+      "item": "Bundle::parse",
+      "entry": "permguard_host::spiffe::Bundle::parse",
+      "max_input_bytes": 1048576,
+      "limit": "`spiffe::MAX_BUNDLE_BYTES` (1 MiB), checked by the decoder before it parses, and at most `MAX_BUNDLE_KEYS` (100) keys: a SPIFFE trust domain's bundle, read by the trust fetcher from its endpoint or handed over once as the first bundle",
+      "enforced_at_decoder": true,
+      "fuzz": "spiffe_bundle"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/x509.rs",
+      "item": "key_of",
+      "entry": "permguard_host::x509::key_of",
+      "max_input_bytes": 65535,
+      "limit": "no length check at the decoder: the end entity arrives in the TLS handshake, under rustls's handshake message ceiling of 64 KiB, and its key is read before its chain is verified, when a DPoP proof comes with it to `/token`",
+      "enforced_at_decoder": false,
+      "fuzz": "x509_chain"
+    },
+    {
+      "crate": "permguard-authority-plane",
       "source": "crates/permguard-authority-plane/src/tokens/files.rs",
       "item": "TokenTransition::decode",
       "entry": "permguard_authority_plane::tokens::files::TokenTransition::decode",
@@ -1359,6 +1579,86 @@
       "limit": "the caller's `max_encoded`, checked before base64url decoding, and `max_entries`, enforced while the ZLIB stream decompresses: a member reads a list token of at most 1 MiB and `2^20` entries (`2-security/9` Delivery)",
       "enforced_at_decoder": true,
       "fuzz": "status_list_decode"
+    },
+    {
+      "crate": "permguard-core",
+      "source": "crates/permguard-core/src/fence.rs",
+      "item": "FenceState::parse",
+      "entry": "permguard_core::fence::FenceState::parse",
+      "max_input_bytes": 8388608,
+      "limit": "no length check at the decoder: a body member or a field of the API, matched against the three states",
+      "enforced_at_decoder": false,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-core",
+      "source": "crates/permguard-core/src/fence.rs",
+      "item": "Barrier::parse",
+      "entry": "permguard_core::fence::Barrier::parse",
+      "max_input_bytes": 8388608,
+      "limit": "no length check at the decoder: a body member or a field of the API, matched against the two barriers",
+      "enforced_at_decoder": false,
+      "fuzz": "text_tokens"
+    },
+    {
+      "crate": "permguard-objects",
+      "source": "crates/permguard-objects/src/cose.rs",
+      "item": "Sign::decode",
+      "entry": "permguard_objects::cose::Sign::decode",
+      "max_input_bytes": 65536,
+      "limit": "no length check at the decoder: a key registration's envelope, bounded by `registration::record::MAX_REGISTRATION_BYTES` (64 KiB) before `Registration::decode` hands it over; every header closed, one to 64 signatures",
+      "enforced_at_decoder": false,
+      "fuzz": "membership"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/membership/registration/record.rs",
+      "item": "Body::decode",
+      "entry": "permguard_host::membership::registration::record::Body::decode",
+      "max_input_bytes": 65536,
+      "limit": "the payload of an envelope `Registration::decode` bounded first (`MAX_REGISTRATION_BYTES`, 64 KiB); at most 16 keys (WP-21)",
+      "enforced_at_decoder": false,
+      "fuzz": "membership"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/membership/registration/record.rs",
+      "item": "Registration::decode",
+      "entry": "permguard_host::membership::registration::record::Registration::decode",
+      "max_input_bytes": 65536,
+      "limit": "`registration::record::MAX_REGISTRATION_BYTES` (64 KiB), checked by the decoder before it parses: a space's key registration, what a coordinator reads of a Host (WP-21)",
+      "enforced_at_decoder": true,
+      "fuzz": "membership"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/membership/registration/record.rs",
+      "item": "EnrollmentBody::decode",
+      "entry": "permguard_host::membership::registration::record::EnrollmentBody::decode",
+      "max_input_bytes": 524288,
+      "limit": "the payload of an envelope `Enrollment::decode` bounded first (`MAX_ENROLLMENT_BYTES`, 512 KiB) (WP-21)",
+      "enforced_at_decoder": false,
+      "fuzz": "membership"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/membership/registration/record.rs",
+      "item": "Enrollment::decode",
+      "entry": "permguard_host::membership::registration::record::Enrollment::decode",
+      "max_input_bytes": 524288,
+      "limit": "`registration::record::MAX_ENROLLMENT_BYTES` (512 KiB), checked by the decoder before it parses, and at most `identity::MAX_SUCCESSIONS` successions: a Host's enrollment at a coordinator (WP-21)",
+      "enforced_at_decoder": true,
+      "fuzz": "membership"
+    },
+    {
+      "crate": "permguard-host",
+      "source": "crates/permguard-host/src/x509.rs",
+      "item": "key_jwk",
+      "entry": "permguard_host::x509::key_jwk",
+      "max_input_bytes": 65535,
+      "limit": "no length check at the decoder: the certificate a TLS handshake verified, under rustls's handshake message ceiling of 64 KiB",
+      "enforced_at_decoder": false,
+      "fuzz": "x509_chain"
     }
   ],
   "trusted": [
@@ -1403,14 +1703,14 @@
       "reason": "a configuration value the operator sets"
     },
     {
-      "source": "crates/permguard-core/src/peer.rs",
-      "item": "AllowedPeer::from_str",
+      "source": "crates/permguard-core/src/network.rs",
+      "item": "Network::from_str",
       "reason": "a configuration value the operator sets"
     },
     {
-      "source": "crates/permguard-core/src/proxies.rs",
-      "item": "ProxyNetwork::from_str",
-      "reason": "a configuration value the operator sets"
+      "source": "crates/permguard-core/src/platform.rs",
+      "item": "PlatformPlaneConfig::parse",
+      "reason": "the configuration file the operator writes"
     },
     {
       "source": "crates/permguard-core/src/proxies.rs",
@@ -1431,31 +1731,6 @@
       "source": "crates/permguard-core/src/tls.rs",
       "item": "TlsVersion::from_str",
       "reason": "a configuration value the operator sets"
-    },
-    {
-      "source": "crates/permguard-decisions/src/spool.rs",
-      "item": "Spool::open",
-      "reason": "the store's own directory on the Host's volume, written by this process"
-    },
-    {
-      "source": "crates/permguard-decisions/src/spool.rs",
-      "item": "Spool::read_from",
-      "reason": "the store's own directory on the Host's volume, written by this process"
-    },
-    {
-      "source": "crates/permguard-events/src/index.rs",
-      "item": "Index::open",
-      "reason": "the store's own directory on the Host's volume, written by this process"
-    },
-    {
-      "source": "crates/permguard-events/src/journal.rs",
-      "item": "Journal::open",
-      "reason": "the store's own directory on the Host's volume, written by this process"
-    },
-    {
-      "source": "crates/permguard-events/src/journal.rs",
-      "item": "Journal::read_from",
-      "reason": "the store's own directory on the Host's volume, written by this process"
     },
     {
       "source": "crates/permguard-objects/src/crypto/seal.rs",
@@ -1545,12 +1820,12 @@
     {
       "source": "crates/permguard-host/src/audit/store.rs",
       "item": "Engine::open",
-      "reason": "the audit trails directory on the Host's own volume, `host/audit/trails/` (WP-3.5): it only creates the directory, and each trail is read when it is first written, through `Trail::open`"
+      "reason": "the audit trails directories on the Host's own volume, `host/audit/trails/` and each space's `spaces/<plane_id>/audit/trails/` (WP-3.5): it only creates the directories, and each trail is read when it is first written, through `Trail::open`"
     },
     {
       "source": "crates/permguard-host/src/audit/store.rs",
       "item": "FileTrails::open",
-      "reason": "the audit trails directory and its index on the Host's own volume, `host/audit/trails/` and `host/audit/index/` (iteration 03, WP-27.4): it creates the directories and reconciles the index with them, reading each trail's `META.cbor` as this process or an earlier one wrote it; each trail is read when it is first written, through `Trail::open`"
+      "reason": "the audit trails directories and their indexes on the Host's own volume, `host/audit/{trails,index}/` and each space's `spaces/<plane_id>/audit/{trails,index}/` as the Host's registry `host/spaces.cbor` names the spaces (iteration 03, WP-27.4; req1-iam-community.md Host Space Capabilities): it creates the directories and reconciles each index with its trails, reading each trail's `META.cbor` as this process or an earlier one wrote it; each trail is read when it is first written, through `Trail::open`"
     },
     {
       "source": "crates/permguard-host/src/audit/record.rs",
@@ -1576,6 +1851,21 @@
       "source": "crates/permguard-host/src/operations/mutation.rs",
       "item": "Mutations::open",
       "reason": "the security-mutation journal on the Host's own volume (WP-3.6): `snapshot.cbor` and `journal.cborseq`, written by this process or an earlier one; a torn final entry is cut, anything else that does not read is corruption and the journal refuses to open"
+    },
+    {
+      "source": "crates/permguard-host/src/spaces.rs",
+      "item": "Spaces::decode",
+      "reason": "`host/spaces.cbor` on the Host's own volume: the space registry this process or an earlier one wrote, a view of the storage library; a form it does not write refuses the start"
+    },
+    {
+      "source": "crates/permguard-host/src/spaces.rs",
+      "item": "open",
+      "reason": "reads the space registry through a `SpaceStore` at start: on a volume `Spaces::decode` of `host/spaces.cbor`, which is the boundary"
+    },
+    {
+      "source": "crates/permguard-host/src/spaces.rs",
+      "item": "PlaneId::from_bytes",
+      "reason": "sixteen bytes already in memory, minted by this process or decoded by `Spaces::decode` or a journal entry, which are the boundary"
     },
     {
       "source": "crates/permguard-host/src/identity/record.rs",
@@ -1604,38 +1894,13 @@
     },
     {
       "source": "crates/permguard-core/src/peer.rs",
-      "item": "PinnedPeer::from_str",
-      "reason": "a configuration value the operator sets: `host.peers[]` (WP-2.3)"
-    },
-    {
-      "source": "crates/permguard-core/src/peer.rs",
-      "item": "PeerSessions::from_str",
-      "reason": "a configuration value the operator sets: `admin.peer_sessions` (WP-2.3)"
-    },
-    {
-      "source": "crates/permguard-core/src/peer.rs",
       "item": "CoordinatorEndpoints::from_str",
       "reason": "a configuration value the operator sets: `host.coordinator_endpoints[]` (iteration 03, WP-28.7), each endpoint in the grammar of a membership's address"
     },
     {
       "source": "crates/permguard-host/src/session/record.rs",
       "item": "Operation::from_str",
-      "reason": "a text member already read by `Hello::decode` or `Transcript::decode`, which are the boundary"
-    },
-    {
-      "source": "crates/permguard-host/src/session/record.rs",
-      "item": "Role::from_str",
-      "reason": "a text member already read by `Transcript::decode`, which is the boundary"
-    },
-    {
-      "source": "crates/permguard-host/src/session/peers.rs",
-      "item": "Seen::decode",
-      "reason": "`host/peers/<host_id>.cbor` on the Host's own volume (WP-2.3): four labels this process wrote; one naming another Host refuses the peer"
-    },
-    {
-      "source": "crates/permguard-host/src/session/peers/files.rs",
-      "item": "FileSeen::open",
-      "reason": "the pinned peers' directory on the Host's own volume (WP-2.3); each seen file is read through `Seen::decode`"
+      "reason": "a text member already read by `Open::decode`, which is the boundary"
     },
     {
       "source": "crates/permguard-host/src/secrets/mod.rs",
@@ -1660,7 +1925,7 @@
     {
       "source": "crates/permguard-host/src/secrets/files.rs",
       "item": "ZoneKeys::open",
-      "reason": "`host/zone-use/` on the Host's own volume (WP-3.3): 32-byte keys delivered to it, each checked against its witness before use"
+      "reason": "`spaces/<plane_id>/secrets/tenants/<tenant>/zone-use/` on the Host's own volume (WP-3.3): 32-byte keys delivered to the space, each checked against its witness before use"
     },
     {
       "source": "crates/permguard-host/src/keys/record.rs",
@@ -1680,7 +1945,7 @@
     {
       "source": "crates/permguard-host/src/keys/registry.rs",
       "item": "Opener::open",
-      "reason": "lays a ring out and opens it on the Host's own volume (WP-3.1): the legacy `ring.json` the directory key manager wrote, migrated through the WP-1.9 framework, then `Ring::open`"
+      "reason": "lays a ring out and opens it on the Host's own volume (WP-3.1): its layout declared at the version this build reads, then `Ring::open`"
     },
     {
       "source": "crates/permguard-core/src/config.rs",
@@ -1739,6 +2004,11 @@
     },
     {
       "source": "crates/permguard-host/src/restore.rs",
+      "item": "Spent::decode",
+      "reason": "the Host's own `host/RESTORE-SPENT` view, or its row on postgresql-s3, written by a `clone` restore's run through the storage library under the volume lock or the Host's lease (D-1166)"
+    },
+    {
+      "source": "crates/permguard-host/src/restore.rs",
       "item": "Mode::parse",
       "reason": "a closed set of three names: the marker's own field, and a command-line value clap already restricts to them (WP-7.9)"
     },
@@ -1753,6 +2023,16 @@
       "reason": "the token registry's own journal on the Authority Plane's volume, written by this process; every frame is decoded by `TokenTransition::decode`, the registered boundary"
     },
     {
+      "source": "crates/permguard-authority-plane/src/tenants.rs",
+      "item": "TenantJournals::open",
+      "reason": "the tenants' directories below the Authority Plane's own data, `data/tenants/<tenant>/`, made by this process: each name is read with `Tenant::parse` and one that is not a tenant refused, and every frame of its journals is decoded by the store that keeps it"
+    },
+    {
+      "source": "crates/permguard-authority-plane/src/state/files.rs",
+      "item": "FileTable::open",
+      "reason": "the rights' and the authorities' own journals on the Authority Plane's volume, written by this process; every frame is decoded by `Change::decode`, the registered boundary, and each item by the JSON this process encoded"
+    },
+    {
       "source": "crates/permguard-host/src/identity/files.rs",
       "item": "FileIdentity::open",
       "reason": "the identity directory on the Host's own volume (WP-2.2), opened as a store of bytes: what a process that stopped left of a write or a deletion is completed through the storage library, and no record is decoded here; `Identity` verifies each against the provisioning record and the chain"
@@ -1764,8 +2044,8 @@
     },
     {
       "source": "crates/permguard-host/src/secrets/files.rs",
-      "item": "FileDeliveredKeys::open",
-      "reason": "`host/zone-use/` on the Host's own volume (WP-3.3): 32-byte keys delivered to it, each checked against its witness before use"
+      "item": "FileSpaceSecrets::open",
+      "reason": "`spaces/<plane_id>/secrets/tenants/<tenant>/` on the Host's own volume (WP-3.3): 32-byte zone roots the space minted and keys delivered to it, read as 256 bits and never parsed"
     },
     {
       "source": "crates/permguard-host/src/time/files.rs",
@@ -1784,8 +2064,43 @@
     },
     {
       "source": "crates/permguard-host/src/membership/files.rs",
+      "item": "Sides::open",
+      "reason": "every space's side of its memberships on the Host's own volume, as its space registry names them, each opened through `FileMembers::open`: the registry is read through its own store, and no entry or document is decoded here; `Store` replays every entry and checks its chain"
+    },
+    {
+      "source": "crates/permguard-host/src/membership/files.rs",
       "item": "FileMembers::open",
-      "reason": "`host/members/` on the Host's own volume (WP-4.1), opened as a store of bytes: its layout version is checked, a torn last entry of its journal is cut through the storage library, and no entry or document is decoded here; `Store` replays every entry and checks its chain"
+      "reason": "`spaces/<plane_id>/members/`, a space's side of its memberships on the Host's own volume (WP-4.1), opened as a store of bytes: its layout version is checked, a torn last entry of its journal is cut through the storage library, and no entry or document is decoded here; `Store` replays every entry and checks its chain"
+    },
+    {
+      "source": "crates/permguard-core/src/security.rs",
+      "item": "MutationRegistry::decode",
+      "reason": "dispatches a security record whose trail's seals verified to the decoder its Plane registered for its type and version; each Plane's decoder is that Plane's boundary"
+    },
+    {
+      "source": "crates/permguard-objects/src/cose.rs",
+      "item": "Sign::verify",
+      "reason": "reads an envelope `Sign::decode` already bounded and parsed, registered and fuzzed; its headers were checked closed there"
+    },
+    {
+      "source": "crates/permguard-host/src/membership/registration/record.rs",
+      "item": "Registration::verify",
+      "reason": "reads a registration `Registration::decode` already bounded and parsed, registered and fuzzed; it only verifies signatures"
+    },
+    {
+      "source": "crates/permguard-host/src/membership/registration/keys.rs",
+      "item": "Alg::verify",
+      "reason": "a signature check over bytes a registered decoder already read; it parses nothing"
+    },
+    {
+      "source": "crates/permguard-host/src/membership/registration/registrar.rs",
+      "item": "Registrar::open",
+      "reason": "the coordinating space's own registry on its Host's volume, at startup"
+    },
+    {
+      "source": "crates/permguard-host/src/membership/registration/report.rs",
+      "item": "verify",
+      "reason": "parses only through `Enrollment::decode` and `Registration::decode`, both registered and fuzzed, a JWK through `serde_json`, and at most `MAX_REGISTRATIONS` registrations"
     }
   ]
 }

@@ -32,7 +32,9 @@ hostControls:
     mirror_staleness: 1h
     evidence_shipping_lag: 1d
     spool_headroom: 20%
-    checkpoint_export_lag: 1d
+    audit_ingestion_lag: 1d
+    audit_acknowledgement_lag: 1d
+    audit_silence: 1d
     backup_interval: 1d
     restore_test_interval: 30d
     key_recovery_owner: ci

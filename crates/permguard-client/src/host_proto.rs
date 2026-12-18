@@ -9,9 +9,10 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_host::api::members::{
-    AppraisalView, AssuranceView, ClaimView, HostView, InviteView, LeasePolicyView, LimitsView,
+    AppraisalView, AssuranceView, ClaimView, LeasePolicyView, LimitsView, ManagementAnswer,
     MemberChanged, MemberReportedView, MemberView, NarrowView, ProgressResourceView,
-    RequirementView, SessionView, TaskObservedView, TaskView, ZoneReceiptView, ZoneTupleView,
+    RequirementView, SessionView, SpaceView, TaskObservedView, TaskView, ZoneReceiptView,
+    ZoneTupleView,
 };
 use permguard_host::api::{AuditReference, Planned, Receipt};
 
@@ -98,12 +99,14 @@ pub(crate) fn scope_out(scope: &NarrowView) -> proto::MembershipScope {
     }
 }
 
-fn host_in(host: Option<proto::MembershipHost>) -> HostView {
-    let host = host.unwrap_or_default();
-    HostView {
-        host_id: host.host_id,
-        epoch: host.epoch,
-        fingerprint: host.fingerprint,
+fn space_in(space: Option<proto::MembershipSpace>) -> SpaceView {
+    let space = space.unwrap_or_default();
+    SpaceView {
+        identifier: space.identifier,
+        plane_id: space.plane_id,
+        host_id: space.host_id,
+        epoch: space.epoch,
+        fingerprint: space.fingerprint,
     }
 }
 
@@ -152,12 +155,13 @@ fn assurance_in(binding: proto::AssuranceBinding) -> AssuranceView {
 pub(crate) fn member_in(member: proto::Member) -> MemberView {
     MemberView {
         membership_id: member.membership_id,
+        grant_id: member.grant_id,
         role: member.role,
         status: member.status,
         epoch: member.epoch,
         revision: member.revision,
-        coordinator: host_in(member.coordinator),
-        member: host_in(member.member),
+        coordinator: space_in(member.coordinator),
+        member: space_in(member.member),
         selector: member.selector,
         tasks: member.tasks.into_iter().map(task_in).collect(),
         member_assurance: member.member_assurance,
@@ -190,7 +194,6 @@ pub(crate) fn member_in(member: proto::Member) -> MemberView {
             .authority
             .map(|authority| permguard_host::api::members::AuthorityView {
                 issuer: authority.issuer,
-                audience: authority.audience,
             }),
         authority_mismatch: member.authority_mismatch,
         member_endpoints: member.member_endpoints.map(|endpoints| {
@@ -208,16 +211,6 @@ pub(crate) fn member_in(member: proto::Member) -> MemberView {
                 state: lease.state,
                 lease_expires_at: lease.lease_expires_at,
                 grace_until: lease.grace_until,
-            })
-            .collect(),
-        audit_forks: member
-            .audit_forks
-            .into_iter()
-            .map(|fork| permguard_host::api::members::AuditForkView {
-                trail: fork.trail,
-                kept_checkpoint: fork.kept_checkpoint,
-                offered_checkpoint: fork.offered_checkpoint,
-                detected_at: fork.detected_at,
             })
             .collect(),
         task_progress: member
@@ -272,21 +265,6 @@ pub(crate) fn member_in(member: proto::Member) -> MemberView {
     }
 }
 
-pub(crate) fn invite_in(invite: proto::Invite) -> InviteView {
-    InviteView {
-        invite_id: invite.invite_id,
-        selector: invite.selector,
-        tasks: invite.tasks.into_iter().map(task_in).collect(),
-        expires: invite.expires,
-        expected_fingerprint: invite.expected_fingerprint,
-        min_assurance: invite.min_assurance,
-        max_uses: invite.max_uses,
-        status: invite.status,
-        created_at: invite.created_at,
-        created_by: invite.created_by,
-    }
-}
-
 /// What every transition answers.
 /// A `control` membership a replace or a release ended, as the facade answers it.
 pub(crate) fn ended_in(ended: proto::ControlEnded) -> permguard_host::api::members::ControlEnded {
@@ -294,18 +272,32 @@ pub(crate) fn ended_in(ended: proto::ControlEnded) -> permguard_host::api::membe
         membership_id: ended.membership_id,
         coordinator: ended.coordinator,
         status: ended.status,
-        receipt: receipt(ended.receipt),
+        answer: answer_in(ended.answer),
+    }
+}
+
+/// How far a change went, as every management change answers it.
+pub(crate) fn answer_in(answer: Option<proto::ManagementAnswer>) -> ManagementAnswer {
+    let answer = answer.unwrap_or_default();
+    ManagementAnswer {
+        operation_id: answer.operation_id,
+        state: answer.state,
+        revision: answer.revision,
+        tokens_revoked: answer.tokens_revoked,
+        propagation: answer.propagation,
+        bounded_at: answer.bounded_at,
+        witnessed: answer.witnessed,
     }
 }
 
 pub(crate) fn changed(
-    receipt_of: Option<proto::Receipt>,
+    answer: Option<proto::ManagementAnswer>,
     status: String,
     epoch: u64,
     manifest: &[u8],
 ) -> MemberChanged {
     MemberChanged {
-        receipt: receipt(receipt_of),
+        answer: answer_in(answer),
         status,
         epoch,
         manifest: b64(manifest),

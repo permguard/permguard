@@ -1,8 +1,8 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Host listener as a [`Service`]: binds `admin.addr` over `admin.tls`, gated by
-//! `admin.allow`, and serves both transports of the Host API on it. It starts and stops with
+//! The Host listener as a [`Service`]: binds `admin.addr` over `admin.tls` and serves both
+//! transports of the Host API on it. It starts and stops with
 //! the Host's other services and is listed by the lifecycle like them.
 
 use std::sync::Mutex;
@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use anyhow::{Context, Result, anyhow, bail};
 use tracing::info;
 
+use permguard_core::tls::{ClientTrust, ShownCertificate};
 use permguard_core::{BoxFuture, ServerContext, Service, ready};
 use permguard_host::api::HostApi;
 use permguard_transport::Surface;
@@ -70,38 +71,57 @@ impl Service for HostApiService {
                      administrative travels in the clear"
                 );
             };
-            // Peer Hosts and the bootstrap principal are verified against the client CA; an
-            // operator acting by an access token needs no certificate (`client_auth: optional`).
+            // Peer Hosts and the recovery principal prove their certificate's key on every
+            // connection (`client_auth: attestation`); only a loopback bind in development serves
+            // plain TLS.
             if !tls.is_mutual() && !context.config().admin_plain_tls_allowed() {
                 bail!(
-                    "the Host listener at {configured} names no client CA and is not a loopback \
-                     bind in development: set `admin.tls.client_ca`"
+                    "the Host listener at {configured} demands no client certificate and is not a \
+                     loopback bind in development: set `admin.tls.client_auth: attestation`"
                 );
             }
-            let tls = tls.with_allow(context.config().admin_allow().to_vec());
-            // `admin.allow` names a certificate every request shows: an optional one contradicts it.
-            permguard_core::config::check_client_auth(&tls, "admin.tls.client_auth")?;
             // Every closed route, as the contract states it, is asked only by a caller with
             // standing under it, before the route reads anything.
             let admission = api.authorization();
-            let surface = Surface::listener(
-                COMPONENT,
-                configured,
-                crate::plane::admission::admitted(
-                    super::routes(api, context.config().error_detail()),
-                    "host",
-                    admission,
-                ),
-            )
-            .tls(Some(&tls))
-            .limits(context.config().limits())
-            .metrics(context.metrics().clone())
-            .authenticator(context.authenticator())
-            // The peer channel is one long-lived stream: bounded per frame, not in total.
-            .streaming([super::peer::channel_path()])
-            .start()
-            .await
-            .context("starting the Host listener")?;
+            let surface =
+                Surface::listener(
+                    COMPONENT,
+                    configured,
+                    crate::plane::admission::admitted(
+                        super::routes(api, context.config().error_detail()),
+                        "host",
+                        admission,
+                    ),
+                )
+                .tls(Some(&tls))
+                // On plain TLS a client certificate is asked without being required, as the Authority
+                // Plane's own listener asks it: the recovery principal `host grants bootstrap`
+                // commits proves its certificate's key, an attestation binds its token by
+                // `cnf.x5t#S256`, and an access key shows none (`req1-iam-community.md` Who can use
+                // mTLS; Configuration and runtime state, Bootstrap and recovery).
+                .client_trust((!tls.is_mutual()).then(|| {
+                    std::sync::Arc::new(ShownCertificate) as std::sync::Arc<dyn ClientTrust>
+                }))
+                // A listener asking a certificate serves nobody as anonymous but where the contract
+                // opens a route: the public rings and the peer sessions, which prove their own caller.
+                .readable_by_anyone(
+                    crate::plane::admission::open_paths_of("host")
+                        .into_iter()
+                        .chain([super::peer::channel_path()]),
+                )
+                .limits(context.config().limits())
+                .metrics(context.metrics().clone())
+                .authenticator(context.authenticator())
+                // A token for what a call is about: the Host, `…/host/<host_id>`, for its own
+                // resources, or one of its spaces for that space's memberships and grants.
+                .serving(context.identifiers())
+                // Where callers reach it, what a DPoP proof's `htu` names: `admin.public_url`.
+                .public_url(context.config().admin_public_url().map(str::to_owned))
+                // The peer channel is one long-lived stream: bounded per frame, not in total.
+                .streaming([super::peer::channel_path()])
+                .start()
+                .await
+                .context("starting the Host listener")?;
 
             let bound = surface.address();
             *self
@@ -114,7 +134,6 @@ impl Service for HostApiService {
                 component = COMPONENT,
                 address = %bound,
                 mutual_tls = tls.is_mutual(),
-                allow = tls.allow().len(),
                 "listening"
             );
 

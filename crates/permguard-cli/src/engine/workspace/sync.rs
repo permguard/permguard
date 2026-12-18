@@ -418,6 +418,7 @@ impl Workspace<'_> {
         &self,
         remote: &dyn Remote,
         remote_name: &str,
+        tenant: &str,
         zone: &str,
         ledger: &str,
         r#ref: &str,
@@ -441,9 +442,9 @@ impl Workspace<'_> {
         let rebound = config.ledger.as_ref().is_some_and(|held| {
             if held.zone_id.is_empty() || held.ledger_id.is_empty() {
                 // A binding written before the ids were recorded: the names are all there is.
-                held.zone != zone || held.ledger != ledger
+                held.tenant != tenant || held.zone != zone || held.ledger != ledger
             } else {
-                held.zone_id != zone_id || held.ledger_id != ledger_id
+                held.tenant != tenant || held.zone_id != zone_id || held.ledger_id != ledger_id
             }
         });
         // A workspace without a manifest holds nothing the tracked ledger materialised — a clone
@@ -456,7 +457,7 @@ impl Workspace<'_> {
             let tracked = config
                 .ledger
                 .as_ref()
-                .map(|held| format!("{}/{}/{}", held.remote, held.zone, held.ledger))
+                .map(|held| crate::reference::named(&held.remote, held))
                 .unwrap_or_default();
             // `plan` builds the tree first, so a workspace that does not validate — dirt
             // included — is refused here in the build's own words, before anything is touched.
@@ -497,6 +498,7 @@ impl Workspace<'_> {
         }
         config.ledger = Some(crate::engine::workspace::config::LedgerConfig {
             remote: remote_name.to_owned(),
+            tenant: tenant.to_owned(),
             zone: zone.to_owned(),
             ledger: ledger.to_owned(),
             zone_id,
@@ -1934,6 +1936,7 @@ mod tests {
     fn tracked(zone: &str, ledger: &str) -> config::LedgerConfig {
         config::LedgerConfig {
             remote: "origin".to_owned(),
+            tenant: "application".to_owned(),
             zone: zone.to_owned(),
             ledger: "main".to_owned(),
             zone_id: format!("{zone}-id"),

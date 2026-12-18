@@ -1,70 +1,71 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Peer Host sessions (WP-2.3): `hello`, `challenge` and the two proofs over the transcript
-//! `permguard.host.session.v1`, on one framed channel bound to one TLS connection.
+//! The membership session on tokens (`req1-iam-community.md` Memberships, Transport, Who the server
+//! is; session protocol version 2): one framed channel, the Peer API's `PeerChannel` stream, on one
+//! mutual TLS 1.3 connection, authenticated by the access token of the space it acts for.
 //!
 //! ```text
-//! initiator A                                              responder B
-//! │── identity_A, hello {version, A, epoch_A, assurance, nonce_A, operation, …} ─▶│
-//! │◀─ identity_B, challenge {B, epoch_B, assurance, nonce_B, expires} ────────────│
-//! │── proof_A = COSE_Sign1(transcript, signer initiator) ─────────────────────────▶│
-//! │◀─ proof_B = COSE_Sign1(transcript, signer responder) ─────────────────────────│
-//! │                      one authenticated Host session                           │
+//! member (a Data Plane's space)                       coordinator (a Control Plane's space)
+//! │── TLS 1.3, the space's attestation as client certificate ─────────────────────────────▶│
+//! │── authorization: Bearer <the space's token, aud = control.identifier> ────────────────▶│
+//! │── open {version 2, operation, membership_id?, task?, challenge, declared_assurance} ──▶│
+//! │                         admitted: aud, members.join, the token stands, the registration │
+//! │◀─ proved {first-contact proof for the challenge, presentation, statement} ─────────────│
+//! │── task frames: the one request, or the lease request and every message after it ─────▶│
 //! ```
 //!
 //! | Rule                                         | Where                                                                  |
 //! | -------------------------------------------- | ---------------------------------------------------------------------- |
-//! | a peer is pinned, its epoch never goes back  | [`peers::Peers::accept`], before `hello` is read                       |
-//! | nonces are 128 random bits                   | the OS CSPRNG; [`record`] refuses another length                       |
-//! | the responder nonce is single-use, 60 s      | one challenge per channel, consumed by the first proof, timed monotonic |
-//! | relay resistance                             | the transcript signs the connection's RFC 9266 exporter, never one read from a message |
-//! | reflection and unknown-key-share resistance  | the transcript names both Hosts and the signer's role; each side builds the bytes it expects and compares |
-//! | one exchange per connection                  | a channel carries one session; a second `hello` ends it                |
+//! | the space reached is the token's `aud`       | [`crate::api::HostApi::peer_responder`], before any frame is read      |
+//! | the member is its token's `sub` and the registration its connection's key proves | [`Responder`], at `open` |
+//! | the token stands, revocations read within `revocation.max_staleness` | at `open`, at every later frame and every watch poll, and in every commit |
+//! | the coordinator proves `control.identifier`  | its first-contact proof over the member's challenge, checked by [`check_proved`] |
+//! | one exchange per connection                  | a channel carries one session; a second `open` ends it                 |
 //!
-//! The state machines here know nothing of the transport: they take frames and answer frames.
-//! The server's `PeerChannel` drives a [`Responder`] per stream; an initiating Host drives an
-//! [`Initiator`]. Any refusal ends the channel.
+//! The state machine here knows nothing of the transport: it takes frames and answers frames. The
+//! server's `PeerChannel` drives a [`Responder`] per stream; the member's client sends the frames
+//! itself and checks the answer with [`check_proved`]. Any refusal ends the channel.
 
-pub mod peers;
+pub mod bounds;
 pub mod record;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 
-/// Why a session is refused when the Host answering at the pinned address is not the one asked
-/// for: what a coordinator whose identity was reset presents (BUG-0164).
+/// Why a session is refused when the coordinator that proved the identifier is not the Host the
+/// membership names: what a coordinator whose identity was reset presents (BUG-0164).
 pub const ANOTHER_HOST: &str = "the responder is another Host than the one asked for";
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::audit::{AuditEvent, AuditOutcome, Fact, Subject};
+use permguard_core::authz::{Actor, Principal, Selector, TokenGrant};
 use permguard_core::codes;
-use permguard_core::domains::protected;
+use permguard_core::identifier::Identifier;
 use permguard_core::metrics::{Metric, Metrics, labels};
-use permguard_objects::cose::Sign1;
+use permguard_core::tls::ServerTrust;
 
 use crate::audit::Engine;
-use crate::identity::record::{subject, uuid_text};
-use crate::identity::{Identity, Verified};
+use crate::composition::RegistrationSlot;
+use crate::first_contact::Attesting;
+use crate::identity::Verified;
+use crate::identity::record::uuid_text;
+use crate::keys::registry::Registry;
+use crate::membership::registration::keys::AttestationKey;
 use crate::time::TimeGuard;
 
-use crate::membership::record::request_digest as membership_request_digest;
-use peers::Peers;
-use record::{
-    Challenge, EXPORTER_BYTES, Hello, NONCE_BYTES, Operation, Presentation, Role, Transcript,
-    VERSION, challenge_digest, hello_digest,
-};
+use record::{EXPORTER_BYTES, Open, Operation, Presentation, Proved, VERSION};
 
-/// How long a responder nonce stays valid.
-pub const NONCE_LIFETIME: Duration = Duration::from_secs(60);
 /// The audit action of an established session.
 pub const AUDIT_ESTABLISHED: &str = "host.session.established";
 /// The audit action of a refused session.
 pub const AUDIT_REFUSED: &str = "host.session.refused";
-/// Peer sessions, established or refused (WP-2.3).
+/// Peer sessions, established or refused.
 pub const SESSIONS: Metric = Metric::counter(
     "permguard_host_peer_sessions_total",
-    "Peer Host sessions, both roles: established (`ok`) or refused, a refusal by its stable code.",
+    "Membership sessions a coordinator served: established (`ok`) or refused, a refusal by its \
+     stable code.",
 );
 /// The longest refusal reason a record carries.
 const REASON_BYTES: usize = 512;
@@ -72,27 +73,21 @@ const REASON_BYTES: usize = 512;
 /// One message on the channel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Frame {
-    /// The sender's published identity, before anything else it sends.
-    Identity(Vec<u8>),
-    Hello(Vec<u8>),
-    Challenge(Vec<u8>),
-    /// A COSE_Sign1 over the transcript.
-    Proof(Vec<u8>),
-    /// A task message, inside an established session (WP-11).
+    /// The member's first frame: [`Open`].
+    Open(Vec<u8>),
+    /// The coordinator's answer to it: [`Proved`].
+    Proved(Vec<u8>),
+    /// A request or a task message, inside an established session (WP-11).
     Task(Vec<u8>),
     /// The other side refused: a stable code, nothing more.
-    Refusal {
-        code: String,
-    },
+    Refusal { code: String },
 }
 
 impl Frame {
     fn name(&self) -> &'static str {
         match self {
-            Self::Identity(_) => "identity",
-            Self::Hello(_) => "hello",
-            Self::Challenge(_) => "challenge",
-            Self::Proof(_) => "proof",
+            Self::Open(_) => "open",
+            Self::Proved(_) => "proved",
             Self::Task(_) => "task",
             Self::Refusal { .. } => "refusal",
         }
@@ -122,6 +117,13 @@ impl Refusal {
             reason: reason.into(),
         }
     }
+
+    pub(crate) fn forbidden(reason: impl Into<String>) -> Self {
+        Self {
+            code: codes::common::FORBIDDEN,
+            reason: reason.into(),
+        }
+    }
 }
 
 impl std::fmt::Display for Refusal {
@@ -132,42 +134,112 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// What a side knew of its peer when a session was refused: recorded with the refusal.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// What the coordinator knew of the member when a session was refused: recorded with the refusal.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Known {
-    pub peer: Option<[u8; 16]>,
-    pub epoch: Option<u64>,
+    /// The token's `sub`.
+    pub subject: Option<String>,
     pub operation: Option<Operation>,
 }
 
-/// An established session, from one side.
+/// The space a session acts for, as the coordinator's registrar holds its registration: the
+/// registration whose `identifier` is the token's `sub` and whose attestation key the connection's
+/// client certificate proves.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    pub identifier: Identifier,
+    pub host_id: [u8; 16],
+    pub plane_id: [u8; 16],
+    pub boot_id: [u8; 16],
+}
+
+/// What admits a session beside its token: the member's space, the Host identity its enrollment
+/// at this Control Plane proved, and that identity's presentation.
+#[derive(Debug, Clone)]
+pub struct Admitted {
+    pub member: Member,
+    pub host: Verified,
+    pub presentation: Vec<u8>,
+}
+
+/// Whether the token of a session still stands, and the Authority Plane's revocations were read
+/// within `revocation.max_staleness`: asked at every frame and inside every commit a request makes.
+pub type Stands = Arc<dyn Fn() -> Result<(), Refusal> + Send + Sync>;
+
+/// An established session, as the coordinator holds it.
+#[derive(Clone)]
 pub struct Session {
-    /// This side's role.
-    pub role: Role,
-    pub peer: [u8; 16],
-    pub peer_epoch: u64,
-    /// What the peer declared: for compatibility and audit only, never authority.
-    pub peer_declared_assurance: AssuranceProfile,
+    /// Who the token names: its issuer and `sub`.
+    pub principal: Principal,
+    /// The registration the coordinator holds for that `sub` under the attestation key the
+    /// connection proves: `None` only for `prove`.
+    pub registration: Option<Member>,
+    /// What the member declared: for compatibility and audit only, never authority.
+    pub declared_assurance: AssuranceProfile,
     pub operation: Operation,
     pub membership_id: Option<String>,
     pub task: Option<String>,
-    /// The digest of the one request the session serves (`enroll`, `membership`).
-    pub request_digest: Option<permguard_objects::digest::Digest>,
+    /// The token the session was opened with, as the transport verified it: its `exp` bounds
+    /// every lease issued on the session, its elements every task the session runs.
+    pub token: TokenGrant,
+    /// The token's standing, asked again at every frame and in every commit.
+    pub stands: Stands,
 }
 
-/// What serves the one request of an `enroll` or `membership` session (WP-4.1): the
-/// memberships, composed by the server.
+impl Session {
+    /// Refuses once the session's token no longer stands.
+    pub fn stands(&self) -> Result<(), Refusal> {
+        (self.stands)()
+    }
+
+    /// Refuses a task whose operation the session's token does not hold on the task's selector
+    /// (`req1-iam-community.md` Roles, Tasks are operations; Memberships: a task's session opens
+    /// only when the token holds that operation on the task's selector): `forbidden`, or
+    /// `unavailable` while the Plane runs degraded. A task type the registry holds no operation
+    /// of is held by no token.
+    pub fn holds(&self, operation: &str, selector: &Selector) -> Result<(), Refusal> {
+        self.token
+            .check_selector(operation, selector)
+            .map_err(|refused| {
+                let denial = refused.denial(&self.principal, operation);
+                Refusal {
+                    code: denial.code(),
+                    reason: format!("{} on `{selector}`", denial.message()),
+                }
+            })
+    }
+
+    /// The token's `exp`: no lease issued on this session outlives it.
+    pub fn expires_at(&self) -> u64 {
+        self.token.expires_at
+    }
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("principal", &self.principal)
+            .field("registration", &self.registration)
+            .field("operation", &self.operation)
+            .field("membership_id", &self.membership_id)
+            .field("task", &self.task)
+            .field("expires_at", &self.token.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What serves the one request of an `enroll` or `membership` session, and opens a `task`
+/// session (WP-4.1, WP-4.3): a Control Plane's side of the memberships.
 pub trait Service: Send + Sync {
-    /// Observes a fully proven peer session before it serves any request. Implementations use
-    /// this for durable challenges whose answer is the proof itself (WP-4.8).
+    /// Observes a session before it serves any request: what a durable verification challenge
+    /// whose answer is the session itself reads (WP-4.8).
     fn established(&self, _session: &Session) -> Result<(), Refusal> {
         Ok(())
     }
 
-    /// Answers `request`, whose digest the session's transcript signed; `peer` is the verified
-    /// identity of the initiator, `presentation` the bytes it was verified from and `exporter`
-    /// the connection's RFC 9266 exporter.
+    /// Answers `request`; `peer` is the member's Host identity as its enrollment at this Control
+    /// Plane proved it, `presentation` that identity's presentation and `exporter` the
+    /// connection's RFC 9266 exporter.
     fn serve(
         &self,
         session: &Session,
@@ -185,13 +257,7 @@ pub trait Service: Send + Sync {
         peer: &Verified,
         exporter: &[u8; EXPORTER_BYTES],
         request: &[u8],
-    ) -> Result<(Vec<u8>, Box<dyn TaskSession>), Refusal> {
-        let _ = (session, peer, exporter, request);
-        Err(Refusal {
-            code: codes::host::NOT_SERVED_YET,
-            reason: "this Host serves no task sessions".to_owned(),
-        })
-    }
+    ) -> Result<(Vec<u8>, Box<dyn TaskSession>), Refusal>;
 }
 
 /// One open task session, on its connection: dropped with the connection.
@@ -228,126 +294,79 @@ pub struct TaskRefusal {
     pub end: bool,
 }
 
-/// What both sides need: this Host's identity, its pinned peers, its time and its audit.
+/// One Control Plane space of this Host that coordinates memberships, as its Peer API routes a
+/// session to it by the token's `aud`.
+#[derive(Clone)]
+pub struct CoordinatingSpace {
+    /// The Control Plane's identifier.
+    pub identifier: Identifier,
+    /// Its space: whose `control.attest` set the proof presents.
+    pub plane_id: crate::spaces::PlaneId,
+    /// Its registrations, filled by the Plane once it opened them.
+    pub registrations: Arc<RegistrationSlot>,
+    /// Its side of the memberships.
+    pub service: Arc<dyn Service>,
+    /// Its attestation, what signs the first-contact proof a session opens with.
+    pub attesting: Attesting,
+}
+
+impl std::fmt::Debug for CoordinatingSpace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CoordinatingSpace")
+            .field("identifier", &self.identifier.to_string())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What every session needs of the Host: its time and its audit.
 #[derive(Clone)]
 pub struct Context {
-    pub identity: Arc<Identity>,
-    pub peers: Arc<Peers>,
     pub time: Arc<TimeGuard>,
-    /// What this Host declares in its `hello` or `challenge`.
-    pub declared_assurance: AssuranceProfile,
     /// Where established and refused sessions are recorded; without one nothing is.
     pub audit: Option<Arc<Engine>>,
     /// Where [`SESSIONS`] is counted.
     pub metrics: Metrics,
-    /// What serves an established session's request; without one, every request answers
-    /// `not_served_yet`.
-    pub service: Option<Arc<dyn Service>>,
 }
 
 impl Context {
-    /// This Host's presentation and the epoch it presents, read together: what a challenge or a
-    /// hello names and the proof is signed at (WP-28.5).
-    fn presentation(&self) -> Result<(Vec<u8>, u64), Refusal> {
-        let presented = self
-            .identity
-            .presented()
-            .map_err(|error| Refusal::unavailable(error.to_string()))?;
-        let bytes = Presentation {
-            document: presented.document,
-            successions: presented.successions,
-            first_public_key: self.identity.first_public_key().to_vec(),
-        }
-        .encode()
-        .map_err(|error| Refusal::unavailable(error.to_string()))?;
-        Ok((bytes, presented.epoch))
-    }
-
-    /// Verifies a peer's presentation: an enrolling member from its own chain, any other peer
-    /// from its pin (configured, a membership's, or `extra`, a join's).
-    fn accept(
-        &self,
-        bytes: &[u8],
-        operation: Option<Operation>,
-        extra: Option<&([u8; 16], String)>,
-    ) -> Result<Verified, Refusal> {
-        let presentation =
-            Presentation::decode(bytes).map_err(|error| Refusal::session(error.to_string()))?;
-        let verified = match (operation, extra) {
-            // Only a responder accepts an enrolling peer from its own chain; an initiator always
-            // names the Host it means to reach, by pin.
-            (Some(Operation::Enroll), None) => self.peers.accept_enrolling(&presentation),
-            _ => self.peers.accept(&presentation, extra, operation),
-        }
-        .map_err(|error| match error {
-            peers::PeerRefusal::Storage(_) => Refusal::unavailable(error.to_string()),
-            _ => Refusal::session(error.to_string()),
-        })?;
-        if verified.host_id == self.identity.host_id() {
-            return Err(Refusal::session(
-                "the peer presents this Host's own identity",
-            ));
-        }
-        Ok(verified)
-    }
-
-    /// Signs `transcript` with this Host's key of `epoch`, the one its presentation named.
-    fn prove(&self, transcript: &Transcript, epoch: u64) -> Result<Vec<u8>, Refusal> {
-        let bytes = transcript
-            .encode()
-            .map_err(|error| Refusal::unavailable(error.to_string()))?;
-        self.identity
-            .sign_at(epoch, protected::HOST_PROOF, bytes)
-            .map_err(|error| Refusal::unavailable(error.to_string()))
-    }
-
-    /// Records the session and moves the peer's seen epoch: a session the trail cannot record
-    /// is not established.
-    fn establish(&self, peer: &Verified, session: &Session) -> Result<(), Refusal> {
-        // An enrollment's peer is pinned by nothing yet: its chain moves no seen epoch, or any
-        // client could claim a Host's id and stand in the way of its real sessions. The epoch is
-        // seen from its first session under the membership's pin.
-        if session.operation != Operation::Enroll {
-            self.peers
-                .advance(peer, self.time.now_secs())
-                .map_err(|error| match error {
-                    peers::PeerRefusal::Storage(_) => Refusal::unavailable(error.to_string()),
-                    _ => Refusal::session(error.to_string()),
-                })?;
-        }
-        if let Some(service) = &self.service {
-            service.established(session)?;
-        }
+    /// Records a session established on `admitted`'s registration, and counts it: a session the
+    /// trail cannot record is not established.
+    fn establish(&self, session: &Session) -> Result<(), Refusal> {
         if let Some(audit) = &self.audit {
-            let peer_subject = subject(&session.peer);
-            let target = uuid_text(&session.peer);
-            let facts = [
-                ("role", Fact::Text(session.role.as_str())),
-                ("epoch", Fact::Uint(session.peer_epoch)),
+            let subject = subject_of(&session.principal);
+            let mut facts = vec![
                 ("operation", Fact::Text(session.operation.as_str())),
                 (
                     "declared_assurance",
-                    Fact::Text(session.peer_declared_assurance.as_str()),
+                    Fact::Text(session.declared_assurance.as_str()),
                 ),
             ];
+            let ids = session
+                .registration
+                .as_ref()
+                .map(|member| (uuid_text(&member.host_id), uuid_text(&member.plane_id)));
+            if let Some((host_id, plane_id)) = &ids {
+                facts.push(("host_id", Fact::Text(host_id)));
+                facts.push(("plane_id", Fact::Text(plane_id)));
+            }
+            let mut event = AuditEvent::new(AUDIT_ESTABLISHED, Subject::System(&subject))
+                .with_outcome(AuditOutcome::Ok)
+                .with_facts(&facts);
+            if let Some((_, plane_id)) = &ids {
+                event = event.on(plane_id);
+            }
             audit
-                .append(
-                    &AuditEvent::new(AUDIT_ESTABLISHED, Subject::System(&peer_subject))
-                        .on(&target)
-                        .with_outcome(AuditOutcome::Ok)
-                        .with_facts(&facts),
-                    None,
-                )
+                .append(&event, None)
                 .map_err(|error| Refusal::unavailable(error.to_string()))?;
         }
         self.metrics.count(&SESSIONS, &[(labels::OUTCOME, "ok")]);
         Ok(())
     }
 
-    /// Records a refusal, with what was known of the peer, and counts it; a trail that cannot
+    /// Records a refusal, with what was known of the member, and counts it; a trail that cannot
     /// record it is logged, the session being refused anyway. Also what the listener calls for a
     /// channel it refuses before any frame is read.
-    pub fn refused(&self, role: Role, known: &Known, refusal: &Refusal) {
+    pub fn refused(&self, known: &Known, refusal: &Refusal) {
         self.metrics.count(
             &SESSIONS,
             &[(labels::OUTCOME, "refused"), (labels::REASON, refusal.code)],
@@ -361,84 +380,47 @@ impl Context {
         tracing::warn!(
             event.name = "host.session_refused",
             component = "host",
-            role = role.as_str(),
-            peer = known.peer.as_ref().map(uuid_text).unwrap_or_default(),
+            operation = known.operation.map(Operation::as_str).unwrap_or_default(),
             code = refusal.code,
             reason = %reason,
-            "a peer session was refused"
+            "a membership session was refused"
         );
         let Some(audit) = &self.audit else {
             return;
         };
-        let peer_subject = known.peer.as_ref().map(subject);
-        let target = known.peer.as_ref().map(uuid_text);
         let mut facts = vec![
-            ("role", Fact::Text(role.as_str())),
             ("code", Fact::Text(refusal.code)),
             ("reason", Fact::Text(reason)),
         ];
-        if let Some(epoch) = known.epoch {
-            facts.push(("epoch", Fact::Uint(epoch)));
-        }
         if let Some(operation) = known.operation {
             facts.push(("operation", Fact::Text(operation.as_str())));
         }
-        let mut event = AuditEvent::new(
+        let event = AuditEvent::new(
             AUDIT_REFUSED,
-            peer_subject
+            known
+                .subject
                 .as_deref()
                 .map_or(Subject::Anonymous, Subject::System),
         )
         .with_outcome(AuditOutcome::Refused)
         .with_facts(&facts);
-        if let Some(target) = &target {
-            event = event.on(target);
-        }
         if let Err(error) = audit.append(&event, None) {
             tracing::error!(
                 event.name = "host.session_refusal_unrecorded",
                 component = "host",
                 error = %error,
-                "a refused peer session could not be recorded"
+                "a refused session could not be recorded"
             );
         }
     }
 }
 
-/// The proof `bytes` verified as `peer`'s over exactly `expected`: signed by the key of the
-/// epoch `peer` presented, as a proof, over the transcript this side built. A proof over any
-/// other bytes, a replayed, relayed, reflected or misaddressed one, is refused.
-pub fn verify_proof(peer: &Verified, bytes: &[u8], expected: &[u8]) -> Result<(), Refusal> {
-    if bytes.len() > record::MAX_FRAME_BYTES {
-        return Err(Refusal::session("a proof beyond the frame bound"));
+/// How a principal is named in the trail: its identifier, never its credential.
+fn subject_of(principal: &Principal) -> String {
+    match principal {
+        Principal::Identifier { identifier, .. } => identifier.to_string(),
+        other => other.to_string(),
     }
-    let envelope = Sign1::decode(bytes).map_err(|error| Refusal::session(error.to_string()))?;
-    let header = envelope
-        .header()
-        .map_err(|error| Refusal::session(error.to_string()))?;
-    if header.kid != peer.epoch.to_string().into_bytes() {
-        return Err(Refusal::session(
-            "the proof is signed at another epoch than the one presented",
-        ));
-    }
-    let payload = envelope
-        .verify(peer.suite, &peer.public_key, protected::HOST_PROOF)
-        .map_err(|error| Refusal::session(format!("the proof: {error}")))?;
-    if payload != expected {
-        return Err(Refusal::session(
-            "the proof signs another transcript than this session's",
-        ));
-    }
-    Ok(())
-}
-
-fn nonce() -> Result<[u8; NONCE_BYTES], Refusal> {
-    use ring::rand::SecureRandom as _;
-    let mut bytes = [0u8; NONCE_BYTES];
-    ring::rand::SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| Refusal::unavailable("the OS random source refused"))?;
-    Ok(bytes)
 }
 
 /// A frame this side did not expect now.
@@ -463,29 +445,14 @@ fn refused_by_peer(code: &str) -> Refusal {
 /// A frame beyond [`record::MAX_FRAME_BYTES`]: refused before anything reads it.
 fn oversized(frame: &Frame) -> bool {
     match frame {
-        Frame::Identity(bytes)
-        | Frame::Hello(bytes)
-        | Frame::Challenge(bytes)
-        | Frame::Proof(bytes)
-        | Frame::Task(bytes) => bytes.len() > record::MAX_FRAME_BYTES,
+        Frame::Open(bytes) | Frame::Proved(bytes) | Frame::Task(bytes) => {
+            bytes.len() > record::MAX_FRAME_BYTES
+        }
         Frame::Refusal { code } => code.len() > record::MAX_NAME_BYTES,
     }
 }
 
-/// The challenge a responder issued, waiting for its single proof.
-struct Issued {
-    peer: Verified,
-    /// The presentation `peer` was verified from.
-    presentation: Vec<u8>,
-    hello: Hello,
-    hello_digest: permguard_objects::digest::Digest,
-    challenge: Challenge,
-    challenge_digest: permguard_objects::digest::Digest,
-    /// Monotonic, from the time guard's origin.
-    issued: Duration,
-}
-
-/// An established session, the initiator and the presentation it was verified from.
+/// An established session waiting for its request, with the member's Host identity.
 struct Proven {
     session: Session,
     peer: Verified,
@@ -493,35 +460,68 @@ struct Proven {
 }
 
 enum Responding {
-    Identity,
-    /// The initiator's presentation, verified once its `hello` names the operation.
-    Hello(Vec<u8>),
-    Proof(Box<Issued>),
+    Open,
     Established(Box<Proven>),
-    /// The session's one request was answered.
+    /// The session's one request was answered, or a `prove` was.
     Served(Session),
     /// A task session with its lease (WP-4.3): every frame a task message.
     Task(Session, Box<dyn TaskSession>),
     Closed,
 }
 
-/// The responder's side of one channel.
+/// The coordinator's side of one channel.
 pub struct Responder {
     context: Context,
+    space: CoordinatingSpace,
+    /// The Host's identity and rings: what the proof presents.
+    keys: Arc<Registry>,
+    /// The token the channel was opened with, already verified by the transport for its `aud`.
+    actor: Actor,
+    /// The key the connection's client certificate proves.
+    attestation: AttestationKey,
     exporter: [u8; EXPORTER_BYTES],
     state: Responding,
     known: Known,
+    /// The session's place among its principal's and its coordinator's open sessions, given back
+    /// when the responder, and so the channel, ends.
+    admitted: Option<bounds::Admitted>,
 }
 
 impl Responder {
-    /// A responder on a connection whose RFC 9266 exporter is `exporter`.
-    pub fn new(context: Context, exporter: [u8; EXPORTER_BYTES]) -> Self {
+    /// A responder for `space`, reached by `actor`'s token on a connection whose client
+    /// certificate proves `attestation` and whose RFC 9266 exporter is `exporter`.
+    pub fn new(
+        context: Context,
+        space: CoordinatingSpace,
+        keys: Arc<Registry>,
+        actor: Actor,
+        attestation: AttestationKey,
+        exporter: [u8; EXPORTER_BYTES],
+    ) -> Self {
+        let subject = match &actor {
+            Actor::Authenticated(context) => Some(subject_of(context.authorization_principal())),
+            _ => None,
+        };
         Self {
             context,
+            space,
+            keys,
+            actor,
+            attestation,
             exporter,
-            state: Responding::Identity,
-            known: Known::default(),
+            state: Responding::Open,
+            known: Known {
+                subject,
+                operation: None,
+            },
+            admitted: None,
         }
+    }
+
+    /// The responder holding `admitted`, its place among the open sessions, for its whole life.
+    pub fn holding(mut self, admitted: bounds::Admitted) -> Self {
+        self.admitted = Some(admitted);
+        self
     }
 
     /// The session, once established.
@@ -533,10 +533,16 @@ impl Responder {
         }
     }
 
-    /// The watch the task session became with its last message, taken once (WP-4.4).
+    /// The watch the task session became with its last message, taken once (WP-4.4): every poll
+    /// and heartbeat asks the session's token again first.
     pub fn take_watch(&mut self) -> Option<Box<dyn Watching>> {
         match &mut self.state {
-            Responding::Task(_, task) => task.take_watch(),
+            Responding::Task(session, task) => task.take_watch().map(|watch| {
+                Box::new(Standing {
+                    watch,
+                    stands: Arc::clone(&session.stands),
+                }) as Box<dyn Watching>
+            }),
             _ => None,
         }
     }
@@ -546,7 +552,7 @@ impl Responder {
     pub fn abort(&mut self, reason: impl Into<String>) -> Refusal {
         let refusal = Refusal::session(reason);
         self.state = Responding::Closed;
-        self.context.refused(Role::Responder, &self.known, &refusal);
+        self.context.refused(&self.known, &refusal);
         refusal
     }
 
@@ -560,7 +566,7 @@ impl Responder {
                 Ok(frames)
             }
             Err(refusal) => {
-                self.context.refused(Role::Responder, &self.known, &refusal);
+                self.context.refused(&self.known, &refusal);
                 Err(refusal)
             }
         }
@@ -576,201 +582,61 @@ impl Responder {
         }
         match (state, frame) {
             (_, Frame::Refusal { code }) => Err(refused_by_peer(&code)),
-            (Responding::Identity, Frame::Identity(bytes)) => {
-                Ok((Responding::Hello(bytes), Vec::new()))
-            }
-            (Responding::Hello(presentation), Frame::Hello(bytes)) => {
-                let hello = Hello::decode(&bytes).map_err(|error| Refusal::session(error.0))?;
-                self.known.operation = Some(hello.operation);
-                let peer = self
-                    .context
-                    .accept(&presentation, Some(hello.operation), None)?;
-                self.known.peer = Some(peer.host_id);
-                self.known.epoch = Some(peer.epoch);
-                let serves_a_request =
-                    matches!(hello.operation, Operation::Enroll | Operation::Membership);
-                if serves_a_request != hello.request_digest.is_some() {
-                    return Err(Refusal::session(
-                        "an enroll or membership hello names its request's digest, and only those",
-                    ));
-                }
-                let scoped = match hello.operation {
-                    // An enrollment names no membership yet, and no task.
-                    Operation::Enroll => hello.membership_id.is_none() && hello.task.is_none(),
-                    // A membership session names the one membership it reads, and no task.
-                    Operation::Membership => hello.membership_id.is_some() && hello.task.is_none(),
-                    // A task session names the one membership and the one task it serves.
-                    Operation::Task => hello.membership_id.is_some() && hello.task.is_some(),
-                };
-                if !scoped {
-                    return Err(Refusal::session(
-                        "the hello names a membership or a task its operation does not take",
-                    ));
-                }
-                if hello.host != peer.host_id || hello.epoch != peer.epoch {
-                    return Err(Refusal::session(
-                        "the hello names another Host or epoch than the identity presented",
-                    ));
-                }
-                // A new session is a lease of sorts: none is granted while the clock is in
-                // anomaly (WP-2.12).
-                let now = self
-                    .context
-                    .time
-                    .lease_now()
-                    .map_err(|anomaly| Refusal::unavailable(anomaly.to_string()))?;
-                let (ours, epoch) = self.context.presentation()?;
-                let challenge = Challenge {
-                    host: self.context.identity.host_id(),
-                    epoch,
-                    declared_assurance: self.context.declared_assurance,
-                    nonce: nonce()?,
-                    expires: u64::try_from(now).unwrap_or(0) + NONCE_LIFETIME.as_secs(),
-                };
-                let challenge_bytes = challenge
-                    .encode()
-                    .map_err(|error| Refusal::unavailable(error.0))?;
-                let frames = vec![
-                    Frame::Identity(ours),
-                    Frame::Challenge(challenge_bytes.clone()),
-                ];
-                Ok((
-                    Responding::Proof(Box::new(Issued {
-                        peer,
-                        presentation,
-                        hello,
-                        hello_digest: hello_digest(&bytes),
-                        challenge,
-                        challenge_digest: challenge_digest(&challenge_bytes),
-                        issued: self.context.time.elapsed(),
-                    })),
-                    frames,
-                ))
-            }
-            // The challenge is consumed here whatever the proof turns out to be.
-            (Responding::Proof(issued), Frame::Proof(bytes)) => {
-                let Issued {
-                    peer,
-                    presentation,
-                    hello,
-                    hello_digest,
-                    challenge,
-                    challenge_digest,
-                    issued,
-                } = *issued;
-                if self.context.time.elapsed().saturating_sub(issued) > NONCE_LIFETIME
-                    || self.context.time.now_secs() > challenge.expires
-                {
-                    return Err(Refusal::session(
-                        "the proof arrived after the challenge expired",
-                    ));
-                }
-                let mut transcript = Transcript {
-                    initiator_host: peer.host_id,
-                    responder_host: challenge.host,
-                    initiator_epoch: peer.epoch,
-                    responder_epoch: challenge.epoch,
-                    nonce_a: hello.nonce,
-                    nonce_b: challenge.nonce,
-                    membership_id: hello.membership_id.clone(),
-                    task: hello.task.clone(),
-                    operation: hello.operation,
-                    expires_at: challenge.expires,
-                    tls_exporter: self.exporter,
-                    hello_digest,
-                    challenge_digest,
-                    signer: Role::Initiator,
-                    request_digest: hello.request_digest.clone(),
-                };
-                let expected = transcript
-                    .encode()
-                    .map_err(|error| Refusal::unavailable(error.0))?;
-                verify_proof(&peer, &bytes, &expected)?;
-                transcript.signer = Role::Responder;
-                let proof = self
-                    .context
-                    .prove(&transcript, transcript.responder_epoch)?;
-                let session = Session {
-                    role: Role::Responder,
-                    peer: peer.host_id,
-                    peer_epoch: peer.epoch,
-                    peer_declared_assurance: hello.declared_assurance,
-                    operation: hello.operation,
-                    membership_id: hello.membership_id,
-                    task: hello.task,
-                    request_digest: hello.request_digest,
-                };
-                self.context.establish(&peer, &session)?;
-                Ok((
-                    Responding::Established(Box::new(Proven {
-                        session,
-                        peer,
-                        presentation,
-                    })),
-                    vec![Frame::Proof(proof)],
-                ))
-            }
-            // The one request of an `enroll` or `membership` session: its bytes are the ones the
-            // transcript signed the digest of (WP-4.1).
+            (Responding::Open, Frame::Open(bytes)) => self.open(&bytes),
+            // The one request of an `enroll` or `membership` session.
             (Responding::Established(proven), Frame::Task(bytes))
-                if proven.session.request_digest.is_some() =>
+                if proven.session.operation != Operation::Task =>
             {
                 let Proven {
                     session,
                     peer,
                     presentation,
                 } = *proven;
-                if session.request_digest.as_ref() != Some(&membership_request_digest(&bytes)) {
-                    return Err(Refusal::session(
-                        "the request is not the one the transcript signed",
-                    ));
-                }
-                let Some(service) = self.context.service.clone() else {
-                    return Ok((
-                        Responding::Served(session),
-                        vec![Frame::Refusal {
-                            code: codes::host::NOT_SERVED_YET.to_owned(),
-                        }],
-                    ));
-                };
-                let answer =
-                    service.serve(&session, &peer, &presentation, &self.exporter, &bytes)?;
+                session.stands()?;
+                let answer = self.space.service.serve(
+                    &session,
+                    &peer,
+                    &presentation,
+                    &self.exporter,
+                    &bytes,
+                )?;
                 Ok((Responding::Served(session), vec![Frame::Task(answer)]))
             }
             // A task session's first frame is its lease request (WP-4.3): the service opens it,
             // or the session ends with the refusal.
             (Responding::Established(proven), Frame::Task(bytes)) => {
                 let Proven { session, peer, .. } = *proven;
-                let Some(service) = self.context.service.clone() else {
-                    return Err(Refusal {
-                        code: codes::host::NOT_SERVED_YET,
-                        reason: "this Host serves no task sessions".to_owned(),
-                    });
-                };
-                let (answer, task) = service.open_task(&session, &peer, &self.exporter, &bytes)?;
+                session.stands()?;
+                let (answer, task) =
+                    self.space
+                        .service
+                        .open_task(&session, &peer, &self.exporter, &bytes)?;
                 Ok((Responding::Task(session, task), vec![Frame::Task(answer)]))
             }
-            // Every later frame is a task message of the open session.
-            (Responding::Task(session, mut task), Frame::Task(bytes)) => match task.message(&bytes)
-            {
-                Ok(answer) => Ok((Responding::Task(session, task), vec![Frame::Task(answer)])),
-                Err(TaskRefusal {
-                    refusal,
-                    end: false,
-                }) => Ok((
-                    Responding::Task(session, task),
-                    vec![Frame::Refusal {
-                        code: refusal.code.to_owned(),
-                    }],
-                )),
-                Err(TaskRefusal { refusal, end: true }) => Err(refusal),
-            },
+            // Every later frame is a task message of the open session, under a token that still
+            // stands: one that expired or was revoked ends the channel.
+            (Responding::Task(session, mut task), Frame::Task(bytes)) => {
+                session.stands()?;
+                match task.message(&bytes) {
+                    Ok(answer) => Ok((Responding::Task(session, task), vec![Frame::Task(answer)])),
+                    Err(TaskRefusal {
+                        refusal,
+                        end: false,
+                    }) => Ok((
+                        Responding::Task(session, task),
+                        vec![Frame::Refusal {
+                            code: refusal.code.to_owned(),
+                        }],
+                    )),
+                    Err(TaskRefusal { refusal, end: true }) => Err(refusal),
+                }
+            }
             (Responding::Served(_), Frame::Task(_)) => Err(Refusal::session(
                 "a second request on a session that serves one",
             )),
             (
                 Responding::Established(..) | Responding::Served(_) | Responding::Task(..),
-                frame @ Frame::Hello(_),
+                frame @ Frame::Open(_),
             ) => Err(Refusal::session(format!(
                 "a {} on an established session: one exchange per connection",
                 frame.name()
@@ -778,282 +644,223 @@ impl Responder {
             (_, frame) => Err(unexpected(&frame)),
         }
     }
-}
 
-/// What an initiator asks a session for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Request {
-    /// The Host the initiator means to reach: a pinned one.
-    pub peer: [u8; 16],
-    pub operation: Operation,
-    pub membership_id: Option<String>,
-    pub task: Option<String>,
-    /// The digest of the request the session will carry (`enroll`, `membership`).
-    pub request_digest: Option<permguard_objects::digest::Digest>,
-    /// The pin a join brings for the coordinator it names, before any membership pins it:
-    /// `(host_id, first fingerprint)`.
-    pub pin: Option<([u8; 16], String)>,
-}
-
-enum Initiating {
-    Start,
-    Identity {
-        hello: Hello,
-        hello_digest: permguard_objects::digest::Digest,
-    },
-    Challenge {
-        peer: Verified,
-        hello: Hello,
-        hello_digest: permguard_objects::digest::Digest,
-    },
-    Proof {
-        peer: Verified,
-        expected: Vec<u8>,
-        session: Session,
-    },
-    Established(Session, Verified),
-    Closed,
-}
-
-/// The initiator's side of one channel.
-pub struct Initiator {
-    context: Context,
-    exporter: [u8; EXPORTER_BYTES],
-    request: Request,
-    state: Initiating,
-    known: Known,
-}
-
-impl Initiator {
-    /// An initiator on a connection whose RFC 9266 exporter is `exporter`.
-    pub fn new(context: Context, exporter: [u8; EXPORTER_BYTES], request: Request) -> Self {
-        Self {
-            context,
-            exporter,
-            known: Known {
-                peer: Some(request.peer),
-                epoch: None,
-                operation: Some(request.operation),
-            },
-            request,
-            state: Initiating::Start,
+    /// The member's `open`: admitted, then answered by the coordinator's proof.
+    fn open(&mut self, bytes: &[u8]) -> Result<(Responding, Vec<Frame>), Refusal> {
+        let open = Open::decode(bytes).map_err(|error| Refusal::session(error.0))?;
+        self.known.operation = Some(open.operation);
+        let registrations = self.space.registrations.get().ok_or_else(|| {
+            Refusal::unavailable(format!(
+                "the registrations of `{}` are not open yet: open the session again",
+                self.space.identifier
+            ))
+        })?;
+        let admitted = registrations.admit(&self.actor, &self.attestation, open.operation)?;
+        let Actor::Authenticated(context) = &self.actor else {
+            return Err(Refusal::forbidden(
+                "a session is opened with an access token",
+            ));
+        };
+        let token = context
+            .token()
+            .cloned()
+            .ok_or_else(|| Refusal::forbidden("a session is opened with an access token"))?;
+        let stands: Stands = {
+            let registrations = Arc::clone(&registrations);
+            let actor = self.actor.clone();
+            Arc::new(move || registrations.stands(&actor))
+        };
+        let session = Session {
+            principal: context.authorization_principal().clone(),
+            registration: admitted.as_ref().map(|admitted| admitted.member.clone()),
+            declared_assurance: open.declared_assurance,
+            operation: open.operation,
+            membership_id: open.membership_id,
+            task: open.task,
+            token,
+            stands,
+        };
+        let proved = self.prove(&open.challenge)?;
+        if admitted.is_some() {
+            self.space.service.established(&session)?;
         }
+        self.context.establish(&session)?;
+        let state = match admitted {
+            None => Responding::Served(session),
+            Some(admitted) => Responding::Established(Box::new(Proven {
+                session,
+                peer: admitted.host,
+                presentation: admitted.presentation,
+            })),
+        };
+        Ok((state, vec![Frame::Proved(proved)]))
     }
 
-    /// The session, once established.
-    pub fn session(&self) -> Option<&Session> {
-        match &self.state {
-            Initiating::Established(session, _) => Some(session),
-            _ => None,
-        }
-    }
-
-    /// The responder's identity, verified from its pin, once the session is established.
-    pub fn peer(&self) -> Option<&Verified> {
-        match &self.state {
-            Initiating::Established(_, peer) => Some(peer),
-            _ => None,
-        }
-    }
-
-    /// Whether the responder proved the identity asked for: from its identity on, whatever comes
-    /// after is the pinned Host's answer, and before it no Host has proved to be that one
-    /// (BUG-0436).
-    pub fn proved(&self) -> bool {
-        matches!(
-            self.state,
-            Initiating::Challenge { .. } | Initiating::Proof { .. } | Initiating::Established(..)
+    /// The `proved` frame for the member's `challenge`: this Host's presentation, its
+    /// `host.operations` statement, the space's first-contact proof binding both to its
+    /// identifier, and the space's `control.attest` statement.
+    fn prove(&self, challenge: &str) -> Result<Vec<u8>, Refusal> {
+        let identity = self
+            .keys
+            .identity()
+            .filter(|identity| !identity.is_retired())
+            .ok_or_else(|| Refusal::unavailable("no Host identity is served on this process"))?;
+        let presentation =
+            crate::api::identity::presentation_of(identity).map_err(Refusal::unavailable)?;
+        let statement =
+            crate::api::identity::ring_statement_of(&self.keys, crate::keys::ring::HOST_OPERATIONS)
+                .map_err(Refusal::unavailable)?;
+        let proof = self
+            .space
+            .attesting
+            .prove(challenge, &presentation, &statement)
+            .map_err(|error| Refusal::unavailable(format!("the first-contact proof: {error}")))?;
+        let attest = crate::api::identity::ring_statement_of(
+            &self.keys,
+            crate::keys::ring::in_space(self.space.plane_id, crate::keys::ring::CONTROL_ATTEST),
         )
+        .map_err(Refusal::unavailable)?;
+        Proved {
+            proof,
+            presentation,
+            statement,
+            attest,
+        }
+        .encode()
+        .map_err(|error| Refusal::unavailable(error.0))
+    }
+}
+
+/// A watch whose every poll and heartbeat asks the session's token first.
+struct Standing {
+    watch: Box<dyn Watching>,
+    stands: Stands,
+}
+
+impl Watching for Standing {
+    fn poll(&mut self) -> Result<Option<Vec<u8>>, Refusal> {
+        (self.stands)()?;
+        self.watch.poll()
     }
 
-    /// The opening frames: this Host's identity and its `hello`.
-    pub fn start(&mut self) -> Result<Vec<Frame>, Refusal> {
-        if !matches!(self.state, Initiating::Start) {
-            return Err(Refusal::session("the session was already started"));
-        }
-        let joining = self
-            .request
-            .pin
-            .as_ref()
-            .is_some_and(|(host_id, _)| *host_id == self.request.peer);
-        if !joining
-            && !self
-                .context
-                .peers
-                .is_pinned(&self.request.peer, Some(self.request.operation))
-        {
-            let refusal = Refusal::session("no pin names the Host asked for");
-            self.context.refused(Role::Initiator, &self.known, &refusal);
-            self.state = Initiating::Closed;
-            return Err(refusal);
-        }
-        let opening = (|| {
-            let (presentation, epoch) = self.context.presentation()?;
-            let hello = Hello {
-                version: VERSION,
-                host: self.context.identity.host_id(),
-                epoch,
-                declared_assurance: self.context.declared_assurance,
-                nonce: nonce()?,
-                operation: self.request.operation,
-                membership_id: self.request.membership_id.clone(),
-                task: self.request.task.clone(),
-                request_digest: self.request.request_digest.clone(),
-            };
-            let bytes = hello
-                .encode()
-                .map_err(|error| Refusal::unavailable(error.0))?;
-            Ok((hello, bytes, presentation))
-        })();
-        let (hello, bytes, identity) = match opening {
-            Ok(opening) => opening,
-            Err(refusal) => {
-                self.context.refused(Role::Initiator, &self.known, &refusal);
-                self.state = Initiating::Closed;
-                return Err(refusal);
-            }
-        };
-        self.state = Initiating::Identity {
-            hello_digest: hello_digest(&bytes),
-            hello,
-        };
-        Ok(vec![Frame::Identity(identity), Frame::Hello(bytes)])
+    fn heartbeat(&mut self) -> Result<Vec<u8>, Refusal> {
+        (self.stands)()?;
+        self.watch.heartbeat()
     }
 
-    /// Ends the channel for a reason the transport found before the session was established.
-    /// Recorded like any refusal.
-    pub fn abort(&mut self, reason: impl Into<String>) -> Refusal {
-        let refusal = Refusal::session(reason);
-        self.state = Initiating::Closed;
-        self.context.refused(Role::Initiator, &self.known, &refusal);
-        refusal
+    fn on_hint(&self, wake: Box<dyn Fn() + Send + Sync>) {
+        self.watch.on_hint(wake);
     }
 
-    /// Takes one frame and answers the frames to send; a refusal ends the channel.
-    pub fn receive(&mut self, frame: Frame) -> Result<Vec<Frame>, Refusal> {
-        let state = std::mem::replace(&mut self.state, Initiating::Closed);
-        match self.step(state, frame) {
-            Ok((state, frames)) => {
-                self.state = state;
-                Ok(frames)
-            }
-            Err(refusal) => {
-                self.context.refused(Role::Initiator, &self.known, &refusal);
-                Err(refusal)
-            }
-        }
+    fn interval(&self) -> std::time::Duration {
+        self.watch.interval()
     }
+}
 
-    fn step(
-        &mut self,
-        state: Initiating,
-        frame: Frame,
-    ) -> Result<(Initiating, Vec<Frame>), Refusal> {
-        if oversized(&frame) {
-            return Err(Refusal::session("a frame beyond the frame bound"));
-        }
-        match (state, frame) {
-            (_, Frame::Refusal { code }) => Err(refused_by_peer(&code)),
-            (
-                Initiating::Identity {
-                    hello,
-                    hello_digest,
-                },
-                Frame::Identity(bytes),
-            ) => {
-                let peer = self.context.accept(
-                    &bytes,
-                    // The responder is always verified by its pin: an enrollment is the
-                    // initiator's, never the responder's.
-                    Some(self.request.operation).filter(|op| *op != Operation::Enroll),
-                    self.request.pin.as_ref(),
-                )?;
-                self.known.epoch = Some(peer.epoch);
-                if peer.host_id != self.request.peer {
-                    return Err(Refusal::session(ANOTHER_HOST));
-                }
-                Ok((
-                    Initiating::Challenge {
-                        peer,
-                        hello,
-                        hello_digest,
-                    },
-                    Vec::new(),
-                ))
-            }
-            (
-                Initiating::Challenge {
-                    peer,
-                    hello,
-                    hello_digest,
-                },
-                Frame::Challenge(bytes),
-            ) => {
-                let challenge =
-                    Challenge::decode(&bytes).map_err(|error| Refusal::session(error.0))?;
-                if challenge.host != peer.host_id || challenge.epoch != peer.epoch {
-                    return Err(Refusal::session(
-                        "the challenge names another Host or epoch than the identity presented",
-                    ));
-                }
-                let mut transcript = Transcript {
-                    initiator_host: hello.host,
-                    responder_host: challenge.host,
-                    initiator_epoch: hello.epoch,
-                    responder_epoch: challenge.epoch,
-                    nonce_a: hello.nonce,
-                    nonce_b: challenge.nonce,
-                    membership_id: hello.membership_id.clone(),
-                    task: hello.task.clone(),
-                    operation: hello.operation,
-                    expires_at: challenge.expires,
-                    tls_exporter: self.exporter,
-                    hello_digest,
-                    challenge_digest: challenge_digest(&bytes),
-                    signer: Role::Initiator,
-                    request_digest: hello.request_digest.clone(),
-                };
-                let proof = self
-                    .context
-                    .prove(&transcript, transcript.initiator_epoch)?;
-                transcript.signer = Role::Responder;
-                let expected = transcript
-                    .encode()
-                    .map_err(|error| Refusal::unavailable(error.0))?;
-                let session = Session {
-                    role: Role::Initiator,
-                    peer: peer.host_id,
-                    peer_epoch: peer.epoch,
-                    peer_declared_assurance: challenge.declared_assurance,
-                    operation: hello.operation,
-                    membership_id: hello.membership_id,
-                    task: hello.task,
-                    request_digest: hello.request_digest,
-                };
-                Ok((
-                    Initiating::Proof {
-                        peer,
-                        expected,
-                        session,
-                    },
-                    vec![Frame::Proof(proof)],
-                ))
-            }
-            (
-                Initiating::Proof {
-                    peer,
-                    expected,
-                    session,
-                },
-                Frame::Proof(bytes),
-            ) => {
-                verify_proof(&peer, &bytes, &expected)?;
-                self.context.establish(&peer, &session)?;
-                Ok((Initiating::Established(session, peer), Vec::new()))
-            }
-            (_, frame) => Err(unexpected(&frame)),
-        }
+/// The `open` frame a member sends first: version 2, its operation, what it names, a fresh
+/// challenge (which it keeps, to check the answer with [`check_proved`]) and its declared profile.
+pub fn open_frame(
+    operation: Operation,
+    membership_id: Option<String>,
+    task: Option<String>,
+    declared_assurance: AssuranceProfile,
+) -> Result<(String, Frame), Refusal> {
+    let challenge = crate::first_contact::challenge().map_err(Refusal::unavailable)?;
+    let bytes = Open {
+        version: VERSION,
+        operation,
+        membership_id,
+        task,
+        challenge: challenge.clone(),
+        declared_assurance,
     }
+    .encode()
+    .map_err(|error| Refusal::unavailable(error.0))?;
+    Ok((challenge, Frame::Open(bytes)))
+}
+
+/// What a member checks of the coordinator's `proved` answer, on a connection whose server showed
+/// `server` (its end entity, DER) and was verified by `trust` as `expected`, the Control Plane its
+/// configuration names (`req1-iam-community.md` Who the server is): the proof's signature under
+/// the end entity of the chain it carries; the chain proving `expected` under `trust` and being
+/// the certificate the TLS server showed; the claims naming the member's `challenge` and
+/// `expected`; the key ring the statement presented; the presentation verifying, its first
+/// fingerprint the one the proof names; the `host.operations` and `control.attest` statements
+/// bound to that Host identity. Answers the coordinator Host identity the proof bound to
+/// `expected`, and those two key sets.
+pub fn check_proved(
+    proved: &[u8],
+    challenge: &str,
+    expected: &Identifier,
+    server: &[u8],
+    trust: &dyn ServerTrust,
+    now: u64,
+) -> Result<(Verified, ProvedRings), Refusal> {
+    let proved = Proved::decode(proved).map_err(|error| Refusal::session(error.0))?;
+    let (claims, chain) = crate::first_contact::verify(&proved.proof).map_err(Refusal::session)?;
+    if claims.challenge != challenge {
+        return Err(Refusal::session(
+            "the proof answers another challenge than this session's",
+        ));
+    }
+    if claims.identifier != expected.to_string() {
+        return Err(Refusal::session(format!(
+            "the proof names `{}`, not `{expected}`: whatever answered is another Control Plane",
+            claims.identifier
+        )));
+    }
+    trust.verify(&chain, now).map_err(|why| {
+        Refusal::session(format!(
+            "the proof's attestation does not prove `{expected}`: {why}"
+        ))
+    })?;
+    if chain.first().map(Vec::as_slice) != Some(server) {
+        return Err(Refusal::session(
+            "the proof is signed under another attestation than the one the connection showed",
+        ));
+    }
+    if claims.key_ring != crate::first_contact::ring_digest(&proved.statement) {
+        return Err(Refusal::session(
+            "the proof binds another key ring than the one presented",
+        ));
+    }
+    let presentation =
+        Presentation::decode(&proved.presentation).map_err(|error| Refusal::session(error.0))?;
+    let peer = crate::identity::verify_published(
+        &presentation.document,
+        &presentation.successions,
+        &presentation.first_public_key,
+    )
+    .map_err(|error| Refusal::session(format!("the coordinator's Host identity: {error}")))?;
+    if peer.first_fingerprint() != claims.host_identity {
+        return Err(Refusal::session(
+            "the proof binds another Host identity than the one presented",
+        ));
+    }
+    let statement = |bytes: &[u8], kind: &str| {
+        let statement = crate::membership::record::RingStatement::decode(bytes)
+            .map_err(|error| Refusal::session(error.0))?;
+        crate::membership::verified_ring(&statement, &peer, kind)
+            .map_err(|error| Refusal::session(format!("the coordinator's `{kind}`: {error}")))?;
+        Ok::<_, Refusal>(statement)
+    };
+    let rings = ProvedRings {
+        operations: statement(&proved.statement, crate::keys::ring::HOST_OPERATIONS)?,
+        attest: statement(&proved.attest, crate::keys::ring::CONTROL_ATTEST)?,
+    };
+    Ok((peer, rings))
+}
+
+/// The coordinator's key sets a session's proof presented, each bound to the Host identity the
+/// proof proved (`req1-iam-community.md` Who the server is): what a member verifies what the
+/// coordinator signs under, never a set the coordinator names otherwise.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvedRings {
+    /// `host.operations`: what signs manifests, leases and zone keys.
+    pub operations: crate::membership::record::RingStatement,
+    /// The Control Plane space's `control.attest`: what signs head statements and import
+    /// checkpoints.
+    pub attest: crate::membership::record::RingStatement,
 }
 
 #[cfg(test)]

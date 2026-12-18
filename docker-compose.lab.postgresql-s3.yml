@@ -1,15 +1,15 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 #
-# The split-plane profile with its Control Plane on the `postgresql-s3` backend (iteration 03,
-# WP-28.1): the Control Plane and the Authority Plane keep their state in a PostgreSQL and an S3
-# server of the lab, both over TLS under the lab's authority; the Data Plane keeps its own on its
-# volume, as it always does. Added by `BACKEND=postgresql-s3 scripts/compose-lab.sh split-plane`,
-# never on its own.
+# The split-plane profile with its Control Plane and its Authority Plane on the `postgresql-s3`
+# backend (iteration 03, WP-28.1): each Host keeps its state in a database and a bucket of its own,
+# on a PostgreSQL and an S3 server of the lab, both over TLS under the lab's authority; the Platform,
+# Audit and Inventory Planes and the Data Plane keep theirs on their volumes. Added by
+# `BACKEND=postgresql-s3 scripts/compose-lab.sh split-plane`, never on its own.
 
 services:
-  # The lab's authority also writes the backend's secrets and the bucket's directory.
-  lab-pki:
+  # The lab's authority also signs the servers' certificates and writes the backend's secrets.
+  lab-ca:
     environment: { LAB_BACKEND: postgresql-s3 }
 
   lab-postgres:
@@ -19,8 +19,10 @@ services:
     entrypoint: ["bash", "-c"]
     command:
       - >-
-        install -o postgres -g postgres -m 0600 /lab/pki/lab-postgres.key /var/lib/postgresql/server.key &&
-        install -o postgres -g postgres -m 0644 /lab/pki/lab-postgres.crt /var/lib/postgresql/server.crt &&
+        install -o postgres -g postgres -m 0600 /lab/backend/lab-postgres.key /var/lib/postgresql/server.key &&
+        install -o postgres -g postgres -m 0644 /lab/backend/lab-postgres.crt /var/lib/postgresql/server.crt &&
+        mkdir -p /docker-entrypoint-initdb.d &&
+        printf 'CREATE DATABASE authority OWNER permguard;\n' >/docker-entrypoint-initdb.d/authority.sql &&
         exec docker-entrypoint.sh postgres -c ssl=on
         -c ssl_cert_file=/var/lib/postgresql/server.crt -c ssl_key_file=/var/lib/postgresql/server.key
     environment:
@@ -34,7 +36,7 @@ services:
       timeout: 2s
       retries: 60
     depends_on:
-      lab-pki: { condition: service_completed_successfully }
+      lab-ca: { condition: service_healthy }
 
   lab-s3:
     # Pinned by digest, as the tests' server is.
@@ -45,12 +47,12 @@ services:
     command:
       - >-
         ROOT_SECRET_KEY="$$(cat /lab/backend/s3-secret)" exec /usr/local/bin/versitygw
-        --cert /lab/pki/lab-s3.crt --key /lab/pki/lab-s3.key posix /lab/s3
+        --cert /lab/backend/lab-s3.crt --key /lab/backend/lab-s3.key posix /lab/s3
     environment:
       ROOT_ACCESS_KEY: permguard-lab
     volumes: ["lab:/lab"]
     depends_on:
-      lab-pki: { condition: service_completed_successfully }
+      lab-ca: { condition: service_healthy }
 
   control-plane:
     environment:
@@ -64,6 +66,31 @@ services:
       PERMGUARD_STORAGE_S3_ENDPOINT: https://lab-s3:7070
       PERMGUARD_STORAGE_S3_REGION: us-east-1
       PERMGUARD_STORAGE_S3_BUCKET: permguard
+      PERMGUARD_STORAGE_S3_ACCESS_KEY: permguard-lab
+      PERMGUARD_STORAGE_S3_SECRET_REF: s3-secret
+      PERMGUARD_STORAGE_S3_CA: /lab/pki/ca.crt
+      # The lab's S3 server encrypts nothing it is given: development only.
+      PERMGUARD_STORAGE_S3_ENCRYPTION: none
+      # No key is kept in the clear on this backend: the `file` custody, sealed under a
+      # key-encryption key the lab's authority wrote.
+      PERMGUARD_KEYS_CUSTODY: file
+      PERMGUARD_KEYS_KEK_REF: kek
+    depends_on:
+      lab-postgres: { condition: service_healthy }
+      lab-s3: { condition: service_started }
+
+  authority-plane:
+    environment:
+      LAB_HOST: authority-plane
+      PERMGUARD_STORAGE_BACKEND: postgresql-s3
+      PERMGUARD_STORAGE_POSTGRESQL_HOST: lab-postgres
+      PERMGUARD_STORAGE_POSTGRESQL_DATABASE: authority
+      PERMGUARD_STORAGE_POSTGRESQL_USER: permguard
+      PERMGUARD_STORAGE_POSTGRESQL_PASSWORD_REF: postgres-password
+      PERMGUARD_STORAGE_POSTGRESQL_CA: /lab/pki/ca.crt
+      PERMGUARD_STORAGE_S3_ENDPOINT: https://lab-s3:7070
+      PERMGUARD_STORAGE_S3_REGION: us-east-1
+      PERMGUARD_STORAGE_S3_BUCKET: authority
       PERMGUARD_STORAGE_S3_ACCESS_KEY: permguard-lab
       PERMGUARD_STORAGE_S3_SECRET_REF: s3-secret
       PERMGUARD_STORAGE_S3_CA: /lab/pki/ca.crt

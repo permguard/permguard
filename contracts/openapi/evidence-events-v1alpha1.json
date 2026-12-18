@@ -41,6 +41,16 @@
               "type": "string"
             },
             "x-grpc-field": "event_id"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "description": "The tenant the zone belongs to: `administration`, `application` or a UUID in lower case; `application` when absent. Only that tenant's records are read: a zone of another tenant is one nothing holds.",
+            "schema": {
+              "type": "string"
+            },
+            "x-grpc-field": "tenant"
           }
         ],
         "responses": {
@@ -113,13 +123,13 @@
           }
         },
         "x-grpc-rpc": "permguard.control.v1.EventLog/GetRecord",
-        "description": "Under `evidence.read` on the ledger in the Control Plane's tree, `plane/control/zone/{zone_id}/ledger/{ledger_id}`, authorized before any lookup (WP-6.3c).",
+        "description": "Under `evidence.read` on the ledger in the Control Plane's tree, `plane/control/tenant/{tenant}/profile/native/zone/{zone_id}/ledger/{ledger_id}`, authorized before any lookup (WP-6.3c).",
         "x-permguard-endpoint": {
           "plane": "control",
           "category": "evidence",
           "credential": "access token",
           "operation": "evidence.read",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -147,6 +157,16 @@
               "type": "string"
             },
             "x-grpc-field": "ledger"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "description": "The tenant the zone belongs to: `administration`, `application` or a UUID in lower case; `application` when absent. Only that tenant's records are read: a zone of another tenant is one nothing holds.",
+            "schema": {
+              "type": "string"
+            },
+            "x-grpc-field": "tenant"
           },
           {
             "name": "producer_class",
@@ -419,13 +439,13 @@
           "producer_class"
         ],
         "x-grpc-note": "gRPC-only input fields of `permguard.control.v1.ListRecordsRequest`: `producer_class`.",
-        "description": "Under `evidence.read` on the ledger in the Control Plane's tree, `plane/control/zone/{zone_id}/ledger/{ledger_id}`, authorized before any lookup (WP-6.3c).",
+        "description": "Under `evidence.read` on the ledger in the Control Plane's tree, `plane/control/tenant/{tenant}/profile/native/zone/{zone_id}/ledger/{ledger_id}`, authorized before any lookup (WP-6.3c).",
         "x-permguard-endpoint": {
           "plane": "control",
           "category": "evidence",
           "credential": "access token",
           "operation": "evidence.read",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -454,6 +474,16 @@
               "type": "string"
             },
             "x-grpc-field": "ledger"
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "description": "The tenant the zone belongs to: `administration`, `application` or a UUID in lower case; `application` when absent. Only that tenant's records are read: a zone of another tenant is one nothing holds.",
+            "schema": {
+              "type": "string"
+            },
+            "x-grpc-field": "tenant"
           },
           {
             "name": "from_seq",
@@ -1301,48 +1331,12 @@
         "x-grpc-note": "gRPC GetEventConfigurationResponse omits `producer_classes`, `filters` and `limits`, although the proto comment calls it field for field the JSON document; the handler fills only the six mapped fields."
       },
       "Proof": {
-        "description": "One element of a read's `proof`, switched on `format` (WP-6.2b, as WP-6.1b): the legacy store's batch JWS, or the batch the Host's engine sealed.",
+        "description": "One element of a read's `proof`, naming its `format` (WP-6.2b, as WP-6.1b): the batch the Host's engine sealed.",
         "oneOf": [
-          {
-            "$ref": "#/components/schemas/LegacyProof"
-          },
           {
             "$ref": "#/components/schemas/HostProof"
           }
         ],
-        "x-grpc-message": null,
-        "x-grpc-note": "An element of `proof` of permguard.control.v1.ListRecordsResponse, carried as JSON bytes."
-      },
-      "LegacyProof": {
-        "type": "object",
-        "description": "The legacy store's batch JWS, its members unchanged, naming its format.",
-        "properties": {
-          "format": {
-            "type": "string",
-            "enum": [
-              "legacy-jws-v1"
-            ]
-          },
-          "protected": {
-            "type": "string",
-            "description": "The protected header, base64url."
-          },
-          "payload": {
-            "type": "string",
-            "description": "The payload, base64url: the canonical envelope bytes."
-          },
-          "signature": {
-            "type": "string",
-            "description": "The signature over `protected || \".\" || payload`, base64url."
-          }
-        },
-        "required": [
-          "format",
-          "protected",
-          "payload",
-          "signature"
-        ],
-        "additionalProperties": false,
         "x-grpc-message": null,
         "x-grpc-note": "An element of `proof` of permguard.control.v1.ListRecordsResponse, carried as JSON bytes."
       },

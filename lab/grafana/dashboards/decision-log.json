@@ -254,7 +254,7 @@
     },
     {
       "type": "stat",
-      "title": "Streams closed",
+      "title": "Shipping stalled",
       "datasource": {
         "type": "prometheus",
         "uid": "permguard-prometheus"
@@ -271,7 +271,7 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum(increase(permguard_decisions_streams_closed_total[24h]))",
+          "expr": "max(permguard_stream_shipping_stalled_seconds)",
           "legendFormat": "streams closed",
           "refId": "A"
         }
@@ -290,7 +290,8 @@
                 "value": 1
               }
             ]
-          }
+          },
+          "unit": "s"
         },
         "overrides": []
       },
@@ -303,7 +304,7 @@
         "colorMode": "background",
         "graphMode": "none"
       },
-      "description": "Streams closed permanently after two different records claimed one sequence. Either a bug or an attack; never a retry."
+      "description": "Seconds the longest stream behind its required subscriptions has gone with no acknowledgement from its Control Plane."
     },
     {
       "type": "timeseries",
@@ -342,7 +343,7 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum(rate(permguard_decisions_batches_total{outcome=\"ok\"}[5m]))",
+          "expr": "sum(deriv(permguard_decisions_acked_sequence[5m]))",
           "legendFormat": "batches accepted",
           "refId": "C"
         }
@@ -476,7 +477,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Ingestion refusals, by reason",
+      "title": "Shipping refusals, by outcome",
       "datasource": {
         "type": "prometheus",
         "uid": "permguard-prometheus"
@@ -493,8 +494,8 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum by (reason) (rate(permguard_decisions_refusals_total[5m]))",
-          "legendFormat": "{{reason}}",
+          "expr": "sum by (outcome) (rate(permguard_decisions_shipped_total{outcome!=\"ok\"}[5m]))",
+          "legendFormat": "{{outcome}}",
           "refId": "A"
         }
       ],
@@ -515,7 +516,7 @@
           "placement": "bottom"
         }
       },
-      "description": "`unattributable`: no published key signed it. `unverifiable`: the records are not what the envelope attests. `conflict`: two records at one sequence — terminal. `unavailable`: the store's own fault, and the shipper retries."
+      "description": "Batches a Data Plane shipped that its Control Plane did not take, by outcome: `rejected` is an incident, the batch refused on its merits."
     },
     {
       "type": "timeseries",
@@ -571,7 +572,7 @@
     },
     {
       "type": "timeseries",
-      "title": "How long ingestion takes",
+      "title": "How long shipping takes",
       "datasource": {
         "type": "prometheus",
         "uid": "permguard-prometheus"
@@ -588,7 +589,7 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(permguard_decisions_ingest_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(permguard_stream_ship_freshness_seconds_bucket[5m])))",
           "legendFormat": "p99",
           "refId": "A"
         },
@@ -597,7 +598,7 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(permguard_decisions_ingest_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(permguard_stream_ship_freshness_seconds_bucket[5m])))",
           "legendFormat": "p50",
           "refId": "B"
         }
@@ -620,7 +621,7 @@
           "placement": "bottom"
         }
       },
-      "description": "Accepting one batch, flush included. This is the cost of the promise: a sequence is acknowledged only once it survives a host restart."
+      "description": "From an append waking the shipper to the acknowledgement of everything due then: the evidence's freshness, member to Control Plane."
     },
     {
       "type": "row",
@@ -636,7 +637,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Records stored",
+      "title": "Records acknowledged",
       "datasource": {
         "type": "prometheus",
         "uid": "permguard-prometheus"
@@ -653,7 +654,7 @@
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum(rate(permguard_decisions_records_total[5m]))",
+          "expr": "sum(deriv(permguard_decisions_acked_sequence[5m]))",
           "legendFormat": "records stored",
           "refId": "A"
         }

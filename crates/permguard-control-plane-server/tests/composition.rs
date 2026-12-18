@@ -195,9 +195,9 @@ fn a_clock_anomaly_stops_the_control_planes_head_statements() {
     sign(&statement).expect("the wall clock caught up");
 }
 
-/// WP-2.3: only the Host identity signs a session proof, an identity document, a succession or
-/// a ring binding; the control plane's ring declaring one as its artifact is refused, and its own
-/// declaration names none.
+/// WP-2.3: the content types reserved to the Host, its identity document, a succession, a ring
+/// binding and its session protocol, are no plane's artifact: the control plane's ring declaring
+/// one as its artifact is refused, and its own declaration names none.
 #[test]
 fn the_control_plane_cannot_declare_what_only_the_host_identity_signs() {
     use permguard_host::composition::{Artifact, HOST_RESERVED};
@@ -205,14 +205,14 @@ fn the_control_plane_cannot_declare_what_only_the_host_identity_signs() {
     struct ForgedProof;
 
     impl Artifact for ForgedProof {
-        const TYPE: &'static str = permguard_core::domains::protected::HOST_PROOF;
+        const TYPE: &'static str = permguard_core::domains::protected::HOST_SESSION;
         const RING: permguard_host::composition::RingId =
             permguard_host::composition::CONTROL_ATTEST;
         const TIME_SENSITIVE: bool = false;
     }
 
     let Err(refused) = host().register(Declaration::new("control").signs::<ForgedProof>()) else {
-        panic!("a Host proof is no plane's artifact");
+        panic!("the Host's session protocol is no plane's artifact");
     };
     assert!(
         matches!(&refused, CompositionError::Reserved { artifact, .. } if artifact == ForgedProof::TYPE),
@@ -296,7 +296,7 @@ impl permguard_host::composition::ServingMembers for Members {
         Ok(permguard_host::membership::import::OriginSet {
             revision: [3; 32],
             origins: Vec::new(),
-            pins: Vec::new(),
+            spaces: Vec::new(),
         })
     }
 }
@@ -321,7 +321,12 @@ fn the_import_provider_reads_the_origins_and_signs_checkpoints_and_nothing_else_
     let control = host
         .register(permguard_control_plane_server::module().declaration(&config))
         .expect("the control plane registers");
-    let ledger = permguard_core::authz::Resource::ledger("data", "z", "l");
+    let ledger = permguard_core::authz::Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        "z",
+        "l",
+    );
     control
         .signer::<ImportCheckpointV1>()
         .expect("declared")

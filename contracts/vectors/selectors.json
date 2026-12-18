@@ -1,0 +1,743 @@
+{
+  "comment": "Resources and selectors of the Control, Data, Authority, Audit and Inventory Planes in the native form (iteration 1, SEC-048); see README.md and selectors.py. Every accepted text writes back unchanged, every refusal is `code`, and a selector covers exactly the resources of `covers`, never those of `covers_not`.",
+  "resources": {
+    "accepted": [
+      {
+        "text": "host",
+        "type": "host",
+        "plane": null,
+        "tenant": null,
+        "zone": null,
+        "ledger": null
+      },
+      {
+        "text": "plane/authority",
+        "type": "plane",
+        "plane": "authority",
+        "tenant": null,
+        "zone": null,
+        "ledger": null
+      },
+      {
+        "text": "plane/control",
+        "type": "plane",
+        "plane": "control",
+        "tenant": null,
+        "zone": null,
+        "ledger": null
+      },
+      {
+        "text": "plane/data",
+        "type": "plane",
+        "plane": "data",
+        "tenant": null,
+        "zone": null,
+        "ledger": null
+      },
+      {
+        "text": "plane/audit",
+        "type": "plane",
+        "plane": "audit",
+        "tenant": null,
+        "zone": null,
+        "ledger": null
+      },
+      {
+        "text": "plane/inventory",
+        "type": "plane",
+        "plane": "inventory",
+        "tenant": null,
+        "zone": null,
+        "ledger": null
+      },
+      {
+        "text": "plane/authority/tenant/administration",
+        "type": "tenant",
+        "plane": "authority",
+        "tenant": "administration",
+        "zone": null,
+        "ledger": null
+      },
+      {
+        "text": "plane/authority/tenant/application",
+        "type": "tenant",
+        "plane": "authority",
+        "tenant": "application",
+        "zone": null,
+        "ledger": null
+      },
+      {
+        "text": "plane/control/tenant/application",
+        "type": "tenant",
+        "plane": "control",
+        "tenant": "application",
+        "zone": null,
+        "ledger": null
+      },
+      {
+        "text": "plane/control/tenant/0198f2aa-0000-7000-8000-000000000010",
+        "type": "tenant",
+        "plane": "control",
+        "tenant": "0198f2aa-0000-7000-8000-000000000010",
+        "zone": null,
+        "ledger": null
+      },
+      {
+        "text": "plane/audit/tenant/application",
+        "type": "tenant",
+        "plane": "audit",
+        "tenant": "application",
+        "zone": null,
+        "ledger": null
+      },
+      {
+        "text": "plane/inventory/tenant/administration",
+        "type": "tenant",
+        "plane": "inventory",
+        "tenant": "administration",
+        "zone": null,
+        "ledger": null
+      },
+      {
+        "text": "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010",
+        "type": "zone",
+        "plane": "control",
+        "tenant": "application",
+        "zone": "0198f2aa-0000-7000-8000-000000000010",
+        "ledger": null
+      },
+      {
+        "text": "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/ledger/0198f2aa-0000-7000-8000-000000000020",
+        "type": "ledger",
+        "plane": "control",
+        "tenant": "application",
+        "zone": "0198f2aa-0000-7000-8000-000000000010",
+        "ledger": "0198f2aa-0000-7000-8000-000000000020"
+      },
+      {
+        "text": "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010",
+        "type": "zone",
+        "plane": "data",
+        "tenant": "application",
+        "zone": "0198f2aa-0000-7000-8000-000000000010",
+        "ledger": null
+      },
+      {
+        "text": "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/ledger/0198f2aa-0000-7000-8000-000000000020",
+        "type": "ledger",
+        "plane": "data",
+        "tenant": "application",
+        "zone": "0198f2aa-0000-7000-8000-000000000010",
+        "ledger": "0198f2aa-0000-7000-8000-000000000020"
+      },
+      {
+        "text": "plane/control/tenant/administration/profile/native/zone/delivery",
+        "type": "zone",
+        "plane": "control",
+        "tenant": "administration",
+        "zone": "delivery",
+        "ledger": null
+      },
+      {
+        "text": "plane/control/tenant/0198f2aa-0000-7000-8000-000000000010/profile/native/zone/delivery/ledger/main",
+        "type": "ledger",
+        "plane": "control",
+        "tenant": "0198f2aa-0000-7000-8000-000000000010",
+        "zone": "delivery",
+        "ledger": "main"
+      }
+    ],
+    "refused": [
+      {
+        "text": "plane/control/tenant/application/profile/native",
+        "code": "invalid_argument",
+        "why": "the profile alone names no resource: a zone follows it"
+      },
+      {
+        "text": "plane/control/tenant/application/profile/iam/zone/0198f2aa-0000-7000-8000-000000000010",
+        "code": "invalid_argument",
+        "why": "another profile than `native`"
+      },
+      {
+        "text": "plane/control/tenant/application/profile/Native/zone/0198f2aa-0000-7000-8000-000000000010",
+        "code": "invalid_argument",
+        "why": "`Native` is not `native`"
+      },
+      {
+        "text": "plane/control/tenant/application/profile/*/zone/0198f2aa-0000-7000-8000-000000000010",
+        "code": "invalid_argument",
+        "why": "`profile/*`: a profile is named, never matched"
+      },
+      {
+        "text": "plane/control/tenant/application/profile",
+        "code": "invalid_argument",
+        "why": "a profile without its name"
+      },
+      {
+        "text": "plane/control/tenant/application/zone/0198f2aa-0000-7000-8000-000000000010",
+        "code": "invalid_argument",
+        "why": "no profile where a zone follows"
+      },
+      {
+        "text": "plane/control/tenant/application/zone/0198f2aa-0000-7000-8000-000000000010/ledger/0198f2aa-0000-7000-8000-000000000020",
+        "code": "invalid_argument",
+        "why": "no profile where a zone follows"
+      },
+      {
+        "text": "plane/control/zone/0198f2aa-0000-7000-8000-000000000010",
+        "code": "invalid_argument",
+        "why": "today's form: a zone names its tenant and the profile first"
+      },
+      {
+        "text": "plane/data/zone/0198f2aa-0000-7000-8000-000000000010/ledger/0198f2aa-0000-7000-8000-000000000020",
+        "code": "invalid_argument",
+        "why": "today's form: a zone names its tenant and the profile first"
+      },
+      {
+        "text": "plane/authority/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010",
+        "code": "invalid_argument",
+        "why": "only a Control or Data Plane takes a profile"
+      },
+      {
+        "text": "plane/audit/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010",
+        "code": "invalid_argument",
+        "why": "the Audit Plane stops at the tenant"
+      },
+      {
+        "text": "plane/inventory/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010",
+        "code": "invalid_argument",
+        "why": "the Inventory Plane stops at the tenant"
+      },
+      {
+        "text": "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/ledger",
+        "code": "invalid_argument",
+        "why": "a ledger without its id"
+      },
+      {
+        "text": "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/ledger/0198f2aa-0000-7000-8000-000000000020/more",
+        "code": "invalid_argument",
+        "why": "a segment after the ledger"
+      },
+      {
+        "text": "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/table/x",
+        "code": "invalid_argument",
+        "why": "`table` is no level of the tree"
+      },
+      {
+        "text": "plane/control/tenant/billing",
+        "code": "invalid_argument",
+        "why": "`billing` is not a tenant"
+      },
+      {
+        "text": "plane/control/tenant/Application",
+        "code": "invalid_argument",
+        "why": "`Application`, not a tenant"
+      },
+      {
+        "text": "plane/control/tenant/0198F2AA-0000-7000-8000-000000000010",
+        "code": "invalid_argument",
+        "why": "a tenant UUID in upper case"
+      },
+      {
+        "text": "plane/control/tenant",
+        "code": "invalid_argument",
+        "why": "a tenant without its name"
+      },
+      {
+        "text": "plane/control/*",
+        "code": "invalid_argument",
+        "why": "a resource takes no wildcard: a selector does"
+      },
+      {
+        "text": "plane/control/tenant/application/*",
+        "code": "invalid_argument",
+        "why": "a resource takes no wildcard"
+      },
+      {
+        "text": "plane/control/",
+        "code": "invalid_argument",
+        "why": "an empty segment"
+      },
+      {
+        "text": "plane//tenant/application",
+        "code": "invalid_argument",
+        "why": "an empty segment"
+      },
+      {
+        "text": "plane",
+        "code": "invalid_argument",
+        "why": "a Plane without its name"
+      },
+      {
+        "text": "",
+        "code": "invalid_argument",
+        "why": "nothing"
+      },
+      {
+        "text": "plane/con%74rol",
+        "code": "invalid_argument",
+        "why": "percent-encoding"
+      },
+      {
+        "text": "plane/control/tenant/application/profile/native/zone/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "code": "invalid_argument",
+        "why": "a component longer than 128 characters"
+      }
+    ]
+  },
+  "selectors": {
+    "accepted": [
+      {
+        "text": "plane/authority",
+        "form": "exactly",
+        "plane": "authority",
+        "tenant": null,
+        "zone": null,
+        "ledger": null,
+        "covers": [
+          "plane/authority",
+          "plane/authority/tenant/application",
+          "plane/authority/tenant/administration"
+        ],
+        "covers_not": [
+          "plane/control",
+          "plane/control/tenant/application",
+          "plane/audit/tenant/application"
+        ]
+      },
+      {
+        "text": "plane/authority/tenant/application",
+        "form": "exactly",
+        "plane": "authority",
+        "tenant": "application",
+        "zone": null,
+        "ledger": null,
+        "covers": [
+          "plane/authority/tenant/application"
+        ],
+        "covers_not": [
+          "plane/authority",
+          "plane/authority/tenant/administration",
+          "plane/authority/tenant/0198f2aa-0000-7000-8000-000000000010",
+          "plane/control/tenant/application"
+        ]
+      },
+      {
+        "text": "plane/authority/tenant/*",
+        "form": "every_tenant",
+        "plane": "authority",
+        "tenant": null,
+        "zone": null,
+        "ledger": null,
+        "covers": [
+          "plane/authority/tenant/application",
+          "plane/authority/tenant/0198f2aa-0000-7000-8000-000000000010"
+        ],
+        "covers_not": [
+          "plane/authority",
+          "plane/authority/tenant/administration",
+          "plane/control/tenant/application"
+        ]
+      },
+      {
+        "text": "plane/control/*",
+        "form": "under",
+        "plane": "control",
+        "tenant": null,
+        "zone": null,
+        "ledger": null,
+        "covers": [
+          "plane/control",
+          "plane/control/tenant/administration",
+          "plane/control/tenant/application",
+          "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010",
+          "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/ledger/0198f2aa-0000-7000-8000-000000000020"
+        ],
+        "covers_not": [
+          "plane/data",
+          "plane/data/tenant/application",
+          "host",
+          "plane/authority"
+        ]
+      },
+      {
+        "text": "plane/data/*",
+        "form": "under",
+        "plane": "data",
+        "tenant": null,
+        "zone": null,
+        "ledger": null,
+        "covers": [
+          "plane/data",
+          "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010"
+        ],
+        "covers_not": [
+          "plane/control",
+          "plane/control/tenant/application"
+        ]
+      },
+      {
+        "text": "plane/audit/*",
+        "form": "under",
+        "plane": "audit",
+        "tenant": null,
+        "zone": null,
+        "ledger": null,
+        "covers": [
+          "plane/audit",
+          "plane/audit/tenant/application"
+        ],
+        "covers_not": [
+          "plane/inventory",
+          "plane/control/tenant/application"
+        ]
+      },
+      {
+        "text": "plane/inventory/*",
+        "form": "under",
+        "plane": "inventory",
+        "tenant": null,
+        "zone": null,
+        "ledger": null,
+        "covers": [
+          "plane/inventory",
+          "plane/inventory/tenant/0198f2aa-0000-7000-8000-000000000010"
+        ],
+        "covers_not": [
+          "plane/audit"
+        ]
+      },
+      {
+        "text": "plane/control/tenant/application/*",
+        "form": "under",
+        "plane": "control",
+        "tenant": "application",
+        "zone": null,
+        "ledger": null,
+        "covers": [
+          "plane/control/tenant/application",
+          "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010",
+          "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/ledger/0198f2aa-0000-7000-8000-000000000020"
+        ],
+        "covers_not": [
+          "plane/control",
+          "plane/control/tenant/administration",
+          "plane/control/tenant/0198f2aa-0000-7000-8000-000000000010",
+          "plane/data/tenant/application",
+          "plane/authority/tenant/application"
+        ]
+      },
+      {
+        "text": "plane/audit/tenant/application/*",
+        "form": "under",
+        "plane": "audit",
+        "tenant": "application",
+        "zone": null,
+        "ledger": null,
+        "covers": [
+          "plane/audit/tenant/application"
+        ],
+        "covers_not": [
+          "plane/audit",
+          "plane/audit/tenant/administration",
+          "plane/inventory/tenant/application"
+        ]
+      },
+      {
+        "text": "plane/control/tenant/application/profile/native/*",
+        "form": "native",
+        "plane": "control",
+        "tenant": "application",
+        "zone": null,
+        "ledger": null,
+        "covers": [
+          "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010",
+          "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/ledger/0198f2aa-0000-7000-8000-000000000020"
+        ],
+        "covers_not": [
+          "plane/control/tenant/application",
+          "plane/control",
+          "plane/control/tenant/administration/profile/native/zone/0198f2aa-0000-7000-8000-000000000010",
+          "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010"
+        ]
+      },
+      {
+        "text": "plane/data/tenant/0198f2aa-0000-7000-8000-000000000010/profile/native/*",
+        "form": "native",
+        "plane": "data",
+        "tenant": "0198f2aa-0000-7000-8000-000000000010",
+        "zone": null,
+        "ledger": null,
+        "covers": [
+          "plane/data/tenant/0198f2aa-0000-7000-8000-000000000010/profile/native/zone/delivery"
+        ],
+        "covers_not": [
+          "plane/data/tenant/0198f2aa-0000-7000-8000-000000000010",
+          "plane/data/tenant/application/profile/native/zone/delivery"
+        ]
+      },
+      {
+        "text": "plane/control/tenant/*",
+        "form": "every_tenant",
+        "plane": "control",
+        "tenant": null,
+        "zone": null,
+        "ledger": null,
+        "covers": [
+          "plane/control/tenant/application",
+          "plane/control/tenant/0198f2aa-0000-7000-8000-000000000010",
+          "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010"
+        ],
+        "covers_not": [
+          "plane/control",
+          "plane/control/tenant/administration",
+          "plane/control/tenant/administration/profile/native/zone/0198f2aa-0000-7000-8000-000000000010",
+          "plane/data/tenant/application"
+        ]
+      },
+      {
+        "text": "plane/data/tenant/*",
+        "form": "every_tenant",
+        "plane": "data",
+        "tenant": null,
+        "zone": null,
+        "ledger": null,
+        "covers": [
+          "plane/data/tenant/application",
+          "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/ledger/0198f2aa-0000-7000-8000-000000000020"
+        ],
+        "covers_not": [
+          "plane/data",
+          "plane/data/tenant/administration",
+          "plane/control/tenant/application"
+        ]
+      },
+      {
+        "text": "plane/control/tenant/application/profile/native/zone/app/*",
+        "form": "under",
+        "plane": "control",
+        "tenant": "application",
+        "zone": "app",
+        "ledger": null,
+        "covers": [
+          "plane/control/tenant/application/profile/native/zone/app",
+          "plane/control/tenant/application/profile/native/zone/app/ledger/main"
+        ],
+        "covers_not": [
+          "plane/control/tenant/application/profile/native/zone/application2",
+          "plane/control/tenant/application/profile/native/zone/app2",
+          "plane/control/tenant/application",
+          "plane/data/tenant/application/profile/native/zone/app"
+        ]
+      },
+      {
+        "text": "plane/control/tenant/application/profile/native/zone/z1/*",
+        "form": "under",
+        "plane": "control",
+        "tenant": "application",
+        "zone": "z1",
+        "ledger": null,
+        "covers": [
+          "plane/control/tenant/application/profile/native/zone/z1"
+        ],
+        "covers_not": [
+          "plane/control/tenant/application/profile/native/zone/z10",
+          "plane/control/tenant/application/profile/native/zone/z1-b"
+        ]
+      },
+      {
+        "text": "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010",
+        "form": "exactly",
+        "plane": "control",
+        "tenant": "application",
+        "zone": "0198f2aa-0000-7000-8000-000000000010",
+        "ledger": null,
+        "covers": [
+          "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010"
+        ],
+        "covers_not": [
+          "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/ledger/0198f2aa-0000-7000-8000-000000000020",
+          "plane/control/tenant/application"
+        ]
+      },
+      {
+        "text": "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/ledger/0198f2aa-0000-7000-8000-000000000020",
+        "form": "exactly",
+        "plane": "data",
+        "tenant": "application",
+        "zone": "0198f2aa-0000-7000-8000-000000000010",
+        "ledger": "0198f2aa-0000-7000-8000-000000000020",
+        "covers": [
+          "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/ledger/0198f2aa-0000-7000-8000-000000000020"
+        ],
+        "covers_not": [
+          "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010",
+          "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/ledger/main"
+        ]
+      },
+      {
+        "text": "plane/control/tenant/administration/*",
+        "form": "under",
+        "plane": "control",
+        "tenant": "administration",
+        "zone": null,
+        "ledger": null,
+        "covers": [
+          "plane/control/tenant/administration",
+          "plane/control/tenant/administration/profile/native/zone/0198f2aa-0000-7000-8000-000000000010"
+        ],
+        "covers_not": [
+          "plane/control/tenant/application",
+          "plane/control"
+        ]
+      },
+      {
+        "text": "plane/control",
+        "form": "exactly",
+        "plane": "control",
+        "tenant": null,
+        "zone": null,
+        "ledger": null,
+        "covers": [
+          "plane/control"
+        ],
+        "covers_not": [
+          "plane/control/tenant/application",
+          "plane/data"
+        ]
+      }
+    ],
+    "refused": [
+      {
+        "text": "plane/control/tenant/application/profile/iam/*",
+        "code": "invalid_selector",
+        "why": "another profile than `native`"
+      },
+      {
+        "text": "plane/control/tenant/application/profile/iam/zone/0198f2aa-0000-7000-8000-000000000010/*",
+        "code": "invalid_selector",
+        "why": "another profile than `native`"
+      },
+      {
+        "text": "plane/control/tenant/application/profile/Native/*",
+        "code": "invalid_selector",
+        "why": "`Native` is not `native`"
+      },
+      {
+        "text": "plane/control/tenant/application/profile/*",
+        "code": "invalid_selector",
+        "why": "`profile/*`: a profile is named, never matched"
+      },
+      {
+        "text": "plane/control/tenant/application/profile/*/zone/0198f2aa-0000-7000-8000-000000000010/*",
+        "code": "invalid_selector",
+        "why": "`profile/*` before a zone"
+      },
+      {
+        "text": "plane/control/tenant/application/zone/0198f2aa-0000-7000-8000-000000000010/*",
+        "code": "invalid_selector",
+        "why": "no profile where a zone follows: never read as covering the zone"
+      },
+      {
+        "text": "plane/control/tenant/application/zone/0198f2aa-0000-7000-8000-000000000010/ledger/0198f2aa-0000-7000-8000-000000000020",
+        "code": "invalid_selector",
+        "why": "no profile where a zone follows"
+      },
+      {
+        "text": "plane/control/zone/0198f2aa-0000-7000-8000-000000000010/*",
+        "code": "invalid_selector",
+        "why": "today's `plane/<plane>/zone/…`"
+      },
+      {
+        "text": "plane/data/zone/0198f2aa-0000-7000-8000-000000000010/ledger/0198f2aa-0000-7000-8000-000000000020",
+        "code": "invalid_selector",
+        "why": "today's `plane/<plane>/zone/…`"
+      },
+      {
+        "text": "plane/control/tenant/application/profile/native",
+        "code": "invalid_selector",
+        "why": "the profile alone, without a zone or `/*`"
+      },
+      {
+        "text": "plane/authority/tenant/application/*",
+        "code": "invalid_selector",
+        "why": "`plane/authority/tenant/<tenant>` never takes `/*`"
+      },
+      {
+        "text": "plane/authority/tenant/0198f2aa-0000-7000-8000-000000000010/*",
+        "code": "invalid_selector",
+        "why": "`plane/authority/tenant/<tenant>` never takes `/*`"
+      },
+      {
+        "text": "plane/authority/tenant/application/profile/native/*",
+        "code": "invalid_selector",
+        "why": "only a Control or Data Plane takes a profile"
+      },
+      {
+        "text": "plane/audit/tenant/application/profile/native/*",
+        "code": "invalid_selector",
+        "why": "the Audit Plane stops at the tenant"
+      },
+      {
+        "text": "plane/inventory/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*",
+        "code": "invalid_selector",
+        "why": "the Inventory Plane stops at the tenant"
+      },
+      {
+        "text": "plane/control/tenant/application/profile/native/zone/*",
+        "code": "invalid_selector",
+        "why": "`zone/*`: a zone is named, never matched"
+      },
+      {
+        "text": "plane/control/tenant/billing/*",
+        "code": "invalid_selector",
+        "why": "`billing` is not a tenant"
+      },
+      {
+        "text": "plane/control/tenant/Application/*",
+        "code": "invalid_selector",
+        "why": "`Application`, not a tenant"
+      },
+      {
+        "text": "plane/control/tenant/0198F2AA-0000-7000-8000-000000000010/profile/native/*",
+        "code": "invalid_selector",
+        "why": "a tenant UUID in upper case"
+      },
+      {
+        "text": "plane/*/tenant/application/*",
+        "code": "invalid_selector",
+        "why": "`*` only ends a selector"
+      },
+      {
+        "text": "plane/control/*/zone/0198f2aa-0000-7000-8000-000000000010",
+        "code": "invalid_selector",
+        "why": "`*` only ends a selector"
+      },
+      {
+        "text": "plane/control/tenant/*/profile/native/*",
+        "code": "invalid_selector",
+        "why": "`*` only ends a selector"
+      },
+      {
+        "text": "plane/control/",
+        "code": "invalid_selector",
+        "why": "an empty segment"
+      },
+      {
+        "text": "plane/control//*",
+        "code": "invalid_selector",
+        "why": "an empty segment"
+      },
+      {
+        "text": "*",
+        "code": "invalid_selector",
+        "why": "a wildcard alone names no Plane"
+      },
+      {
+        "text": "",
+        "code": "invalid_selector",
+        "why": "nothing"
+      }
+    ]
+  }
+}

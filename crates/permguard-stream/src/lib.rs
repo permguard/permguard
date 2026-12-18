@@ -62,9 +62,7 @@ pub mod signers;
 pub mod window;
 
 pub use cursor::{Cursor, CursorError, CursorKey, Position};
-pub use descriptor::{
-    Registered, RegistryError, Role, StreamDescriptor, StreamIdentity, StreamRegistry,
-};
+pub use descriptor::{RegistryError, Role, StreamDescriptor, StreamIdentity, StreamRegistry};
 pub use frontier::Frontier;
 pub use name::{PositionError, StreamPosition, is_portable_name};
 pub use signers::{MAX_SIGNER_SPANS, SIGNERS_FILE, SignerError, SignerSpan, Signers};

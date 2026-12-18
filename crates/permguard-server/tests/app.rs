@@ -41,6 +41,22 @@ impl SecretStore for StubSecrets {
     }
 }
 
+/// A secret store answering every reference with one value: a key-encryption key.
+struct OneSecret(&'static [u8]);
+
+impl SecretStore for OneSecret {
+    fn name(&self) -> &'static str {
+        "one-secret"
+    }
+
+    fn resolve(
+        &self,
+        _reference: &SecretRef,
+    ) -> std::result::Result<Secret, permguard_core::SecretError> {
+        Ok(Secret::new(self.0.to_vec()))
+    }
+}
+
 /// What the services of a test observed, in the order they observed it.
 #[derive(Clone, Default)]
 struct Journal(Arc<Mutex<Vec<String>>>);
@@ -126,6 +142,12 @@ fn app_waiting() -> App {
         Box::new(MemoryStorage::new()),
         Box::new(RecordingAuditSink::new()),
     )
+    // Every space starts with its attestation, the Host's included: written once its identity
+    // is open, where the test's configuration names it.
+    .with_host_attestation_provisioner(|config, host_id| {
+        permguard_host::attestation::testing::provision_host(config, host_id)
+            .map_err(anyhow::Error::msg)
+    })
 }
 
 /// Writes a configuration file under the test's own directory and returns its path.
@@ -155,6 +177,34 @@ fn config_file(name: &str, contents: &str) -> std::path::PathBuf {
         format!(
             "working_dir: {}\n{contents}",
             volume.to_str().expect("a UTF-8 path")
+        )
+    };
+    // The Platform Plane every Host reads its Planes from, under an anchor of the test's own:
+    // nobody answers there, and a Host that holds no record yet starts all the same.
+    let contents = if contents.contains("\nplatform:") || contents.starts_with("platform:") {
+        contents
+    } else {
+        let anchor = dir.join(format!("{name}-platform-anchor.pem"));
+        fs::write(
+            &anchor,
+            permguard_host::x509::testing::Ca::new("the test's platform anchor", None).pem(),
+        )
+        .expect("writing the platform anchor");
+        format!(
+            "platform:\n  url: https://localhost:1\n  identifier: \
+             permguard://localhost/global/local/platform-plane\n  anchor: {}\n{contents}",
+            anchor.to_str().expect("a UTF-8 path")
+        )
+    };
+    // The Host's attestation, which every start needs, beside the file.
+    let contents = if contents.contains("\nattestation:") || contents.starts_with("attestation:") {
+        contents
+    } else {
+        let at = |what: &str| dir.join(format!("{name}-host.{what}"));
+        format!(
+            "attestation:\n  cert: {}\n  key: {}\n{contents}",
+            at("pem").to_str().expect("a UTF-8 path"),
+            at("key").to_str().expect("a UTF-8 path")
         )
     };
     fs::write(&path, contents).expect("writing the fixture configuration file");
@@ -192,6 +242,12 @@ async fn output_of(app: &App, action: &Action) -> String {
 /// none, instead of running on the directory it names.
 #[tokio::test]
 async fn test_a_backend_with_no_volume_serves_nothing_here_and_refuses_volume_commands() {
+    // A named command reads no configuration file: its backend comes from the process's
+    // environment, which a test sets only in a process of its own, this test run again there.
+    if let Ok(volume) = env::var(NAMED_COMMAND_VOLUME) {
+        a_migration_is_refused_where_the_environment_names_no_volume(Path::new(&volume)).await;
+        return;
+    }
     let path = config_file(
         "no-volume",
         &format!(
@@ -209,22 +265,55 @@ async fn test_a_backend_with_no_volume_serves_nothing_here_and_refuses_volume_co
     );
 
     let volume = path.with_file_name("no-volume-volume");
+    let child = std::process::Command::new(env::current_exe().expect("the test binary is known"))
+        .args([
+            "--exact",
+            "test_a_backend_with_no_volume_serves_nothing_here_and_refuses_volume_commands",
+            "--nocapture",
+        ])
+        .env(NAMED_COMMAND_VOLUME, &volume)
+        .envs([
+            ("PERMGUARD_STORAGE_BACKEND", "postgresql-s3"),
+            ("PERMGUARD_STORAGE_POSTGRESQL_HOST", "db.internal"),
+            ("PERMGUARD_STORAGE_POSTGRESQL_DATABASE", "permguard"),
+            ("PERMGUARD_STORAGE_POSTGRESQL_USER", "permguard"),
+            ("PERMGUARD_STORAGE_S3_ENDPOINT", "https://s3.internal:9000"),
+            ("PERMGUARD_STORAGE_S3_REGION", "eu-west-1"),
+            ("PERMGUARD_STORAGE_S3_BUCKET", "permguard"),
+            ("PERMGUARD_STORAGE_S3_ACCESS_KEY", "AKIA"),
+            ("PERMGUARD_STORAGE_S3_SECRET_REF", "s3-secret"),
+        ])
+        .output()
+        .expect("the test binary runs");
+    let said = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && said.contains("1 passed"),
+        "{said}{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    assert!(!volume.exists(), "nothing was claimed or created");
+}
+
+/// Where the child of [`test_a_backend_with_no_volume_serves_nothing_here_and_refuses_volume_commands`]
+/// is told the volume its migration names: set only in that child, whose environment names the
+/// backend. Outside `PERMGUARD_`, so the configuration never reads it.
+const NAMED_COMMAND_VOLUME: &str = "APP_TEST_NAMED_COMMAND_VOLUME";
+
+/// `migrate status --volume <volume>` in a process whose environment names `postgresql-s3`: refused
+/// `storage_backend_unsupported`, nothing claimed or created.
+async fn a_migration_is_refused_where_the_environment_names_no_volume(volume: &Path) {
     let migrate = Cli::try_parse_from([
         "demo-x",
         "migrate",
-        "events",
+        "status",
         "--volume",
         volume.to_str().expect("a UTF-8 path"),
-        "--backup",
-        "snapshot-1",
-        "--config",
-        path.to_str().expect("a UTF-8 path"),
     ])
     .expect("the command parses")
     .action()
     .expect("the invocation resolves to an action");
     let refused = app()
-        .dispatch_to(&migrate, &mut sink)
+        .dispatch_to(&migrate, &mut Vec::new())
         .await
         .expect_err("a migration acts on a volume");
     let said = format!("{refused:#}");
@@ -576,7 +665,7 @@ async fn test_a_production_host_without_a_volume_claim_does_not_start() {
     let path = config_file(
         "production-unclaimed",
         &format!(
-            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  checkpoint_export_lag: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\n{SERVABLE}"
+            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  audit_ingestion_lag: 1d\n  audit_acknowledgement_lag: 1d\n  audit_silence: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\n{SERVABLE}"
         ),
     );
     let refused = app()
@@ -674,9 +763,9 @@ async fn test_two_planes_declaring_one_artifact_do_not_start() {
     let app = app()
         .with_plane_declaration(|_| {
             Some((
-                "data",
+                "edge",
                 true,
-                Declaration::new("data").signs::<DecisionBatchV1>(),
+                Declaration::new("edge").signs::<DecisionBatchV1>(),
             ))
         })
         .with_plane_declaration(|_| {
@@ -694,7 +783,7 @@ async fn test_two_planes_declaring_one_artifact_do_not_start() {
     let message = format!("{refused:#}");
     assert!(message.contains("registering the other plane"), "{message}");
     assert!(
-        message.contains("declared by both `data` and `other`"),
+        message.contains("declared by both `edge` and `other`"),
         "{message}"
     );
 }
@@ -1030,52 +1119,26 @@ fn test_a_secret_shorter_than_256_bits_is_refused() {
 
 const COORDINATING: &str = "public:\n  http: 0.0.0.0:5556\noperations:\n  secrets:\n    provider: environment\n    env_prefix: PERMGUARD_APP_TEST\n    coordinator_root_ref: coordinator-root\n    zone_key_version: \"v4\"\n";
 
-/// WP-3.3: the coordinator root is resolved, at least 256 bits, and witnessed under its role at
-/// the zone key version; without the setting the Host coordinates nothing.
+/// WP-3.3, D-617: no configured root keys a zone. A configuration that still names
+/// `operations.secrets.coordinator_root_ref` is refused at start, naming the zone roots each Control
+/// Plane's space mints per tenant, which replace it: no fallback, no alias (S-001).
 #[test]
-fn test_the_coordinator_root_is_resolved_witnessed_and_bound_to_this_host() {
+fn test_a_configured_coordinator_root_is_refused_naming_what_replaces_it() {
     let path = config_file("coordinating", COORDINATING);
-    let app = app();
-    let config = app
+    let refused = app()
         .config_for(&serve_action(&path))
-        .expect("the config builds");
-    let volume = pseudonym_volume("coordinating");
-    let store = secrets();
-    let coordinator = app
-        .coordinator_for(&config, Some(store.as_ref()), &witnesses(&volume), HOST_ID)
-        .expect("resolved")
-        .expect("the configuration names one");
-    assert_eq!(coordinator.authority(), HOST_ID);
-    assert_eq!(coordinator.version().to_string(), "v4");
-    assert!(
-        volume
-            .host()
-            .path()
-            .join("state/witness/by-role/coordinator/v4")
-            .exists()
-    );
-
-    let short: Box<dyn SecretStore> = Box::new(ShortSecret);
-    let refused = app
-        .coordinator_for(
-            &config,
-            Some(short.as_ref()),
-            &witnesses(&pseudonym_volume("short-root")),
-            HOST_ID,
-        )
         .err()
         .map(|error| format!("{error:#}"))
-        .expect("a short root is refused");
-    assert!(refused.contains("at least 32"), "{refused}");
-
-    let plain = app
-        .config_for(&serve_action(&config_file("not-coordinating", SERVABLE)))
-        .expect("the config builds");
+        .expect("refused at start");
     assert!(
-        app.coordinator_for(&plain, Some(store.as_ref()), &witnesses(&volume), HOST_ID)
-            .expect("nothing to resolve")
-            .is_none()
+        refused.contains("coordinator_root_ref")
+            && refused.contains("removed")
+            && refused.contains("spaces/<plane_id>/secrets/tenants/<tenant>/zone-root"),
+        "{refused}"
     );
+    app()
+        .config_for(&serve_action(&config_file("not-coordinating", SERVABLE)))
+        .expect("without it the configuration builds");
 }
 
 /// A section of the kind a crate outside this workspace would define — and not about keys.
@@ -1302,6 +1365,10 @@ async fn test_a_clock_set_back_across_a_restart_degrades_time_and_is_recorded() 
         Box::new(MemoryStorage::new()),
         Box::new(SharedActions(Arc::clone(&actions))),
     )
+    .with_host_attestation_provisioner(|config, host_id| {
+        permguard_host::attestation::testing::provision_host(config, host_id)
+            .map_err(anyhow::Error::msg)
+    })
     .with_shutdown_signal(|| Box::pin(std::future::ready(())))
     .with_service(Box::new(DegradedAtStart(journal.clone())));
 
@@ -1485,6 +1552,10 @@ async fn test_a_run_leaves_its_records_in_verified_trails_on_the_volume() {
         Box::new(MemoryStorage::new()),
         Box::new(SharedActions(Arc::clone(&actions))),
     )
+    .with_host_attestation_provisioner(|config, host_id| {
+        permguard_host::attestation::testing::provision_host(config, host_id)
+            .map_err(anyhow::Error::msg)
+    })
     .with_shutdown_signal(|| Box::pin(std::future::ready(())));
     app.dispatch_to(&serve_action(&path), &mut Vec::new())
         .await
@@ -1679,6 +1750,9 @@ async fn test_after_an_identity_reset_the_server_starts_with_the_configuration_u
     let retired = identity.join("retired").join(&old_text);
     fs::create_dir_all(&retired).expect("created");
     fs::copy(aside.join("INIT"), retired.join("INIT")).expect("kept");
+    // A new Host is attested anew: the old Host's attestation names its `host_id`.
+    let attested = path.with_file_name("identity-reset-start-host.pem");
+    fs::remove_file(&attested).expect("the old Host's attestation");
 
     serve()
         .await
@@ -1705,7 +1779,7 @@ async fn test_a_production_volume_without_an_identity_refuses_to_start_and_mints
     let path = config_file(
         "identity-production-unprovisioned",
         &format!(
-            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  checkpoint_export_lag: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\n{SERVABLE}"
+            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  audit_ingestion_lag: 1d\n  audit_acknowledgement_lag: 1d\n  audit_silence: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\n{SERVABLE}"
         ),
     );
     let volume = volume_of(&path);
@@ -1737,7 +1811,7 @@ async fn test_a_production_volume_holds_no_plaintext_identity_key() {
     let path = config_file(
         "identity-production-plaintext",
         &format!(
-            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  checkpoint_export_lag: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\n{SERVABLE}"
+            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  audit_ingestion_lag: 1d\n  audit_acknowledgement_lag: 1d\n  audit_silence: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\n{SERVABLE}"
         ),
     );
     let volume = volume_of(&path);
@@ -1765,7 +1839,7 @@ async fn test_a_production_volume_holds_no_plaintext_identity_key() {
     let path = config_file(
         "identity-production-plaintext",
         &format!(
-            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  checkpoint_export_lag: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\nworking_dir: {}\nhost:\n  identity:\n    witness: {witness}\n{SERVABLE}",
+            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  audit_ingestion_lag: 1d\n  audit_acknowledgement_lag: 1d\n  audit_silence: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\nworking_dir: {}\nhost:\n  identity:\n    witness: {witness}\n{SERVABLE}",
             volume.display()
         ),
     );
@@ -1790,7 +1864,7 @@ async fn test_a_production_volume_holds_no_plaintext_identity_key() {
     let path = config_file(
         "identity-production-plaintext",
         &format!(
-            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  checkpoint_export_lag: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\n  keys:\n    custody: development\nworking_dir: {}\nhost:\n  identity:\n    witness: {witness}\n{SERVABLE}",
+            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  audit_ingestion_lag: 1d\n  audit_acknowledgement_lag: 1d\n  audit_silence: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\n  keys:\n    custody: development\nworking_dir: {}\nhost:\n  identity:\n    witness: {witness}\n{SERVABLE}",
             volume.display()
         ),
     );
@@ -1989,21 +2063,18 @@ async fn test_the_witness_is_read_from_its_file() {
 /// secret store holds, and the Host opens with it at the next start.
 #[tokio::test]
 async fn test_the_file_custody_seals_the_identity_key_under_the_kek() {
-    // SAFETY of the test: nextest runs each test in a process of its own.
-    unsafe { std::env::set_var("KEKTEST_HOST_KEK", "0123456789abcdef0123456789abcdef") };
     let path = config_file(
         "custody-file",
         "public:\n  http: 0.0.0.0:5556\noperations:\n  secrets:\n    provider: environment\n    env_prefix: KEKTEST\n  keys:\n    custody: file\n    kek_ref: host-kek\n",
     );
     let volume = volume_of(&path);
     let _ = fs::remove_dir_all(&volume);
-    let custodied = || {
-        app().with_secrets(Box::new(
-            permguard_std::secrets::EnvironmentSecretStore::new("KEKTEST"),
-        ))
-    };
+    // The store the configuration names, holding `host-kek`: given whole, so no test sets the
+    // process's environment another reads.
+    let custodied =
+        |kek: &'static [u8]| app().with_secrets(Box::new(OneSecret(kek)) as Box<dyn SecretStore>);
     for _ in 0..2 {
-        custodied()
+        custodied(b"0123456789abcdef0123456789abcdef")
             .dispatch_to(&serve_action(&path), &mut Vec::new())
             .await
             .expect("the server serves under the file custody");
@@ -2013,8 +2084,7 @@ async fn test_the_file_custody_seals_the_identity_key_under_the_kek() {
     permguard_host::keys::custody::Sealed::decode(&key).expect("a sealed key");
 
     // Another KEK under the same version is refused by its witness, and nothing is replaced.
-    unsafe { std::env::set_var("KEKTEST_HOST_KEK", "fedcba9876543210fedcba9876543210") };
-    let refused = custodied()
+    let refused = custodied(b"fedcba9876543210fedcba9876543210")
         .dispatch_to(&serve_action(&path), &mut Vec::new())
         .await
         .expect_err("another KEK under v1");
@@ -2035,7 +2105,7 @@ async fn test_a_forensic_volume_is_never_served() {
     use permguard_core::assurance::AssuranceProfile;
     use permguard_host::operations::journal::Initiator;
     use permguard_host::operations::mutation::Mutations;
-    use permguard_host::restore::{Marker, Mode, record};
+    use permguard_host::restore::{Marker, Mode, VolumeRestore, record};
     use permguard_host::storage::volume::Volume;
 
     let path = config_file("forensic", SERVABLE);
@@ -2052,13 +2122,16 @@ async fn test_a_forensic_volume_is_never_served() {
         let mutations = Mutations::open_offline(&volume, "test").expect("the journal");
         record(
             &mutations,
-            &volume,
+            &VolumeRestore(&volume),
             &Marker {
                 mode,
                 at: 1_800_000_000,
                 generation: volume.generation(),
                 previous_boot_id: [7; 16],
                 plan_id: [8; 16],
+                awaiting: Vec::new(),
+                settled: Vec::new(),
+                plans: Vec::new(),
             },
             Initiator::System("test".to_owned()),
         )
@@ -2124,7 +2197,7 @@ async fn test_a_production_volume_others_may_reach_refuses_to_start() {
     let path = config_file(
         "hardening-production-open",
         &format!(
-            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  checkpoint_export_lag: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\n{SERVABLE}"
+            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  audit_ingestion_lag: 1d\n  audit_acknowledgement_lag: 1d\n  audit_silence: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  backup:\n    recovery_key: backup-recovery\n    encryption_profile: aes-256-gcm\n    retention: 90d\n    destruction: DESTROY-2026-01\n{SERVABLE}"
         ),
     );
     let volume = volume_of(&path);
@@ -2189,7 +2262,7 @@ async fn test_a_production_deployment_without_a_backup_policy_refuses_to_start()
     let path = config_file(
         "backup-policy-production",
         &format!(
-            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  checkpoint_export_lag: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  backup:\n    encryption_profile: aes-256-gcm\n{SERVABLE}"
+            "assurance:\n  profile: production\n{storage}objectives:\n  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  audit_ingestion_lag: 1d\n  audit_acknowledgement_lag: 1d\n  audit_silence: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n  key_recovery_owner: security-team\noperations:\n  backup:\n    encryption_profile: aes-256-gcm\n{SERVABLE}"
         ),
     );
     let volume = volume_of(&path);
@@ -2222,7 +2295,7 @@ fn production_with(storage_quota: &str, objectives: &str) -> String {
     )
 }
 
-const OBJECTIVES_BUT_THE_OWNER: &str = "  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  checkpoint_export_lag: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n";
+const OBJECTIVES_BUT_THE_OWNER: &str = "  data_loss: 0s\n  recovery_time: 1h\n  max_volume_size: 100G\n  membership_offline_grace: 24h\n  mirror_staleness: 1h\n  evidence_shipping_lag: 1d\n  spool_headroom: 20%\n  audit_ingestion_lag: 1d\n  audit_acknowledgement_lag: 1d\n  audit_silence: 1d\n  backup_interval: 1d\n  restore_test_interval: 30d\n";
 
 async fn refused_with(tag: &str, text: &str) -> String {
     let path = config_file(tag, text);
@@ -2325,4 +2398,25 @@ fn witnesses(
     volume: &permguard_host::storage::volume::Volume,
 ) -> permguard_host::secrets::Witnesses {
     permguard_host::secrets::Witnesses::open(volume).expect("the witnesses open")
+}
+
+/// Every space starts with its own attestation, the Host's included (`req1-iam-community.md` Run a
+/// Plane with its attestation): a Host without one does not start, and says which setting.
+#[tokio::test]
+async fn test_a_host_without_its_attestation_does_not_start() {
+    let path = config_file("unattested", SERVABLE);
+    let text = fs::read_to_string(&path).expect("written");
+    let unattested: Vec<&str> = text.lines().skip(3).collect();
+    assert!(text.starts_with("attestation:"), "{text}");
+    fs::write(&path, unattested.join("\n") + "\n").expect("rewritten");
+
+    let refused = app()
+        .dispatch_to(&serve_action(&path), &mut Vec::new())
+        .await
+        .expect_err("no attestation, no start");
+    let message = format!("{refused:#}");
+    assert!(
+        message.contains("the Host has no attestation") && message.contains("attestation.cert"),
+        "{message}"
+    );
 }

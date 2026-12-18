@@ -13,16 +13,19 @@
 //!
 //! | Case                              | Rule of the contract                                     |
 //! | --------------------------------- | -------------------------------------------------------- |
-//! | `nothing_is_kept`                 | no entry, no document, no checkpoint, nothing listed     |
+//! | `nothing_is_kept`                 | no entry, no document, nothing listed                    |
 //! | `entries_are_added_in_sequence`   | oldest first; one out of sequence is refused             |
-//! | `views_are_kept`                  | a summary, a manifest and an invitation are written      |
+//! | `views_are_kept`                  | a summary and a manifest are written                     |
 //! | `a_document_is_kept_whole`        | read as it was kept, replaced whole, each kind apart     |
 //! | `a_document_is_changed_in_place`  | given as it stands; what the change answers is kept      |
 //! | `a_document_is_removed`           | and none is kept after it                                |
 //! | `documents_are_listed`            | of one kind and one task or membership, by name          |
-//! | `a_checkpoint_is_published_once`  | under its place in its trail                             |
 //! | `entries_together_add_one`        | of the transitions that read one store, one is added     |
 //! | `changes_together_lose_none`      | each is given what the one before it kept                |
+//!
+//! [`apart`] takes how a backend makes the side of a space, by its plane id, two spaces of one Host
+//! on one backend: each keeps its own side, and none reads, lists or changes the other's
+//! (`req1-iam-community.md` Host Space Capabilities, Membership sides; SEC-018, SEC-042).
 
 #![allow(clippy::expect_used, clippy::panic)]
 
@@ -37,7 +40,6 @@ use super::store::{Doc, Listing, MemberStore};
 const M: [u8; 16] = [0x0a; 16];
 const OTHER: [u8; 16] = [0x0b; 16];
 const TASK: &str = "decisions.ship";
-const TRAIL: &str = "security:host";
 
 fn item(n: i64) -> Vec<u8> {
     cbor::encode(&Value::Array(vec![
@@ -75,11 +77,10 @@ fn every_kind(membership: &[u8; 16]) -> Vec<Doc<'_>> {
             membership,
             task: TASK,
         },
-        Doc::Delivered { membership },
         Doc::ZoneReceipt {
             membership,
             task: TASK,
-            resource: "plane/control/zone/z1",
+            resource: "plane/control/tenant/application/profile/native/zone/z1",
         },
         Doc::ReplaySlot {
             membership,
@@ -89,26 +90,6 @@ fn every_kind(membership: &[u8; 16]) -> Vec<Doc<'_>> {
         Doc::Verification { membership },
         Doc::VerificationResult {
             operation: membership,
-        },
-        Doc::Acks {
-            membership,
-            task: TASK,
-        },
-        Doc::TrailName {
-            membership,
-            trail: TRAIL,
-        },
-        Doc::TrailLast {
-            membership,
-            trail: TRAIL,
-        },
-        Doc::TrailAnchor {
-            membership,
-            trail: TRAIL,
-        },
-        Doc::TrailFork {
-            membership,
-            trail: TRAIL,
         },
     ]
 }
@@ -122,9 +103,96 @@ pub fn run<S: MemberStore + ?Sized>(make: &dyn Fn() -> Arc<S>) {
     a_document_is_changed_in_place(&*make());
     a_document_is_removed(&*make());
     documents_are_listed(&*make());
-    a_checkpoint_is_published_once(&*make());
     entries_together_add_one(&*make());
     changes_together_lose_none(&*make());
+}
+
+/// How a backend runs one operation of the membership domain, each store call `work` makes inside
+/// it.
+pub type Operate<'a> = &'a dyn Fn(&mut dyn FnMut(&crate::operations::mutation::Applying<'_>));
+
+/// A coordinator's record of a Host the Authority Plane revoked survives its restart on every
+/// backend (`req1-iam-community.md` Revocation, Host compromised; SEC-003, SEC-042): `open` opens
+/// the side's store as a start does, over what the backend keeps, and `operate` runs one operation
+/// of the membership domain. Recorded once, the Host is revoked in the side opened again, before
+/// any reading of the revocations, and recording it again adds nothing.
+pub fn revoked_hosts_survive_a_restart(
+    open: &dyn Fn() -> Arc<dyn MemberStore>,
+    operate: Operate<'_>,
+) {
+    const REVOKED: [u8; 16] = [0x0c; 16];
+    let side = super::Store::open_in(open(), None).expect("the side opens");
+    assert!(!side.host_revoked(&REVOKED));
+    let mut recorded = Vec::new();
+    operate(&mut |applying| {
+        recorded.push(
+            side.record_revoked_host(applying, &REVOKED, 1_797_000_000)
+                .expect("recorded"),
+        );
+    });
+    assert_eq!(recorded.last(), Some(&true));
+    let restarted = super::Store::open_in(open(), None).expect("the side opens again");
+    assert!(
+        restarted.host_revoked(&REVOKED),
+        "revoked from what the backend keeps, before any reading"
+    );
+    assert!(!restarted.host_revoked(&OTHER));
+    let mut again = Vec::new();
+    operate(&mut |applying| {
+        again.push(
+            restarted
+                .record_revoked_host(applying, &REVOKED, 1_797_000_001)
+                .expect("read"),
+        );
+    });
+    assert_eq!(again.last(), Some(&false), "recorded once");
+}
+
+/// Two spaces of one Host on one backend, `side` making each's store by its plane id: what one
+/// keeps, the other neither holds, lists nor changes, its entries counted from its own first.
+pub fn apart<S: MemberStore + ?Sized>(side: &dyn Fn(crate::spaces::PlaneId) -> Arc<S>) {
+    let billing = side(crate::spaces::PlaneId::from_bytes([0xb1; 16]));
+    let payments = side(crate::spaces::PlaneId::from_bytes([0xb2; 16]));
+    billing
+        .append(1, &item(1))
+        .expect("added to billing's side");
+    assert_eq!(entries(&*billing), vec![item(1)]);
+    assert!(
+        entries(&*payments).is_empty(),
+        "payments' side holds billing's entry"
+    );
+    // Each side's sequence is its own: payments' first entry is its 1.
+    payments
+        .append(1, &item(2))
+        .expect("added to payments' side");
+    assert_eq!(entries(&*billing), vec![item(1)]);
+    assert_eq!(entries(&*payments), vec![item(2)]);
+    let lease = Doc::Lease {
+        membership: &M,
+        task: TASK,
+    };
+    billing.keep(&lease, b"billing's lease").expect("kept");
+    assert_eq!(held(&*payments, &lease), None);
+    assert!(!payments.remove(&lease).expect("removes"));
+    assert_eq!(
+        held(&*billing, &lease).as_deref(),
+        Some(&b"billing's lease"[..])
+    );
+    let slot = Doc::ReplaySlot {
+        membership: &M,
+        task: TASK,
+        slot: 1,
+    };
+    billing.keep(&slot, b"answered").expect("kept");
+    assert!(
+        payments
+            .list(&Listing::ReplaySlots {
+                membership: &M,
+                task: TASK,
+            })
+            .expect("lists")
+            .is_empty()
+    );
 }
 
 fn nothing_is_kept<S: MemberStore + ?Sized>(store: &S) {
@@ -133,7 +201,6 @@ fn nothing_is_kept<S: MemberStore + ?Sized>(store: &S) {
         assert_eq!(held(store, &doc), None, "{doc:?}");
         assert!(!store.remove(&doc).expect("removes"), "{doc:?}");
     }
-    assert_eq!(store.checkpoint(&M, TRAIL, 1).expect("reads"), None);
     for listing in [
         Listing::ZoneReceipts {
             membership: &M,
@@ -143,7 +210,6 @@ fn nothing_is_kept<S: MemberStore + ?Sized>(store: &S) {
             membership: &M,
             task: TASK,
         },
-        Listing::TrailForks { membership: &M },
     ] {
         assert!(
             store.list(&listing).expect("lists").is_empty(),
@@ -185,7 +251,6 @@ fn views_are_kept<S: MemberStore + ?Sized>(store: &S) {
     store
         .keep_manifest(&M, 2, "bb22", b"the manifest of epoch 2")
         .expect("the same again");
-    store.keep_invitation(&M, b"an invitation").expect("kept");
     // A view is no document and no entry.
     assert!(entries(store).is_empty());
     for doc in every_kind(&M) {
@@ -239,7 +304,7 @@ fn a_document_is_kept_whole<S: MemberStore + ?Sized>(store: &S) {
             &Doc::ZoneReceipt {
                 membership: &M,
                 task: TASK,
-                resource: "plane/control/zone/z2"
+                resource: "plane/control/tenant/application/profile/native/zone/z2"
             }
         ),
         None
@@ -258,7 +323,10 @@ fn a_document_is_kept_whole<S: MemberStore + ?Sized>(store: &S) {
 }
 
 fn a_document_is_changed_in_place<S: MemberStore + ?Sized>(store: &S) {
-    let doc = Doc::Delivered { membership: &M };
+    let doc = Doc::Session {
+        membership: &M,
+        task: TASK,
+    };
     // Given none, and what it answers is kept.
     store
         .change(&doc, &mut |held| {
@@ -287,25 +355,24 @@ fn a_document_is_changed_in_place<S: MemberStore + ?Sized>(store: &S) {
         .change(&doc, &mut |_| Ok(Some(b"epoch 2".to_vec())))
         .expect("changed");
     assert_eq!(held(store, &doc).as_deref(), Some(&b"epoch 2"[..]));
-    // A change may keep and read other documents: a checkpoint is kept with its trail's name.
-    let last = Doc::TrailLast {
+    // A change may keep and read other documents: a lease is kept with its task's progress.
+    let progress = Doc::Progress {
         membership: &M,
-        trail: TRAIL,
+        task: TASK,
     };
-    let name = Doc::TrailName {
+    let lease = Doc::Lease {
         membership: &M,
-        trail: TRAIL,
+        task: TASK,
     };
     store
-        .change(&last, &mut |_| {
-            assert_eq!(store.doc(&name)?, None);
-            store.keep(&name, TRAIL.as_bytes())?;
-            store.publish_checkpoint(&M, TRAIL, 1, b"the first checkpoint")?;
-            Ok(Some(b"one kept".to_vec()))
+        .change(&progress, &mut |_| {
+            assert_eq!(store.doc(&lease)?, None);
+            store.keep(&lease, b"the lease")?;
+            Ok(Some(b"one report".to_vec()))
         })
         .expect("changed");
-    assert_eq!(held(store, &name).as_deref(), Some(TRAIL.as_bytes()));
-    assert_eq!(held(store, &last).as_deref(), Some(&b"one kept"[..]));
+    assert_eq!(held(store, &lease).as_deref(), Some(&b"the lease"[..]));
+    assert_eq!(held(store, &progress).as_deref(), Some(&b"one report"[..]));
 }
 
 fn a_document_is_removed<S: MemberStore + ?Sized>(store: &S) {
@@ -392,85 +459,6 @@ fn documents_are_listed<S: MemberStore + ?Sized>(store: &S) {
         ],
         "each slot by its number"
     );
-
-    for (trail, fork) in [
-        ("security:host", &b"fork 1"[..]),
-        ("operations:host", b"fork 2"),
-    ] {
-        store
-            .keep(
-                &Doc::TrailName {
-                    membership: &M,
-                    trail,
-                },
-                trail.as_bytes(),
-            )
-            .expect("kept");
-        store
-            .keep(
-                &Doc::TrailFork {
-                    membership: &M,
-                    trail,
-                },
-                fork,
-            )
-            .expect("kept");
-    }
-    // A trail with no fork is not listed.
-    store
-        .keep(
-            &Doc::TrailName {
-                membership: &M,
-                trail: "access:host",
-            },
-            b"access:host",
-        )
-        .expect("kept");
-    let forks: Vec<(String, Vec<u8>)> = store
-        .list(&Listing::TrailForks { membership: &M })
-        .expect("lists")
-        .into_iter()
-        .map(|listed| (listed.name, listed.bytes.expect("reads")))
-        .collect();
-    assert_eq!(
-        forks,
-        vec![
-            ("operations:host".to_owned(), b"fork 2".to_vec()),
-            ("security:host".to_owned(), b"fork 1".to_vec()),
-        ],
-        "each fork by its trail, in the order of the trails"
-    );
-}
-
-fn a_checkpoint_is_published_once<S: MemberStore + ?Sized>(store: &S) {
-    store
-        .publish_checkpoint(&M, TRAIL, 1, b"the first")
-        .expect("published");
-    store
-        .publish_checkpoint(&M, TRAIL, 1, b"the first")
-        .expect("the same checkpoint again is the first");
-    assert!(
-        store.publish_checkpoint(&M, TRAIL, 1, b"another").is_err(),
-        "a kept checkpoint is never replaced"
-    );
-    store
-        .publish_checkpoint(&M, TRAIL, 2, b"the second")
-        .expect("published");
-    assert_eq!(
-        store.checkpoint(&M, TRAIL, 1).expect("reads").as_deref(),
-        Some(&b"the first"[..])
-    );
-    assert_eq!(
-        store.checkpoint(&M, TRAIL, 2).expect("reads").as_deref(),
-        Some(&b"the second"[..])
-    );
-    assert_eq!(store.checkpoint(&M, TRAIL, 3).expect("reads"), None);
-    assert_eq!(
-        store.checkpoint(&M, "operations:host", 1).expect("reads"),
-        None,
-        "another trail's place is another place"
-    );
-    assert_eq!(store.checkpoint(&OTHER, TRAIL, 1).expect("reads"), None);
 }
 
 fn entries_together_add_one<S: MemberStore + ?Sized>(store: &S) {
@@ -506,7 +494,7 @@ fn entries_together_add_one<S: MemberStore + ?Sized>(store: &S) {
 fn changes_together_lose_none<S: MemberStore + ?Sized>(store: &S) {
     const THREADS: u64 = 8;
     const EACH: u64 = 12;
-    let doc = Doc::Acks {
+    let doc = Doc::Progress {
         membership: &M,
         task: TASK,
     };

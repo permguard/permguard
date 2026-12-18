@@ -15,22 +15,29 @@
 #![forbid(unsafe_code)]
 
 pub mod api;
+pub mod attestation;
 pub mod audit;
 pub mod authz;
 pub mod backend;
 pub mod composition;
 pub mod exports;
+pub mod first_contact;
 pub mod gc;
 pub mod hardening;
 pub mod holds;
 pub mod identity;
+pub mod inventory;
 pub mod jobs;
 pub mod keys;
 pub mod membership;
 pub mod operations;
+pub mod platform;
 pub mod process;
 pub mod restore;
 pub mod secrets;
 pub mod session;
+pub mod spaces;
+pub mod spiffe;
 pub mod storage;
 pub mod time;
+pub mod x509;

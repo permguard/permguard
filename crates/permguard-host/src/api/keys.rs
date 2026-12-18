@@ -21,6 +21,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::encoding::hex;
+use permguard_core::idempotency::Idempotency;
 use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::{Actor, operations};
@@ -44,7 +45,7 @@ const REVOKE: &str = "keys.revoke";
 /// One ring in the list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RingSummary {
-    /// The ring id: `host.identity`, `host.operations`, `control.attest`, `data.attest`.
+    /// The ring id: `host.identity`, `host.operations`, or a space's set `<plane_id>.<kind>`.
     pub ring: String,
     /// How many public keys it publishes.
     pub keys: u32,
@@ -115,10 +116,6 @@ pub struct RingKeyStates {
     pub keys: Vec<KeyStateView>,
     /// How many keys left the published set past their retention: counted, not listed.
     pub archived: u64,
-    /// The prepublished key past its window that waits for memberships to pin its epoch while
-    /// the active key goes on signing; `null` when none is held back.
-    #[serde(default)]
-    pub held_activation: Option<HeldActivationView>,
 }
 
 /// One key of a ring and where it stands (BUG-0439).
@@ -140,17 +137,6 @@ pub struct KeyStateView {
     pub retired_at: Option<String>,
     #[serde(default)]
     pub revoked_at: Option<String>,
-}
-
-/// A prepublished key the activation gate holds back past its window (BUG-0439).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HeldActivationView {
-    /// The epoch whose pin the memberships do not hold yet.
-    pub epoch: u64,
-    /// When the key fell due, RFC 3339.
-    pub due_at: String,
-    /// The memberships it waits for, as UUID text.
-    pub waiting: Vec<String>,
 }
 
 /// One ring binding.
@@ -206,7 +192,10 @@ pub struct KeyBundlePage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RotateRing {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     /// The epoch the caller read; the rotation produces the next one.
     pub expected_epoch: u64,
 }
@@ -224,8 +213,10 @@ pub struct RingRotated {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanKeyRevoke {
-    #[serde(default)]
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     /// The key to revoke.
     pub kid: String,
     /// Why: printable text of 1 to 256 bytes, kept in the journal and the audit.
@@ -242,8 +233,10 @@ pub struct PlanKeyRevoke {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunKeyRevoke {
-    #[serde(default)]
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     /// The receipt the plan step answered.
     pub receipt: String,
 }
@@ -299,7 +292,7 @@ impl Revocation {
 impl HostApi {
     /// `GET /host/v1/keys`.
     pub fn rings(&self, actor: &Actor) -> Result<Rings, Refusal> {
-        let _admitted = self.admit(actor, operations::KEYS_READ)?;
+        let _admitted = self.admit_host(actor, operations::KEYS_READ)?;
         let mut rings = Vec::new();
         for id in self.keys.ids() {
             let statement = self.statement(id)?;
@@ -330,11 +323,10 @@ impl HostApi {
     }
 
     /// `GET /host/v1/keys/{ring}/states`, under `keys.read` (BUG-0439): each key of the ring and
-    /// where it stands, the archived ones counted, and the activation the gate holds back with
-    /// the memberships it waits for. `host.identity` answers its one active key: the keys it
+    /// where it stands, the archived ones counted. `host.identity` answers its one active key: the keys it
     /// held before are in the identity's succession records.
     pub fn ring_key_states(&self, actor: &Actor, name: &str) -> Result<RingKeyStates, Refusal> {
-        let _admitted = self.admit(actor, operations::KEYS_READ)?;
+        let _admitted = self.admit_ring(actor, operations::KEYS_READ, name)?;
         if name == HOST_IDENTITY {
             let statement = self.statement(name)?;
             return Ok(RingKeyStates {
@@ -354,7 +346,6 @@ impl HostApi {
                     })
                     .collect(),
                 archived: 0,
-                held_activation: None,
             });
         }
         let ring = self.keys.ring(name).ok_or_else(|| {
@@ -390,17 +381,12 @@ impl HostApi {
                 })
                 .collect(),
             archived: archived as u64,
-            held_activation: ring.held_activation().map(|held| HeldActivationView {
-                epoch: held.epoch,
-                due_at: rfc3339(held.due_at),
-                waiting: held.waiting,
-            }),
         })
     }
 
     /// `GET /host/v1/ring-bindings`.
     pub fn ring_bindings(&self, actor: &Actor) -> Result<RingBindings, Refusal> {
-        let _admitted = self.admit(actor, operations::IDENTITY_READ)?;
+        let _admitted = self.admit_host(actor, operations::IDENTITY_READ)?;
         let bindings = self
             .keys
             .bindings()
@@ -479,10 +465,11 @@ impl HostApi {
         let source = Source {
             identity,
             rings: self.keys.rings(),
+            // The side that coordinates the memberships covering the resource: a zone is one
+            // Control Plane's, so one side at most.
             memberships: self
-                .memberships
-                .as_deref()
-                .map(|memberships| memberships.store.as_ref()),
+                .coordinating_for(resource)
+                .map(|side| side.store.as_ref()),
         };
         let resource = resource.to_string();
         let (built, manifest) = match (&query.frontier, &query.cursor) {
@@ -559,10 +546,10 @@ impl HostApi {
         name: &str,
         rotate: RotateRing,
     ) -> Result<RingRotated, Refusal> {
-        let admitted = self.admit(actor, operations::KEYS_ADMIN)?;
+        let admitted = self.admit_ring(actor, operations::KEYS_ADMIN, name)?;
         let ring = self.mutable_ring(name)?;
         let mutation = Mutation {
-            request_id: rotate.request_id.clone(),
+            idempotency: rotate.idempotency.clone(),
             expected_revision: Some(rotate.expected_epoch),
         };
         let expected = rotate.expected_epoch;
@@ -584,6 +571,8 @@ impl HostApi {
             Some(format!("{name}:epoch:{}", expected.saturating_add(1))),
             check,
             |applying| {
+                // A security mutation of the Host's space (Restore and clone).
+                self.numbered_in_host(applying)?;
                 let rotated = ring.rotate(applying, expected).map_err(failure_of)?;
                 Ok(Applied {
                     revision: rotated.epoch,
@@ -613,7 +602,7 @@ impl HostApi {
         name: &str,
         plan: PlanKeyRevoke,
     ) -> Result<Planned, Refusal> {
-        let admitted = self.admit(actor, operations::KEYS_ADMIN)?;
+        let admitted = self.admit_ring(actor, operations::KEYS_ADMIN, name)?;
         let ring = self.mutable_ring(name)?;
         if plan.reason.is_empty()
             || plan.reason.len() > MAX_REASON_BYTES
@@ -648,7 +637,7 @@ impl HostApi {
             ));
         }
         let mutation = Mutation {
-            request_id: plan.request_id.clone(),
+            idempotency: plan.idempotency.clone(),
             expected_revision: plan.expected_epoch,
         };
         let target = (name, &plan);
@@ -724,10 +713,10 @@ impl HostApi {
         name: &str,
         run: RunKeyRevoke,
     ) -> Result<KeyRevoked, Refusal> {
-        let admitted = self.admit(actor, operations::KEYS_ADMIN)?;
+        let admitted = self.admit_ring(actor, operations::KEYS_ADMIN, name)?;
         let ring = self.mutable_ring(name)?;
         let mutation = Mutation {
-            request_id: run.request_id.clone(),
+            idempotency: run.idempotency.clone(),
             expected_revision: None,
         };
         let now = self.time.now_secs();
@@ -746,7 +735,7 @@ impl HostApi {
             Ok((plan, revocation))
         };
         let kid = presented().ok().map(|(_, revocation)| revocation.kid);
-        let revoked = self.transact(
+        self.transact(
             DOMAIN,
             &admitted.principal,
             REVOKE_RUN,
@@ -757,6 +746,19 @@ impl HostApi {
             || presented().map(|_| ()),
             |applying| {
                 let (plan, revocation) = presented().map_err(Failure::Refused)?;
+                // A security mutation of the Host's space (Restore and clone), recorded whole.
+                let seq = self.numbered_in_host(applying)?;
+                self.record_in_host(
+                    applying,
+                    &admitted.principal,
+                    seq,
+                    &crate::restore::host::Mutation::Revoked {
+                        ring: name.to_owned(),
+                        kid: revocation.kid.clone(),
+                        reason: revocation.reason.clone(),
+                        compromised_at: revocation.compromised_at,
+                    },
+                )?;
                 // The epoch is compared under the ring's lock: a ring changed since the plan is
                 // refused with its current epoch.
                 let revoked = ring
@@ -797,13 +799,7 @@ impl HostApi {
                     kid,
                 })
             },
-        );
-        if revoked.is_ok()
-            && let Some(hook) = self.rings_moved.get()
-        {
-            hook();
-        }
-        revoked
+        )
     }
 
     /// The statement of `name`, or `ring_unknown`, or `ring_unreadable`: never an empty set

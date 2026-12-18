@@ -15,7 +15,6 @@ use std::sync::Arc;
 
 use permguard_core::config::{
     SETTING_AUDIT_PSEUDONYM_ENABLED, SETTING_AUDIT_PSEUDONYM_KEY_REF, SETTING_LOG_ENABLED,
-    SETTING_SECRETS_COORDINATOR_ROOT_REF,
 };
 use permguard_core::keys::{Jwk, PublicSet, Sign, Signature};
 use permguard_core::{BuildSettings, Config, KeyId, KeyManager, Layers, Maintenance};
@@ -137,12 +136,11 @@ fn the_data_plane_signs_its_evidence_and_nothing_else() {
 fn the_zone_keys_are_held_by_the_host_and_never_shown() {
     let logging = config(&[
         (SETTING_LOG_ENABLED, "true"),
-        (SETTING_SECRETS_COORDINATOR_ROOT_REF, "coordinator-root"),
         // A decision log needs pseudonymised subjects; the configuration refuses one without.
         (SETTING_AUDIT_PSEUDONYM_ENABLED, "true"),
         (SETTING_AUDIT_PSEUDONYM_KEY_REF, "audit-pseudonym"),
     ]);
-    let coordinator = Coordinator::new(
+    let coordinator = Coordinator::of_root(
         Root::from_material(&[9u8; 32], KeyVersion::new(1).expect("v1")).expect("a root"),
         [1; 16],
     );
@@ -183,23 +181,38 @@ fn the_zone_keys_are_held_by_the_host_and_never_shown() {
     let value = serde_json::json!({"principal": {"id": "alice", "type": "user"}});
     let through_handle = permguard_decisions::Commitment::with_scoped_mac("v1", {
         let tags = Arc::clone(&tags);
-        move |(zone, ledger), parts| tags.mac(zone, ledger, parts)
+        move |(tenant, zone, ledger), parts| tags.mac(*tenant, zone, ledger, parts)
     });
     let with_the_key = permguard_decisions::Commitment::new(
         coordinator
-            .distributed(ZonePurpose::DecisionCommitment, &zone, &ledger)
+            .distributed(
+                permguard_core::identifier::Tenant::Application,
+                ZonePurpose::DecisionCommitment,
+                &zone,
+                &ledger,
+            )
             .expect("derived")
             .to_vec(),
         "v1",
     );
     let tagged = through_handle
-        .commit_in(Some(&(zone, ledger)), &value)
+        .commit_in(
+            Some(&(
+                permguard_core::identifier::Tenant::Application,
+                zone,
+                ledger,
+            )),
+            &value,
+        )
         .expect("committed");
     assert_eq!(tagged, with_the_key.commit(&value).expect("committed"));
     assert_ne!(
         tagged,
         through_handle
-            .commit_in(Some(&(zone, other)), &value)
+            .commit_in(
+                Some(&(permguard_core::identifier::Tenant::Application, zone, other)),
+                &value
+            )
             .expect("committed"),
         "another ledger, another key"
     );
@@ -230,7 +243,6 @@ fn the_zone_keys_are_held_by_the_host_and_never_shown() {
 fn a_zone_key_held_after_registration_serves_without_a_restart() {
     let logging = config(&[
         (SETTING_LOG_ENABLED, "true"),
-        (SETTING_SECRETS_COORDINATOR_ROOT_REF, "coordinator-root"),
         (SETTING_AUDIT_PSEUDONYM_ENABLED, "true"),
         (SETTING_AUDIT_PSEUDONYM_KEY_REF, "audit-pseudonym"),
     ]);
@@ -246,7 +258,7 @@ fn a_zone_key_held_after_registration_serves_without_a_restart() {
         assert!(held(purpose).is_none(), "nothing held yet");
     }
 
-    let coordinator = Coordinator::new(
+    let coordinator = Coordinator::of_root(
         Root::from_material(&[9u8; 32], KeyVersion::new(1).expect("v1")).expect("a root"),
         [1; 16],
     );
@@ -258,20 +270,40 @@ fn a_zone_key_held_after_registration_serves_without_a_restart() {
     let (zone, ledger) = ([2u8; 16], [3u8; 16]);
     let tag = held(ZonePurpose::DecisionCommitment)
         .expect("held now")
-        .mac(&zone, &ledger, &[b"input"]);
+        .mac(
+            permguard_core::identifier::Tenant::Application,
+            &zone,
+            &ledger,
+            &[b"input"],
+        );
     assert!(tag.is_some());
     assert_eq!(
         tag,
-        coordinated(ZonePurpose::DecisionCommitment).mac(&zone, &ledger, &[b"input"]),
+        coordinated(ZonePurpose::DecisionCommitment).mac(
+            permguard_core::identifier::Tenant::Application,
+            &zone,
+            &ledger,
+            &[b"input"]
+        ),
         "the registered Plane signs under the key held after it registered"
     );
     let pseudonym = held(ZonePurpose::AuditPseudonym)
         .expect("held now")
-        .pseudonym(&zone, "user", "alice");
+        .pseudonym(
+            permguard_core::identifier::Tenant::Application,
+            &zone,
+            "user",
+            "alice",
+        );
     assert!(pseudonym.is_some());
     assert_eq!(
         pseudonym,
-        coordinated(ZonePurpose::AuditPseudonym).pseudonym(&zone, "user", "alice")
+        coordinated(ZonePurpose::AuditPseudonym).pseudonym(
+            permguard_core::identifier::Tenant::Application,
+            &zone,
+            "user",
+            "alice"
+        )
     );
 
     keyring.replace(Vec::new());
@@ -448,42 +480,46 @@ impl permguard_host::composition::StreamEngine for MemoryEngine {
     }
 }
 
-/// WP-6.2d: the plane declares the legacy event history's layout when it serves the temporal
-/// interface, and once the volume archived it the plane it composes opens no legacy journal, the
-/// old generation left in `events.directory` as it is.
+/// `req1-iam-community.md` A structural change (S-001): the composed plane records on its Host's
+/// stream and reads nothing of today's layout. Event journals a release before kept under
+/// `data/events` are neither opened, nor shipped, nor read, and no store of the retired pull is
+/// created beside them, in a shared mode too.
 #[test]
-fn an_archived_legacy_history_is_not_opened_by_the_composed_plane() {
+fn a_legacy_event_history_on_the_volume_is_never_opened_by_the_composed_plane() {
     use permguard_core::config::{
         SETTING_EVENTS_ENABLED, SETTING_EVENTS_PULL_MODE, SETTING_EXPERIMENTAL_DOGWOOD,
     };
 
-    // Declared exactly when the temporal interface is served.
-    let quiet = host()
-        .register(permguard_data_plane_server::module().declaration(&config(&[])))
-        .expect("registers");
-    assert!(quiet.layout(permguard_events::archive::SUBSYSTEM).is_err());
-
     let working = std::env::temp_dir().join(format!(
-        "permguard-data-plane-archived-legacy-{}",
+        "permguard-data-plane-legacy-history-{}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&working);
-    // A legacy journal an earlier release wrote, which the volume archived since.
+    // The files of a journal an earlier release wrote.
     let journal = working.join("data/events/acme/main");
-    {
-        let stream = permguard_events::record::Stream::new(
-            permguard_events::record::Producer::data_plane("plane-before", "inst-1"),
-            "acme",
-            "main",
-        );
-        permguard_events::journal::Journal::open(
-            &journal,
-            stream,
-            permguard_events::journal::Bounds::default(),
-        )
-        .expect("the legacy journal");
+    std::fs::create_dir_all(&journal).expect("the legacy journal's directory");
+    for (name, bytes) in [
+        ("LOCK", &b""[..]),
+        ("STATE", &b"{\"next_seq\":2}"[..]),
+        ("seg-00000000000000000001.events", &b"{\"seq\":1}\n"[..]),
+    ] {
+        std::fs::write(journal.join(name), bytes).expect("a legacy file");
     }
-    std::fs::remove_file(journal.join("LOCK")).expect("the old writer's lock");
+    let snapshot = || {
+        let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(&journal)
+            .expect("listed")
+            .map(|entry| {
+                let entry = entry.expect("an entry");
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    std::fs::read(entry.path()).expect("read"),
+                )
+            })
+            .collect();
+        files.sort();
+        files
+    };
+    let before = snapshot();
     let serving = config(&[
         (SETTING_EVENTS_ENABLED, "true"),
         (SETTING_EXPERIMENTAL_DOGWOOD, "true"),
@@ -493,22 +529,25 @@ fn an_archived_legacy_history_is_not_opened_by_the_composed_plane() {
             working.to_str().expect("a path"),
         ),
     ]);
+    // The Data Plane's space on the volume, where its temporal index is kept.
+    let (space, _) = permguard_host::spaces::testing::registered(
+        &working,
+        "permguard://localhost/global/local/data-plane/history",
+    )
+    .expect("the Data Plane's space");
+    let volume = permguard_host::storage::volume::Volume::claim(
+        &working,
+        permguard_core::assurance::AssuranceProfile::Development,
+    )
+    .expect("the volume");
     let registration = Host::builder()
         .streams(Arc::new(MemoryEngine(Arc::default())))
         .host_id([1; 16])
-        .layouts([(
-            permguard_events::archive::SUBSYSTEM.to_owned(),
-            permguard_events::archive::TARGET_VERSION,
-        )])
+        .volume(&volume)
+        .space("data", space)
         .build()
         .register(permguard_data_plane_server::module().declaration(&serving))
         .expect("registers");
-    assert_eq!(
-        registration
-            .layout(permguard_events::archive::SUBSYSTEM)
-            .expect("declared"),
-        Some(permguard_events::archive::TARGET_VERSION)
-    );
     let identity =
         permguard_core::ProductIdentity::new("permguard-data-plane", "Permguard", "", "", "");
     let storage = permguard_std::storage::MemoryStorage::new();
@@ -519,16 +558,18 @@ fn an_archived_legacy_history_is_not_opened_by_the_composed_plane() {
 
     let submitter = permguard_data_plane::temporal::submitter(&context).expect("composed");
     assert!(
-        submitter.streams().ledgers().is_empty(),
-        "the archived journal is neither shipped nor evicted"
+        submitter.streams().host_ledgers().is_empty(),
+        "no ledger of the legacy history is recorded on the Host"
     );
-    assert!(!journal.join("LOCK").exists(), "never opened");
-    // Shared, and with no store of the retired pull to read.
     assert!(submitter.consistency().is_shared());
-    assert!(
-        submitter.imports().is_none(),
-        "the archived store is not read"
+    assert_eq!(
+        snapshot(),
+        before,
+        "the legacy files are never opened nor written"
     );
     assert!(!working.join("data/events/pull").exists());
+    // Files on the volume: the index is the space's, `spaces/<plane_id>/data/temporal`, made as
+    // its first ledger is, and the volume keeps no `planes/`.
+    assert!(!working.join("planes").exists(), "no planes/");
     let _ = std::fs::remove_dir_all(&working);
 }

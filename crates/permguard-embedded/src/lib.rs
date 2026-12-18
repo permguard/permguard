@@ -31,10 +31,19 @@
 //! | the runtime     | the caller's: `serve` is a future the application drives, and none is created  |
 //! | signals         | none installed: the application's `shutdown` future ends the Host              |
 //! | listeners       | none: no Plane listener, no Host listener, no telemetry endpoint               |
-//! | configuration   | the server's file and contract; `runtime.planes` is `data`, whatever it says   |
+//! | configuration   | the server's file and contract; `runtime.planes` is `data` and the shared Planes composed, whatever it says |
 //! | authorization   | the Host's: access tokens, and the public grants the configuration declares    |
 //! | synchronization | a verified local mirror; with `membership`, the tasks of a coordinator it joins |
 //! | the network     | nothing by default; each adapter is a feature the application selects          |
+//! | shared Planes   | with `audit-plane`, `inventory-plane`: each in its own space when its section names its attestation, dormant otherwise |
+//! | shipping        | with `shared-planes`: the Host registers, ships its trails and reports to the Audit and Inventory Plane the platform record names in another process; without it, a record naming one refuses the start, naming the feature; a Plane composed beside it is a facade, registered nowhere |
+//!
+//! The partition's Audit and Inventory Planes are composed as the all-in-one composes them
+//! (`req1-iam-community.md` New Planes): each in a space of its own, under the identifier its
+//! attestation names, not ready while the platform record names it neither active nor in its
+//! `history`. With no listener, its section names no address to wake it: its attestation does, as
+//! every space starts with its own. The application reaches it through its facade, which
+//! authorizes every call as its routes do.
 //!
 //! `serve` borrows nothing from the application and is not `Send`: it runs where it is awaited,
 //! beside the application's own work, as a server's start runs in its `main`.
@@ -45,8 +54,8 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
 use permguard_core::planes::settings::{
-    AUTHORITY_SETTINGS, PlaneSettingKeys, SETTING_RUNTIME_OPTIONAL_PLANES, SETTING_RUNTIME_PLANES,
-    authority_settings, plane_settings, runtime_settings,
+    PlaneSettingKeys, SETTING_RUNTIME_OPTIONAL_PLANES, SETTING_RUNTIME_PLANES,
+    check_plane_settings, plane_settings, runtime_settings,
 };
 use permguard_core::{BoxFuture, BuildSettings, Config, Metrics, ProductIdentity};
 use permguard_data_plane::embedded::Hosted;
@@ -59,6 +68,11 @@ use permguard_runtime::planes::{DeclaredStreams, data_plane_section, register_st
 use permguard_std::audit::TracingAuditSink;
 use permguard_std::storage::MemoryStorage;
 
+#[cfg(feature = "audit-plane")]
+pub use permguard_audit_plane::AuditPlane;
+#[cfg(feature = "inventory-plane")]
+pub use permguard_inventory_plane::Inventory;
+
 pub use permguard_data_plane::embedded::{
     Actor, CheckRequest, CheckResponse, Engine, Handle, Health, Refused, Started, SubmitRequest,
     SubmitResponse, TraceContext,
@@ -69,6 +83,11 @@ pub use permguard_languages::Unregistered;
 const PLANE: &str = "data";
 /// The section of the configuration file the Data Plane owns.
 const SECTION: &str = "dataPlane";
+/// The sections of the shared Planes, as the all-in-one reads them.
+#[cfg(feature = "audit-plane")]
+const AUDIT_SECTION: &str = "auditPlane";
+#[cfg(feature = "inventory-plane")]
+const INVENTORY_SECTION: &str = "inventoryPlane";
 
 /// What an application sets before the Host is composed.
 pub struct Builder {
@@ -118,7 +137,6 @@ impl Builder {
         let binary_name = self.identity.binary_name();
         let version = self.build_settings.version();
         let mut declared = vec![SETTING_RUNTIME_PLANES, SETTING_RUNTIME_OPTIONAL_PLANES];
-        declared.extend(AUTHORITY_SETTINGS);
         declared.extend(PlaneSettingKeys::DATA.settings());
 
         let composition = Composition::new(
@@ -138,11 +156,12 @@ impl Builder {
         // The configuration a server's Data Plane reads, read the same way.
         .with_declared_settings(declared)
         .with_section_settings("runtime", runtime_settings)
-        .with_section_settings("authority", authority_settings)
         .with_section_settings(SECTION, |value| {
             plane_settings(value, PlaneSettingKeys::DATA)
         })
         .with_structured_section(SECTION, data_plane_section)
+        // The Data Plane's own attestation, as every layer states it, refused before it starts.
+        .with_startup_check(|config| check_plane_settings(config, PlaneSettingKeys::DATA))
         // The Plane declares itself to the Host before any service starts, and is required.
         .with_plane_declaration(|config| {
             Some((
@@ -157,28 +176,102 @@ impl Builder {
             let streams = permguard_data_plane::embedded::streams(config);
             #[cfg(not(any(feature = "decision-evidence", feature = "event-evidence")))]
             let streams = Vec::new();
-            register_streams(
-                config,
-                vec![DeclaredStreams {
-                    component: permguard_data_plane::COMPONENT,
-                    description: "embedded Data Plane",
-                    streams,
-                }],
-            )
+            register_streams(vec![DeclaredStreams {
+                description: "embedded Data Plane",
+                streams,
+            }])
         })
         .with_startup_check(permguard_data_plane::embedded::startup_check)
         // The Host's rings are kept: a first key when a ring has none, its rotation on schedule.
         // The Host's own service, so it starts before the Plane and stops after it.
         .with_service(Box::new(permguard_std::keys::KeyService::new()))
         .with_service(Box::new(hosted));
+        // The Audit and Inventory Plane the platform record names in another process, reached on
+        // their Peer API as a server Host reaches them (D-889).
+        #[cfg(feature = "shared-planes")]
+        let composition = composition.with_shared_peers(permguard_client::shared_planes::peers);
 
-        Ok((Embedded { composition }, started))
+        Ok((
+            Embedded {
+                composition,
+                planes: vec![PLANE],
+            },
+            started,
+        ))
     }
 }
 
-/// A Host composed for the application, with the Data Plane as its one Plane.
+/// Publishes, once the Host is composed, the Control Plane its Data Plane follows
+/// (`dataPlane.control`), on that Control Plane's Peer API: the Host registers the Data Plane's
+/// keys there with its token before any membership session (`req1-iam-community.md` Memberships,
+/// step 3; Key registration), its server proved by its attestation as `control.identifier`.
+#[cfg(feature = "membership")]
+struct Following;
+
+#[cfg(feature = "membership")]
+impl permguard_core::Service for Following {
+    fn name(&self) -> &'static str {
+        "data-plane-control-followed"
+    }
+
+    fn start<'a>(
+        &'a self,
+        context: &'a permguard_core::ServerContext<'a>,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            follow(context)
+                .map_err(anyhow::Error::msg)
+                .context("the Control Plane the Data Plane follows")
+        })
+    }
+}
+
+/// Publishes the Control Plane the Data Plane of `context` follows, when it follows one.
+#[cfg(feature = "membership")]
+fn follow(context: &permguard_core::ServerContext<'_>) -> Result<(), String> {
+    use permguard_client::registration::{PeerCoordinator, SpaceSources};
+    use permguard_host::attestation::SpaceAttestations;
+    use permguard_host::authz::AuthorityTrust;
+    use permguard_host::authz::server::UnderPublished;
+    use permguard_host::membership::registration::host::Followed;
+
+    let Some(followed) = context.extension::<Followed>() else {
+        return Ok(());
+    };
+    let config = context
+        .plane_instance(PLANE)
+        .map_or(context.config(), |instance| &*instance.config);
+    let Some(control) = permguard_core::planes::settings::followed_control(config)
+        .map_err(|error| format!("{error:#}"))?
+    else {
+        return Ok(());
+    };
+    let own = context
+        .identifier(PLANE)
+        .ok_or("the Data Plane has no identifier")?;
+    let space = context
+        .extension::<SpaceAttestations>()
+        .and_then(|attestations| attestations.of(own).and_then(|held| held.space))
+        .ok_or("the Data Plane has no space of its own")?;
+    let trust = context
+        .extension::<AuthorityTrust>()
+        .ok_or("the Host holds no published authorities")?;
+    let sources = Arc::new(SpaceSources::of(context.config(), context)?);
+    let coordinator = PeerCoordinator::new(
+        control.identifier.clone(),
+        &control.url,
+        Arc::new(move |space| sources.source(space)),
+        Arc::new(UnderPublished::new(trust, control.identifier)),
+    )?;
+    followed.publish(space, Arc::new(coordinator));
+    Ok(())
+}
+
+/// A Host composed for the application, with the Data Plane and the shared Planes it composes.
 pub struct Embedded {
     composition: Composition,
+    /// The Planes `runtime.planes` selects: the Data Plane, and each shared Plane composed.
+    planes: Vec<&'static str>,
 }
 
 impl Embedded {
@@ -193,6 +286,79 @@ impl Embedded {
         }
     }
 
+    /// Composes the partition's Audit Plane beside the Data Plane, as the all-in-one does: in a
+    /// space of its own when `auditPlane` names its attestation, its readiness held on the
+    /// platform record and its quarantine kept within its retention; dormant otherwise. The
+    /// promise answers its facade once it is up.
+    #[cfg(feature = "audit-plane")]
+    pub fn with_audit_plane(self) -> (Self, Composed<AuditPlane>) {
+        let composition = Arc::new(permguard_audit_plane::Composition::default());
+        let (shared, composed) = Shared::new(
+            "audit-plane-embedded",
+            PlaneSettingKeys::AUDIT,
+            {
+                let composition = Arc::clone(&composition);
+                move |context| composition.plane(context)
+            },
+            vec![Box::new(permguard_audit_plane::Upkeep::new(composition))],
+        );
+        let embedded = self.with_shared(
+            AUDIT_SECTION,
+            shared,
+            permguard_audit_plane::plane::declaration,
+        );
+        (embedded, composed)
+    }
+
+    /// Composes the partition's Inventory Plane beside the Data Plane, as the all-in-one does: in
+    /// a space of its own when `inventoryPlane` names its attestation, its readiness held on the
+    /// platform record; dormant otherwise. The promise answers its facade once it is up.
+    #[cfg(feature = "inventory-plane")]
+    pub fn with_inventory_plane(self) -> (Self, Composed<Inventory>) {
+        let composition = permguard_inventory_plane::plane::Composition::default();
+        let (shared, composed) = Shared::new(
+            "inventory-plane-embedded",
+            PlaneSettingKeys::INVENTORY,
+            move |context| composition.inventory(context),
+            Vec::new(),
+        );
+        let embedded = self.with_shared(
+            INVENTORY_SECTION,
+            shared,
+            permguard_inventory_plane::plane::declaration,
+        );
+        (embedded, composed)
+    }
+
+    /// Composes `shared`, read from the section `section`: its settings as a server reads them,
+    /// declared to the Host, so given its space, only when the section names its attestation.
+    #[cfg(any(feature = "audit-plane", feature = "inventory-plane"))]
+    fn with_shared<T: Send + Sync + 'static>(
+        mut self,
+        section: &'static str,
+        shared: Shared<T>,
+        declaration: fn(&Config) -> permguard_host::composition::Declaration,
+    ) -> Self {
+        let keys = shared.keys;
+        self.planes.push(keys.id());
+        self.compose(|composition| {
+            composition
+                .with_declared_settings(keys.settings())
+                .with_section_settings(section, move |value| plane_settings(value, keys))
+                .with_startup_check(move |config| check_plane_settings(config, keys))
+                .with_plane_declaration(move |config| {
+                    configured(config, keys).then(|| {
+                        (
+                            keys.id(),
+                            permguard_core::planes::discovery::plane_required(config, keys.id()),
+                            declaration(config),
+                        )
+                    })
+                })
+                .with_service(Box::new(shared))
+        })
+    }
+
     /// Adds what the composition does not carry by itself: a peer connector, a reload handler, a
     /// service of the application's own. The composition is `permguard-runtime`'s, and every
     /// adapter it names may be composed here.
@@ -201,22 +367,26 @@ impl Embedded {
         self
     }
 
-    /// Fetches the Authority Plane's key set and status lists with the client library, over the
-    /// transport the scheme of `authority.url` or `authority.endpoint` names: for an application
-    /// whose callers present access tokens issued elsewhere. Without it, a configuration naming
-    /// an Authority Plane elsewhere refuses the start.
+    /// Reads the Platform Plane's document into the platform record, and fetches the Authority
+    /// Plane's key set and status lists it names with the client library, over https, each server
+    /// proved under `platform.anchor`: every Host reads them, so without it the start is refused.
     #[cfg(feature = "authority-refresh")]
     pub fn with_authority_refresh(self) -> Self {
         use permguard_client::authority_refresh;
 
         self.compose(|composition| {
             composition.with_authority_refresh(|trust, source, observing| {
+                let anchor = permguard_host::authz::server::PlatformAnchor::read(&source.anchor)
+                    .map_err(anyhow::Error::msg)?;
                 let refreshing = authority_refresh::drive(
                     trust,
                     authority_refresh::Source {
+                        platform: source.platform,
                         url: source.url,
-                        ca: source.ca,
-                        allow_http: source.allow_http,
+                        anchor: std::sync::Arc::new(anchor),
+                        platform_refresh: source.platform_refresh,
+                        refresh: source.refresh,
+                        fetch_authority: source.fetch_authority,
                     },
                     authority_refresh::Observing {
                         health: observing.health,
@@ -229,25 +399,23 @@ impl Embedded {
         })
     }
 
-    /// Composes the membership side's connector: this Host joins the coordinator its configured
-    /// invitation names and opens every session itself, over the client identity of `admin.tls`,
-    /// verifying the coordinator against its `client_ca` and, when set, its `crl`, on TLS 1.3.
+    /// Composes the membership side's connector: the Data Plane joins the Control Plane its
+    /// configuration follows, `dataPlane.control`, and this Host opens every session itself, on
+    /// TLS 1.3, showing the Data Plane's attestation and carrying its token toward that Control
+    /// Plane, whose attestation and first-contact proof must name `control.identifier`.
     /// Its policies are then mirrored, and its decisions and events shipped, over the tasks of
     /// that membership, and what it still owes is shipped when it stops, or the stop is reported
     /// incomplete. No listener is bound, and nobody enrolls with this Host.
     ///
-    /// Without it, as without a mutual `admin.tls`, a configured `host.join` refuses the start.
+    /// Without it a configured `host.join` refuses the start.
     #[cfg(feature = "membership")]
     pub fn with_membership(self) -> Self {
         self.compose(|composition| {
             composition
-                .with_peer_connector(|config, session| {
-                    permguard_client::peer::connector(
-                        config.admin_tls().as_ref(),
-                        session,
-                        config.host_coordinator_endpoints(),
-                    )
-                })
+                .with_peer_connector(permguard_client::peer::connector)
+                // The Control Plane the Data Plane follows, where the Host registers its keys
+                // before any session.
+                .with_service(Box::new(Following))
                 // What this Host owes its coordinator is shipped before it stops, or the stop
                 // says it was not: registered after the Plane, so it drains once the Plane did.
                 .with_service(Box::new(permguard_runtime::shipping::EvidenceDrain))
@@ -255,12 +423,12 @@ impl Embedded {
     }
 
     /// The effective configuration of `config_file`, read as a server reads it: the file, the
-    /// environment, and `runtime.planes` set to the Data Plane, which is the one Plane here.
+    /// environment, and `runtime.planes` set to the Data Plane and the shared Planes composed.
     pub fn config(&self, config_file: &Path) -> Result<Config> {
         self.composition
             .config_from(
                 Some(config_file),
-                [(SETTING_RUNTIME_PLANES.to_owned(), PLANE.to_owned())],
+                [(SETTING_RUNTIME_PLANES.to_owned(), self.planes.join(","))],
             )
             // Reached by its application: no listener is bound, whatever address the file names.
             .map(Config::embedded)
@@ -296,5 +464,169 @@ impl Embedded {
         // The banner a terminal start announces itself with is a server's: nothing is printed.
         let mut out = std::io::sink();
         composition.serve(config, config_file, &mut out).await
+    }
+}
+
+/// Whether `config` configures the shared Plane of `keys`: its section names its attestation, its
+/// certificate or its SVID. One named wrongly is configured, so the start refuses it.
+#[cfg(any(feature = "audit-plane", feature = "inventory-plane"))]
+fn configured(config: &Config, keys: PlaneSettingKeys) -> bool {
+    !matches!(
+        permguard_core::attestation::Attestation::stated(keys.attestation(), |key| config
+            .setting(key)),
+        Ok(None)
+    )
+}
+
+/// The promise of a shared Plane's facade.
+#[cfg(any(feature = "audit-plane", feature = "inventory-plane"))]
+pub struct Composed<T>(tokio::sync::oneshot::Receiver<Arc<T>>);
+
+#[cfg(any(feature = "audit-plane", feature = "inventory-plane"))]
+impl<T> Composed<T> {
+    /// The facade, once the Plane is up in its space; `None` when its section names no
+    /// attestation, so it is dormant, or when the Host ended before it was up, which the Host's
+    /// own result says why.
+    pub async fn plane(self) -> Option<Arc<T>> {
+        self.0.await.ok()
+    }
+}
+
+/// A shared Plane as a service of the Host composed for the application, with no listener: its
+/// facade composed in the space the Host gave it, its background work started beside it, and the
+/// facade handed to the application.
+#[cfg(any(feature = "audit-plane", feature = "inventory-plane"))]
+struct Shared<T> {
+    name: &'static str,
+    keys: PlaneSettingKeys,
+    #[allow(clippy::type_complexity)]
+    compose: Box<dyn Fn(&permguard_core::PlaneContext<'_>) -> Option<Arc<T>> + Send + Sync>,
+    tasks: Vec<Box<dyn permguard_core::PlaneTask>>,
+    started: Mutex<Option<tokio::sync::oneshot::Sender<Arc<T>>>>,
+    running: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(any(feature = "audit-plane", feature = "inventory-plane"))]
+impl<T> Shared<T> {
+    fn new(
+        name: &'static str,
+        keys: PlaneSettingKeys,
+        compose: impl Fn(&permguard_core::PlaneContext<'_>) -> Option<Arc<T>> + Send + Sync + 'static,
+        tasks: Vec<Box<dyn permguard_core::PlaneTask>>,
+    ) -> (Self, Composed<T>) {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        (
+            Self {
+                name,
+                keys,
+                compose: Box::new(compose),
+                tasks,
+                started: Mutex::new(Some(sender)),
+                running: std::sync::atomic::AtomicBool::new(false),
+            },
+            Composed(receiver),
+        )
+    }
+
+    /// Stops the background work started, the last first; each stopped whatever an earlier one
+    /// answered.
+    async fn stop_tasks(
+        &self,
+        context: &permguard_core::PlaneContext<'_>,
+        tasks: &[Box<dyn permguard_core::PlaneTask>],
+    ) -> Vec<String> {
+        let mut failures = Vec::new();
+        for task in tasks.iter().rev() {
+            if let Err(error) = task.stop(context).await {
+                failures.push(format!("{}: {error:#}", task.name()));
+            }
+        }
+        failures
+    }
+}
+
+#[cfg(any(feature = "audit-plane", feature = "inventory-plane"))]
+impl<T: Send + Sync + 'static> permguard_core::Service for Shared<T> {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn plane(&self) -> Option<&'static str> {
+        Some(self.keys.id())
+    }
+
+    fn start<'a>(
+        &'a self,
+        server: &'a permguard_core::ServerContext<'a>,
+    ) -> permguard_core::BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let plane = self.keys.id();
+            let context = permguard_core::PlaneContext::new(server, plane);
+            // Its section names no attestation: the Host declared it nothing and gave it no space,
+            // and the promise answers at once that it is dormant.
+            if context
+                .handles::<permguard_host::composition::Registration>()
+                .is_none()
+            {
+                self.started.lock().ok().and_then(|mut held| held.take());
+                return Ok(());
+            }
+            let composed = (self.compose)(&context).with_context(|| {
+                format!(
+                    "the shared Plane `{plane}` composes nothing in its space: the log says why"
+                )
+            })?;
+            let lifecycle = server.health().lifecycle().clone();
+            lifecycle.initialize(plane);
+            for (at, task) in self.tasks.iter().enumerate() {
+                if let Err(error) = task.start(&context).await {
+                    // Those started before it are stopped: a Plane that did not start runs nothing.
+                    let unstopped = self.stop_tasks(&context, &self.tasks[..at]).await;
+                    let mut why = format!(
+                        "starting the `{}` service of the shared Plane `{plane}`",
+                        task.name()
+                    );
+                    if !unstopped.is_empty() {
+                        why.push_str(&format!(
+                            "; those started before it did not stop: {}",
+                            unstopped.join("; ")
+                        ));
+                    }
+                    return Err(error.context(why));
+                }
+            }
+            self.running
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            // Ready now, or once the platform record names it.
+            lifecycle.settle(plane);
+            if let Some(sender) = self.started.lock().ok().and_then(|mut held| held.take()) {
+                // An application that dropped the promise asks nothing: the Plane still runs.
+                let _ = sender.send(composed);
+            }
+            Ok(())
+        })
+    }
+
+    fn stop<'a>(
+        &'a self,
+        server: &'a permguard_core::ServerContext<'a>,
+    ) -> permguard_core::BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            if !self
+                .running
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                return Ok(());
+            }
+            let plane = self.keys.id();
+            let context = permguard_core::PlaneContext::new(server, plane);
+            let failures = self.stop_tasks(&context, &self.tasks).await;
+            anyhow::ensure!(
+                failures.is_empty(),
+                "services of the shared Plane `{plane}` did not stop: {}",
+                failures.join("; ")
+            );
+            Ok(())
+        })
     }
 }

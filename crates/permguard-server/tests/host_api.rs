@@ -23,7 +23,7 @@ use permguard_core::config::{
     SETTING_AUTOGENERATE, SETTING_DEVELOPMENT_MODE, SETTING_WORKING_DIR,
 };
 use permguard_core::{
-    AccessDenial, BuildSettings, Config, Disclosure, Health, Layers, PeerIdentity, ProductIdentity,
+    AccessDenial, BuildSettings, Config, Disclosure, Health, Layers, ProductIdentity,
     ServerContext, Service as _,
 };
 use permguard_host::api::{Assurance, Composition, Effective, HostApi};
@@ -68,8 +68,6 @@ const MINTED: &[&str] = &[
     "items",
     // A stream anchor's bytes: base64 over REST, bytes over gRPC.
     "anchor",
-    // The invitations each facade issued (WP-4.1).
-    "invite_id",
     "token",
     "created_at",
     // The identity each facade's reset retired and provisioned (WP-4.1).
@@ -110,14 +108,20 @@ struct Bearers;
 /// The scopes the administrator's token holds: every operation, on the Host.
 fn admin_grant() -> permguard_core::authz::TokenGrant {
     permguard_core::authz::TokenGrant {
-        scopes: [
+        tenant: None,
+        expires_at: u64::MAX,
+        degraded: false,
+        audience: "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+            .to_owned(),
+        confirmation: permguard_core::authz::Confirmation::Bearer,
+        details: [
             Resource::host(),
             Resource::plane("control"),
             Resource::plane("data"),
         ]
         .into_iter()
-        .map(|resource| permguard_core::authz::TokenScope {
-            operations: operations::ALL
+        .map(|resource| permguard_core::authz::AuthorizationDetail {
+            actions: operations::ALL
                 .iter()
                 .map(|operation| (*operation).to_owned())
                 .collect(),
@@ -135,17 +139,29 @@ fn admin_grant() -> permguard_core::authz::TokenGrant {
 impl Authenticator for Bearers {
     fn authenticate(
         &self,
-        _peer: Option<&PeerIdentity>,
-        bearer: Option<&str>,
+        presented: &permguard_core::authz::Presented<'_>,
     ) -> Result<Actor, AccessDenial> {
+        let bearer = presented.bearer;
         match bearer {
             Some(name) => Ok(Actor::Authenticated(ActorContext::of_token(
-                Principal::new(name).expect("a principal"),
+                Principal::of_subject(
+                    "https://authority.test",
+                    &format!(
+                        "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{}",
+                        name.strip_prefix("sa:").unwrap_or(name)
+                    ),
+                )
+                .expect("a principal"),
                 if name == ADMIN {
                     admin_grant()
                 } else {
                     permguard_core::authz::TokenGrant {
-                        scopes: Vec::new(),
+                        tenant: None,
+                        expires_at: u64::MAX,
+                        degraded: false,
+                        audience: "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
+                        confirmation: permguard_core::authz::Confirmation::Bearer,
+                        details: Vec::new(),
                         ..admin_grant()
                     }
                 },
@@ -166,7 +182,10 @@ fn bearer_interceptor(
         .and_then(|value| value.strip_prefix("Bearer "))
         .map(str::to_owned);
     let actor = Bearers
-        .authenticate(None, bearer.as_deref())
+        .authenticate(&permguard_core::authz::Presented::new(
+            None,
+            bearer.as_deref(),
+        ))
         .expect("the test mapper never refuses");
     request.extensions_mut().insert(Arc::new(actor));
     Ok(request)
@@ -235,7 +254,11 @@ fn facade(tag: &str) -> Arc<HostApi> {
         Some(Arc::clone(&identity)),
         vec![Arc::clone(&ring)],
     ));
-    let members = permguard_host::membership::Store::open(&volume).expect("the memberships open");
+    let members = permguard_host::membership::Store::open(
+        &volume,
+        permguard_host::membership::sides::testing::SPACE,
+    )
+    .expect("the memberships open");
     // Two `operations` records of the Host in the trail the audit routes read (WP-3.7): the
     // offline mutation journal writes `security:host` through an engine of its own.
     let audit = Arc::new(
@@ -307,40 +330,47 @@ fn facade(tag: &str) -> Arc<HostApi> {
                     permguard_core::ListenerClass::PlanePublic,
                     None,
                     true,
-                    false,
                 ),
                 permguard_core::ListenerReport::of(
                     "host-api",
                     permguard_core::ListenerClass::Host,
                     Some(
                         &permguard_core::TlsSettings::new("c", "k")
-                            .with_client_ca("ca")
+                            .with_client_auth(permguard_core::ClientAuth::Attestation)
                             .with_min_version(permguard_core::TlsVersion::V1_2),
                     ),
                     false,
-                    true,
                 ),
             ],
             audit: Some(audit),
-            memberships: Some(Arc::new(permguard_host::api::members::MembershipService {
+            memberships: vec![Arc::new(permguard_host::api::members::MembershipService {
+                space: permguard_host::membership::sides::testing::space(),
+                control: None,
                 store: members,
                 capabilities: permguard_host::membership::Capabilities::default(),
                 connector: None,
                 appraisal: permguard_host::membership::appraisal::Appraisal::default(),
                 live: Arc::default(),
-                streams: None,
                 shipping: None,
                 importing: None,
-            })),
+            })],
         })
         .with_streams(Arc::new(FixedStreams))
-        .with_backups(Arc::new(backups), mutations, None, None),
+        .with_backups(
+            Arc::new(permguard_host::operations::backup::OnVolume::new(
+                Arc::new(backups),
+                mutations,
+            )),
+            None,
+            None,
+        ),
     );
     // The object sweep a Control Plane provides (WP-7.11b), answering fixed reports.
     api.gc_jobs()
         .provide(
             permguard_host::gc::OBJECTS,
             "control",
+            None,
             Arc::new(FixedSweep) as Arc<dyn permguard_host::gc::GcJob>,
         )
         .expect("the object sweep is provided");
@@ -389,7 +419,7 @@ fn fixed_report(
     }
 }
 
-/// A stream engine answering one decision stream on `plane/data/zone/z/ledger/l`, its producer's
+/// A stream engine answering one decision stream on `plane/data/tenant/application/profile/native/zone/z/ledger/l`, its producer's
 /// prefix through 4 deleted (WP-5.7a).
 struct FixedStreams;
 
@@ -420,7 +450,7 @@ impl permguard_host::api::streams::StreamReads for FixedStreams {
             ring: "data.attest".to_owned(),
             task: Some("decisions.ship".to_owned()),
             resources: vec![permguard_host::api::streams::ResourceState {
-                resource: "plane/data/zone/z/ledger/l".to_owned(),
+                resource: "plane/data/tenant/application/profile/native/zone/z/ledger/l".to_owned(),
                 state: "open".to_owned(),
             }],
         }])
@@ -671,6 +701,44 @@ impl Transport {
         reduced_http(status, &bytes)
     }
 
+    /// [`Self::rest`], a change under its idempotency key, the `Idempotency-Key` header.
+    async fn rest_keyed(
+        &self,
+        method: &str,
+        path: &str,
+        who: Option<&str>,
+        key: &str,
+        body: Option<Value>,
+    ) -> Outcome {
+        let Self::Rest(router) = self else {
+            unreachable!("asked of the gRPC transport")
+        };
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("idempotency-key", key);
+        if let Some(who) = who {
+            request = request.header("authorization", format!("Bearer {who}"));
+        }
+        if body.is_some() {
+            request = request.header("content-type", "application/json");
+        }
+        let request = request
+            .body(axum::body::Body::from(
+                body.map(|body| body.to_string()).unwrap_or_default(),
+            ))
+            .expect("a request");
+        let response = router.clone().oneshot(request).await.expect("answered");
+        let status = response.status();
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("reads")
+            .to_bytes();
+        reduced_http(status, &bytes)
+    }
+
     fn grpc_request<T>(who: Option<&str>, inner: T) -> tonic::Request<T> {
         let mut request = tonic::Request::new(inner);
         if let Some(who) = who {
@@ -870,7 +938,6 @@ impl Transport {
                             class: class.to_owned(),
                             resource: "host".to_owned(),
                             period: String::new(),
-                            membership: String::new(),
                         },
                     ))
                     .await,
@@ -986,32 +1053,46 @@ impl Transport {
         )
     }
 
-    async fn create_invite(&self, who: Option<&str>, request_id: &str) -> Outcome {
+    async fn grants(
+        &self,
+    ) -> host_v1::grant_service_client::GrantServiceClient<tonic::transport::Channel> {
+        host_v1::grant_service_client::GrantServiceClient::connect(format!(
+            "http://{}",
+            self.grpc_url()
+        ))
+        .await
+        .expect("the gRPC endpoint answers")
+    }
+
+    async fn create_grant(&self, who: Option<&str>, request_id: &str) -> Outcome {
         let (rest, grpc) = Self::task();
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
-                    "/host/v1/members/invites",
+                    "/host/v1/members/grants",
                     who,
+                    request_id,
                     Some(json!({
-                        "request_id": request_id,
+                        "prefix": "permguard://localhost/global/local/data-plane/",
                         "selector": "plane/data/*",
                         "tasks": [rest],
-                        "min_assurance": "production",
-                    })),
+                        "approval": "manual",
+                        "min_assurance": "production" })),
                 )
                 .await
             }
             Self::Grpc(_) => reduced_grpc(
-                self.memberships()
+                self.grants()
                     .await
-                    .create_invite(Self::grpc_request(
+                    .create_grant(Self::grpc_request(
                         who,
-                        host_v1::CreateInviteRequest {
-                            request_id: request_id.to_owned(),
+                        host_v1::CreateGrantRequest {
+                            idempotency_key: request_id.to_owned(),
+                            prefix: "permguard://localhost/global/local/data-plane/".to_owned(),
                             selector: "plane/data/*".to_owned(),
                             tasks: vec![grpc],
+                            approval: "manual".to_owned(),
                             min_assurance: Some("production".to_owned()),
                             ..Default::default()
                         },
@@ -1021,43 +1102,42 @@ impl Transport {
         }
     }
 
-    async fn list_invites(&self, who: Option<&str>) -> Outcome {
+    async fn list_grants(&self, who: Option<&str>) -> Outcome {
         match self {
-            Self::Rest(_) => {
-                self.rest("GET", "/host/v1/members/invites", who, None)
-                    .await
-            }
+            Self::Rest(_) => self.rest("GET", "/host/v1/members/grants", who, None).await,
             Self::Grpc(_) => reduced_grpc(
-                self.memberships()
+                self.grants()
                     .await
-                    .list_invites(Self::grpc_request(
+                    .list_grants(Self::grpc_request(
                         who,
-                        host_v1::ListInvitesRequest::default(),
+                        host_v1::ListGrantsRequest::default(),
                     ))
                     .await,
             ),
         }
     }
 
-    async fn delete_invite(&self, who: Option<&str>, id: &str, request_id: &str) -> Outcome {
+    async fn revoke_grant(&self, who: Option<&str>, id: &str, request_id: &str) -> Outcome {
         match self {
             Self::Rest(_) => {
-                self.rest(
-                    "DELETE",
-                    &format!("/host/v1/members/invites/{id}?request_id={request_id}"),
+                self.rest_keyed(
+                    "POST",
+                    &format!("/host/v1/members/grants/{id}/revoke"),
                     who,
-                    None,
+                    request_id,
+                    Some(json!({})),
                 )
                 .await
             }
             Self::Grpc(_) => reduced_grpc(
-                self.memberships()
+                self.grants()
                     .await
-                    .delete_invite(Self::grpc_request(
+                    .revoke_grant(Self::grpc_request(
                         who,
-                        host_v1::DeleteInviteRequest {
-                            invite_id: id.to_owned(),
-                            request_id: request_id.to_owned(),
+                        host_v1::GrantChangeRequest {
+                            grant_id: id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
+                            expected_revision: None,
                         },
                     ))
                     .await,
@@ -1081,6 +1161,7 @@ impl Transport {
                         who,
                         host_v1::ListMembersRequest {
                             status: status.unwrap_or_default().to_owned(),
+                            ..Default::default()
                         },
                     ))
                     .await,
@@ -1111,11 +1192,12 @@ impl Transport {
     async fn suspend_member(&self, who: Option<&str>, id: &str, request_id: &str) -> Outcome {
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     &format!("/host/v1/members/{id}/suspend"),
                     who,
-                    Some(json!({ "request_id": request_id, "expected_revision": 1 })),
+                    request_id,
+                    Some(json!({ "expected_revision": 1 })),
                 )
                 .await
             }
@@ -1126,7 +1208,7 @@ impl Transport {
                         who,
                         host_v1::SuspendMemberRequest {
                             membership_id: id.to_owned(),
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             expected_revision: 1,
                             reason: None,
                         },
@@ -1170,26 +1252,22 @@ impl Transport {
         let evidence = vec![0xEE_u8; 40];
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     &format!("/host/v1/members/{id}/approve"),
                     who,
+                    request_id,
                     Some(json!({
-                        "request_id": request_id,
                         "expected_revision": 1,
                         "assurance": {
                             "approvals": [{
                                 "control": control,
                                 "reason": "dual control witnessed",
-                                "expires_at": "2099-01-01T00:00:00Z",
-                            }],
+                                "expires_at": "2099-01-01T00:00:00Z" }],
                             "evidence": [{
                                 "verifier": "tpm-quote",
                                 "evidence": base64::engine::general_purpose::URL_SAFE_NO_PAD
-                                    .encode(&evidence),
-                            }],
-                        },
-                    })),
+                                    .encode(&evidence) }] } })),
                 )
                 .await
             }
@@ -1200,7 +1278,7 @@ impl Transport {
                         who,
                         host_v1::ApproveMemberRequest {
                             membership_id: id.to_owned(),
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             expected_revision: 1,
                             narrow: None,
                             lease_policy: None,
@@ -1236,19 +1314,17 @@ impl Transport {
         let reason = "dual control witnessed";
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     &format!("/host/v1/members/{id}/appraise"),
                     who,
+                    request_id,
                     Some(json!({
-                        "request_id": request_id,
                         "expected_revision": 1,
                         "approvals": [{
                             "control": control,
                             "reason": reason,
-                            "expires_at": expires_at,
-                        }],
-                    })),
+                            "expires_at": expires_at }] })),
                 )
                 .await
             }
@@ -1259,7 +1335,7 @@ impl Transport {
                         who,
                         host_v1::AppraiseMemberRequest {
                             membership_id: id.to_owned(),
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             expected_revision: 1,
                             approvals: vec![host_v1::OperatorApproval {
                                 control: control.to_owned(),
@@ -1275,71 +1351,17 @@ impl Transport {
         }
     }
 
-    async fn join_membership(&self, who: Option<&str>, request_id: &str) -> Outcome {
-        let (rest, grpc) = Self::task();
-        let host_id = "0190a5c3-0000-7000-8000-000000000033";
-        let invite_id = "0190a5c3-0000-7000-8000-000000000044";
-        let fingerprint = format!("sha256:{}", "ab".repeat(32));
-        match self {
-            Self::Rest(_) => {
-                self.rest(
-                    "POST",
-                    "/host/v1/memberships/join",
-                    who,
-                    Some(json!({
-                        "request_id": request_id,
-                        "coordinator": {
-                            "address": "https://coordinator:7443",
-                            "host_id": host_id,
-                            "fingerprint": fingerprint,
-                        },
-                        "invite_id": invite_id,
-                        "token": "B".repeat(43),
-                        "requested": { "selector": "plane/data/*", "tasks": [rest] },
-                    })),
-                )
-                .await
-            }
-            Self::Grpc(_) => reduced_grpc(
-                self.memberships()
-                    .await
-                    .join_membership(Self::grpc_request(
-                        who,
-                        host_v1::JoinMembershipRequest {
-                            request_id: request_id.to_owned(),
-                            coordinator: Some(host_v1::MembershipCoordinator {
-                                address: "https://coordinator:7443".to_owned(),
-                                host_id: host_id.to_owned(),
-                                fingerprint,
-                                authority: None,
-                            }),
-                            invite_id: invite_id.to_owned(),
-                            token: vec![0x04; 32],
-                            requested: Some(host_v1::MembershipScope {
-                                selector: "plane/data/*".to_owned(),
-                                tasks: vec![grpc],
-                            }),
-                            groups: None,
-                            name: None,
-                        },
-                    ))
-                    .await,
-            ),
-        }
-    }
-
     async fn plan_identity_reset(&self, who: Option<&str>, request_id: &str) -> Outcome {
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     "/host/v1/identity/reset/plan",
                     who,
+                    request_id,
                     Some(json!({
-                        "request_id": request_id,
                         "mode": "emergency",
-                        "reason": "a drill",
-                    })),
+                        "reason": "a drill" })),
                 )
                 .await
             }
@@ -1349,7 +1371,7 @@ impl Transport {
                     .plan_identity_reset(Self::grpc_request(
                         who,
                         host_v1::PlanIdentityResetRequest {
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             mode: "emergency".to_owned(),
                             reason: "a drill".to_owned(),
                         },
@@ -1367,14 +1389,13 @@ impl Transport {
     ) -> Outcome {
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     "/host/v1/identity/reset/run",
                     who,
+                    request_id,
                     Some(json!({
-                        "request_id": request_id,
-                        "receipt": receipt,
-                    })),
+                        "receipt": receipt })),
                 )
                 .await
             }
@@ -1384,7 +1405,7 @@ impl Transport {
                     .run_identity_reset(Self::grpc_request(
                         who,
                         host_v1::RunIdentityResetRequest {
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             receipt: receipt_bytes(receipt),
                         },
                     ))
@@ -1487,11 +1508,12 @@ impl Transport {
     ) -> Outcome {
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     &format!("/host/v1/keys/{ring}/rotate"),
                     who,
-                    Some(json!({ "request_id": request_id, "expected_epoch": expected_epoch })),
+                    request_id,
+                    Some(json!({ "expected_epoch": expected_epoch })),
                 )
                 .await
             }
@@ -1502,7 +1524,7 @@ impl Transport {
                         who,
                         host_v1::RotateKeyRingRequest {
                             ring: ring.to_owned(),
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             expected_epoch,
                         },
                     ))
@@ -1520,15 +1542,14 @@ impl Transport {
     ) -> Outcome {
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     &format!("/host/v1/keys/{ring}/revoke/plan"),
                     who,
+                    request_id,
                     Some(json!({
-                        "request_id": request_id,
                         "kid": kid,
-                        "reason": "key-compromise",
-                    })),
+                        "reason": "key-compromise" })),
                 )
                 .await
             }
@@ -1539,7 +1560,7 @@ impl Transport {
                         who,
                         host_v1::PlanKeyRevokeRequest {
                             ring: ring.to_owned(),
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             kid: kid.to_owned(),
                             reason: "key-compromise".to_owned(),
                             compromised_at: None,
@@ -1560,14 +1581,13 @@ impl Transport {
     ) -> Outcome {
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     &format!("/host/v1/keys/{ring}/revoke/run"),
                     who,
+                    request_id,
                     Some(json!({
-                        "request_id": request_id,
-                        "receipt": receipt,
-                    })),
+                        "receipt": receipt })),
                 )
                 .await
             }
@@ -1578,7 +1598,7 @@ impl Transport {
                         who,
                         host_v1::RunKeyRevokeRequest {
                             ring: ring.to_owned(),
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             receipt: receipt_bytes(receipt),
                         },
                     ))
@@ -1605,11 +1625,12 @@ impl Transport {
     async fn approve_plan(&self, who: Option<&str>, plan_id: &str, request_id: &str) -> Outcome {
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     &format!("/host/v1/plans/{plan_id}/approve"),
                     who,
-                    Some(json!({ "request_id": request_id })),
+                    request_id,
+                    Some(json!({})),
                 )
                 .await
             }
@@ -1620,7 +1641,7 @@ impl Transport {
                         who,
                         host_v1::ApprovePlanRequest {
                             plan_id: plan_id.to_owned(),
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                         },
                     ))
                     .await,
@@ -1664,11 +1685,12 @@ impl Transport {
     async fn plan_gc(&self, who: Option<&str>, job: &str, request_id: &str) -> Outcome {
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     &format!("/host/v1/gc/{job}/plan"),
                     who,
-                    Some(json!({"request_id": request_id})),
+                    request_id,
+                    Some(json!({})),
                 )
                 .await
             }
@@ -1679,7 +1701,7 @@ impl Transport {
                         who,
                         host_v1::PlanGcRequest {
                             job: job.to_owned(),
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             resource: String::new(),
                         },
                     ))
@@ -1697,11 +1719,12 @@ impl Transport {
     ) -> Outcome {
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     &format!("/host/v1/gc/{job}/run"),
                     who,
-                    Some(json!({"request_id": request_id, "receipt": receipt})),
+                    request_id,
+                    Some(json!({"receipt": receipt})),
                 )
                 .await
             }
@@ -1712,7 +1735,7 @@ impl Transport {
                         who,
                         host_v1::RunGcRequest {
                             job: job.to_owned(),
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             receipt: receipt_bytes(receipt),
                         },
                     ))
@@ -1813,11 +1836,12 @@ impl Transport {
     ) -> Outcome {
         match self {
             Self::Rest(_) => {
-                self.rest(
+                self.rest_keyed(
                     "POST",
                     "/host/v1/identity/rotate",
                     who,
-                    Some(json!({ "request_id": request_id, "expected_epoch": expected_epoch })),
+                    request_id,
+                    Some(json!({ "expected_epoch": expected_epoch })),
                 )
                 .await
             }
@@ -1827,7 +1851,7 @@ impl Transport {
                     .rotate_identity(Self::grpc_request(
                         who,
                         host_v1::RotateIdentityRequest {
-                            request_id: request_id.to_owned(),
+                            idempotency_key: request_id.to_owned(),
                             expected_epoch,
                         },
                     ))
@@ -1944,7 +1968,7 @@ async fn script(transport: &Transport) -> Vec<(&'static str, Outcome)> {
         transport.audit_export(admin, "operations").await,
     ));
     // The stream reads (WP-5.7a), over a fixed engine.
-    let ledger = "plane/data/zone/z/ledger/l";
+    let ledger = "plane/data/tenant/application/profile/native/zone/z/ledger/l";
     for (case, what) in [
         ("list the streams", "list"),
         ("read a stream's frontier", "frontier"),
@@ -2054,8 +2078,8 @@ async fn script(transport: &Transport) -> Vec<(&'static str, Outcome)> {
         transport.prepare_backup(admin).await,
     ));
     steps.push((
-        "invite under the barrier",
-        transport.create_invite(admin, "barrier").await,
+        "grant under the barrier",
+        transport.create_grant(admin, "barrier").await,
     ));
     steps.push((
         "finalize with another token",
@@ -2175,28 +2199,28 @@ async fn script(transport: &Transport) -> Vec<(&'static str, Outcome)> {
         transport.list_members(admin, Some("gone")).await,
     ));
     steps.push((
-        "list the invitations as a stranger",
-        transport.list_invites(Some(STRANGER)).await,
+        "list the grants as a stranger",
+        transport.list_grants(Some(STRANGER)).await,
     ));
-    let invited = transport.create_invite(admin, "i1").await;
-    steps.push(("invite a Host", invited.clone()));
+    let granted = transport.create_grant(admin, "g1").await;
+    steps.push(("make a grant", granted.clone()));
     steps.push((
-        "invite again under the same request id",
-        transport.create_invite(admin, "i1").await,
+        "make it again under the same request id",
+        transport.create_grant(admin, "g1").await,
     ));
-    steps.push(("list the invitations", transport.list_invites(admin).await));
-    let invite_id = member(&invited, &["invite_id"]).to_owned();
-    let deleted = transport.delete_invite(admin, &invite_id, "d1").await;
-    let retried = transport.delete_invite(admin, &invite_id, "d1").await;
+    steps.push(("list the grants", transport.list_grants(admin).await));
+    let grant_id = member(&granted, &["grant", "grant_id"]).to_owned();
+    let revoked = transport.revoke_grant(admin, &grant_id, "r1").await;
+    let retried = transport.revoke_grant(admin, &grant_id, "r1").await;
     assert_eq!(
-        retried, deleted,
-        "a retried delete returns the stored receipt"
+        retried, revoked,
+        "a retried revocation returns the stored answer"
     );
-    steps.push(("delete the invitation", deleted));
+    steps.push(("revoke the grant", revoked));
     steps.push((
-        "delete an unknown invitation",
+        "revoke an unknown grant",
         transport
-            .delete_invite(admin, "0190a5c3-0000-7000-8000-000000000011", "d2")
+            .revoke_grant(admin, "0190a5c3-0000-7000-8000-000000000011", "r2")
             .await,
     ));
     steps.push((
@@ -2254,10 +2278,6 @@ async fn script(transport: &Transport) -> Vec<(&'static str, Outcome)> {
                 "custody.magic",
             )
             .await,
-    ));
-    steps.push((
-        "join without an outbound peer client",
-        transport.join_membership(admin, "j1").await,
     ));
 
     // The identity rotation (WP-2.2, WP-2.10): refused to a stranger and on a stale epoch, then
@@ -2353,6 +2373,12 @@ async fn both_transports_answer_the_same_vectors_and_replay_the_same_mutations()
         ),
     );
     grpc.add_service(
+        served_v1::grant_service_server::GrantServiceServer::with_interceptor(
+            served.clone(),
+            bearer_interceptor,
+        ),
+    );
+    grpc.add_service(
         served_v1::evidence_service_server::EvidenceServiceServer::with_interceptor(
             served.clone(),
             bearer_interceptor,
@@ -2420,9 +2446,10 @@ fn schema_of(case: &str) -> &'static str {
         "plan a key revocation" => "KeyRevokePlan",
         "run the key revocation" => "KeyRevoked",
         "list the memberships" => "Members",
-        "invite a Host" => "InviteCreated",
-        "list the invitations" => "Invites",
-        "delete the invitation" => "InviteDeleted",
+        "make a grant" | "make it again under the same request id" | "revoke the grant" => {
+            "GrantChanged"
+        }
+        "list the grants" => "Grants",
         "plan an identity reset" => "IdentityResetPlan",
         "run the identity reset" => "IdentityReset",
         other => panic!("`{other}` answered and names no schema"),
@@ -2496,7 +2523,7 @@ async fn every_rest_answer_conforms_to_the_host_api_document() {
         "POST",
         "/host/v1/identity/rotate",
         Some(ADMIN),
-        Some(json!({ "request_id": "rot-0", "expected_epoch": 9 })),
+        Some(json!({ "expected_epoch": 9 })),
     )
     .await;
     assert_eq!(
@@ -2508,21 +2535,15 @@ async fn every_rest_answer_conforms_to_the_host_api_document() {
         "POST",
         "/host/v1/identity/rotate",
         Some(ADMIN),
-        Some(json!({ "request_id": "rot-1", "expected_epoch": 1 })),
+        Some(json!({ "expected_epoch": 1 })),
     )
     .await;
     document.check_json("IdentityRotated", &rotated);
-    document.check_json(
-        "RotateIdentityBody",
-        &json!({ "request_id": "r", "expected_epoch": 1 }),
-    );
+    document.check_json("RotateIdentityBody", &json!({ "expected_epoch": 1 }));
     let denied = raw("GET", "/host/v1/status", None, None).await;
     common.check_json("WireDenial", &denied);
     // And the bodies the routes accept are instances of their request schemas.
-    document.check_json(
-        "RunKeyRevokeBody",
-        &json!({ "request_id": "r", "receipt": "r" }),
-    );
+    document.check_json("RunKeyRevokeBody", &json!({ "receipt": "r" }));
 }
 
 /// The refusals the script expects, by step: a vector whose class or code drifts fails here,
@@ -2561,7 +2582,7 @@ async fn the_rest_vectors_refuse_with_the_contract_codes() {
         ("conflict".to_owned(), common::CONFLICT.to_owned())
     );
     assert_eq!(
-        refused("invite under the barrier"),
+        refused("grant under the barrier"),
         ("unavailable".to_owned(), common::UNAVAILABLE.to_owned())
     );
     assert_eq!(
@@ -2666,16 +2687,7 @@ async fn the_rest_vectors_refuse_with_the_contract_codes() {
             "validation",
             common::INVALID_ARGUMENT,
         ),
-        (
-            "invite again under the same request id",
-            "conflict",
-            host::INVITE_TOKEN_SHOWN,
-        ),
-        (
-            "delete an unknown invitation",
-            "not_found",
-            host::INVITE_UNKNOWN,
-        ),
+        ("revoke an unknown grant", "not_found", host::GRANT_UNKNOWN),
         (
             "read an unknown membership",
             "not_found",
@@ -2691,16 +2703,11 @@ async fn the_rest_vectors_refuse_with_the_contract_codes() {
             "not_found",
             host::MEMBERSHIP_UNKNOWN,
         ),
-        (
-            "join without an outbound peer client",
-            "unavailable",
-            host::PEER_CLIENT_UNCONFIGURED,
-        ),
     ] {
         assert_eq!(refused(case), (class.to_owned(), code.to_owned()), "{case}");
     }
     assert_eq!(
-        refused("list the invitations as a stranger"),
+        refused("list the grants as a stranger"),
         (String::new(), common::FORBIDDEN.to_owned())
     );
     for (case, class, code) in [
@@ -2823,7 +2830,7 @@ async fn the_rest_binding_carries_the_revision_the_cache_policy_and_refuses_an_o
     let (status, _, body) = send(
         "POST",
         "/host/v1/identity/rotate".to_owned(),
-        Some(json!({ "request_id": "s1", "expected_epoch": 77 })),
+        Some(json!({ "expected_epoch": 77 })),
         Some(ADMIN),
     )
     .await;
@@ -2837,7 +2844,7 @@ async fn the_rest_binding_carries_the_revision_the_cache_policy_and_refuses_an_o
     let (status, _, body) = send(
         "POST",
         "/host/v1/identity/rotate".to_owned(),
-        Some(json!({ "request_id": "s2", "expected_epoch": 1, "surprise": true })),
+        Some(json!({ "expected_epoch": 1, "surprise": true })),
         Some(ADMIN),
     )
     .await;
@@ -2850,19 +2857,18 @@ async fn the_rest_binding_carries_the_revision_the_cache_policy_and_refuses_an_o
     let (status, _, body) = send(
         "POST",
         "/host/v1/identity/rotate".to_owned(),
-        Some(json!({ "request_id": "", "expected_epoch": 1 })),
+        Some(json!({ "request_id": "s3", "expected_epoch": 1 })),
         Some(ADMIN),
     )
     .await;
     assert_eq!(
         status,
         StatusCode::BAD_REQUEST,
-        "a body without a request id: {body}"
+        "a key travels as the `Idempotency-Key` header, never as a member of the body: {body}"
     );
     assert_eq!(
         body["code"],
-        permguard_core::codes::host::REQUEST_ID_REQUIRED,
-        "the facade decides, as on gRPC"
+        permguard_core::codes::common::INVALID_ARGUMENT
     );
 
     let (status, headers, body) = send(
@@ -3068,7 +3074,10 @@ async fn the_listener_is_a_no_op_without_an_address_and_refuses_to_start_without
         .start(&context)
         .await
         .expect_err("plain TLS is for loopback development only");
-    assert!(format!("{refused:#}").contains("client_ca"), "{refused:#}");
+    assert!(
+        format!("{refused:#}").contains("client_auth: attestation"),
+        "{refused:#}"
+    );
 }
 
 /// Whether `text` reads as an RFC 3339 UTC second, as every Host API time is written.
@@ -3327,10 +3336,77 @@ const OPEN_ROUTES: &[(&str, Open, &str)] = &[
 
 /// Routes whose resource lies outside the administrator's selector, `under(host)`, in this facade:
 /// it is refused there for what it names, as anybody would be, which is the point.
-const OUTSIDE_THE_ADMINISTRATOR: &[(&str, &str)] = &[(
-    "POST /host/v1/gc/{job}/plan",
-    "without `resource` the sweep covers the whole Plane, `plane/control`, outside `host`",
-)];
+const OUTSIDE_THE_ADMINISTRATOR: &[(&str, &str)] = &[
+    (
+        "POST /host/v1/gc/{job}/plan",
+        "without `resource` the sweep covers the whole Plane, `plane/control`, outside `host`",
+    ),
+    (
+        "POST /host/v1/registrations/challenge",
+        REGISTRATION_IS_NO_OPERATORS,
+    ),
+    (
+        "POST /host/v1/registrations/enroll",
+        REGISTRATION_IS_NO_OPERATORS,
+    ),
+    (
+        "POST /host/v1/registrations/register",
+        REGISTRATION_IS_NO_OPERATORS,
+    ),
+    (
+        "permguard.host.v1.RegistrationService/Challenge",
+        REGISTRATION_IS_NO_OPERATORS,
+    ),
+    (
+        "permguard.host.v1.RegistrationService/Enroll",
+        REGISTRATION_IS_NO_OPERATORS,
+    ),
+    (
+        "permguard.host.v1.RegistrationService/Register",
+        REGISTRATION_IS_NO_OPERATORS,
+    ),
+    ("POST /host/v1/audit-ship", SHIPPING_IS_NO_OPERATORS),
+    (
+        "POST /host/v1/audit-ship/heartbeat",
+        SHIPPING_IS_NO_OPERATORS,
+    ),
+    ("POST /host/v1/inventory-report", SHIPPING_IS_NO_OPERATORS),
+    (
+        "POST /host/v1/inventory-report/heartbeat",
+        SHIPPING_IS_NO_OPERATORS,
+    ),
+    (
+        "permguard.host.v1.SharedPlaneService/Ship",
+        SHIPPING_IS_NO_OPERATORS,
+    ),
+    (
+        "permguard.host.v1.SharedPlaneService/ShipHeartbeat",
+        SHIPPING_IS_NO_OPERATORS,
+    ),
+    (
+        "permguard.host.v1.SharedPlaneService/Report",
+        SHIPPING_IS_NO_OPERATORS,
+    ),
+    (
+        "permguard.host.v1.SharedPlaneService/ReportHeartbeat",
+        SHIPPING_IS_NO_OPERATORS,
+    ),
+];
+
+/// Why the administrator is refused `audit.ship` and `inventory.report`: they are a Host's own, to
+/// an Audit or Inventory Plane its token's `aud` names, and an operator's token toward the Host
+/// names none.
+const SHIPPING_IS_NO_OPERATORS: &str =
+    "shipping and reports are made with a token toward an Audit or Inventory Plane, never the Host";
+
+/// Why the administrator is refused Key registration: it is the Host's and its spaces' own, at a
+/// Control Plane its token's `aud` names, and an operator's token toward the Host names none.
+const REGISTRATION_IS_NO_OPERATORS: &str =
+    "Key registration is made with a token toward a Control Plane of the Host, never the Host's";
+
+/// The services `host.proto` states that the Peer API alone serves (`req1-iam-community.md`
+/// APIs): walked on its router, not the Operations API's.
+const PEER_API_SERVICES: [&str; 2] = ["RegistrationService", "SharedPlaneService"];
 
 /// The offence, if any, of an open route's three answers. `refused` are the codes that turn a
 /// caller away for who it is.
@@ -3365,6 +3441,9 @@ fn open_offence(
 #[tokio::test(flavor = "multi_thread")]
 async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_the_administrator() {
     let router = host_api::routes(facade("walk"), Disclosure::Minimal)
+        .layer(ActorLayer::new(Arc::new(Bearers)));
+    // What the Peer API alone serves is walked on its own router.
+    let peer = host_api::peer_routes(facade("walk-peer"), Disclosure::Minimal)
         .layer(ActorLayer::new(Arc::new(Bearers)));
     let root = permguard_conformance::contracts::root();
     let document: Value = serde_json::from_slice(
@@ -3438,10 +3517,17 @@ async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_th
                 (!schema.is_null()).then(|| walk_body(&document, schema, *seed))
             };
             walked += 1;
+            let router = if operation["x-permguard-endpoint"]["category"] == "peer"
+                && operation["x-permguard-endpoint"]["credential"] == "access token"
+            {
+                &peer
+            } else {
+                &router
+            };
             let nobody =
-                walk_rest(&router, &method, &concrete, body(&mut seed).as_ref(), None).await;
+                walk_rest(router, &method, &concrete, body(&mut seed).as_ref(), None).await;
             let stranger = walk_rest(
-                &router,
+                router,
                 &method,
                 &concrete,
                 body(&mut seed).as_ref(),
@@ -3449,7 +3535,7 @@ async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_th
             )
             .await;
             let admin = walk_rest(
-                &router,
+                router,
                 &method,
                 &concrete,
                 body(&mut seed).as_ref(),
@@ -3534,9 +3620,14 @@ async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_th
             let message = walk_message(messages.get(input).map_or(&[][..], Vec::as_slice));
             let rpc = format!("{package}.{service}/{method}");
             rpcs += 1;
-            let nobody = walk_grpc(&router, &rpc, &message, None).await;
-            let stranger = walk_grpc(&router, &rpc, &message, Some(STRANGER)).await;
-            let admin = walk_grpc(&router, &rpc, &message, Some(ADMIN)).await;
+            let router = if PEER_API_SERVICES.contains(&service.as_str()) {
+                &peer
+            } else {
+                &router
+            };
+            let nobody = walk_grpc(router, &rpc, &message, None).await;
+            let stranger = walk_grpc(router, &rpc, &message, Some(STRANGER)).await;
+            let admin = walk_grpc(router, &rpc, &message, Some(ADMIN)).await;
             if let Some(kind) = open(&rpc) {
                 offences.extend(open_offence(
                     &rpc,
@@ -3557,7 +3648,10 @@ async fn every_route_on_both_bindings_refuses_nobody_and_strangers_and_admits_th
                     "{rpc}: a stranger answered {stranger:?}, not PERMISSION_DENIED"
                 ));
             }
-            if [16, 7].contains(&admin.0) {
+            let outside = OUTSIDE_THE_ADMINISTRATOR
+                .iter()
+                .any(|(outside, _)| *outside == rpc);
+            if admin.0 == 16 || (admin.0 == 7 && !outside) {
                 offences.push(format!("{rpc}: the administrator answered {admin:?}"));
             }
         }
@@ -3573,9 +3667,9 @@ struct TokenBearers;
 impl Authenticator for TokenBearers {
     fn authenticate(
         &self,
-        peer: Option<&PeerIdentity>,
-        bearer: Option<&str>,
+        presented: &permguard_core::authz::Presented<'_>,
     ) -> Result<Actor, AccessDenial> {
+        let bearer = presented.bearer;
         // `token:<principal>|<the token's own bytes>`: what follows the bar stands for the token,
         // which no record may carry.
         match bearer
@@ -3583,11 +3677,22 @@ impl Authenticator for TokenBearers {
             .and_then(|rest| rest.split_once('|'))
         {
             Some((name, _token)) => Ok(Actor::Authenticated(ActorContext::of_token(
-                Principal::new(name).expect("a principal"),
+                Principal::of_subject(
+                    "https://authority.test",
+                    &format!(
+                        "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{}",
+                        name.strip_prefix("sa:").unwrap_or(name)
+                    ),
+                )
+                .expect("a principal"),
                 permguard_core::authz::TokenGrant {
-                    scopes: vec![permguard_core::authz::TokenScope {
-                        operations: std::iter::once(operations::LIFECYCLE_READ.to_owned())
-                            .collect(),
+                    tenant: None,
+                    expires_at: u64::MAX,
+                    degraded: false,
+                    audience: "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
+                    confirmation: permguard_core::authz::Confirmation::Bearer,
+                    details: vec![permguard_core::authz::AuthorizationDetail {
+                        actions: std::iter::once(operations::LIFECYCLE_READ.to_owned()).collect(),
                         selector: permguard_core::authz::Selector::parse("host").expect("host"),
                     }],
                     jti: "0198f2aa-0000-7000-8000-00000000abcd".to_owned(),
@@ -3597,7 +3702,7 @@ impl Authenticator for TokenBearers {
                     list_index: 0,
                 },
             ))),
-            None => Bearers.authenticate(peer, bearer),
+            None => Bearers.authenticate(presented),
         }
     }
 }
@@ -3660,12 +3765,11 @@ async fn a_call_a_token_allowed_names_its_jti_in_the_access_trail() {
     assert!(!record.contains(TOKEN_BYTES), "never the token: {found}");
 }
 
-/// BUG-0089: every Host API mutation whose body leaves out `request_id` answers
-/// `request_id_required` over REST, as the contract says and gRPC answers, never a shape error.
-#[tokio::test]
-async fn every_rest_mutation_without_its_request_id_answers_request_id_required() {
-    let router = host_api::routes(facade("no-request-id"), Disclosure::Minimal)
-        .layer(ActorLayer::new(Arc::new(Bearers)));
+/// Management APIs, Retry: every Host API mutation takes its idempotency key as the
+/// `Idempotency-Key` header, mapped to the `idempotency_key` of its gRPC message, and no body
+/// carries one.
+#[test]
+fn every_rest_mutation_takes_its_idempotency_key_as_a_header() {
     let document: Value = serde_json::from_slice(
         &std::fs::read(permguard_conformance::contracts::root().join("openapi/host.json"))
             .expect("host.json reads"),
@@ -3675,74 +3779,39 @@ async fn every_rest_mutation_without_its_request_id_answers_request_id_required(
     let mut walked = 0;
     for (path, operations) in document["paths"].as_object().expect("paths") {
         for (method, operation) in operations.as_object().expect("operations") {
-            let schema = &operation["requestBody"]["content"]["application/json"]["schema"];
-            let Some(name) = schema["$ref"]
-                .as_str()
-                .and_then(|reference| reference.rsplit('/').next())
-            else {
+            let Some(rpc) = operation["x-grpc-rpc"].as_str() else {
                 continue;
             };
-            let body_schema = &document["components"]["schemas"][name];
-            let requires = body_schema["required"]
-                .as_array()
-                .is_some_and(|required| required.iter().any(|field| field == "request_id"));
-            if !requires {
+            if method == "get" || rpc.ends_with("/Hello") || rpc.ends_with("/Prove") {
                 continue;
             }
-            let mut body = walk_body(&document, schema, 1);
-            body.as_object_mut()
-                .expect("an object body")
-                .remove("request_id");
-            let concrete = path
-                .split('/')
-                .map(|segment| {
-                    if segment.starts_with('{') {
-                        match segment {
-                            "{class}" => "security",
-                            "{plane}" => "data",
-                            "{job}" => "objects",
-                            "{ring}" => permguard_host::keys::ring::HOST_OPERATIONS,
-                            _ => "walk",
-                        }
-                    } else {
-                        segment
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("/");
-            let response = router
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method(method.to_uppercase().as_str())
-                        .uri(&concrete)
-                        .header("authorization", format!("Bearer {ADMIN}"))
-                        .header("content-type", "application/json")
-                        .body(axum::body::Body::from(body.to_string()))
-                        .expect("a request"),
-                )
-                .await
-                .expect("answered");
-            let status = response.status().as_u16();
-            let bytes = response
-                .into_body()
-                .collect()
-                .await
-                .expect("reads")
-                .to_bytes();
-            let answer: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-            walked += 1;
-            // A path naming a plan nobody holds is answered `not_found` before its body is read.
-            let unheld = path.starts_with("/host/v1/plans/") && answer["code"] == "plan_unknown";
-            if !unheld && (status != 400 || answer["code"] != "request_id_required") {
-                offences.push(format!(
-                    "{} {path}: {status} {answer}",
-                    method.to_uppercase()
-                ));
+            let keyed = operation["parameters"]
+                .as_array()
+                .is_some_and(|parameters| {
+                    parameters.iter().any(|parameter| {
+                        parameter["name"] == "Idempotency-Key"
+                            && parameter["in"] == "header"
+                            && parameter["x-grpc-field"] == "idempotency_key"
+                    })
+                });
+            if keyed {
+                walked += 1;
+            } else if operation["parameters"].to_string().contains("request_id") {
+                offences.push(format!("{method} {path}: a request id beside its key"));
             }
         }
     }
-    assert!(walked >= 20, "{walked} mutations walked");
+    for (name, schema) in document["components"]["schemas"]
+        .as_object()
+        .expect("schemas")
+    {
+        if schema["properties"]["request_id"].is_object()
+            || schema["properties"]["idempotency_key"].is_object()
+        {
+            offences.push(format!("{name}: a key in the body"));
+        }
+    }
+    assert!(walked >= 20, "{walked} mutations keyed");
     assert!(offences.is_empty(), "{}", offences.join("\n"));
 }
 
@@ -3816,4 +3885,309 @@ async fn a_malformed_query_is_invalid_to_the_admitted_and_denied_to_everyone_els
         ));
     }
     assert!(offences.is_empty(), "{}", offences.join("\n"));
+}
+
+/// One gRPC call of `method` on the Host's identity service, through `router`, with an empty
+/// message: the `grpc-status` it answers.
+async fn grpc_status(router: axum::Router, method: &str) -> Option<String> {
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/{}/{method}",
+            permguard_core::domains::grpc::HOST_IDENTITY_SERVICE
+        ))
+        .header("content-type", "application/grpc")
+        .header("te", "trailers")
+        .body(axum::body::Body::from(vec![0u8, 0, 0, 0, 0]))
+        .expect("a request");
+    let response = router.oneshot(request).await.expect("answered");
+    if let Some(status) = response.headers().get("grpc-status") {
+        return status.to_str().ok().map(str::to_owned);
+    }
+    let collected = response.into_body().collect().await.expect("the body");
+    collected
+        .trailers()
+        .and_then(|trailers| trailers.get("grpc-status"))
+        .and_then(|status| status.to_str().ok())
+        .map(str::to_owned)
+}
+
+/// The Host's two APIs (`req1-iam-community.md` APIs): the PeerChannel, on which membership
+/// requests, joins, key registration, task sessions and audit shipping run, is the Peer API's and
+/// `UNIMPLEMENTED` on the Operations API; the Peer API serves nothing an operator asks.
+#[tokio::test]
+async fn the_peer_channel_is_the_peer_apis_and_the_operations_are_not() {
+    let unimplemented = Some("12".to_owned());
+    let api = facade("two-apis");
+    let operations = || {
+        host_api::routes(Arc::clone(&api), Disclosure::Minimal)
+            .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
+    };
+    let peer = || {
+        host_api::peer_routes(Arc::clone(&api), Disclosure::Minimal)
+            .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
+    };
+    assert_eq!(
+        grpc_status(operations(), "PeerChannel").await,
+        unimplemented
+    );
+    for method in ["RotateIdentity", "ListRingBindings", "ListAttestations"] {
+        assert_eq!(grpc_status(peer(), method).await, unimplemented, "{method}");
+        assert_ne!(
+            grpc_status(operations(), method).await,
+            unimplemented,
+            "{method} is the Operations API's"
+        );
+    }
+    // The Host identity's document is read on both: a peer reads whom the channel proves.
+    assert_ne!(grpc_status(peer(), "GetIdentity").await, unimplemented);
+    // The PeerChannel answers on the Peer API: its handshake asks a peer session of it.
+    assert_ne!(grpc_status(peer(), "PeerChannel").await, unimplemented);
+    let rest = peer()
+        .oneshot(
+            Request::builder()
+                .uri("/host/v1/status")
+                .body(axum::body::Body::empty())
+                .expect("a request"),
+        )
+        .await
+        .expect("answered");
+    assert_eq!(rest.status(), StatusCode::NOT_FOUND, "no operator route");
+}
+
+/// One gRPC call of `path` through `router`, with an empty message: the `grpc-status` it answers.
+async fn grpc_status_at(router: axum::Router, path: &str) -> Option<String> {
+    let request = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("content-type", "application/grpc")
+        .header("te", "trailers")
+        .body(axum::body::Body::from(vec![0u8, 0, 0, 0, 0]))
+        .expect("a request");
+    let response = router.oneshot(request).await.expect("answered");
+    if let Some(status) = response.headers().get("grpc-status") {
+        return status.to_str().ok().map(str::to_owned);
+    }
+    let collected = response.into_body().collect().await.expect("the body");
+    collected
+        .trailers()
+        .and_then(|trailers| trailers.get("grpc-status"))
+        .and_then(|status| status.to_str().ok())
+        .map(str::to_owned)
+}
+
+/// SEC-047 (`req1-iam-community.md` APIs, Key registration): Key registration at a Control Plane
+/// of this Host is served on the Peer API alone, over REST and gRPC, and only to a caller with a
+/// token; the Operations API serves none of it.
+#[tokio::test]
+async fn sec_047_key_registration_is_served_on_the_peer_api_alone_to_a_caller_with_a_token() {
+    let api = facade("registrations");
+    let operations = || {
+        host_api::routes(Arc::clone(&api), Disclosure::Minimal)
+            .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
+    };
+    let peer = || {
+        host_api::peer_routes(Arc::clone(&api), Disclosure::Minimal)
+            .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
+    };
+    for method in ["Challenge", "Enroll", "Register"] {
+        let path = format!("/permguard.host.v1.RegistrationService/{method}");
+        assert_eq!(
+            grpc_status_at(operations(), &path).await.as_deref(),
+            Some("12"),
+            "{method} is no operator's"
+        );
+        // UNAUTHENTICATED: served, to no caller without a token.
+        assert_eq!(
+            grpc_status_at(peer(), &path).await.as_deref(),
+            Some("16"),
+            "{method}"
+        );
+    }
+    for (route, body) in [
+        ("/host/v1/registrations/challenge", "{}"),
+        ("/host/v1/registrations/enroll", r#"{"enrollment":"AA"}"#),
+        (
+            "/host/v1/registrations/register",
+            r#"{"registration":"AA"}"#,
+        ),
+    ] {
+        let request = |router: axum::Router| async move {
+            router
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(route)
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(body))
+                        .expect("a request"),
+                )
+                .await
+                .expect("answered")
+                .status()
+        };
+        assert_eq!(
+            request(operations()).await,
+            StatusCode::NOT_FOUND,
+            "{route}"
+        );
+        assert_eq!(request(peer()).await, StatusCode::UNAUTHORIZED, "{route}");
+    }
+}
+
+/// SEC-047 (`req1-iam-community.md` APIs; Audit Plane; Inventory Plane): `audit.ship` and
+/// `inventory.report` to the Audit and Inventory Plane of this Host are served on the Peer API
+/// alone, over REST and gRPC, and only to a caller with a token; the Operations API serves none of
+/// it.
+#[tokio::test]
+async fn sec_047_shipping_and_reports_are_served_on_the_peer_api_alone_to_a_caller_with_a_token() {
+    let api = facade("shared-planes");
+    let operations = || {
+        host_api::routes(Arc::clone(&api), Disclosure::Minimal)
+            .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
+    };
+    let peer = || {
+        host_api::peer_routes(Arc::clone(&api), Disclosure::Minimal)
+            .layer(ActorLayer::new(Arc::new(permguard_core::authz::NoRules)))
+    };
+    for method in ["Ship", "ShipHeartbeat", "Report", "ReportHeartbeat"] {
+        let path = format!("/permguard.host.v1.SharedPlaneService/{method}");
+        assert_eq!(
+            grpc_status_at(operations(), &path).await.as_deref(),
+            Some("12"),
+            "{method} is no operator's"
+        );
+        // UNAUTHENTICATED: served, to no caller without a token.
+        assert_eq!(
+            grpc_status_at(peer(), &path).await.as_deref(),
+            Some("16"),
+            "{method}"
+        );
+    }
+    for (route, body) in [
+        ("/host/v1/audit-ship", r#"{"batch":"AA"}"#),
+        ("/host/v1/audit-ship/heartbeat", r#"{"heartbeat":"AA"}"#),
+        ("/host/v1/inventory-report", r#"{"report":"AA"}"#),
+        (
+            "/host/v1/inventory-report/heartbeat",
+            r#"{"heartbeat":"AA"}"#,
+        ),
+    ] {
+        let request = |router: axum::Router| async move {
+            router
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(route)
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(body))
+                        .expect("a request"),
+                )
+                .await
+                .expect("answered")
+                .status()
+        };
+        assert_eq!(
+            request(operations()).await,
+            StatusCode::NOT_FOUND,
+            "{route}"
+        );
+        assert_eq!(request(peer()).await, StatusCode::UNAUTHORIZED, "{route}");
+    }
+}
+
+/// The Peer API listener: none without `peer.addr`; with it, refused at start when no Control,
+/// Audit or Inventory Plane of the Host serves there, or when a space's certificate names no DNS
+/// name, since a caller picks a space's attestation by its server name.
+#[tokio::test]
+async fn the_peer_api_binds_peer_addr_and_serves_the_spaces_that_coordinate() {
+    use permguard_host::attestation::{KeyAt, PeerApiSpaces, Source, SpaceAttestation};
+
+    let storage = MemoryStorage::new();
+    let audit = RecordingAuditSink::new();
+    let identity = ProductIdentity::new("demo-x", "Demo X", "A tagline", "Demo X CLI", "<art>");
+    let idle = Config::default();
+    let context = ServerContext::new(identity, &idle, &storage, &audit);
+    host_api::PeerApiService::new()
+        .start(&context)
+        .await
+        .expect("no address, no Peer API");
+
+    let root = scratch("peer-api");
+    let config = Config::from_layers(
+        BuildSettings::new("9.9.9", "2026", "Test Holder"),
+        Vec::<String>::new(),
+        Layers::new().with_file(vec![
+            (
+                SETTING_WORKING_DIR.to_owned(),
+                root.to_string_lossy().into_owned(),
+            ),
+            (
+                permguard_core::config::SETTING_PEER_ADDR.to_owned(),
+                // `peer.addr` names a port: one the system had free a moment ago.
+                std::net::TcpListener::bind("127.0.0.1:0")
+                    .and_then(|free| free.local_addr())
+                    .expect("a free port")
+                    .to_string(),
+            ),
+        ]),
+    )
+    .expect("the config builds");
+    let context = ServerContext::new(identity, &config, &storage, &audit)
+        .with_host_handles(facade("peer-api-facade"));
+    let refused = host_api::PeerApiService::new()
+        .start(&context)
+        .await
+        .expect_err("no space to serve");
+    assert!(
+        format!("{refused:#}").contains("no space serves"),
+        "{refused:#}"
+    );
+
+    let billing = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    let space = |names: Vec<String>, stem: &str| {
+        let mut params = rcgen::CertificateParams::new(names).expect("params");
+        params.subject_alt_names.push(rcgen::SanType::URI(
+            rcgen::string::Ia5String::try_from(billing).expect("a URI"),
+        ));
+        let key = rcgen::KeyPair::generate().expect("a key");
+        let certificate = root.join(format!("{stem}.pem"));
+        let key_path = root.join(format!("{stem}.key"));
+        std::fs::write(
+            &certificate,
+            params.self_signed(&key).expect("signed").pem(),
+        )
+        .expect("written");
+        std::fs::write(&key_path, key.serialize_pem()).expect("written");
+        PeerApiSpaces(vec![SpaceAttestation {
+            space: Some(permguard_host::spaces::PlaneId::from_bytes([3; 16])),
+            identifier: permguard_core::identifier::Identifier::parse(billing).expect("parsed"),
+            source: Source::Files {
+                certificate,
+                key: KeyAt::File(key_path),
+            },
+        }])
+    };
+    let context = ServerContext::new(identity, &config, &storage, &audit)
+        .with_host_handles(facade("peer-api-nameless"))
+        .with_extension(Arc::new(space(Vec::new(), "nameless")));
+    let refused = host_api::PeerApiService::new()
+        .start(&context)
+        .await
+        .expect_err("no DNS name");
+    assert!(
+        format!("{refused:#}").contains("names no DNS name"),
+        "{refused:#}"
+    );
+
+    let context = ServerContext::new(identity, &config, &storage, &audit)
+        .with_host_handles(facade("peer-api-served"))
+        .with_extension(Arc::new(space(
+            vec!["cp.billing.acme.internal".to_owned()],
+            "billing",
+        )));
+    let service = host_api::PeerApiService::new();
+    service.start(&context).await.expect("the Peer API binds");
+    assert!(service.bound().is_some(), "listening");
+    service.stop(&context).await.expect("stops");
 }

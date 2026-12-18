@@ -1,10 +1,10 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! `permguard migrate plan|run|status|rollback` (TC-3): a subsystem's layout migration of a
-//! stopped server's volume, planned with the backup taken before it, run from the plan's receipt
-//! once, through the server binary's own migration, into a new generation it never builds over
-//! anything that exists.
+//! `permguard migrate plan|run|status|rollback` (TC-3) on a stopped server's volume in a first
+//! setup (`req1-iam-community.md` A structural change, S-001): no subsystem has a migration, since
+//! nothing of before is read, so a plan for any of them is refused, saying why, before anything is
+//! signed; `status` reads the layouts the server declared, and a forensic volume is never written.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -14,11 +14,6 @@ use std::process::{Command, Output};
 const KEK: &str = "0123456789abcdef0123456789abcdef";
 /// The backups' recovery key (TS-5).
 const RECOVERY_KEY: &[u8] = b"the right recovery key";
-
-const LEGACY_TRAIL: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../permguard-std/tests/fixtures/legacy/v1/audit/trail"
-);
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -62,8 +57,7 @@ fn waiting_out_a_spawn<T>(
     }
 }
 
-/// A provisioned volume under a `file` custody, its rings given their first keys, and the legacy
-/// audit chain of a version-1 server where the server kept it.
+/// A provisioned volume under a `file` custody, its rings given their first keys.
 struct Volume {
     dir: PathBuf,
     volume: PathBuf,
@@ -97,21 +91,7 @@ impl Volume {
         };
         json(&held.run(&["host", "identity", "provision"]));
         held.first_start();
-        let legacy = held.legacy();
-        std::fs::create_dir_all(&legacy).expect("the legacy directory");
-        for entry in std::fs::read_dir(LEGACY_TRAIL).expect("the fixture") {
-            let entry = entry.expect("an entry");
-            std::fs::copy(entry.path(), legacy.join(entry.file_name())).expect("copied");
-        }
         held
-    }
-
-    fn legacy(&self) -> PathBuf {
-        self.volume.join("operations/audit")
-    }
-
-    fn migrated(&self) -> PathBuf {
-        self.volume.join("host/audit/legacy")
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -131,25 +111,16 @@ impl Volume {
             .expect("the binary runs")
     }
 
-    fn plan(&self, out: &Path) -> Output {
+    fn plan(&self, subsystem: &str, out: &Path) -> Output {
         self.run(&[
             "migrate",
             "plan",
             "--subsystem",
-            "audit",
+            subsystem,
             "--backup",
             "snap-2026-10-25",
             "--out",
             out.to_str().expect("utf-8"),
-        ])
-    }
-
-    fn migrate(&self, plan: &Path) -> Output {
-        self.run(&[
-            "migrate",
-            "run",
-            "--confirm-file",
-            plan.to_str().expect("utf-8"),
         ])
     }
 
@@ -186,21 +157,6 @@ impl Volume {
             ring.maintain_now().expect("maintained");
         }
     }
-
-    fn files(directory: &Path) -> Vec<(String, Vec<u8>)> {
-        let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(directory)
-            .expect("listed")
-            .map(|entry| {
-                let entry = entry.expect("an entry");
-                (
-                    entry.file_name().to_string_lossy().into_owned(),
-                    std::fs::read(entry.path()).expect("read"),
-                )
-            })
-            .collect();
-        files.sort();
-        files
-    }
 }
 
 impl Drop for Volume {
@@ -209,251 +165,16 @@ impl Drop for Volume {
     }
 }
 
-/// TC-3: the legacy audit chain is migrated from a plan: the plan's receipt is a new owner-only
-/// file, the run carries every day byte for byte into the new generation and spends the plan,
-/// the status names the subsystem at version 2, and the rollback returns it to version 1.
+/// `req1-iam-community.md` A structural change (S-001): every subsystem a plan may name held a
+/// store of before, the key rings, the JSON-lines audit chain, the Data Plane's decision spool and
+/// its event journals, which a first setup does not read; a plan for any of them is refused, exit
+/// 64, saying it has nothing to migrate, and no plan is written.
 #[test]
-fn a_planned_migration_runs_once_and_rolls_back() {
-    let volume = Volume::new("audit", "");
-    let before = Volume::files(&volume.legacy());
+fn s_001_every_subsystem_is_refused_at_plan() {
+    let volume = Volume::new("gone", "");
     let plan = volume.dir.join("migrate.plan");
-    let planned = json(&volume.plan(&plan));
-    assert_eq!(planned["subsystem"], "audit");
-    assert_eq!(planned["backup"], "snap-2026-10-25");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::metadata(&plan)
-            .expect("written")
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
-    }
-    // A plan file is never overwritten.
-    let again = volume.plan(&plan);
-    assert_eq!(again.status.code(), Some(64), "{}", stderr(&again));
-
-    let ran = json(&volume.migrate(&plan));
-    assert_eq!(ran["subsystem"], "audit");
-    assert_eq!(ran["plan_id"], planned["plan_id"]);
-    assert_eq!(
-        Volume::files(&volume.migrated()),
-        before,
-        "every day carried byte for byte"
-    );
-    let status = volume.status();
-    assert!(
-        status
-            .iter()
-            .any(|line| line.starts_with("audit-legacy: version 2")),
-        "{status:?}"
-    );
-    // The receipt is spent.
-    let spent = volume.migrate(&plan);
-    assert_eq!(spent.status.code(), Some(64), "{}", stderr(&spent));
-
-    let rolled = json(&volume.run(&["migrate", "rollback", "--subsystem", "audit-legacy"]));
-    assert_eq!(rolled["subsystem"], "audit-legacy");
-    let status = volume.status();
-    assert!(
-        status
-            .iter()
-            .any(|line| line.starts_with("audit-legacy: version 1")),
-        "{status:?}"
-    );
-}
-
-/// TC-3, a full migration targets a virgin generation: a run whose new generation's directory
-/// exists builds nothing over it, and the chain stays where it was, whole.
-#[test]
-fn a_migration_never_builds_over_what_exists() {
-    let volume = Volume::new("occupied", "");
-    let before = Volume::files(&volume.legacy());
-    let plan = volume.dir.join("migrate.plan");
-    json(&volume.plan(&plan));
-    std::fs::create_dir_all(volume.migrated()).expect("occupied");
-    std::fs::write(volume.migrated().join("KEEP"), b"already here").expect("written");
-    let refused = volume.migrate(&plan);
-    assert_eq!(refused.status.code(), Some(69), "{}", stderr(&refused));
-    // The plan is spent, and the refusal says so: a run again is refused, the cause fixed and
-    // planned again. The layout is declared at version 1 before the framework refuses the build;
-    // nothing else of the volume changes.
-    assert!(
-        stderr(&refused).contains("is spent"),
-        "{}",
-        stderr(&refused)
-    );
-    assert_eq!(
-        Volume::files(&volume.migrated()),
-        vec![("KEEP".to_owned(), b"already here".to_vec())],
-        "nothing built over it"
-    );
-    assert_eq!(
-        Volume::files(&volume.legacy()),
-        before,
-        "the chain untouched"
-    );
-}
-
-/// TC-3: a receipt is bound to its volume's claim and to a migration: a raised claim, or a
-/// restore's receipt, is refused before anything changes.
-#[test]
-fn a_receipt_of_another_claim_or_operation_is_refused() {
-    let volume = Volume::new("bound", "");
-    let plan = volume.dir.join("migrate.plan");
-    json(&volume.plan(&plan));
-    waiting_out_a_spawn(|| permguard_host::storage::volume::set_claim(&volume.volume, 9))
-        .expect("claimed");
-    let refused = volume.migrate(&plan);
-    assert_eq!(refused.status.code(), Some(64), "{}", stderr(&refused));
-    assert!(
-        stderr(&refused).contains("claim generation"),
-        "{}",
-        stderr(&refused)
-    );
-
-    // A restore proves a fence above every claim recorded, the refused run's included.
-    waiting_out_a_spawn(|| permguard_host::storage::volume::set_claim(&volume.volume, 10))
-        .expect("claimed");
-    let restore = volume.dir.join("restore.plan");
-    json(&volume.run(&[
-        "restore",
-        "plan",
-        "--mode",
-        "dr",
-        "--reason",
-        "a drill",
-        "--out",
-        restore.to_str().expect("utf-8"),
-    ]));
-    let refused = volume.migrate(&restore);
-    assert_eq!(refused.status.code(), Some(64), "{}", stderr(&refused));
-    assert!(
-        !volume.migrated().exists(),
-        "nothing was migrated: {}",
-        stderr(&refused)
-    );
-}
-
-/// TC-3: under dual control a migration plan needs an approval no offline volume can collect:
-/// refused, nothing written.
-#[test]
-fn under_dual_control_a_migration_is_refused() {
-    let volume = Volume::new(
-        "dual",
-        "assurance:\n  added_controls: [operations.dual_control]\n",
-    );
-    let plan = volume.dir.join("migrate.plan");
-    let refused = volume.plan(&plan);
-    assert_eq!(refused.status.code(), Some(64), "{}", stderr(&refused));
-    assert!(
-        stderr(&refused).contains("dual control"),
-        "{}",
-        stderr(&refused)
-    );
-    assert!(!plan.exists());
-}
-
-/// TC-3, after the review: a `--legacy` the migration would refuse is refused before any plan is
-/// signed, so no plan is spent on it.
-#[test]
-fn a_legacy_location_the_migration_refuses_is_refused_at_plan() {
-    let volume = Volume::new("legacy", "");
-    let plan = volume.dir.join("migrate.plan");
-    for args in [
-        vec!["--subsystem", "audit", "--legacy", "a", "--legacy", "b"],
-        vec!["--subsystem", "events", "--legacy", "a"],
-        vec!["--subsystem", "keys", "--legacy", "contorl.attest=/dir"],
-        vec!["--subsystem", "keys", "--legacy", "no-equals"],
-        vec![
-            "--subsystem",
-            "keys",
-            "--legacy",
-            "data.attest=/a",
-            "--legacy",
-            "data.attest=/b",
-        ],
-    ] {
-        let mut all = vec!["migrate", "plan", "--backup", "snap-1"];
-        all.extend(args.iter().copied());
-        all.extend(["--out", plan.to_str().expect("utf-8")]);
-        let refused = volume.run(&all);
-        assert_eq!(
-            refused.status.code(),
-            Some(64),
-            "{args:?}: {}",
-            stderr(&refused)
-        );
-        assert!(!plan.exists(), "{args:?}");
-    }
-}
-
-/// Whether a refusal names `path`: it is JSON, where a Windows path's separators are escaped.
-fn names(refused: &std::process::Output, path: &str) -> bool {
-    stderr(refused).replace("\\\\", "\\").contains(path)
-}
-
-/// BUG-0189: a `--legacy` location that is not a directory is refused at plan, exit 64, naming
-/// it, for `keys`, `audit` and `decisions`, and no plan is written: a mistyped location would
-/// otherwise run as "nothing to migrate" and spend the plan.
-#[test]
-fn a_legacy_location_that_does_not_exist_is_refused_at_plan() {
-    let volume = Volume::new("legacy-missing", "");
-    let plan = volume.dir.join("migrate.plan");
-    let missing = volume.dir.join("no-such-legacy");
-    let missing = missing.to_str().expect("utf-8");
-    let keyed = format!("data.attest={missing}");
-    for args in [
-        vec!["--subsystem", "keys", "--legacy", keyed.as_str()],
-        vec!["--subsystem", "audit", "--legacy", missing],
-        vec!["--subsystem", "decisions", "--legacy", missing],
-    ] {
-        let mut all = vec!["migrate", "plan", "--backup", "snap-1"];
-        all.extend(args.iter().copied());
-        all.extend(["--out", plan.to_str().expect("utf-8")]);
-        let refused = volume.run(&all);
-        assert_eq!(
-            refused.status.code(),
-            Some(64),
-            "{args:?}: {}",
-            stderr(&refused)
-        );
-        assert!(names(&refused, missing), "{}", stderr(&refused));
-        assert!(!plan.exists(), "{args:?}");
-    }
-
-    // A relative location is checked where the migration reads it: the audit chain and the
-    // decision spool under the volume, so one that exists only where the command runs is refused
-    // naming the volume's path, and one under the volume is planned.
-    std::fs::create_dir_all(volume.dir.join("elsewhere")).expect("created");
-    let relative = |subsystem: &str| {
-        Command::new(env!("CARGO_BIN_EXE_permguard"))
-            .current_dir(&volume.dir)
-            .args(["-w", volume.dir.to_str().expect("utf-8"), "-o", "json"])
-            .args([
-                "migrate",
-                "plan",
-                "--backup",
-                "snap-1",
-                "--subsystem",
-                subsystem,
-            ])
-            .args([
-                "--legacy",
-                "elsewhere",
-                "--out",
-                plan.to_str().expect("utf-8"),
-            ])
-            .args(["--volume", volume.volume.to_str().expect("utf-8")])
-            .args(["--server-config", volume.config.to_str().expect("utf-8")])
-            .env("PERMGUARD_CONFIG", volume.dir.join("cli-config.yml"))
-            .env("NO_COLOR", "1")
-            .output()
-            .expect("the binary runs")
-    };
-    let under_volume = volume.volume.join("elsewhere");
-    for subsystem in ["audit", "decisions"] {
-        let refused = relative(subsystem);
+    for subsystem in ["keys", "audit", "decisions", "events"] {
+        let refused = volume.plan(subsystem, &plan);
         assert_eq!(
             refused.status.code(),
             Some(64),
@@ -461,27 +182,44 @@ fn a_legacy_location_that_does_not_exist_is_refused_at_plan() {
             stderr(&refused)
         );
         assert!(
-            names(&refused, under_volume.to_str().expect("utf-8")),
+            stderr(&refused).contains("nothing to migrate")
+                && stderr(&refused).contains("first setup"),
             "{subsystem}: {}",
             stderr(&refused)
         );
         assert!(!plan.exists(), "{subsystem}");
     }
-    std::fs::create_dir_all(&under_volume).expect("created");
-    for subsystem in ["audit", "decisions"] {
-        let planned = relative(subsystem);
-        assert!(
-            planned.status.success(),
-            "{subsystem}: {}",
-            stderr(&planned)
-        );
-        assert!(plan.exists(), "{subsystem}");
-        std::fs::remove_file(&plan).expect("removed");
-    }
+    // Nothing of before is read: `--legacy` named where its data was, and is no flag any more.
+    let refused = volume.run(&[
+        "migrate",
+        "plan",
+        "--subsystem",
+        "audit",
+        "--backup",
+        "snap-1",
+        "--legacy",
+        "operations/audit",
+        "--out",
+        plan.to_str().expect("utf-8"),
+    ]);
+    assert_eq!(refused.status.code(), Some(64), "{}", stderr(&refused));
+    assert!(!plan.exists());
+    // The layout the server declared at its first start is the target's own, read as it is.
+    let status = volume.status();
+    assert!(
+        status
+            .iter()
+            .any(|line| line.starts_with("keys-host-operations: version 2")),
+        "{status:?}"
+    );
+    assert!(
+        !status.iter().any(|line| line.starts_with("audit-legacy")),
+        "{status:?}"
+    );
 }
 
 /// TC-3, after the review: a volume restored for forensics is never written: no migration is
-/// planned on it, and none is rolled back.
+/// rolled back on it.
 #[test]
 fn a_forensic_volume_is_never_migrated() {
     let volume = Volume::new("forensic", "");
@@ -506,11 +244,7 @@ fn a_forensic_volume_is_never_migrated() {
         "--confirm-file",
         restore.to_str().expect("utf-8"),
     ]));
-    let plan = volume.dir.join("migrate.plan");
-    let refused = volume.plan(&plan);
-    assert_eq!(refused.status.code(), Some(64), "{}", stderr(&refused));
-    assert!(!plan.exists());
-    let refused = volume.run(&["migrate", "rollback", "--subsystem", "audit-legacy"]);
+    let refused = volume.run(&["migrate", "rollback", "--subsystem", "keys-host-operations"]);
     assert_eq!(refused.status.code(), Some(64), "{}", stderr(&refused));
     // A read still works.
     volume.status();

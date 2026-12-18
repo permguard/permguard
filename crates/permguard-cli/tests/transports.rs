@@ -32,7 +32,7 @@ use permguard_client::v1::control_plane_server::{ControlPlane, ControlPlaneServe
 use permguard_client::v1::decision_log_server::{DecisionLog, DecisionLogServer};
 use permguard_client::v1::event_log_server::{EventLog, EventLogServer};
 use permguard_client::v1::zone_catalog_server::{ZoneCatalog, ZoneCatalogServer};
-use permguard_core::TlsSettings;
+use permguard_core::{ClientAuth, TlsSettings};
 use serde_json::Value;
 use tonic::{Request, Response, Status};
 
@@ -40,6 +40,23 @@ const TOKEN: &str = "op-token-0123456789abcdef";
 const DECISION: &str = r#"{"kind":"decision","seq":1,"id":"d-1","at":"2026-01-01T00:00:00Z"}"#;
 const EVENT: &str = r#"{"kind":"request","seq":1,"id":"e-1","at":"2026-01-01T00:00:00Z"}"#;
 const DISCOVERY: &str = r#"{"plane":"control-plane","transports":{"http":true,"grpc":true}}"#;
+
+/// The binary, naming the Planes every command toward one names, by identifier
+/// (`req1-iam-community.md` CLI): the development ones; each test reaches them at the endpoint it
+/// gives.
+fn permguard() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_permguard"));
+    command
+        .env(
+            "PERMGUARD_CONTROL_PLANE",
+            "permguard://localhost/global/local/control-plane/local",
+        )
+        .env(
+            "PERMGUARD_DATA_PLANE",
+            "permguard://localhost/global/local/data-plane/local",
+        );
+    command
+}
 
 fn scratch(tag: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!(
@@ -57,15 +74,16 @@ struct Pki {
     authority: PathBuf,
     certificate: PathBuf,
     key: PathBuf,
+    /// The Data Plane's certificate, its key beside it as `data-server.key`: the fake plane serves
+    /// it on a listener of its own, the Data Plane the CLI proves.
+    #[allow(dead_code)]
+    data_certificate: PathBuf,
     /// An operator's client certificate the same authority signed, and its key's PEM.
     client_certificate: PathBuf,
     client_key_pem: String,
-    /// A revocation list naming the operator's certificate.
-    revoking_client: PathBuf,
+    /// The operator's certificate past its dates, for the same key.
+    expired_client: PathBuf,
 }
-
-/// The serial of the operator's certificate, which `revoking_client` names.
-const CLIENT_SERIAL: u64 = 4242;
 
 fn pki(dir: &Path) -> Pki {
     let mut params = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
@@ -73,42 +91,56 @@ fn pki(dir: &Path) -> Pki {
     let authority_key = rcgen::KeyPair::generate().expect("a key");
     let authority = params.self_signed(&authority_key).expect("self-signed");
     let issuer = rcgen::Issuer::from_params(&params, &authority_key);
-    let server = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).expect("parameters");
-    let server_key = rcgen::KeyPair::generate().expect("a key");
-    let signed = server.signed_by(&server_key, &issuer).expect("signed");
+    // Each Plane's server certificate is its attestation: its one URI SAN is the identifier the
+    // CLI expects, beside the DNS name it dials (`req1-iam-community.md` Who the server is).
+    let plane = |identifier: &str| {
+        let mut params =
+            rcgen::CertificateParams::new(vec!["localhost".to_owned()]).expect("parameters");
+        params
+            .subject_alt_names
+            .push(rcgen::SanType::URI(identifier.try_into().expect("a URI")));
+        let key = rcgen::KeyPair::generate().expect("a key");
+        let signed = params.signed_by(&key, &issuer).expect("signed");
+        (signed, key)
+    };
+    let (signed, server_key) = plane("permguard://localhost/global/local/control-plane/local");
+    let (data_signed, data_key) = plane("permguard://localhost/global/local/data-plane/local");
     let write = |name: &str, text: &str| {
         let path = dir.join(name);
         std::fs::write(&path, text).expect("written");
         path
     };
-    let mut client =
-        rcgen::CertificateParams::new(vec!["operator".to_owned()]).expect("parameters");
-    client.serial_number = Some(rcgen::SerialNumber::from(CLIENT_SERIAL));
+    // The operator's attestation: its one URI SAN is its identifier (`req1-iam-community.md`
+    // Attestation).
+    let operator = |params: &mut rcgen::CertificateParams| {
+        params.subject_alt_names = vec![rcgen::SanType::URI(
+            "permguard://localhost/global/local/authority-plane/tenants/administration/identity/operator"
+                .try_into()
+                .expect("a URI"),
+        )];
+    };
+    let mut client = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
+    operator(&mut client);
     let client_key = rcgen::KeyPair::generate().expect("a key");
     let client_signed = client.signed_by(&client_key, &issuer).expect("signed");
-    // The authority's list, revoking the operator's certificate (BUG-0050).
-    let revoked = rcgen::CertificateRevocationListParams {
-        this_update: rcgen::date_time_ymd(2020, 1, 1),
-        next_update: rcgen::date_time_ymd(2099, 1, 1),
-        crl_number: rcgen::SerialNumber::from(1_u64),
-        issuing_distribution_point: None,
-        revoked_certs: vec![rcgen::RevokedCertParams {
-            serial_number: rcgen::SerialNumber::from(CLIENT_SERIAL),
-            revocation_time: rcgen::date_time_ymd(2020, 6, 1),
-            reason_code: Some(rcgen::RevocationReason::KeyCompromise),
-            invalidity_date: None,
-        }],
-        key_identifier_method: rcgen::KeyIdMethod::Sha256,
-    }
-    .signed_by(&issuer)
-    .expect("the authority signs the list");
+    // The same operator's certificate, past its dates: what an `attestation` listener refuses at
+    // the handshake (BUG-0050).
+    let mut expired = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
+    operator(&mut expired);
+    expired.not_before = rcgen::date_time_ymd(2020, 1, 1);
+    expired.not_after = rcgen::date_time_ymd(2021, 1, 1);
+    let expired = expired.signed_by(&client_key, &issuer).expect("signed");
     Pki {
         authority: write("ca.pem", &authority.pem()),
         certificate: write("server.pem", &signed.pem()),
         key: write("server.key", &server_key.serialize_pem()),
+        data_certificate: {
+            write("data-server.key", &data_key.serialize_pem());
+            write("data-server.pem", &data_signed.pem())
+        },
         client_certificate: write("client.pem", &client_signed.pem()),
         client_key_pem: client_key.serialize_pem(),
-        revoking_client: write("revoked.crl", &revoked.pem().expect("the list as PEM")),
+        expired_client: write("expired.pem", &expired.pem()),
     }
 }
 
@@ -125,7 +157,27 @@ fn serve(router: Router, pki: &Pki, seen: Seen) -> SocketAddr {
     )
 }
 
-/// Serves `router` under `settings`, `authenticator` deciding who each bearer is.
+/// The Data Plane's port of each fake plane served over TLS, by its Control Plane's port.
+static DATA_PORTS: Mutex<Vec<(u16, u16)>> = Mutex::new(Vec::new());
+
+/// `endpoint` of a fake plane, as the Data Plane is reached: its listener that serves the Data
+/// Plane's certificate when it has one, the same address otherwise.
+fn data_endpoint(endpoint: &str) -> String {
+    let Some((base, port)) = endpoint.rsplit_once(':') else {
+        return endpoint.to_owned();
+    };
+    let port: u16 = port.parse().unwrap_or_default();
+    let data = DATA_PORTS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(control, _)| *control == port)
+        .map_or(port, |(_, data)| *data);
+    format!("{base}:{data}")
+}
+
+/// Serves `router` under `settings`, `authenticator` deciding who each bearer is: over TLS, a
+/// second listener serves the same router with the Data Plane's certificate (`data_endpoint`).
 fn serve_with(
     router: Router,
     settings: impl Into<Option<TlsSettings>>,
@@ -133,6 +185,36 @@ fn serve_with(
     authenticator: Arc<dyn permguard_core::authz::Authenticator>,
 ) -> SocketAddr {
     let settings = settings.into();
+    let data = settings.as_ref().map(|settings| {
+        TlsSettings::new(
+            settings.certificate().with_file_name("data-server.pem"),
+            settings.key().with_file_name("data-server.key"),
+        )
+        .with_client_auth(settings.client_auth())
+    });
+    let control = listen(
+        router.clone(),
+        settings,
+        Arc::clone(&seen),
+        Arc::clone(&authenticator),
+    );
+    if let Some(data) = data.filter(|data| data.certificate().exists()) {
+        let data = listen(router, Some(data), seen, authenticator);
+        DATA_PORTS
+            .lock()
+            .unwrap()
+            .push((control.port(), data.port()));
+    }
+    control
+}
+
+/// Serves `router` under `settings` on a loopback port.
+fn listen(
+    router: Router,
+    settings: Option<TlsSettings>,
+    seen: Seen,
+    authenticator: Arc<dyn permguard_core::authz::Authenticator>,
+) -> SocketAddr {
     let (bound, address) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -171,6 +253,66 @@ fn serve_with(
     address.recv().expect("the plane started")
 }
 
+/// A Platform Plane over TLS whose document names the Authority Plane at `authority`: what a
+/// command that asks a token reads first.
+fn serve_platform(pki: &Pki, authority: &str) -> SocketAddr {
+    use permguard_core::platform::{AuthorityPlane, SharedPlane};
+    use permguard_host::platform::document;
+    let id = |path: &str| {
+        permguard_core::identifier::Identifier::parse(&format!(
+            "permguard://localhost/global/local/{path}"
+        ))
+        .expect("an identifier")
+    };
+    let shared = |path: &str| SharedPlane {
+        identifier: id(path),
+        peer: "https://localhost:5445".to_owned(),
+        url: "https://localhost:9443".to_owned(),
+        history: Vec::new(),
+    };
+    let record = document::sealed(
+        id("platform-plane"),
+        AuthorityPlane {
+            identifier: id("authority-plane"),
+            url: authority.to_owned(),
+            issuer: authority.to_owned(),
+        },
+        shared("audit-plane"),
+        shared("inventory-plane"),
+    )
+    .expect("a document");
+    let published = document::encode(&record).expect("encoded");
+    let router = Router::new().route(
+        document::WELL_KNOWN_PATH,
+        get(move || {
+            let published = published.clone();
+            async move { published }
+        }),
+    );
+    let settings = TlsSettings::new(&pki.certificate, &pki.key);
+    let (bound, address) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("the plane's runtime starts");
+        runtime.block_on(async move {
+            let surface =
+                permguard_transport::Surface::listener("platform-plane", "127.0.0.1:0", router)
+                    .tls(Some(&settings))
+                    .readable_by_anyone(vec![document::WELL_KNOWN_PATH.to_owned()])
+                    .start()
+                    .await
+                    .expect("the plane binds");
+            bound.send(surface.address()).expect("the test waits");
+            std::future::pending::<()>().await;
+            drop(surface);
+        });
+    });
+    address.recv().expect("the plane started")
+}
+
 /// The fake plane: the same answers over REST and over gRPC.
 #[derive(Clone, Default)]
 struct Plane;
@@ -179,6 +321,7 @@ fn zone(id: &str, name: &str) -> proto::Zone {
     proto::Zone {
         id: id.into(),
         name: name.into(),
+        tenant: "application".into(),
         created_at: 1,
         updated_at: 1,
         revision: 1,
@@ -223,7 +366,7 @@ fn incomplete_ledger() -> proto::Ledger {
 }
 
 fn rest() -> Router {
-    let zones = r#"[{"id":"z-1","name":"acme","created_at":1,"updated_at":1,"revision":1},{"id":"z-2","name":"beta","created_at":1,"updated_at":1,"revision":1}]"#;
+    let zones = r#"{"zones":[{"id":"z-1","name":"acme","tenant":"application","created_at":1,"updated_at":1,"revision":1},{"id":"z-2","name":"beta","tenant":"application","created_at":1,"updated_at":1,"revision":1}],"next_page_token":""}"#;
     let ledgers = r#"[{"id":"l-1","zone_id":"z-1","name":"main-ledger","default_ref":"main","created_at":1,"updated_at":1,"revision":1,"state":"active"},{"id":"l-2","zone_id":"z-1","name":"copy-crash","default_ref":"main","created_at":1,"updated_at":1,"revision":1,"state":"active","provenance":{"manifest_digest":"sha256:ef","source_host_id":"09c5","source_zone_id":"z-src","source_ledger_id":"l-src","exported_at":1790000000,"heads":[{"ref":"main","head":"sha256:12"}]},"import_incomplete":true}]"#;
     let json = |body: String| {
         move || {
@@ -359,7 +502,13 @@ fn rest() -> Router {
         )
         .route(
             "/decisions/v1/zones/acme/ledgers/main-ledger/records",
-            get(json(page(DECISION))),
+            get({
+                let held = page(DECISION);
+                move |query: axum::extract::RawQuery| {
+                    let held = held.clone();
+                    async move { in_tenant(query.0.as_deref(), held) }
+                }
+            }),
         )
         // The Control Plane's answer for a ledger it does not hold (BUG-0127).
         .route(
@@ -374,7 +523,13 @@ fn rest() -> Router {
         )
         .route(
             "/events/v1alpha1/zones/acme/ledgers/main-ledger/records",
-            get(json(page(EVENT))),
+            get({
+                let held = page(EVENT);
+                move |query: axum::extract::RawQuery| {
+                    let held = held.clone();
+                    async move { in_tenant(query.0.as_deref(), held) }
+                }
+            }),
         )
         .route(
             "/notp/v1/zones/z/ledgers/l/push/negotiate",
@@ -519,13 +674,14 @@ impl ZoneCatalog for Plane {
     ) -> Result<Response<proto::ListZonesResponse>, Status> {
         Ok(Response::new(proto::ListZonesResponse {
             zones: vec![zone("z-1", "acme"), zone("z-2", "beta")],
+            next_page_token: String::new(),
         }))
     }
 
     async fn get_zone(
         &self,
         _request: Request<proto::GetZoneRequest>,
-    ) -> Result<Response<proto::ZoneResponse>, Status> {
+    ) -> Result<Response<proto::GetZoneResponse>, Status> {
         unserved()
     }
 
@@ -738,6 +894,51 @@ fn empty_profile(profile: Option<&str>) -> bool {
 }
 
 /// The fake's REST evaluation: a permit, or the plane's refusal of an empty profile.
+/// A tenant the fake planes hold nothing of: a read or a decision naming it is answered as the
+/// planes answer a zone that tenant does not hold.
+const ELSEWHERE: &str = "0198f2aa-0000-7000-8000-0000000000aa";
+
+/// A read's page, or the Control Plane's refusal of a scope its tenant does not hold.
+fn in_tenant(
+    query: Option<&str>,
+    page: String,
+) -> (
+    axum::http::StatusCode,
+    [(&'static str, &'static str); 1],
+    String,
+) {
+    if query.is_some_and(|query| {
+        query
+            .split('&')
+            .any(|pair| pair == format!("tenant={ELSEWHERE}"))
+    }) {
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            [("content-type", "application/json")],
+            r#"{"class":"not_found","code":"scope_unknown","message":"no ledger `acme/main-ledger` in that tenant"}"#.to_owned(),
+        );
+    }
+    (
+        axum::http::StatusCode::OK,
+        [("content-type", "application/json")],
+        page,
+    )
+}
+
+/// The gRPC refusal of a scope or a ledger the tenant `ELSEWHERE` does not hold.
+fn not_held_in(code: &str) -> Status {
+    let mut status = Status::not_found("not held in that tenant");
+    status.metadata_mut().insert(
+        permguard_core::GRPC_ERROR_CLASS,
+        "not_found".parse().expect("ascii"),
+    );
+    status.metadata_mut().insert(
+        permguard_core::GRPC_ERROR_CODE,
+        code.parse().expect("ascii"),
+    );
+    status
+}
+
 fn evaluation(
     body: &[u8],
 ) -> (
@@ -746,6 +947,13 @@ fn evaluation(
     String,
 ) {
     let asked: Value = serde_json::from_slice(body).unwrap_or_default();
+    if asked.get("tenant").and_then(Value::as_str) == Some(ELSEWHERE) {
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            [("content-type", "application/json")],
+            r#"{"class":"not_found","code":"ledger_not_served","message":"this plane does not serve `acme/main-ledger`"}"#.to_owned(),
+        );
+    }
     if empty_profile(asked.get("profile").and_then(Value::as_str)) {
         return (
             axum::http::StatusCode::BAD_REQUEST,
@@ -774,6 +982,9 @@ impl PolicyDecisionPoint for Plane {
         &self,
         request: Request<pdp::EvaluateRequest>,
     ) -> Result<Response<pdp::EvaluateResponse>, Status> {
+        if request.get_ref().tenant == ELSEWHERE {
+            return Err(not_held_in("ledger_not_served"));
+        }
         if empty_profile(request.get_ref().profile.as_deref()) {
             let mut status = Status::invalid_argument(NO_SUCH_PROFILE);
             status.metadata_mut().insert(
@@ -825,6 +1036,9 @@ impl DecisionLog for Plane {
         &self,
         request: Request<proto::ReadRequest>,
     ) -> Result<Response<proto::ReadResponse>, Status> {
+        if request.get_ref().tenant == ELSEWHERE {
+            return Err(not_held_in("scope_unknown"));
+        }
         // The Control Plane's answer for a ledger it does not hold (BUG-0127).
         if request.get_ref().ledger == "nosuch" {
             let mut status = Status::not_found("no ledger `acme/nosuch`");
@@ -859,8 +1073,11 @@ impl DecisionLog for Plane {
 impl EventLog for Plane {
     async fn list_records(
         &self,
-        _request: Request<proto::ListRecordsRequest>,
+        request: Request<proto::ListRecordsRequest>,
     ) -> Result<Response<proto::ListRecordsResponse>, Status> {
+        if request.get_ref().tenant == ELSEWHERE {
+            return Err(not_held_in("scope_unknown"));
+        }
         Ok(Response::new(proto::ListRecordsResponse {
             records: vec![EVENT.as_bytes().to_vec()],
             next: "n-1".into(),
@@ -894,7 +1111,7 @@ impl EventLog for Plane {
 
 /// The CLI, without the `PERMGUARD_*` variables of the shell running the tests.
 fn cli(workdir: &Path, args: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_permguard"));
+    let mut command = permguard();
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("PERMGUARD_") {
             command.env_remove(name);
@@ -1055,11 +1272,8 @@ fn every_network_command_answers_the_same_over_https_and_grpcs() {
                 "--control-endpoint".into(),
             ],
         ),
-        (
-            "remote add",
-            &remote,
-            vec!["remote".into(), "add".into(), "origin".into()],
-        ),
+        // `remote add` is proved at first contact, over both transports, by the remotes' own
+        // tests (`remotes.rs`, SEC-021).
         (
             "inspect",
             &dir,
@@ -1078,11 +1292,17 @@ fn every_network_command_answers_the_same_over_https_and_grpcs() {
                 "--token-file".into(),
                 token.display().to_string(),
             ];
+            let to_data = args.last().is_some_and(|flag| flag == "--data-endpoint");
+            let reached = if to_data {
+                data_endpoint(&endpoint)
+            } else {
+                endpoint.clone()
+            };
             full.extend(args.iter().cloned());
-            full.push(endpoint.clone());
+            full.push(reached.clone());
             if name == "inspect" {
                 full.push("--data-endpoint".into());
-                full.push(endpoint.clone());
+                full.push(data_endpoint(&endpoint));
             }
             if name == "remote add" {
                 // A remote is remembered once: the second scheme replaces the first.
@@ -1111,7 +1331,9 @@ fn every_network_command_answers_the_same_over_https_and_grpcs() {
                     .all(|value| value.as_deref() == Some(&format!("Bearer {TOKEN}"))),
                 "{name} over {scheme} sent {received:?}"
             );
-            answers.push((output.status.code(), normalized(&stdout, &endpoint), stderr));
+            // `inspect` names the Data Plane's listener beside the Control Plane's.
+            let stdout = stdout.replace(&data_endpoint(&endpoint), "DATA_ENDPOINT");
+            answers.push((output.status.code(), normalized(&stdout, &reached), stderr));
         }
         let (https, grpcs) = (&answers[0], &answers[1]);
         assert_eq!(
@@ -1269,7 +1491,7 @@ fn an_empty_profile_reaches_the_plane_and_its_refusal_names_the_profiles() {
                 "--ledger".to_owned(),
                 "main-ledger".to_owned(),
                 "--data-endpoint".to_owned(),
-                endpoint.clone(),
+                data_endpoint(&endpoint),
             ];
             if let Some(profile) = profile {
                 args.extend(["--profile".to_owned(), profile.to_owned()]);
@@ -1296,6 +1518,144 @@ fn an_empty_profile_reaches_the_plane_and_its_refusal_names_the_profiles() {
         }
         let answered = ask(None);
         assert!(answered.status.success(), "{scheme}: {answered:?}");
+    }
+}
+
+/// `req1-iam-community.md` CL CLI (`check`, `decisions`, `events`: `--tenant` beside `--zone`;
+/// only that tenant's data is read): the tenant reaches the plane on both transports, and a
+/// tenant the plane holds nothing of is answered as such; left out, it is `application`'s.
+#[test]
+fn the_tenant_beside_the_zone_reaches_the_plane_on_both_transports() {
+    let dir = scratch("tenant-beside-zone");
+    let pki = pki(&dir);
+    let address = serve(rest().merge(grpc()), &pki, Seen::default());
+    std::fs::write(
+        dir.join("whole.json"),
+        r#"{"subject":{"type":"u","id":"a"},"action":{"name":"read"},"resource":{"type":"d","id":"b"}}"#,
+    )
+    .expect("written");
+    for scheme in ["https", "grpcs"] {
+        let endpoint = format!("{scheme}://localhost:{}", address.port());
+        let data = data_endpoint(&endpoint);
+        let ask = |command: &[&str], tenant: Option<&str>| {
+            let target = match command[0] {
+                "check" => ["--data-endpoint".to_owned(), data.clone()],
+                _ => ["--control-endpoint".to_owned(), endpoint.clone()],
+            };
+            let mut args: Vec<String> = vec![
+                "--tls-ca-file".to_owned(),
+                pki.authority.display().to_string(),
+            ];
+            args.extend(target);
+            args.extend(command.iter().map(|arg| (*arg).to_owned()));
+            args.extend(["--zone", "acme", "--ledger", "main-ledger"].map(str::to_owned));
+            if let Some(tenant) = tenant {
+                args.extend(["--tenant".to_owned(), tenant.to_owned()]);
+            }
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            cli(&dir, &args)
+        };
+        for (command, code) in [
+            (&["check", "--file", "whole.json"][..], "ledger_not_served"),
+            (&["decisions", "list"][..], "scope_unknown"),
+            (&["events", "list"][..], "scope_unknown"),
+        ] {
+            for tenant in [None, Some("application")] {
+                let answered = ask(command, tenant);
+                assert!(
+                    answered.status.success(),
+                    "{scheme} {command:?} {tenant:?}: {answered:?}"
+                );
+            }
+            let refused = ask(command, Some(ELSEWHERE));
+            let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+            assert!(!refused.status.success(), "{scheme} {command:?}: {said}");
+            assert!(said.contains(code), "{scheme} {command:?}: {said}");
+            let malformed = ask(command, Some("Application"));
+            let said = String::from_utf8_lossy(&malformed.stderr).into_owned();
+            assert_eq!(
+                malformed.status.code(),
+                Some(64),
+                "{scheme} {command:?}: {said}"
+            );
+            assert!(
+                said.contains("is not a tenant"),
+                "{scheme} {command:?}: {said}"
+            );
+        }
+    }
+}
+
+/// `req1-iam-community.md` CL CLI (`test --remote`: "Toward `data-plane.identifier`; `--tenant`
+/// beside `--zone`"), D-1048: the tenant named beside the zone reaches the plane with each case on
+/// both transports. `application`'s ledger, left out or named, answers each case with its
+/// decision; a tenant the plane holds nothing of fails every case on the plane's refusal,
+/// `ledger_not_served`, which the report carries; a tenant that is none is refused before anything
+/// is sent.
+#[test]
+fn test_remote_takes_the_tenant_beside_the_zone_on_both_transports() {
+    let dir = scratch("test-remote-tenant");
+    let pki = pki(&dir);
+    let address = serve(rest().merge(grpc()), &pki, Seen::default());
+    // The workspace in a folder of its own, beside the test's certificates.
+    let dir = dir.join("workspace");
+    std::fs::create_dir_all(&dir).expect("created");
+    workspace(&dir);
+    for scheme in ["https", "grpcs"] {
+        let endpoint = format!("{scheme}://localhost:{}", address.port());
+        let data = data_endpoint(&endpoint);
+        let ask = |tenant: Option<&str>| {
+            let mut args = vec![
+                "--tls-ca-file".to_owned(),
+                pki.authority.display().to_string(),
+                "-o".to_owned(),
+                "json".to_owned(),
+                "test".to_owned(),
+                "--remote".to_owned(),
+                "--zone".to_owned(),
+                "acme".to_owned(),
+                "--ledger".to_owned(),
+                "main-ledger".to_owned(),
+                "--data-endpoint".to_owned(),
+                data.clone(),
+            ];
+            if let Some(tenant) = tenant {
+                args.extend(["--tenant".to_owned(), tenant.to_owned()]);
+            }
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            cli(&dir, &args)
+        };
+        let case = |output: &Output| -> Value {
+            let report: Value = serde_json::from_slice(&output.stdout)
+                .unwrap_or_else(|_| panic!("{scheme}: a report: {output:?}"));
+            report["cases"][0].clone()
+        };
+        for tenant in [None, Some("application")] {
+            let answered = case(&ask(tenant));
+            assert_eq!(
+                answered["decision"], true,
+                "{scheme} {tenant:?}: {answered}"
+            );
+            assert_eq!(
+                answered["error"],
+                Value::Null,
+                "{scheme} {tenant:?}: {answered}"
+            );
+        }
+        let elsewhere = ask(Some(ELSEWHERE));
+        assert_eq!(elsewhere.status.code(), Some(2), "{scheme}: {elsewhere:?}");
+        let refused = case(&elsewhere);
+        assert_eq!(refused["passed"], false, "{scheme}: {refused}");
+        assert!(
+            refused.to_string().contains("ledger_not_served"),
+            "{scheme}: the plane's refusal for the tenant named: {refused}"
+        );
+        let malformed = ask(Some("Application"));
+        assert_eq!(malformed.status.code(), Some(64), "{scheme}: {malformed:?}");
+        assert!(
+            String::from_utf8_lossy(&malformed.stderr).contains("is not a tenant"),
+            "{scheme}: {malformed:?}"
+        );
     }
 }
 
@@ -1345,8 +1705,9 @@ impl pdp::data_plane_server::DataPlane for DataOnly {
     }
 }
 
-/// BUG-0022: `remote add` of a data plane is refused by name on both transports, the same usage
-/// error, exit 64; over gRPC the plane is found by its own discovery, never an internal failure.
+/// BUG-0022, `req1-iam-community.md` Workspace remotes (Only a Control Plane): `remote add` of a
+/// Data Plane is refused by name, the same usage error on both transports, exit 64, before
+/// anything is sent.
 #[test]
 fn a_remote_that_is_a_data_plane_is_refused_by_name_on_both_transports() {
     let dir = scratch("remote-data-plane");
@@ -1371,6 +1732,8 @@ fn a_remote_that_is_a_data_plane_is_refused_by_name_on_both_transports() {
                 "remote",
                 "add",
                 "origin",
+                "permguard://localhost/global/local/data-plane/local",
+                "--url",
                 &endpoint,
             ],
         );
@@ -1472,7 +1835,7 @@ fn the_host_facade_reads_the_same_over_https_and_grpcs() {
         identities.push(client.identity().expect("the identity"));
         members_refused.push(
             client
-                .members(None)
+                .members(None, None, None)
                 .expect_err("this fixture composes no membership service"),
         );
         verify_refused.push(
@@ -1480,7 +1843,9 @@ fn the_host_facade_reads_the_same_over_https_and_grpcs() {
                 .verify_member(
                     "0198f2aa-0000-7000-8000-000000000002",
                     &permguard_host::api::members::VerifyMember {
-                        request_id: "transport-verify".to_owned(),
+                        idempotency: permguard_core::idempotency::Idempotency::keyed(
+                            "transport-verify".to_owned(),
+                        ),
                     },
                 )
                 .expect_err("this fixture composes no membership service"),
@@ -1537,19 +1902,33 @@ struct Bearers;
 impl permguard_core::authz::Authenticator for Bearers {
     fn authenticate(
         &self,
-        _peer: Option<&permguard_core::PeerIdentity>,
-        bearer: Option<&str>,
+        presented: &permguard_core::authz::Presented<'_>,
     ) -> Result<permguard_core::authz::Actor, permguard_core::AccessDenial> {
+        let bearer = presented.bearer;
         use permguard_core::authz::{
-            Actor, ActorContext, Principal, Resource, Selector, TokenGrant, TokenScope, operations,
+            Actor, ActorContext, AuthorizationDetail, Principal, Resource, Selector, TokenGrant,
+            operations,
         };
         Ok(match bearer {
             Some(name) => Actor::Authenticated(ActorContext::of_token(
-                Principal::new(name).expect("a principal"),
+                Principal::of_subject(
+                    "https://authority.test",
+                    &format!(
+                        "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{}",
+                        name.strip_prefix("sa:").unwrap_or(name)
+                    ),
+                )
+                .expect("a principal"),
                 TokenGrant {
-                    scopes: if name == ADMIN {
-                        vec![TokenScope {
-                            operations: operations::ALL.iter().map(|op| (*op).to_owned()).collect(),
+                    tenant: None,
+                    expires_at: u64::MAX,
+                    degraded: false,
+                    // A token for the Host: what a call about the Host's own asks.
+                    audience: "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
+                    confirmation: permguard_core::authz::Confirmation::Bearer,
+                    details: if name == ADMIN {
+                        vec![AuthorizationDetail {
+                            actions: operations::ALL.iter().map(|op| (*op).to_owned()).collect(),
                             selector: Selector::under(Resource::host()),
                         }]
                     } else {
@@ -1629,10 +2008,9 @@ fn host_listener(dir: &Path, pki: &Pki) -> SocketAddr {
             permguard_core::ListenerClass::Host,
             Some(&TlsSettings::new("c", "k")),
             false,
-            false,
         )],
         audit: None,
-        memberships: None,
+        memberships: Vec::new(),
     }));
     std::mem::forget(volume);
     let settings = TlsSettings::new(&pki.certificate, &pki.key);
@@ -1776,7 +2154,7 @@ fn a_followed_decision_tail_waits_out_a_surface_that_cannot_serve_now() {
     let address = serve(router, &pki, Seen::default());
     let endpoint = format!("https://localhost:{}", address.port());
     let tail = |ledger: &str| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_permguard"));
+        let mut command = permguard();
         for (name, _) in std::env::vars_os() {
             if name.to_string_lossy().starts_with("PERMGUARD_") {
                 command.env_remove(name);
@@ -1822,7 +2200,7 @@ fn a_followed_decision_tail_waits_out_a_surface_that_cannot_serve_now() {
 
 /// The CLI with `env` set, beside the hermetic environment of [`cli`].
 fn cli_with(workdir: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_permguard"));
+    let mut command = permguard();
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("PERMGUARD_") {
             command.env_remove(name);
@@ -1879,15 +2257,15 @@ struct Refusing;
 impl permguard_core::authz::Authenticator for Refusing {
     fn authenticate(
         &self,
-        peer: Option<&permguard_core::PeerIdentity>,
-        bearer: Option<&str>,
+        presented: &permguard_core::authz::Presented<'_>,
     ) -> Result<permguard_core::authz::Actor, permguard_core::AccessDenial> {
+        let bearer = presented.bearer;
         if bearer == Some("denied-token") {
             return Err(permguard_core::AccessDenial::unauthenticated(
                 "this credential maps to nobody",
             ));
         }
-        Bearers.authenticate(peer, bearer)
+        Bearers.authenticate(presented)
     }
 }
 
@@ -1897,10 +2275,11 @@ impl permguard_core::authz::Authenticator for Refusing {
 fn a_denial_reads_the_same_over_https_and_grpcs() {
     let dir = scratch("denial");
     let pki = pki(&dir);
+    let seen = Seen::default();
     let address = serve_with(
         rest().merge(grpc()),
         TlsSettings::new(&pki.certificate, &pki.key),
-        Seen::default(),
+        Arc::clone(&seen),
         Arc::new(Refusing),
     );
     let token = dir.join("denied");
@@ -1941,9 +2320,14 @@ fn a_denial_reads_the_same_over_https_and_grpcs() {
                 "--token-file",
                 token.to_str().unwrap(),
             ];
+            let reached = if flag == "--data-endpoint" {
+                data_endpoint(&endpoint)
+            } else {
+                endpoint.clone()
+            };
             args.extend(command.iter().copied());
             args.push(flag);
-            args.push(&endpoint);
+            args.push(&reached);
             let output = cli(&dir, &args);
             let failure: Value = serde_json::from_slice(&output.stderr)
                 .unwrap_or_else(|_| panic!("{command:?} {scheme}: {output:?}"));
@@ -1978,7 +2362,7 @@ fn a_denial_reads_the_same_over_https_and_grpcs() {
                 "--control-endpoint",
                 &endpoint,
                 "--data-endpoint",
-                &endpoint,
+                &data_endpoint(&endpoint),
             ],
         );
         assert_eq!(output.status.code(), Some(64), "{scheme}: {output:?}");
@@ -1990,8 +2374,11 @@ fn a_denial_reads_the_same_over_https_and_grpcs() {
             assert_eq!(plane["reason"], "unauthenticated", "{scheme}: {plane}");
         }
     }
-    // A workspace command reads the same denial the same way (BUG-0087): its own remote client
-    // no longer reports it as `validation`/`usage`, nor prints a `(class/code)` suffix.
+    // A workspace remote is sent no token before its proof (`req1-iam-community.md` CL CLI): the
+    // plane that denies every token is never asked with one, and what it answers the first contact
+    // with, no proof, refuses it as the proof's failure, the operator's to fix, with no
+    // `(class/code)` suffix (BUG-0087).
+    seen.lock().unwrap().clear();
     let workspace = dir.join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
     let init = cli(
@@ -2017,22 +2404,31 @@ fn a_denial_reads_the_same_over_https_and_grpcs() {
                 pki.authority.to_str().unwrap(),
                 "--token-file",
                 token.to_str().unwrap(),
+                "--platform-anchor",
+                pki.authority.to_str().unwrap(),
+                "--platform-endpoint",
+                &endpoint,
+                "--platform",
+                "permguard://localhost/global/local/platform-plane",
                 "remote",
                 "add",
                 &format!("r{scheme}"),
+                "permguard://localhost/global/local/control-plane/local",
+                "--url",
                 &endpoint,
             ],
         );
         let failure: Value = serde_json::from_slice(&output.stderr)
             .unwrap_or_else(|_| panic!("remote add {scheme}: {output:?}"));
         assert_eq!(
-            (
-                output.status.code(),
-                failure["class"].clone(),
-                failure["code"].clone()
-            ),
-            (Some(64), Value::Null, Value::from("unauthenticated")),
+            (output.status.code(), failure["code"].clone()),
+            (Some(64), Value::from("identity_mismatch")),
             "remote add {scheme}: {failure}"
+        );
+        assert!(
+            seen.lock().unwrap().iter().all(Option::is_none),
+            "remote add {scheme}: no token reached the unproved plane: {:?}",
+            seen.lock().unwrap()
         );
         assert!(
             !failure["message"]
@@ -2044,9 +2440,10 @@ fn a_denial_reads_the_same_over_https_and_grpcs() {
     }
 }
 
-/// TC-1: the token and the client key from the configuration: `auth.token_file` relative to the
-/// configuration file's directory (a token planted where the command runs is not read), and the
-/// key by `tls.key_ref: env:NAME`, presented in a real mutual-TLS handshake over both transports.
+/// TC-1, `req1-iam-community.md` CLI: the token from the configuration, `auth.token_file` relative
+/// to the configuration file's directory (a token planted where the command runs is not read),
+/// sent as a bearer on a TLS listener over both transports; a token file and a certificate
+/// configured together are two credentials, refused before anything is sent.
 #[test]
 fn the_configuration_names_the_token_and_the_key_by_reference() {
     let dir = scratch("configured");
@@ -2054,7 +2451,7 @@ fn the_configuration_names_the_token_and_the_key_by_reference() {
     let seen = Seen::default();
     let address = serve_with(
         rest().merge(grpc()),
-        TlsSettings::new(&pki.certificate, &pki.key).with_client_ca(&pki.authority),
+        TlsSettings::new(&pki.certificate, &pki.key),
         Arc::clone(&seen),
         Arc::new(Bearers),
     );
@@ -2064,28 +2461,19 @@ fn the_configuration_names_the_token_and_the_key_by_reference() {
     assert!(configured.starts_with(&conf));
     // A token where the command runs, which the relative path must not reach.
     std::fs::write(dir.join("token"), "planted-token\n").unwrap();
-    std::fs::write(
-        conf.join("cli-config.yml"),
-        "auth:\n  tokenFile: token\ntls:\n  keyRef: env:PG_TEST_OPERATOR_KEY\n",
-    )
-    .unwrap();
+    std::fs::write(conf.join("cli-config.yml"), "auth:\n  tokenFile: token\n").unwrap();
     for scheme in ["https", "grpcs"] {
         let endpoint = format!("{scheme}://localhost:{}", address.port());
         let before = seen.lock().unwrap().len();
         let output = cli_with(
             &dir,
-            &[
-                (
-                    "PERMGUARD_CONFIG",
-                    conf.join("cli-config.yml").to_str().unwrap(),
-                ),
-                ("PG_TEST_OPERATOR_KEY", &pki.client_key_pem),
-            ],
+            &[(
+                "PERMGUARD_CONFIG",
+                conf.join("cli-config.yml").to_str().unwrap(),
+            )],
             &[
                 "--tls-ca-file",
                 pki.authority.to_str().unwrap(),
-                "--tls-cert-file",
-                pki.client_certificate.to_str().unwrap(),
                 "zones",
                 "list",
                 "--control-endpoint",
@@ -2093,9 +2481,6 @@ fn the_configuration_names_the_token_and_the_key_by_reference() {
             ],
         );
         assert!(output.status.success(), "{scheme}: {output:?}");
-        let printed = String::from_utf8_lossy(&output.stdout).into_owned()
-            + String::from_utf8_lossy(&output.stderr).as_ref();
-        assert!(!printed.contains("PRIVATE KEY"), "{scheme}: {printed}");
         let received = seen.lock().unwrap()[before..].to_vec();
         assert!(
             !received.is_empty()
@@ -2105,6 +2490,37 @@ fn the_configuration_names_the_token_and_the_key_by_reference() {
             "{scheme}: {received:?}"
         );
     }
+    std::fs::write(
+        conf.join("cli-config.yml"),
+        "auth:\n  tokenFile: token\ntls:\n  keyRef: env:PG_TEST_OPERATOR_KEY\n",
+    )
+    .unwrap();
+    let before = seen.lock().unwrap().len();
+    let output = cli_with(
+        &dir,
+        &[
+            (
+                "PERMGUARD_CONFIG",
+                conf.join("cli-config.yml").to_str().unwrap(),
+            ),
+            ("PG_TEST_OPERATOR_KEY", &pki.client_key_pem),
+        ],
+        &[
+            "--tls-ca-file",
+            pki.authority.to_str().unwrap(),
+            "--tls-cert-file",
+            pki.client_certificate.to_str().unwrap(),
+            "zones",
+            "list",
+            "--control-endpoint",
+            &format!("https://localhost:{}", address.port()),
+        ],
+    );
+    let said = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(64), "{said}");
+    assert!(said.contains("one credential per configuration"), "{said}");
+    assert!(!said.contains("PRIVATE KEY"), "{said}");
+    assert_eq!(seen.lock().unwrap().len(), before, "nothing is sent");
 }
 
 /// TC-1: an event read asked to verify, whose record no inclusion path accounts for, ran and did
@@ -2323,6 +2739,54 @@ fn a_ledger_its_rehome_did_not_fill_is_marked_on_both_transports() {
 /// transport, a certificate refused at the handshake or a scheme that does not match the
 /// listener, exits `64` with the code that names it, over REST and gRPC alike and from every
 /// command; a listener that does not answer still exits `69`.
+/// `inspect` shows the configured attestation on the handshake, as every command does: a listener
+/// that asks a client certificate (`client_auth: attestation`) answers its probe, which fails the
+/// handshake without one (`req1-iam-community.md` CL CLI: `inspect` probes each configured Plane).
+#[test]
+fn inspect_shows_the_configured_attestation_to_a_listener_that_asks_one() {
+    let dir = scratch("inspect-mutual");
+    let pki = pki(&dir);
+    let key = dir.join("client.key");
+    std::fs::write(&key, &pki.client_key_pem).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let mutual = serve_with(
+        rest().merge(grpc()),
+        TlsSettings::new(&pki.certificate, &pki.key).with_client_auth(ClientAuth::Attestation),
+        Seen::default(),
+        Arc::new(Bearers),
+    );
+    let endpoint = format!("https://localhost:{}", mutual.port());
+    let probe = |credential: &[&str]| -> Value {
+        let mut args = vec![
+            "-o",
+            "json",
+            "--tls-ca-file",
+            pki.authority.to_str().unwrap(),
+        ];
+        args.extend_from_slice(credential);
+        args.extend_from_slice(&["inspect", "--control-endpoint", &endpoint]);
+        let output = cli(&dir, &args);
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"))
+    };
+    let without = probe(&[]);
+    assert_eq!(
+        without["planes"][0]["reason"], "tls_client_certificate_required",
+        "{without}"
+    );
+    let with = probe(&[
+        "--tls-cert-file",
+        pki.client_certificate.to_str().unwrap(),
+        "--tls-key-file",
+        key.to_str().unwrap(),
+    ]);
+    assert_eq!(with["planes"][0]["plane"], "control", "{with}");
+    assert_eq!(with["planes"][0]["status"], "ready", "{with}");
+}
+
 #[test]
 fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_transport() {
     let dir = scratch("handshake");
@@ -2336,15 +2800,7 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
     .unwrap();
     let mutual = serve_with(
         rest().merge(grpc()),
-        TlsSettings::new(&pki.certificate, &pki.key).with_client_ca(&pki.authority),
-        Seen::default(),
-        Arc::new(Bearers),
-    );
-    let revoking = serve_with(
-        rest().merge(grpc()),
-        TlsSettings::new(&pki.certificate, &pki.key)
-            .with_client_ca(&pki.authority)
-            .with_crl(&pki.revoking_client),
+        TlsSettings::new(&pki.certificate, &pki.key).with_client_auth(ClientAuth::Attestation),
         Seen::default(),
         Arc::new(Bearers),
     );
@@ -2378,6 +2834,20 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
         "--tls-key-file",
         key,
     ];
+    let expired = pki.expired_client.to_str().unwrap();
+    // A certificate is the credential its tokens are asked with at the Authority Plane; the
+    // handshake that shows it fails first, so the Authority Plane is never reached.
+    let authority = format!("https://localhost:{closed}");
+    let expired = [
+        "--tls-ca-file",
+        ca,
+        "--tls-cert-file",
+        expired,
+        "--tls-key-file",
+        key,
+        "--platform-endpoint",
+        &authority,
+    ];
     let workspace = dir.join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
     let init = cli(&dir, &["-w", workspace.to_str().unwrap(), "init"]);
@@ -2398,15 +2868,19 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
             64,
         ),
         (
-            format!("https://localhost:{}", revoking.port()),
-            &identity,
-            "tls_handshake_failed",
+            format!("https://localhost:{}", mutual.port()),
+            &expired,
+            // Refused at the handshake, or, where the handshake ends before the listener judges
+            // the certificate, before any token is asked with it.
+            "tls_handshake_failed|usage",
             64,
         ),
         (
-            format!("grpcs://localhost:{}", revoking.port()),
-            &identity,
-            "tls_handshake_failed",
+            format!("grpcs://localhost:{}", mutual.port()),
+            &expired,
+            // Refused at the handshake, or, where the handshake ends before the listener judges
+            // the certificate, before any token is asked with it.
+            "tls_handshake_failed|usage",
             64,
         ),
         (
@@ -2496,31 +2970,60 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
                 "--ledger".into(),
                 "main-ledger".into(),
                 "--data-endpoint".into(),
-                endpoint.clone(),
+                data_endpoint(&endpoint),
             ],
+            // A remote's first contact is its proof, asked of whatever answers before anything
+            // else: the same refusals.
             vec![
                 "-w".into(),
                 workspace.to_str().unwrap().into(),
+                "--platform-anchor".into(),
+                ca.into(),
                 "remote".into(),
                 "add".into(),
                 "origin".into(),
+                "permguard://localhost/global/local/control-plane/local".into(),
+                "--url".into(),
                 endpoint.clone(),
             ],
             vec![
+                "--platform-anchor".into(),
+                ca.into(),
                 "clone".into(),
-                format!("{endpoint}/acme/main-ledger"),
+                "permguard://localhost/global/local/control-plane/local/tenants/application/profile/native/zones/acme/ledgers/main-ledger".into(),
                 dir.join(format!("clone-{code}-{grpc}"))
                     .to_str()
                     .unwrap()
                     .into(),
+                "--url".into(),
+                endpoint.clone(),
             ],
         ];
         if !grpc {
             commands.push(vec!["discover".into(), endpoint.clone()]);
         }
         for command in commands {
+            // A remote is proved under the anchor, which takes TLS alone: in the clear it is
+            // refused before any contact, `tls_expected` (D-1069).
+            let clear = endpoint.starts_with("http://") || endpoint.starts_with("grpc://");
+            let (code, status) = if clear && command.iter().any(|word| word == "--platform-anchor")
+            {
+                ("tls_expected", 64)
+            } else {
+                (code, status)
+            };
             let mut args = vec!["-o", "json"];
             args.extend(flags.iter().copied());
+            // The Platform Plane that names the Authority Plane a remote's proof is checked under,
+            // named once.
+            if !flags.contains(&"--platform-endpoint") {
+                args.extend([
+                    "--platform-endpoint",
+                    authority.as_str(),
+                    "--platform",
+                    "permguard://localhost/global/local/platform-plane",
+                ]);
+            }
             args.extend(command.iter().map(String::as_str));
             let output = cli(&dir, &args);
             let failure: Value = serde_json::from_slice(&output.stderr)
@@ -2556,9 +3059,9 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
         }
     }
 
-    // An Authority Plane endpoint pointed at a plain listener is the operator's to fix on both
-    // transports, the whole URL named, when the token is asked for an `authority` command or for
-    // any other (BUG-0369).
+    // A Platform Plane endpoint pointed at a plain listener is the operator's to fix, the whole URL
+    // named (BUG-0369); a Plane whose listener asks for a client certificate is never sent an
+    // access key's token (`req1-iam-community.md` Example 4), the Platform Plane read first.
     let secret = dir.join("client-secret.key");
     std::fs::write(&secret, "pgsk_not-a-real-secret\n").unwrap();
     #[cfg(unix)]
@@ -2566,56 +3069,86 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
-    for scheme in ["https", "grpcs"] {
-        let authority = format!("{scheme}://localhost:{}", plain.port());
-        for command in [
+    let in_the_clear = format!("https://localhost:{}", plain.port());
+    let platform = format!(
+        "https://localhost:{}",
+        serve_platform(&pki, &format!("https://localhost:{closed}")).port()
+    );
+    for (platform, command) in [
+        (
+            &in_the_clear,
             &["authority", "service-accounts", "list"][..],
+        ),
+        (
+            &platform,
             &[
                 "zones",
                 "list",
                 "--control-endpoint",
                 &format!("https://localhost:{}", mutual.port()),
             ][..],
-        ] {
-            let mut args = vec![
-                "-o",
-                "json",
-                "--tls-ca-file",
-                ca,
-                "--authority-endpoint",
-                &authority,
-                "--access-key",
-                "pgak_not-a-real-key",
-                "--secret-key-file",
-                secret.to_str().unwrap(),
-            ];
-            args.extend_from_slice(command);
-            let output = cli(&dir, &args);
-            let failure: Value = serde_json::from_slice(&output.stderr)
-                .unwrap_or_else(|_| panic!("{scheme} {command:?}: {output:?}"));
+        ),
+    ] {
+        let mut args = vec![
+            "-o",
+            "json",
+            "--tls-ca-file",
+            ca,
+            "--platform-endpoint",
+            platform,
+            "--access-key",
+            "pgak_not-a-real-key",
+            "--secret-key-file",
+            secret.to_str().unwrap(),
+        ];
+        args.extend_from_slice(command);
+        let output = cli(&dir, &args);
+        let failure: Value = serde_json::from_slice(&output.stderr)
+            .unwrap_or_else(|_| panic!("{command:?}: {output:?}"));
+        let message = failure["message"].as_str().unwrap_or_default();
+        if command[0] == "zones" {
             assert_eq!(
                 (
                     output.status.code(),
                     failure["class"].as_str(),
                     failure["code"].as_str()
                 ),
-                (Some(64), Some("validation"), Some("plaintext_expected")),
-                "{scheme} {command:?}: {failure}"
+                (
+                    Some(64),
+                    Some("validation"),
+                    Some("tls_client_certificate_required")
+                ),
+                "{command:?}: {failure}"
             );
-            let message = failure["message"].as_str().unwrap_or_default();
+            let listener = format!("localhost:{}", mutual.port());
             assert!(
-                message.contains(&authority),
-                "{scheme} {command:?}: {message}"
+                message.starts_with(&format!(
+                    "{listener} asks for a client certificate, and this client signs in with an \
+                     access key"
+                )) && message.contains("tls.cert_file, tls.key_file"),
+                "{command:?}: {message}"
             );
+            continue;
         }
+        assert_eq!(
+            (
+                output.status.code(),
+                failure["class"].as_str(),
+                failure["code"].as_str()
+            ),
+            (Some(64), Some("validation"), Some("plaintext_expected")),
+            "{command:?}: {failure}"
+        );
+        assert!(message.contains(platform), "{command:?}: {message}");
     }
 
-    // A client identity that cannot be used is named on both transports, with one code, never a
+    // An attestation that cannot be used is named on both transports, with one code, never a
     // bare `transport error` (BUG-0450): a certificate and a key that do not belong together, and
     // a certificate file that holds no certificate.
-    for (certificate, said) in [
-        (ca, "the client certificate and key were refused"),
-        (key, "holds no certificate"),
+    let server_key = pki.key.to_str().unwrap();
+    for (certificate, key, said) in [
+        (cert, server_key, "is not the key of its certificate"),
+        (key, key, "holds no certificate"),
     ] {
         let mut codes = Vec::new();
         for scheme in ["https", "grpcs"] {
@@ -2626,6 +3159,8 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
                     "json",
                     "--tls-ca-file",
                     ca,
+                    "--platform-endpoint",
+                    &authority,
                     "--tls-cert-file",
                     certificate,
                     "--tls-key-file",
@@ -2663,7 +3198,10 @@ fn an_answer_that_is_not_a_decision_is_refused() {
         let answered = body.to_owned();
         let router = Router::new().route(
             "/access/v1/evaluation",
-            post(move || {
+            // The request's body read before the answer, as a Plane reads it: an answer sent with
+            // the body still unread closes the connection under it, and the client may meet the
+            // reset before the answer.
+            post(move |_request: axum::body::Bytes| {
                 let answered = answered.clone();
                 async move { ([("content-type", "application/json")], answered) }
             }),
@@ -2704,4 +3242,72 @@ fn an_answer_that_is_not_a_decision_is_refused() {
             }
         }
     }
+}
+
+/// SEC-021, D-883 (`req1-iam-community.md` Who the server is, CL CLI): a Plane whose certificate's
+/// URI SAN is another identifier is refused in the handshake, before anything is sent, over both
+/// transports, `identity_mismatch`; `--tls-skip-verify` skips the DNS name, never the proof.
+#[test]
+fn sec_021_a_plane_whose_uri_san_is_another_identifier_is_refused_before_anything_is_sent() {
+    let dir = scratch("wrong-san");
+    let pki = pki(&dir);
+    let seen = Seen::default();
+    let address = serve(rest().merge(grpc()), &pki, Arc::clone(&seen));
+    let token = token_file(&dir);
+    for scheme in ["https", "grpcs"] {
+        // The Data Plane's listener, asked as the Control Plane: its certificate names
+        // `…/data-plane/local`.
+        let wrong = data_endpoint(&format!("{scheme}://localhost:{}", address.port()));
+        // `--tls-skip-verify` is refused over grpcs on its own (BUG-0331): https alone.
+        let mut trusts = vec![vec!["--tls-ca-file", pki.authority.to_str().unwrap()]];
+        if scheme == "https" {
+            trusts.push(vec!["--tls-skip-verify"]);
+        }
+        for trust in trusts {
+            // A token is never sent with the DNS check off: that run carries none.
+            let mut args = vec!["-o", "json"];
+            if trust[0] != "--tls-skip-verify" {
+                args.extend(["--token-file", token.to_str().unwrap()]);
+            }
+            args.extend(trust.iter().copied());
+            args.extend(["zones", "list", "--control-endpoint", &wrong]);
+            let output = cli(&dir, &args);
+            assert_eq!(
+                output.status.code(),
+                Some(64),
+                "{scheme} {trust:?}: {output:?}"
+            );
+            // The refusal is the last line: `--tls-skip-verify` warns before it.
+            let said = String::from_utf8_lossy(&output.stderr).into_owned();
+            let failure: Value = serde_json::from_str(said.lines().last().unwrap_or_default())
+                .unwrap_or_else(|_| panic!("{scheme}: {output:?}"));
+            assert_eq!(failure["code"], "identity_mismatch", "{scheme}: {failure}");
+            let message = failure["message"].as_str().unwrap_or_default();
+            assert!(
+                message.contains("permguard://localhost/global/local/control-plane/local")
+                    && message.contains("permguard://localhost/global/local/data-plane/local"),
+                "{scheme}: {message}"
+            );
+        }
+    }
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "no request reached the plane: {:?}",
+        seen.lock().unwrap()
+    );
+    // The same Plane at its own listener answers.
+    let right = cli(
+        &dir,
+        &[
+            "--tls-ca-file",
+            pki.authority.to_str().unwrap(),
+            "--token-file",
+            token.to_str().unwrap(),
+            "zones",
+            "list",
+            "--control-endpoint",
+            &format!("https://localhost:{}", address.port()),
+        ],
+    );
+    assert_eq!(right.status.code(), Some(0), "{right:?}");
 }

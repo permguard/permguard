@@ -8,7 +8,7 @@
 //! by coordinator (session interpretation, status.md): a coordinator one of whose `policy.mirror`
 //! tasks is required — the local task of a process hosting both Planes always is (WP-7.7) — is
 //! satisfied when a round from it succeeded in this process, or when the volume already holds at
-//! least one mirror under its authority whose last verified synchronization is younger than
+//! least one mirror of its authority whose last verified synchronization is younger than
 //! `mirrors.expire_after`, and none under it older. Otherwise the plane waits, stalled since the
 //! first round that found it so, and the Host lists it in `load` with the reason.
 //!
@@ -35,7 +35,7 @@ pub fn report(
 ) {
     let held = store::mirrors(root);
     // The coordinators of this Host's `policy.mirror` tasks (WP-7.2a): required when one of
-    // their signed tasks is, their mirrors the ones under their authority.
+    // their signed tasks is, their mirrors the ones of their authority.
     for (key, required) in &outcome.coordinators {
         let requirement = format!("mirrors:{key}");
         let authority = key.strip_prefix("host:").unwrap_or(key);
@@ -186,7 +186,7 @@ fn satisfied(
     };
     if matching.is_empty() {
         return Err(format!(
-            "{round}, and the volume holds no mirror under its authority"
+            "{round}, and the volume holds no mirror of its authority"
         ));
     }
     let mut fresh = 0;
@@ -289,14 +289,17 @@ mod tests {
     }
 
     fn mirror(root: &Path, authority: &str, zone: &str, synced: Option<SystemTime>) {
-        let path = root
-            .join(authority)
-            .join(format!("{zone}-id"))
-            .join("main-id");
+        let path = super::super::layout::Mirror {
+            tenant: permguard_core::identifier::Tenant::Application,
+            zone_id: format!("{zone}-id"),
+            ledger_id: "main-id".to_owned(),
+        }
+        .path(root);
         std::fs::create_dir_all(&path).expect("the mirror directory is created");
         store::record(
             &path,
             &store::Identity {
+                tenant: permguard_core::identifier::Tenant::Application,
                 task: Some("00000000-0000-0000-0000-000000000000/local".to_owned()),
                 authority: Some(authority.to_owned()),
                 zone_id: format!("{zone}-id"),
@@ -308,7 +311,7 @@ mod tests {
         )
         .expect("the identity is written");
         if let Some(when) = synced {
-            store::touch_synced(&path);
+            store::touch_synced(&path, std::time::SystemTime::now());
             let synced = std::fs::File::options()
                 .write(true)
                 .open(path.join(store::SYNCED_FILE))
@@ -415,9 +418,7 @@ mod tests {
         assert_eq!(data.stalled_since, Some(now));
         assert_eq!(
             data.reason.as_deref(),
-            Some(
-                "the coordinator did not answer, and the volume holds no mirror under its authority"
-            )
+            Some("the coordinator did not answer, and the volume holds no mirror of its authority")
         );
         assert!(!health.is_ready(), "a required plane in load is not ready");
         assert!(
@@ -606,7 +607,7 @@ mod tests {
         );
     }
 
-    /// WP-7.2a: a fresh mirror under the coordinator's authority satisfies it while it is down;
+    /// WP-7.2a: a fresh mirror of the coordinator's authority satisfies it while it is down;
     /// one under another authority does not.
     #[test]
     fn only_a_mirror_under_its_own_authority_satisfies_a_coordinator() {
@@ -792,7 +793,7 @@ mod tests {
         hold_unservable(&plane, &root, None, true, false);
         assert!(!health.lifecycle().holds().contains_key(UNSERVABLE));
 
-        let path = root.join(CP).join("acme-id").join("main-id");
+        let path = store::mirrors(&root).remove(0).path;
         store::mark_diverged(
             &path,
             "equivocation: the server presented a different head for counter 2",

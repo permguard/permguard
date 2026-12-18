@@ -7,17 +7,16 @@
 //! ```text
 //! producer/<sha256(resource)>/<producer-host>/
 //! ├── batches/<run>/<first>-<last>.jws     immutable, published before a seal answers
-//! ├── signers.cbor                         {1: [{1 run, 2: [{1 from_seq, 2 kid, 3 jwk}]}]}
-//! └── CUTOVER                              {1 stream, 2 membership_id, 3 ring, 4 kid,
-//!                                           5 from_seq, 6 confirmed}
+//! └── signers.cbor                         {1: [{1 run, 2: [{1 from_seq, 2 kid, 3 jwk}]}]}
 //! ```
 //!
 //! The batch files are the authority on what is sealed: a run's sealed watermark is the last
 //! sequence its contiguous files cover, and STATE's `signed_seq` follows them. A batch is
 //! published first, its signer span after it, STATE last; a crash between them leaves a batch
 //! the next seal counts as sealed, its span appended then, and it is never signed again. A span
-//! is only ever appended. Under a fence, a key other than the stream's last one seals nothing
-//! until the cutover naming the stream's next sequence is journaled by the coordinator (WP-4.5).
+//! is only ever appended. A key the ring activated seals at once, its span naming the sequence it
+//! seals from: the coordinator verifies each batch under the keys the member's registrations
+//! registered (`req1-iam-community.md` Key registration).
 
 use permguard_core::encoding::hex;
 use permguard_core::keys::Jwk;
@@ -28,7 +27,7 @@ use permguard_objects::cbor::Value;
 
 use super::super::batch::{Envelope, GENESIS_HEAD, KeyView, SealedBatch, digest_string};
 use super::super::codec::{Map, encode, uint};
-use super::super::run::{Fence, RunStatement, statement_digest};
+use super::super::run::{RunStatement, statement_digest};
 use super::super::{Descriptor, StreamError};
 use super::{Context, Physical, RECORDS, RUN_OPEN, decode_group};
 
@@ -41,11 +40,8 @@ const BATCH_RECORD_BYTES: usize = super::super::batch::MAX_BATCH_FILE_BYTES - 64
 #[cfg(test)]
 const BATCH_RECORD_BYTES: usize = 8 * 1024;
 const SIGNERS: &str = "signers.cbor";
-const CUTOVER: &str = "CUTOVER";
 /// The most bytes `signers.cbor` takes.
 pub const MAX_SIGNERS_BYTES: usize = 1 << 20;
-/// The most bytes CUTOVER takes.
-pub const MAX_CUTOVER_BYTES: usize = 4096;
 
 /// What a seal did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,9 +55,6 @@ pub enum Sealing {
         last: u64,
         bytes: Vec<u8>,
     },
-    /// The signing key changed under a fence: nothing is sealed until the coordinator journals
-    /// the cutover of `stream` at `from_seq`.
-    AwaitingCutover { stream: String, from_seq: u64 },
 }
 
 /// One signer span: the key that signs a run's batches from `from_seq` on.
@@ -152,11 +145,6 @@ impl Spans {
             .and_then(|(_, spans)| spans.iter().rev().find(|span| span.from_seq <= seq))
     }
 
-    /// The last span the stream recorded, whatever its run.
-    fn last(&self) -> Option<&Span> {
-        self.runs.iter().rev().find_map(|(_, spans)| spans.last())
-    }
-
     /// Appends `span` to `run`; refuses one that does not start after the run's last span.
     pub(crate) fn append(&mut self, run: [u8; 16], span: Span) -> Result<(), StreamError> {
         let at = match self.runs.iter().position(|(held, _)| *held == run) {
@@ -180,76 +168,11 @@ impl Spans {
     }
 }
 
-/// A stream's cutover to a new signing key, pending or journaled.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Cutover {
-    /// `<plane>/<type>/<sha256(resource)>/<run>`.
-    pub stream: String,
-    pub membership_id: [u8; 16],
-    pub ring: String,
-    pub kid: String,
-    pub from_seq: u64,
-    pub confirmed: bool,
-}
-
-impl Cutover {
-    pub fn encode(&self) -> Result<Vec<u8>, StreamError> {
-        encode(vec![
-            (1, Value::Text(self.stream.clone())),
-            (2, Value::Bytes(self.membership_id.to_vec())),
-            (3, Value::Text(self.ring.clone())),
-            (4, Value::Text(self.kid.clone())),
-            (5, uint(self.from_seq)?),
-            (6, Value::Bool(self.confirmed)),
-        ])
-    }
-
-    // conformance: boundary
-    pub fn decode(bytes: &[u8]) -> Result<Self, StreamError> {
-        if bytes.len() > MAX_CUTOVER_BYTES {
-            return Err(StreamError::Invalid(
-                "a stream's cutover is out of its bound".to_owned(),
-            ));
-        }
-        let mut map = Map::read(bytes, "a stream's cutover")?;
-        let stream = map.text(1)?;
-        let membership_id = map.fixed(2)?;
-        let ring = map.text(3)?;
-        let kid = map.text(4)?;
-        let from_seq = map.uint(5)?;
-        let Value::Bool(confirmed) = map.value(6)? else {
-            return Err(StreamError::Invalid(
-                "a cutover's confirmation is a boolean".to_owned(),
-            ));
-        };
-        map.finish()?;
-        Ok(Self {
-            stream,
-            membership_id,
-            ring,
-            kid,
-            from_seq,
-            confirmed,
-        })
-    }
-}
-
 pub(super) fn spans_of(dir: &Dir) -> Result<Spans, StreamError> {
     Ok(match read_view(dir, SIGNERS, format::VIEW)? {
         Some(bytes) => Spans::decode(&bytes)?,
         None => Spans::default(),
     })
-}
-
-pub(super) fn cutover_of(dir: &Dir) -> Result<Option<Cutover>, StreamError> {
-    read_view(dir, CUTOVER, format::VIEW)?
-        .map(|bytes| Cutover::decode(&bytes))
-        .transpose()
-}
-
-pub(super) fn keep_cutover(dir: &Dir, cutover: &Cutover) -> Result<(), StreamError> {
-    replace_view(dir, CUTOVER, format::VIEW, &cutover.encode()?)?;
-    Ok(())
 }
 
 /// The view naming the last sequence of a run's batch files deleted because every required
@@ -360,17 +283,6 @@ struct Held {
 /// watermark.
 pub(super) type RunView = ([u8; 16], Option<[u8; 16]>, u64, u64);
 
-/// The name a cutover gives a stream: its plane, type, resource digest and run.
-pub(super) fn stream_name(physical: &Physical, run: &[u8; 16]) -> String {
-    format!(
-        "{}/{}/{}/{}",
-        physical.key.plane,
-        physical.key.stream_type,
-        physical.key.resource_component(),
-        hex(run)
-    )
-}
-
 /// `jwk` as RFC 8785 canonical JSON: what a span keeps.
 pub fn canonical_jwk(jwk: &Jwk) -> Result<String, StreamError> {
     let value =
@@ -425,23 +337,6 @@ fn active(signer: &Ring) -> Result<(Jwk, u64), StreamError> {
     Ok((jwk, view.epoch))
 }
 
-fn pending(
-    fence: &Fence,
-    descriptor: &Descriptor,
-    stream: String,
-    kid: &str,
-    from_seq: u64,
-) -> Cutover {
-    Cutover {
-        stream,
-        membership_id: fence.membership_id,
-        ring: descriptor.ring.to_owned(),
-        kid: kid.to_owned(),
-        from_seq,
-        confirmed: false,
-    }
-}
-
 impl Physical {
     /// Seals the next batch of the stream, at most `max_records`, under `signer`: the oldest
     /// run with durable records no batch covers comes first.
@@ -475,12 +370,6 @@ impl Physical {
         }
         let run_id = run.statement.run_id;
         let (jwk, key_set_epoch) = active(signer)?;
-        if let Some(waiting) =
-            self.cutover_gate(&writer.dir, &next.spans, run, &jwk.kid, sealed, descriptor)?
-        {
-            writer.next = Some(next);
-            return Ok(waiting);
-        }
         let first = sealed + 1;
         let last = run.last_seq.min(sealed + max_records.max(1));
         let mut last = last;
@@ -857,82 +746,6 @@ impl Physical {
             head,
             from_frame,
         })
-    }
-
-    /// The cutover this stream needs before `kid` of `signer` seals for `membership_id`:
-    /// `(stream, from_seq)`, recorded pending; `None` when its run is not that membership's,
-    /// it sealed nothing yet, or it seals under `kid` already.
-    pub(super) fn due(
-        &self,
-        descriptor: &Descriptor,
-        signer: &Ring,
-        membership_id: &[u8; 16],
-        kid: &str,
-    ) -> Result<Option<(String, u64)>, StreamError> {
-        let mut writer = self.writer();
-        let Some(next) = self.next(&mut writer, signer, descriptor)? else {
-            return Ok(None);
-        };
-        let (run, sealed) = (&next.runs[next.at], next.sealed[next.at]);
-        let due = if run
-            .statement
-            .fence
-            .as_ref()
-            .is_none_or(|fence| fence.membership_id != *membership_id)
-        {
-            None
-        } else {
-            match self.cutover_gate(&writer.dir, &next.spans, run, kid, sealed, descriptor)? {
-                Some(Sealing::AwaitingCutover { stream, from_seq }) => Some((stream, from_seq)),
-                // Confirmed already: what was journaled, sent again.
-                None => cutover_of(&writer.dir)?
-                    .filter(|cutover| {
-                        cutover.kid == kid
-                            && cutover.stream == stream_name(self, &run.statement.run_id)
-                    })
-                    .map(|cutover| (cutover.stream, cutover.from_seq)),
-                Some(_) => None,
-            }
-        };
-        writer.next = Some(next);
-        Ok(due)
-    }
-
-    /// Under a fence, a key other than the stream's last span's seals only once the cutover
-    /// naming the next sequence is journaled: answers the wait, recording the cutover pending.
-    fn cutover_gate(
-        &self,
-        dir: &Dir,
-        spans: &Spans,
-        run: &Held,
-        kid: &str,
-        sealed: u64,
-        descriptor: &Descriptor,
-    ) -> Result<Option<Sealing>, StreamError> {
-        let (Some(fence), Some(last)) = (&run.statement.fence, spans.last()) else {
-            return Ok(None);
-        };
-        if last.kid == kid {
-            return Ok(None);
-        }
-        let stream = stream_name(self, &run.statement.run_id);
-        let cutover = match cutover_of(dir)? {
-            Some(cutover) if cutover.kid == kid && cutover.stream == stream => {
-                if cutover.confirmed {
-                    return Ok(None);
-                }
-                cutover
-            }
-            _ => {
-                let cutover = pending(fence, descriptor, stream, kid, sealed + 1);
-                keep_cutover(dir, &cutover)?;
-                cutover
-            }
-        };
-        Ok(Some(Sealing::AwaitingCutover {
-            stream: cutover.stream,
-            from_seq: cutover.from_seq,
-        }))
     }
 
     /// Appends the span of `jwk` from `from_seq` to `run`, and keeps it.

@@ -18,14 +18,9 @@
 //! carries, which is exactly the separation that lets a new stream type register without asking
 //! this crate to change.
 //!
-//! # Legacy directories
-//!
-//! The streams that predate this registry keep the directories they already write — moving
-//! recorded evidence silently is not a thing this workspace does. They register with
-//! `legacy: true`, and a nesting between two legacy directories is reported as [`Registered::
-//! Tolerated`] rather than refused, so an existing volume keeps starting while the composition
-//! logs what a future layout will separate. A collision involving any *new* stream is refused
-//! outright: new mistakes are not grandfathered.
+//! Every stream is named by the versioned layout ([`crate::layout`]): a collision between two
+//! declarations is refused outright, never tolerated (`req1-iam-community.md` A structural
+//! change, S-001: no directory of an earlier release is kept).
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -119,9 +114,6 @@ pub struct StreamDescriptor {
     pub record_type: String,
     /// The directory this stream keeps its data under.
     pub directory: PathBuf,
-    /// Whether the directory predates the versioned layout. Legacy directories keep working;
-    /// what they lose is only the right to *new* collisions.
-    pub legacy: bool,
     /// Whether this deployment turned the stream on. A disabled stream stays declared — and
     /// therefore discoverable as disabled — because "not here" and "here, turned off" are
     /// different answers, and a caller deciding where to read needs the second one.
@@ -144,16 +136,6 @@ impl StreamDescriptor {
     }
 }
 
-/// What registering a descriptor concluded.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Registered {
-    /// Registered cleanly.
-    Clean,
-    /// Registered, but its directory nests with another legacy stream's — a fragility the
-    /// composition should log, and the versioned layout exists to remove.
-    Tolerated { with: String },
-}
-
 /// Why a descriptor was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegistryError {
@@ -161,7 +143,7 @@ pub enum RegistryError {
     Misshapen { label: &'static str, held: String },
     /// The same stream and role declared twice is two subsystems claiming one stream.
     Duplicate { identity: String, role: Role },
-    /// Two streams sharing or nesting directories, at least one of them new.
+    /// Two streams sharing or nesting directories.
     Collision {
         held: String,
         offered: String,
@@ -209,7 +191,7 @@ impl StreamRegistry {
     }
 
     /// Declares one stream, refusing duplicates and directory collisions.
-    pub fn register(&mut self, descriptor: StreamDescriptor) -> Result<Registered, RegistryError> {
+    pub fn register(&mut self, descriptor: StreamDescriptor) -> Result<(), RegistryError> {
         if self
             .streams
             .iter()
@@ -221,32 +203,20 @@ impl StreamRegistry {
             });
         }
 
-        let mut tolerated = None;
-        for held in &self.streams {
-            if !entangled(&held.directory, &descriptor.directory) {
-                continue;
-            }
-            if held.legacy && descriptor.legacy {
-                // Both predate the layout: the volume already looks like this, and refusing it
-                // would refuse every existing deployment. Reported, so the composition can say so.
-                tolerated = Some(held.identity.to_string());
-                continue;
-            }
-
+        if let Some(held) = self
+            .streams
+            .iter()
+            .find(|held| entangled(&held.directory, &descriptor.directory))
+        {
             return Err(RegistryError::Collision {
                 held: held.identity.to_string(),
                 offered: descriptor.identity.to_string(),
                 directory: descriptor.directory.display().to_string(),
             });
         }
-
-        let outcome = match tolerated {
-            Some(with) => Registered::Tolerated { with },
-            None => Registered::Clean,
-        };
         self.streams.push(descriptor);
 
-        Ok(outcome)
+        Ok(())
     }
 
     /// Every declared stream, in declaration order.
@@ -286,18 +256,12 @@ fn entangled(one: &Path, other: &Path) -> bool {
 mod tests {
     use super::*;
 
-    fn descriptor(
-        plane: &str,
-        stream_type: &str,
-        directory: &str,
-        legacy: bool,
-    ) -> StreamDescriptor {
+    fn descriptor(plane: &str, stream_type: &str, directory: &str) -> StreamDescriptor {
         StreamDescriptor {
             identity: StreamIdentity::new(plane, stream_type).unwrap(),
             role: Role::Producer,
             record_type: format!("permguard.{stream_type}.record.v1"),
             directory: PathBuf::from(directory),
-            legacy,
             enabled: true,
         }
     }
@@ -310,19 +274,17 @@ mod tests {
             registry.register(descriptor(
                 "data-plane",
                 "decisions",
-                "data/streams/data-plane/decisions",
-                false
+                "data/streams/data-plane/decisions"
             )),
-            Ok(Registered::Clean)
+            Ok(())
         );
         assert_eq!(
             registry.register(descriptor(
                 "data-plane",
                 "events",
-                "data/streams/data-plane/events",
-                false
+                "data/streams/data-plane/events"
             )),
-            Ok(Registered::Clean)
+            Ok(())
         );
         assert_eq!(registry.streams().len(), 2);
         assert_eq!(
@@ -338,10 +300,10 @@ mod tests {
     fn the_same_stream_declared_twice_is_refused() {
         let mut registry = StreamRegistry::new();
         registry
-            .register(descriptor("data-plane", "events", "a", false))
+            .register(descriptor("data-plane", "events", "a"))
             .unwrap();
 
-        let refused = registry.register(descriptor("data-plane", "events", "b", false));
+        let refused = registry.register(descriptor("data-plane", "events", "b"));
         assert!(
             matches!(refused, Err(RegistryError::Duplicate { .. })),
             "{refused:?}"
@@ -354,50 +316,29 @@ mod tests {
         // the all-in-one does exactly this. Same identity, different role, different directory.
         let mut registry = StreamRegistry::new();
         registry
-            .register(descriptor("data-plane", "events", "a", false))
+            .register(descriptor("data-plane", "events", "a"))
             .unwrap();
 
-        let mut consumer = descriptor("data-plane", "events", "b", false);
+        let mut consumer = descriptor("data-plane", "events", "b");
         consumer.role = Role::Consumer;
-        assert_eq!(registry.register(consumer), Ok(Registered::Clean));
+        assert_eq!(registry.register(consumer), Ok(()));
     }
 
+    /// No directory is grandfathered (S-001): two streams nesting their directories are refused,
+    /// whichever registers first.
     #[test]
-    fn a_nested_directory_involving_a_new_stream_is_refused() {
+    fn a_nested_directory_is_refused() {
         let mut registry = StreamRegistry::new();
         registry
-            .register(descriptor("data-plane", "events", "data/events", true))
+            .register(descriptor("data-plane", "events", "data/events"))
             .unwrap();
 
-        // The new stream nesting under a legacy root is a new mistake, not a grandfathered one.
-        let refused = registry.register(descriptor(
-            "control-plane",
-            "events",
-            "data/events/store",
-            false,
-        ));
+        let mut consumer = descriptor("control-plane", "events", "data/events/store");
+        consumer.role = Role::Consumer;
+        let refused = registry.register(consumer);
         assert!(
             matches!(refused, Err(RegistryError::Collision { .. })),
             "{refused:?}"
-        );
-    }
-
-    #[test]
-    fn two_legacy_directories_that_nest_are_tolerated_and_named() {
-        // The shape existing volumes already have: the control plane's event store sits under
-        // the root the data plane journals in. It keeps starting, and the composition is told.
-        let mut registry = StreamRegistry::new();
-        registry
-            .register(descriptor("data-plane", "events", "data/events", true))
-            .unwrap();
-
-        let mut consumer = descriptor("control-plane", "events", "data/events/store", true);
-        consumer.role = Role::Consumer;
-        assert_eq!(
-            registry.register(consumer),
-            Ok(Registered::Tolerated {
-                with: "data-plane/events".to_owned()
-            })
         );
     }
 

@@ -72,7 +72,9 @@ fn instances_that_add_one_entry_together_add_it_once_on_postgresql() {
     let rings = instances(&server, &scratch.schema, |database| {
         PostgresRing::new(database, "host-signing")
     });
-    let members = instances(&server, &scratch.schema, PostgresMembers::new);
+    let members = instances(&server, &scratch.schema, |database| {
+        PostgresMembers::new(database, permguard_host::membership::sides::testing::SPACE)
+    });
     for seq in 1..=ROUNDS {
         // A CBOR unsigned integer below 24 is its own byte: each instance adds another entry.
         let added = together(&rings, |instance, ring| ring.append(seq, &[instance as u8]));
@@ -110,8 +112,6 @@ fn instances_that_publish_together_keep_one_record_on_postgresql() {
     let rings = instances(&server, &scratch.schema, |database| {
         PostgresRing::new(database, "host-signing")
     });
-    let members = instances(&server, &scratch.schema, PostgresMembers::new);
-    let membership = [7u8; 16];
     for round in 1..=ROUNDS {
         let published = together(&identities, |instance, identity| {
             identity.publish_public(round, &[instance as u8; 32])
@@ -128,11 +128,6 @@ fn instances_that_publish_together_keep_one_record_on_postgresql() {
         let thumbprint = format!("thumb-{round}");
         let published = together(&rings, |instance, ring| {
             ring.publish_public(&thumbprint, &[instance as u8; 40])
-        });
-        assert_eq!(published.iter().filter(|answer| answer.is_ok()).count(), 1);
-
-        let published = together(&members, |instance, store| {
-            store.publish_checkpoint(&membership, "security:host", round, &[instance as u8; 8])
         });
         assert_eq!(published.iter().filter(|answer| answer.is_ok()).count(), 1);
     }
@@ -154,10 +149,12 @@ fn instances_that_change_one_document_together_lose_no_change_on_postgresql() {
         return;
     };
     let scratch = scratch(&server);
-    let members = instances(&server, &scratch.schema, PostgresMembers::new);
+    let members = instances(&server, &scratch.schema, |database| {
+        PostgresMembers::new(database, permguard_host::membership::sides::testing::SPACE)
+    });
     const EACH: u64 = 10;
     let membership = [7u8; 16];
-    let doc = Doc::Acks {
+    let doc = Doc::Progress {
         membership: &membership,
         task: "events.ship",
     };
@@ -188,9 +185,14 @@ fn instances_that_change_the_catalog_together_apply_once_on_postgresql() {
         return;
     };
     let scratch = scratch(&server);
-    let catalogs = instances(&server, &scratch.schema, PostgresCatalog::new);
+    let space = permguard_host::spaces::PlaneId::from_bytes([0x5c; 16]);
+    let catalogs = instances(&server, &scratch.schema, |database| {
+        PostgresCatalog::new(database, space)
+    });
 
-    let created = together(&catalogs, |_, catalog| catalog.create_zone("delivery"));
+    let created = together(&catalogs, |_, catalog| {
+        catalog.create_zone("delivery", permguard_core::identifier::Tenant::Application)
+    });
     for answer in &created {
         assert!(
             matches!(answer, Ok(_) | Err(CatalogError::NameTaken { .. })),
@@ -198,29 +200,53 @@ fn instances_that_change_the_catalog_together_apply_once_on_postgresql() {
         );
     }
     assert_eq!(created.iter().filter(|answer| answer.is_ok()).count(), 1);
-    assert_eq!(catalogs[0].list_zones().expect("listed").len(), 1);
+    assert_eq!(
+        catalogs[0]
+            .list_zones(permguard_core::identifier::Tenant::Application)
+            .expect("listed")
+            .len(),
+        1
+    );
 
     let zone = Selector::parse("delivery");
     let created = together(&catalogs, |_, catalog| {
-        catalog.create_ledger(&zone, "policies")
+        catalog.create_ledger(
+            permguard_core::identifier::Tenant::Application,
+            &zone,
+            "policies",
+        )
     });
     assert_eq!(created.iter().filter(|answer| answer.is_ok()).count(), 1);
-    assert_eq!(catalogs[0].list_ledgers(&zone).expect("listed").len(), 1);
+    assert_eq!(
+        catalogs[0]
+            .list_ledgers(permguard_core::identifier::Tenant::Application, &zone)
+            .expect("listed")
+            .len(),
+        1
+    );
 
     // A zone deleted while a ledger is created in it: the zone goes empty, or it stays with
     // its ledger, and never a ledger is left in a zone that is gone.
-    catalogs[0].create_zone("leaving").expect("a zone");
+    catalogs[0]
+        .create_zone("leaving", permguard_core::identifier::Tenant::Application)
+        .expect("a zone");
     let leaving = Selector::parse("leaving");
     let answers = together(&catalogs, |instance, catalog| {
         if instance == 0 {
-            catalog.delete_zone(&leaving).map(|_| ())
+            catalog
+                .delete_zone(permguard_core::identifier::Tenant::Application, &leaving)
+                .map(|_| ())
         } else {
             catalog
-                .create_ledger(&leaving, &format!("ledger-{instance}"))
+                .create_ledger(
+                    permguard_core::identifier::Tenant::Application,
+                    &leaving,
+                    &format!("ledger-{instance}"),
+                )
                 .map(|_| ())
         }
     });
-    match catalogs[0].get_zone(&leaving) {
+    match catalogs[0].get_zone(permguard_core::identifier::Tenant::Application, &leaving) {
         Ok(_) => assert!(
             matches!(answers[0], Err(CatalogError::NotEmpty { .. })),
             "a zone that holds ledgers is kept: {:?}",
@@ -243,9 +269,15 @@ fn instances_that_change_the_catalog_together_apply_once_on_postgresql() {
         expected_revision: Some(1),
         operation: None,
         provenance: None,
+        fence: None,
     };
     let renamed = together(&catalogs, |instance, catalog| {
-        catalog.rename_zone_with(&zone, &format!("delivery-{instance}"), &held)
+        catalog.rename_zone_with(
+            permguard_core::identifier::Tenant::Application,
+            &zone,
+            &format!("delivery-{instance}"),
+            &held,
+        )
     });
     assert_eq!(renamed.iter().filter(|answer| answer.is_ok()).count(), 1);
     for answer in renamed.iter().filter(|answer| answer.is_err()) {
@@ -293,10 +325,19 @@ fn a_change_alone_sees_the_one_an_operation_made_on_postgresql() {
     let unit = inside.begin().expect("a unit of work");
     let first = {
         let _entered = inside.enter(&unit);
-        schedule(&PostgresMembers::new(inside.clone()), 100)
+        schedule(
+            &PostgresMembers::new(
+                inside.clone(),
+                permguard_host::membership::sides::testing::SPACE,
+            ),
+            100,
+        )
     };
     assert_eq!(first, 100);
-    let alone = PostgresMembers::new(databases[1].clone());
+    let alone = PostgresMembers::new(
+        databases[1].clone(),
+        permguard_host::membership::sides::testing::SPACE,
+    );
     let second = std::thread::scope(|scope| {
         let asked = scope.spawn(|| schedule(&alone, 200));
         // Long enough for the change made alone to reach the row the operation holds.
@@ -402,7 +443,8 @@ fn instances_read_again_the_ring_another_maintained_on_postgresql() {
     use permguard_core::KeyManager as _;
     use permguard_core::keys::Sign as _;
     use permguard_host::keys::FileKeyProvider;
-    use permguard_host::keys::ring::{DATA_ATTEST, Policy, Ring};
+    use permguard_host::keys::ring::testing::DATA_ATTEST;
+    use permguard_host::keys::ring::{Policy, Ring};
     use permguard_host::time::TimeGuard;
     use permguard_objects::crypto::suite::Suite;
     use permguard_postgres::slots::PostgresSlots;
@@ -475,9 +517,8 @@ fn a_revoked_key_stops_signing_on_every_instance_within_the_bound_on_postgresql(
     use permguard_core::KeyManager as _;
     use permguard_core::keys::{PublicSet as _, Sign as _};
     use permguard_host::keys::FileKeyProvider;
-    use permguard_host::keys::ring::{
-        AUDIT_REVOKED, DATA_ATTEST, DOMAIN, Policy, REVOKE_RUN, Ring,
-    };
+    use permguard_host::keys::ring::testing::DATA_ATTEST;
+    use permguard_host::keys::ring::{AUDIT_REVOKED, DOMAIN, Policy, REVOKE_RUN, Ring};
     use permguard_host::operations::journal::Initiator;
     use permguard_host::operations::mutation::{Applied, Begin, run_checked_on};
     use permguard_host::time::TimeGuard;

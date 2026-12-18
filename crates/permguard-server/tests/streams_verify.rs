@@ -17,7 +17,8 @@ use permguard_core::authz::Resource;
 use permguard_core::{BuildSettings, KeyManager as _, ProductIdentity};
 use permguard_host::identity::{Identity, Suite, directories};
 use permguard_host::keys::FileKeyProvider;
-use permguard_host::keys::ring::{DATA_ATTEST, HOST_OPERATIONS, Policy, Ring};
+use permguard_host::keys::ring::testing::DATA_ATTEST;
+use permguard_host::keys::ring::{HOST_OPERATIONS, Policy, Ring};
 use permguard_host::storage::volume::Volume;
 use permguard_host::time::TimeGuard;
 use permguard_server::{App, Cli, DefaultServerHost};
@@ -108,11 +109,20 @@ fn sealed_stream(tag: &str) -> (PathBuf, PathBuf) {
     .expect("written");
     let producer = Streams::open(&volume, &identity, operations, Arc::clone(&time))
         .expect("the engine opens")
-        .register_producer(permguard_decisions::stream::descriptor(), Text)
+        .register_producer(
+            permguard_host::spaces::PlaneId::from_bytes([0x5a; 16]),
+            permguard_decisions::stream::descriptor(),
+            Text,
+        )
         .expect("registered")
         .with_signer(Arc::clone(&attest))
         .expect("the descriptor's ring");
-    let ledger = Resource::ledger("data", "zone-a", "ledger-1");
+    let ledger = Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        "zone-a",
+        "ledger-1",
+    );
     for at in 0..6 {
         producer
             .append(&ledger, &format!("r{at}"))
@@ -120,9 +130,9 @@ fn sealed_stream(tag: &str) -> (PathBuf, PathBuf) {
     }
     while let Sealing::Sealed { .. } = producer.seal(&ledger, 2).expect("sealed") {}
     let streams = root
-        .join("host")
+        .join("spaces")
+        .join(permguard_host::spaces::PlaneId::from_bytes([0x5a; 16]).to_string())
         .join("streams")
-        .join("data")
         .join("decisions")
         .join("1")
         .join("producer");

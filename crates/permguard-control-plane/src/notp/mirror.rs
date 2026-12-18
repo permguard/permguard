@@ -8,10 +8,19 @@
 //! and the session's lease the resource it reads under. Here the ledger a message names is
 //! resolved and must lie under that resource before anything is read. The member's transfer
 //! sessions are bound to its membership, so one member cannot name another's transfer.
+//!
+//! The listing is where a round meets the tenants' fences (`req1-iam-community.md`, Tenants): it
+//! is always served, records the member's replica a participant of every tenant the session
+//! reaches with what it acknowledged, and carries those tenants' fences. A read of a ledger of a
+//! tenant whose fence does not serve it is refused `tenant_fenced`.
 
 use std::sync::Arc;
 
+use std::collections::BTreeSet;
+
 use permguard_core::authz::{Resource, Selector};
+use permguard_core::fence::FencedCall;
+use permguard_core::identifier::Tenant;
 use permguard_core::{ApiError, codes};
 use permguard_host::membership::task::{TaskContext, TaskHandler};
 use permguard_host::session::Refusal;
@@ -56,9 +65,9 @@ impl TaskHandler for Mirror {
         // What the session reads: below its resource only where the task's signed selector reaches
         // below it (WP-7.2a); an exact selector reads exactly its own resource.
         let reading = if context.selector.covers_descendants() {
-            Selector::under(session)
+            Selector::under(session.clone())
         } else {
-            Selector::exactly(session)
+            Selector::exactly(session.clone())
         };
         // The listing (WP-7.2a): every ledger the session reads, by id, and nothing beside it, a
         // page at a time (BUG-0446, BUG-0448).
@@ -75,8 +84,15 @@ impl TaskHandler for Mirror {
                 Some(asked) => (Some(asked.held.as_slice()), asked.after.as_ref()),
                 None => (None, None),
             };
+            let round = asked.as_ref().and_then(|asked| asked.round.as_ref());
             return self
-                .listed(&reading, held, after, answer_bound(context))
+                .listed(&session, &reading, held, after, answer_bound(context))
+                .and_then(|mut answer| {
+                    if let Some(round) = round {
+                        answer.fences = Some(self.round(context, &session, round, &answer)?);
+                    }
+                    Ok(answer)
+                })
                 .and_then(|answer| {
                     answer.encode().map_err(|error| Refusal {
                         code: codes::notp::NOTP_FAILED,
@@ -91,16 +107,43 @@ impl TaskHandler for Mirror {
                 request.zone, request.ledger, context.resource
             ),
         };
-        if !reading.contains(&Resource::ledger(
-            crate::PLANE,
+        // The zone's tenant names the ledger's resource, the one the session names when it
+        // names one: a zone this Control Plane does not hold in it is out of the session's reach,
+        // as any ledger outside it.
+        let zone = permguard_core::catalog::Selector::Id(request.zone.clone());
+        let held = match session.tenant() {
+            Some(tenant) => self.facade.catalog.get_zone(tenant, &zone),
+            // A session over the whole Plane reaches the tenants its resource covers.
+            None => crate::catalog::gate::zone_in_its_tenant(
+                self.facade.catalog.as_ref(),
+                &zone,
+                &|tenant| reading.contains(&Resource::plane_tenant(crate::PLANE, tenant)),
+            ),
+        };
+        let Ok(held) = held else {
+            return Err(forbidden());
+        };
+        if !reading.contains(&crate::catalog::ledger_resource(
+            held.tenant,
             &request.zone,
             &request.ledger,
         )) {
             return Err(forbidden());
         }
+        // A member is a workload: a fence other than `open` serves it no read of the tenant.
+        if request.operation != MirrorOperation::KeyRing
+            && let Err(refusal) = self.facade.fences.check(
+                held.tenant,
+                FencedCall::Read {
+                    administration: false,
+                },
+            )
+        {
+            return Err(fenced(refusal));
+        }
         let (zone, ledger) = self
             .facade
-            .ledger_ids(&request.zone, &request.ledger)
+            .ledger_ids(held.tenant, &request.zone, &request.ledger)
             .map_err(refused)?;
         if (zone.as_str(), ledger.as_str()) != (request.zone.as_str(), request.ledger.as_str()) {
             // A name that resolves to an id: the message names ledgers by id only.
@@ -122,7 +165,7 @@ impl TaskHandler for Mirror {
                     .map_err(|error| rejected(format!("a ref read: {error}")))?;
                 encoded(
                     self.facade
-                        .get_ref_as(&caller, &zone, &ledger, &asked.r#ref)
+                        .get_ref_as(&caller, held.tenant, &zone, &ledger, &asked.r#ref)
                         .map_err(refused)?
                         .encode(),
                 )
@@ -132,7 +175,7 @@ impl TaskHandler for Mirror {
                     .map_err(|error| rejected(format!("a pull negotiation: {error}")))?;
                 encoded(
                     self.facade
-                        .negotiate_pull_as(&caller, &zone, &ledger, &asked)
+                        .negotiate_pull_as(&caller, held.tenant, &zone, &ledger, &asked)
                         .map_err(refused)?
                         .encode(),
                 )
@@ -143,7 +186,14 @@ impl TaskHandler for Mirror {
                     .map_err(|error| rejected(format!("a fetch: {error}")))?;
                 encoded(
                     self.facade
-                        .fetch_as(&caller, &zone, &ledger, &asked, Some(answer_bound(context)))
+                        .fetch_as(
+                            &caller,
+                            held.tenant,
+                            &zone,
+                            &ledger,
+                            &asked,
+                            Some(answer_bound(context)),
+                        )
                         .map_err(refused)?
                         .encode(),
                 )
@@ -155,7 +205,88 @@ impl TaskHandler for Mirror {
     }
 }
 
+/// The refusal a task answers for a fence that does not serve the read.
+fn fenced(refusal: crate::refusal::Refusal) -> Refusal {
+    match refusal {
+        crate::refusal::Refusal::Denied(denial) => Refusal {
+            code: denial.code(),
+            reason: denial.message().to_owned(),
+        },
+        crate::refusal::Refusal::Api(error) => refused(error),
+    }
+}
+
+/// The tenant the session's resource names, when it names one, and whether the resource is the
+/// whole Plane, which reaches every tenant.
+fn session_tenant(session: &Resource) -> (Option<Tenant>, bool) {
+    (session.tenant(), matches!(session, Resource::Plane { .. }))
+}
+
 impl Mirror {
+    /// One round of the member's replica: recorded a participant of every tenant the session
+    /// reaches, a zone of it listed, the tenant its resource names, or, for a session over the
+    /// whole Plane, every tenant ever fenced here; its acknowledgements and its `expire_after`
+    /// kept; and the fences of those tenants answered.
+    fn round(
+        &self,
+        context: &TaskContext,
+        session: &Resource,
+        round: &permguard_notp::Round,
+        listed: &ListLedgersAnswer,
+    ) -> Result<Vec<permguard_notp::MirroredFence>, Refusal> {
+        let (named, whole) = session_tenant(session);
+        let mut tenants: BTreeSet<Tenant> =
+            listed.ledgers.iter().map(|ledger| ledger.tenant).collect();
+        tenants.extend(named);
+        if whole {
+            tenants.extend(
+                self.facade
+                    .fences
+                    .store
+                    .list()
+                    .map_err(|detail| Refusal {
+                        code: codes::common::UNAVAILABLE,
+                        reason: format!("the fences could not be read: {detail}"),
+                    })?
+                    .into_iter()
+                    .map(|record| record.tenant),
+            );
+        }
+        // A replica acknowledges only a tenant the session reaches.
+        let acknowledged = round
+            .fences
+            .iter()
+            .filter(|fence| whole || named == Some(fence.tenant) || tenants.contains(&fence.tenant))
+            .map(|fence| (fence.tenant, fence.generation, fence.cleaned))
+            .collect::<Vec<_>>();
+        tenants.extend(acknowledged.iter().map(|(tenant, _, _)| *tenant));
+        let report = crate::fences::Report {
+            data_plane: round.data_plane.clone(),
+            plane_id: round.plane_id.clone(),
+            expire_after: round.expire_after,
+            acknowledged,
+        };
+        // The member's Host by its `host_id`, a UUID in its one text form, as an operator names it
+        // to `tenants fence exclude --host` and every other record names a Host.
+        let host_id = permguard_host::identity::record::uuid_text(&context.member);
+        let fences = self
+            .facade
+            .fences
+            .round(&host_id, &report, &tenants)
+            .map_err(|detail| Refusal {
+                code: codes::common::UNAVAILABLE,
+                reason: format!("the round could not be recorded: {detail}"),
+            })?;
+        Ok(fences
+            .into_iter()
+            .map(|fence| permguard_notp::MirroredFence {
+                tenant: fence.tenant,
+                state: fence.state,
+                generation: fence.generation,
+            })
+            .collect())
+    }
+
     /// The ledgers `under` covers past `after`, sorted by `(zone_id, ledger_id)`: as many as one
     /// page holds within `budget` bytes, `complete` false when more follow. When the member named
     /// the ledgers it `held`, the answer names those among them this Control Plane deleted, from
@@ -163,54 +294,81 @@ impl Mirror {
     /// ledger outside its task (BUG-0192).
     fn listed(
         &self,
+        session: &Resource,
         under: &Selector,
         held: Option<&[LedgerIds]>,
         after: Option<&LedgerIds>,
         budget: usize,
     ) -> Result<ListLedgersAnswer, Refusal> {
         let catalog = &self.facade.catalog;
+        let unread = |error| refused(crate::catalog::api_error(error));
+        // The tenant the session names, or, for a session over the whole Plane, each tenant in
+        // turn: never a read of a tenant the session does not reach.
+        let tenants = match session.tenant() {
+            Some(tenant) => vec![tenant],
+            None => catalog.tenants().map_err(unread)?,
+        };
+        let mut zones = Vec::new();
+        for tenant in &tenants {
+            zones.extend(catalog.list_zones(*tenant).map_err(unread)?);
+        }
+        zones.sort_by(|a, b| a.id.cmp(&b.id));
         let mut ledgers = Vec::new();
-        for zone in catalog
-            .list_zones()
-            .map_err(|error| refused(crate::catalog::api_error(error)))?
-        {
+        for zone in zones {
             for ledger in catalog
-                .list_ledgers(&permguard_core::catalog::Selector::Id(zone.id.clone()))
-                .map_err(|error| refused(crate::catalog::api_error(error)))?
+                .list_ledgers(
+                    zone.tenant,
+                    &permguard_core::catalog::Selector::Id(zone.id.clone()),
+                )
+                .map_err(unread)?
             {
                 let past = after.is_none_or(|after| {
                     (zone.id.as_str(), ledger.id.as_str())
                         > (after.zone_id.as_str(), after.ledger_id.as_str())
                 });
-                if past && under.contains(&Resource::ledger(crate::PLANE, &zone.id, &ledger.id)) {
+                if past
+                    && under.contains(&crate::catalog::ledger_resource(
+                        zone.tenant,
+                        &zone.id,
+                        &ledger.id,
+                    ))
+                {
                     ledgers.push(ListedLedger {
                         zone_id: zone.id.clone(),
                         zone_name: zone.name.clone(),
                         ledger_id: ledger.id,
                         ledger_name: ledger.name,
+                        tenant: zone.tenant,
                     });
                 }
             }
         }
         let mut deleted = None;
         if let Some(held) = held {
+            // A deleted zone keeps no tenant: a held ledger is checked under the tenant the
+            // session names, the only one it reaches, or under any for a session over the whole
+            // Plane, which reaches every tenant.
+            let tenant = session_tenant(session).0.unwrap_or(Tenant::Application);
             let mut gone_ledgers = Vec::new();
             for ids in held {
-                if !under.contains(&Resource::ledger(
-                    crate::PLANE,
+                if !under.contains(&crate::catalog::ledger_resource(
+                    tenant,
                     &ids.zone_id,
                     &ids.ledger_id,
                 )) {
                     continue;
                 }
-                let gone = catalog
-                    .ledger_tombstone(&ids.zone_id, &ids.ledger_id)
-                    .map_err(|error| refused(crate::catalog::api_error(error)))?
-                    .is_some()
-                    || catalog
-                        .zone_tombstone(&ids.zone_id)
-                        .map_err(|error| refused(crate::catalog::api_error(error)))?
-                        .is_some();
+                let mut gone = false;
+                for tenant in &tenants {
+                    gone |= catalog
+                        .ledger_tombstone(*tenant, &ids.zone_id, &ids.ledger_id)
+                        .map_err(unread)?
+                        .is_some()
+                        || catalog
+                            .zone_tombstone(*tenant, &ids.zone_id)
+                            .map_err(unread)?
+                            .is_some();
+                }
                 if gone {
                     gone_ledgers.push(ids.clone());
                 }
@@ -242,7 +400,8 @@ fn listed_bytes(ledger: &ListedLedger) -> usize {
         + ledger.zone_name.len()
         + ledger.ledger_id.len()
         + ledger.ledger_name.len()
-        + 25
+        + ledger.tenant.to_string().len()
+        + 29
 }
 
 /// What one ledger's ids add to a listing's `deleted` at most.
@@ -272,6 +431,7 @@ fn bounded(mut ledgers: Vec<ListedLedger>, budget: usize) -> ListLedgersAnswer {
         ledgers,
         complete,
         deleted: None,
+        fences: None,
     }
 }
 
@@ -285,6 +445,7 @@ mod tests {
             zone_name: "acme".to_owned(),
             ledger_id: format!("{at:06}"),
             ledger_name: format!("ledger-{at}"),
+            tenant: Tenant::Application,
         }
     }
 
@@ -320,6 +481,7 @@ mod tests {
             zone_name: "z".repeat(63),
             ledger_id: format!("{at:036}"),
             ledger_name: "l".repeat(63),
+            tenant: Tenant::Application,
         };
         let budget = 64 * 1024;
         let page = bounded((0..MAX_LISTED_LEDGERS).map(long).collect(), budget);

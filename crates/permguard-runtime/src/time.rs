@@ -18,16 +18,6 @@ use permguard_host::time::{
 /// when no request reads the time.
 const TICK: Duration = Duration::from_secs(1);
 
-/// A key ring's clock, read through the guard: rotation and retirement compare wall time like
-/// every other expiry on the Host.
-pub struct GuardedKeyClock(pub Arc<TimeGuard>);
-
-impl permguard_std::keys::Clock for GuardedKeyClock {
-    fn now(&self) -> u64 {
-        self.0.now_secs()
-    }
-}
-
 /// Tells readiness, the log and the audit trail of every transition of the guard.
 pub struct HostClockObserver {
     health: Health,

@@ -28,23 +28,32 @@
 //! │   ├── audit/                            the trail, when it is kept here rather than in the log
 //! │   ├── keys/                             the ring that seals the trail, which maintains itself
 //! │   ├── secrets/audit-pseudonym           32 random bytes
-//! │   ├── secrets/coordinator-root          32 random bytes, when the Host coordinates zones
 //! │   └── secrets/<recovery key>            32 random bytes, when `operations.backup` names one
-//! ├── tls/ca.{pem,key}                      a local authority
+//! ├── tls/ca.{pem,key}                      a local authority: the Authority Plane's `local` one
 //! ├── tls/ca.crl                            its revocation list, revoking nothing yet
 //! ├── tls/server.{pem,key}                  for localhost, signed by it
-//! └── tls/client.{pem,key}                  what an operator presents to the administrative surface
+//! ├── tls/<space>.{pem,key}                 the attestation of the Host and of each Plane it runs, when
+//! │                                         none is configured: its one URI SAN its development
+//! │                                         identifier (`permguard_host::attestation`)
+//! ├── tls/administrator.{pem,key}           beside the Authority Plane's, the person who administers
+//! │                                         it: an identity of `administration`
+//! └── tls/developer.{pem,key}               and the person who develops on it: an identity of
+//!                                           `application` (`attestation::DEVELOPMENT_PEOPLE`)
 //! ```
 //!
-//! A realm hosts the same `operations/` subsystem under `realms/<name>/operations/`, and — when it
-//! issues tokens — its own signing keys at `realms/<name>/keys`.
+//! The local authority attests the two people (`req1-iam-community.md` What goes away): the
+//! Authority Plane registers it as `local` at its first start, with this CRL, and gives the
+//! administrator the rights `authority rights bootstrap` gives and the developer every zone role of
+//! `application`. A person exchanges the certificate for a token at `/token`; no certificate is
+//! anybody's principal anywhere else.
 //!
 //! The directories exist whatever `autogenerate` says — a server that cannot write its own state
 //! directory cannot run, and creating a directory grants no trust. Only the *material* inside
 //! `secrets/` and `tls/` is generated, and only when it is allowed.
 //!
-//! Everything it writes is `0600`, in directories that are `0700`. Nothing is ever overwritten: a
-//! file that exists is a file somebody meant to put there.
+//! Everything it writes is its owner's alone, on every platform: `0600`, in directories that are
+//! `0700`, on Unix; a protected access list granting the current user alone on Windows. Nothing is
+//! ever overwritten: a file that exists is a file somebody meant to put there.
 
 use permguard_core::encoding::hex;
 use std::fs;
@@ -54,7 +63,8 @@ use anyhow::{Context, Result, bail};
 use ring::rand::{SecureRandom, SystemRandom};
 use tracing::{info, warn};
 
-use permguard_core::{AuditDestination, Config, SecretProvider};
+use permguard_core::{Config, SecretProvider};
+use permguard_host::attestation;
 
 /// The `component` every record of provisioning carries.
 const COMPONENT: &str = "provision";
@@ -99,11 +109,6 @@ impl Volume {
         self.root.join("tls")
     }
 
-    /// Returns where the server writes what it keeps.
-    pub fn data(&self) -> PathBuf {
-        self.root.join("data")
-    }
-
     /// Returns the server's operations directory: the record-keeping subsystem, in one place.
     ///
     /// Its keys, secret, trail and state all live under here, so the whole thing backs up as a unit.
@@ -114,16 +119,6 @@ impl Volume {
     /// Returns where the server remembers things about its own configuration.
     pub fn state(&self) -> PathBuf {
         self.operations().join("state")
-    }
-
-    /// Returns where the audit trail is kept, which is wherever the configuration resolved it to.
-    pub fn audit(&self, config: &Config) -> PathBuf {
-        config.audit_directory()
-    }
-
-    /// Returns where the signing key ring lives, which is wherever the configuration resolved it to.
-    pub fn keys(&self, config: &Config) -> PathBuf {
-        config.keys_directory()
     }
 }
 
@@ -142,16 +137,10 @@ pub fn prepare(config: &Config) -> Result<()> {
 
     // `operations/` is created before its children so the container that holds the trail, the keys
     // that seal it and the pseudonymisation secret is itself `0700`, not left at the umask default.
-    for directory in [volume.data(), volume.operations(), volume.state()] {
+    // Every Plane keeps its own files in its space, which the Host creates: the volume has no
+    // `data/` (`req1-iam-community.md` Files on the volume).
+    for directory in [volume.operations(), volume.state()] {
         create_directory(&directory)?;
-    }
-
-    if config.keys_enabled() {
-        create_directory(&volume.keys(config))?;
-    }
-
-    if config.audit_destination() == AuditDestination::File {
-        create_directory(&volume.audit(config))?;
     }
 
     if !config.autogenerate() {
@@ -173,32 +162,98 @@ pub fn prepare(config: &Config) -> Result<()> {
     }
 
     prepare_secrets(config, &volume)?;
-    prepare_certificates(config, &volume)?;
+    // Beside certificates the volume holds and provisioning did not make, no attestation is
+    // made: the start then names the attestation each Plane lacks.
+    let attestations = if signs_its_own(&volume) {
+        attestations_wanted(config)?
+    } else {
+        Vec::new()
+    };
+    prepare_certificates(config, &volume, !attestations.is_empty())?;
+    for space in &attestations {
+        let identifier = space
+            .development_identifier
+            .context("a Plane's development identifier")?;
+        prepare_attestation(&volume, space, identifier)?;
+    }
+    // Beside the development Authority Plane, the two people its local authority attests.
+    if attestations.contains(&attestation::AUTHORITY_PLANE) {
+        for person in attestation::DEVELOPMENT_PEOPLE {
+            attest(
+                &volume,
+                person.development,
+                person
+                    .identifier
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(person.identifier),
+                person.identifier,
+                &[rcgen::ExtendedKeyUsagePurpose::ClientAuth],
+                &[],
+            )?;
+        }
+    }
 
     Ok(())
 }
 
+/// The Planes that run in this process with no attestation of their own configured: provisioning
+/// makes each one, so it knows its identifier.
+fn attestations_wanted(config: &Config) -> Result<Vec<attestation::Space>> {
+    let hosted = |plane: &str| {
+        config
+            .setting(permguard_core::config::SETTING_RUNTIME_PLANES)
+            .is_none_or(|planes| planes.split(',').map(str::trim).any(|named| named == plane))
+    };
+    let mut wanted = Vec::new();
+    for plane in [
+        "platform",
+        "authority",
+        "audit",
+        "control",
+        "data",
+        "inventory",
+    ] {
+        let Some(space) = attestation::Space::of_plane(plane) else {
+            continue;
+        };
+        if hosted(plane)
+            && permguard_core::attestation::Attestation::stated(space.keys, |key| {
+                config.setting(key)
+            })?
+            .is_none()
+        {
+            wanted.push(space);
+        }
+    }
+    Ok(wanted)
+}
+
+/// Writes the Host's own attestation, signed by the local authority, when `autogenerate` allows it
+/// and none is configured: its one URI SAN `…/host/<host_id>`, the Host's identifier in
+/// development. Called once the Host's identity is open, since its name is its `host_id`. Nothing
+/// is made beside certificates the volume holds and provisioning did not make: it never signs
+/// with an authority whose key it does not hold.
+pub fn prepare_host_attestation(config: &Config, host_id: &str) -> Result<()> {
+    if !config.autogenerate() || config.attestation().is_some() {
+        return Ok(());
+    }
+    let volume = Volume::of(config);
+    if !signs_its_own(&volume) {
+        return Ok(());
+    }
+    create_directory(&volume.tls())?;
+    prepare_certificates(config, &volume, true)?;
+    let identifier = format!("{}/host/{host_id}", attestation::DEVELOPMENT_PREFIX);
+    prepare_attestation(&volume, &attestation::HOST, &identifier)
+}
+
 /// Writes the secrets the configuration names and the store does not have.
-///
-/// The server's, and then one per realm in the realm's own secrets directory — a *distinct* key, so
-/// the same subject pseudonymised in two realms cannot be recognised as the same subject across them.
-/// That per-tenant key is the whole privacy point of a realm having its own secret rather than sharing.
 fn prepare_secrets(config: &Config, volume: &Volume) -> Result<()> {
     // The server's own key, when the server pseudonymises.
     if config.audit_pseudonym_enabled()
         && let Some(reference) = config.audit_pseudonym_key_ref()
     {
-        generate_secret(
-            &volume.secrets(config).join(reference.name()),
-            reference.name(),
-        )?;
-    }
-
-    // The coordinator root, when this Host coordinates zones (WP-3.3): the zone keys input tags
-    // and the zone's shared pseudonyms are derived from. A *different* secret from the
-    // pseudonymisation one, and deliberately: they protect different things, and rotating one
-    // to crypto-shred the Host's own pseudonyms must not silently change every zone's keys too.
-    if let Some(reference) = config.secrets_coordinator_root_ref() {
         generate_secret(
             &volume.secrets(config).join(reference.name()),
             reference.name(),
@@ -212,24 +267,6 @@ fn prepare_secrets(config: &Config, volume: &Volume) -> Result<()> {
             &volume.secrets(config).join(reference.name()),
             reference.name(),
         )?;
-    }
-
-    // Each realm that pseudonymises from a directory gets its own key, and only those: a realm with
-    // pseudonymisation off, or resolving its secrets from the environment, has nothing to generate.
-    // A realm can enable it even when the server did not, so it is decided per realm.
-    for realm in config.realms() {
-        if !realm.audit_pseudonym_enabled() || realm.secrets_provider() != SecretProvider::Directory
-        {
-            continue;
-        }
-
-        let Some(reference) = realm.audit_pseudonym_key_ref() else {
-            continue;
-        };
-
-        let directory = config.realm_secrets_directory(realm.name());
-        create_directory(&directory)?;
-        generate_secret(&directory.join(reference.name()), reference.name())?;
     }
 
     Ok(())
@@ -283,29 +320,28 @@ fn generate_secret(path: &Path, reference: &str) -> Result<()> {
 ///
 /// Either every piece is generated together or none is: a server certificate signed by an authority
 /// that has since been regenerated verifies against nothing, and half a set is worse than none.
-fn prepare_certificates(config: &Config, volume: &Volume) -> Result<()> {
+fn prepare_certificates(config: &Config, volume: &Volume, attestation: bool) -> Result<()> {
     let wanted = [
         config.public_tls(),
         config.admin_tls(),
         config.telemetry_tls(),
     ];
 
-    if wanted.iter().all(Option::is_none) {
+    if wanted.iter().all(Option::is_none) && !attestation {
         return Ok(());
     }
 
     let tls = volume.tls();
     let authority = (tls.join("ca.pem"), tls.join("ca.key"));
     let server = (tls.join("server.pem"), tls.join("server.key"));
-    let client = (tls.join("client.pem"), tls.join("client.key"));
     let revocations = tls.join("ca.crl");
 
-    let present = [&authority, &server, &client]
+    let present = [&authority, &server]
         .iter()
         .filter(|(certificate, key)| certificate.exists() && key.exists())
         .count();
 
-    if present == 3 {
+    if present == 2 {
         return Ok(());
     }
 
@@ -318,34 +354,144 @@ fn prepare_certificates(config: &Config, volume: &Volume) -> Result<()> {
         );
     }
 
-    issue(&authority, &server, &client, &revocations)?;
+    issue(&authority, &server, &revocations)?;
 
     info!(
         event.name = "provision.certificates",
         component = COMPONENT,
         path = %tls.display(),
         days = CERTIFICATE_DAYS,
-            "generated a local authority, its revocation list, a server certificate for localhost, and \
-         a client certificate"
+        "generated a local authority, its revocation list and a server certificate for localhost"
     );
 
     Ok(())
 }
 
-/// Issues the authority and the two certificates it signs.
-fn issue(
-    authority: &(PathBuf, PathBuf),
-    server: &(PathBuf, PathBuf),
-    client: &(PathBuf, PathBuf),
-    revocations: &Path,
-) -> Result<()> {
-    let mut authority_params = rcgen::CertificateParams::new(Vec::new())
+/// The local authority's description: the same at every start, so its key read back signs as it
+/// did.
+fn authority_params() -> Result<rcgen::CertificateParams> {
+    let mut params = rcgen::CertificateParams::new(Vec::new())
         .context("describing the local certificate authority")?;
-    authority_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    authority_params.distinguished_name.push(
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    // What a strict verifier (RFC 5280, OpenSSL's `x509_strict`, Python 3.13's default) asks of an
+    // authority: the use of its key stated, and its Subject Key Identifier, which rcgen writes for
+    // every authority and which each certificate it signs names as its Authority Key Identifier.
+    params.key_usages = vec![
+        rcgen::KeyUsagePurpose::KeyCertSign,
+        rcgen::KeyUsagePurpose::CrlSign,
+    ];
+    params.distinguished_name.push(
         rcgen::DnType::CommonName,
         "permguard local development authority",
     );
+    Ok(params)
+}
+
+/// Whether provisioning signs with the volume's local authority: it holds its key, or the volume
+/// holds none of the certificates it makes, so it may make them all.
+fn signs_its_own(volume: &Volume) -> bool {
+    let tls = volume.tls();
+    tls.join("ca.key").exists()
+        || !["ca.pem", "server.pem"]
+            .iter()
+            .any(|file| tls.join(file).exists())
+}
+
+/// Writes `space`'s attestation for `identifier`, for client and server use: a space serves with
+/// it as well as it calls with it, under its DNS name beside its URI SAN, which a caller of the
+/// Peer API picks it by (`req1-iam-community.md` Who the server is, APIs).
+fn prepare_attestation(
+    volume: &Volume,
+    space: &attestation::Space,
+    identifier: &str,
+) -> Result<()> {
+    attest(
+        volume,
+        space.development,
+        space.kind.as_str(),
+        identifier,
+        &[
+            rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+            rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+        ],
+        &[development_name(space.kind)],
+    )
+}
+
+/// The DNS name of a space's attestation in development: `localhost`, but the Audit and the
+/// Inventory Plane's, which the Peer API serves beside the Control Plane's on one listener and
+/// each space that serves there has its own name (APIs), `audit-plane.localhost` and
+/// `inventory-plane.localhost`, loopback names (RFC 6761).
+fn development_name(kind: permguard_core::identifier::Kind) -> &'static str {
+    use permguard_core::identifier::Kind;
+    match kind {
+        Kind::AuditPlane => "audit-plane.localhost",
+        Kind::InventoryPlane => "inventory-plane.localhost",
+        _ => "localhost",
+    }
+}
+
+/// Writes an attestation of `identifier`, its one URI SAN, beside the DNS names `names`, signed by
+/// the local authority, to `files` below the volume, for the extended key `usages`, unless both
+/// files are there.
+fn attest(
+    volume: &Volume,
+    files: (&str, &str),
+    common_name: &str,
+    identifier: &str,
+    usages: &[rcgen::ExtendedKeyUsagePurpose],
+    names: &[&str],
+) -> Result<()> {
+    let (certificate_path, key_path) = attestation::development_files(volume.root(), files);
+    if certificate_path.exists() && key_path.exists() {
+        return Ok(());
+    }
+    let tls = volume.tls();
+    let authority_key = rcgen::KeyPair::from_pem(
+        &fs::read_to_string(tls.join("ca.key"))
+            .with_context(|| format!("reading {}", tls.join("ca.key").display()))?,
+    )
+    .context("reading the local authority's key")?;
+    let authority_params = authority_params()?;
+    let issuer = rcgen::Issuer::from_params(&authority_params, &authority_key);
+    let mut params =
+        rcgen::CertificateParams::new(Vec::new()).context("describing the attestation")?;
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, common_name);
+    params.subject_alt_names = vec![rcgen::SanType::URI(
+        rcgen::string::Ia5String::try_from(identifier).context("the development identifier")?,
+    )];
+    for name in names {
+        params.subject_alt_names.push(rcgen::SanType::DnsName(
+            rcgen::string::Ia5String::try_from(*name).context("a development DNS name")?,
+        ));
+    }
+    params.extended_key_usages = usages.to_vec();
+    names_its_issuer(&mut params);
+    let key = rcgen::KeyPair::generate().context("generating the attestation key")?;
+    let certificate = params
+        .signed_by(&key, &issuer)
+        .context("signing the attestation")?;
+    write_public(&certificate_path, certificate.pem().as_bytes())?;
+    write_private(&key_path, key.serialize_pem().as_bytes())?;
+    info!(
+        event.name = "provision.attestation",
+        component = COMPONENT,
+        path = %certificate_path.display(),
+        identifier,
+        "generated an attestation, signed by the local authority"
+    );
+    Ok(())
+}
+
+/// Issues the authority, its revocation list and the server certificate it signs.
+fn issue(
+    authority: &(PathBuf, PathBuf),
+    server: &(PathBuf, PathBuf),
+    revocations: &Path,
+) -> Result<()> {
+    let authority_params = authority_params()?;
 
     let authority_key = rcgen::KeyPair::generate().context("generating the authority key")?;
     let authority_certificate = authority_params
@@ -368,6 +514,7 @@ fn issue(
     server_params
         .distinguished_name
         .push(rcgen::DnType::CommonName, "localhost");
+    names_its_issuer(&mut server_params);
     let server_key = rcgen::KeyPair::generate().context("generating the server key")?;
     let server_certificate = server_params
         .signed_by(&server_key, &issuer)
@@ -376,34 +523,29 @@ fn issue(
     write_public(&server.0, server_certificate.pem().as_bytes())?;
     write_private(&server.1, server_key.serialize_pem().as_bytes())?;
 
-    let mut client_params =
-        rcgen::CertificateParams::new(Vec::new()).context("describing the client certificate")?;
-    client_params
-        .distinguished_name
-        .push(rcgen::DnType::CommonName, "local-operator");
-    let client_key = rcgen::KeyPair::generate().context("generating the client key")?;
-    let client_certificate = client_params
-        .signed_by(&client_key, &issuer)
-        .context("signing the client certificate")?;
-
-    write_public(&client.0, client_certificate.pem().as_bytes())?;
-    write_private(&client.1, client_key.serialize_pem().as_bytes())?;
-
     write_public(revocations, &empty_revocation_list(&issuer)?)?;
 
     Ok(())
 }
 
+/// Makes a certificate the local authority signs one a strict verifier accepts (RFC 5280,
+/// section 4.2.1): it says it is no authority and carries its own Subject Key Identifier, and it
+/// names its issuer's key by the Authority Key Identifier, the issuer's Subject Key Identifier.
+fn names_its_issuer(params: &mut rcgen::CertificateParams) {
+    params.is_ca = rcgen::IsCa::ExplicitNoCa;
+    params.use_authority_key_identifier_extension = true;
+}
+
 /// Issues a revocation list that revokes nothing.
 ///
-/// It exists so that the revocation path can be configured, and therefore exercised, without an
-/// operator first having to learn how to produce a list by hand. A list that revokes nothing and no
-/// list at all are opposite things to a listener — one means "checked, and this client is fine", the
-/// other means "not checked" — and only the first is worth being able to try locally.
+/// The local authority's CRL, which the Authority Plane keeps beside it and reads at `/token`
+/// (`req1-iam-community.md` What goes away): so revoking a development certificate can be tried
+/// without an operator first having to learn how to produce a list by hand. A list that revokes
+/// nothing and no list at all are opposite things — one means "checked, and this certificate is
+/// fine", the other "not checked" — and only the first is worth being able to try locally.
 ///
 /// The validity window is deliberately wide and is not a security property here: this material is
-/// development material, replaced whenever the authority beside it is, and `rustls` does not enforce
-/// a list's validity period in any case.
+/// development material, replaced whenever the authority beside it is.
 fn empty_revocation_list(issuer: &rcgen::Issuer<'_, &rcgen::KeyPair>) -> Result<Vec<u8>> {
     let params = rcgen::CertificateRevocationListParams {
         this_update: rcgen::date_time_ymd(2000, 1, 1),
@@ -457,18 +599,22 @@ fn write_whole(path: &Path, contents: &[u8]) -> Result<()> {
         .with_context(|| format!("writing {}", path.display()))
 }
 
-/// Narrows permissions where the platform has them.
-#[cfg(unix)]
+/// Makes `path` its owner's alone on every platform (`req1-iam-community.md` The key is the
+/// identity, SEC-015): `mode` on Unix; on Windows, which has no mode, a protected access list
+/// granting the current user alone, which a directory hands down to everything it holds
+/// (`permguard-owner-only`).
 fn restrict(path: &Path, mode: u32) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
 
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))
-        .with_context(|| format!("restricting {}", path.display()))
-}
-
-#[cfg(not(unix))]
-fn restrict(_path: &Path, _mode: u32) -> Result<()> {
-    Ok(())
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+            .with_context(|| format!("restricting {}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    permguard_owner_only::restrict_to_owner(path)
+        .with_context(|| format!("restricting {} to its owner", path.display()))
 }
 
 #[cfg(test)]

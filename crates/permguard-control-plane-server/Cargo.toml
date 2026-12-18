@@ -75,14 +75,22 @@ tracing.workspace = true
 
 [dev-dependencies]
 permguard-host = { workspace = true, features = ["test-support"] }
+# The tenants' fences of a test that is about something else, every tenant open.
+permguard-control-plane = { workspace = true, features = ["test-support"] }
 # The client half of the catalog's REST/gRPC parity, driven against these routes.
 permguard-client = { workspace = true, features = ["http", "grpc", "catalog"] }
 # Transport parity, fault injection and the boundary registry, shared by every plane.
 permguard-conformance.workspace = true
 permguard-data-plane = { workspace = true, features = ["sync", "decision-evidence", "event-evidence"] }
 # The file catalog and the key manager the tests compose stores and signers with.
-permguard-std = { workspace = true, features = ["audit", "catalog", "keys", "metrics", "storage"] }
+permguard-std = { workspace = true, features = ["audit", "catalog", "keys", "metrics", "storage", "test-support"] }
 ring.workspace = true
+# A real server on TLS, its certificate made for the test, asked over REST by hand: a DPoP proof
+# goes in headers no client of this release sends yet.
+rcgen.workspace = true
+rustls.workspace = true
+permguard-tls.workspace = true
+tokio-rustls.workspace = true
 tower.workspace = true
 http.workspace = true
 # Reading a router's answer, for the discovery chain walked the way a client walks it.

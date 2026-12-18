@@ -9,7 +9,8 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::time::ManualClock;
 
 use super::*;
-use crate::keys::ring::{DATA_ATTEST, Policy};
+use crate::keys::ring::Policy;
+use crate::keys::ring::testing::DATA_ATTEST;
 use crate::storage::volume::Volume;
 use crate::time::{ManualMonotonic, TimeGuard};
 
@@ -372,7 +373,7 @@ fn a_frontier_reads_back_and_refuses_what_no_host_writes() {
     unsorted.rings.reverse();
     refused(unsorted);
     let mut identity_ring = frontier.clone();
-    identity_ring.rings[0].ring = HOST_IDENTITY.to_owned();
+    identity_ring.rings[0].ring = crate::keys::ring::HOST_IDENTITY.to_owned();
     refused(identity_ring);
     let mut zero = frontier.clone();
     zero.rings[1].seq = 0;
@@ -448,13 +449,6 @@ fn every_item_reads_back_and_refuses_a_foreign_member() {
         Item::Peer {
             manifest: vec![6],
             presentation: vec![7],
-            statements: vec![crate::membership::record::RingStatement {
-                ring: DATA_ATTEST.to_owned(),
-                epoch: 1,
-                suite: Suite::Ed25519Sha256V1,
-                keys: vec!["{}".to_owned()],
-                binding: vec![8],
-            }],
             coordinator: vec![crate::membership::record::RingStatement {
                 ring: HOST_OPERATIONS.to_owned(),
                 epoch: 1,
@@ -500,11 +494,14 @@ fn every_binding_is_kept_by_its_journal_entry_and_counts_once_journaled() {
     let orphan = history.seq + 1;
     std::fs::copy(
         host.root.join(format!(
-            "host/keys/data.attest/bindings/{}.cose",
+            "{}/bindings/{}.cose",
+            crate::keys::ring::files::relative(crate::keys::ring::testing::DATA_ATTEST),
             history.bound[0].0
         )),
-        host.root
-            .join(format!("host/keys/data.attest/bindings/{orphan}.cose")),
+        host.root.join(format!(
+            "{}/bindings/{orphan}.cose",
+            crate::keys::ring::files::relative(crate::keys::ring::testing::DATA_ATTEST)
+        )),
     )
     .expect("copied");
     assert_eq!(ring.kept_bindings(&history).expect("kept"), now);
@@ -515,7 +512,9 @@ fn every_binding_is_kept_by_its_journal_entry_and_counts_once_journaled() {
 #[test]
 fn a_ring_exports_offline_from_its_journal() {
     let host = Host::new("export");
-    let directory = host.root.join("host/keys/data.attest");
+    let directory = host.root.join(crate::keys::ring::files::relative(
+        crate::keys::ring::testing::DATA_ATTEST,
+    ));
     let exported: serde_json::Value =
         serde_json::from_str(&super::super::ring::export(&directory).expect("exported"))
             .expect("JSON");
@@ -672,8 +671,7 @@ fn a_manifest_signed_by_a_key_not_active_at_the_frontier_is_refused() {
         .1
         .to_owned();
     let private = crate::keys::FileKeyProvider::new(
-        crate::storage::Dir::open(&host.root.join("host/keys/host.operations/private"))
-            .expect("opens"),
+        crate::storage::Dir::open(&host.root.join("host/keys/operations/private")).expect("opens"),
     );
     let forged = Sign1::sign_with(
         Suite::Ed25519Sha256V1,
@@ -737,7 +735,12 @@ fn a_reopened_frontier_is_checked_for_its_resource_and_its_items() {
         Err(BundleError::Malformed(_))
     ));
     // A kept binding lost from the volume: the frontier no longer rebuilds as it was signed.
-    let bindings = host.root.join("host/keys/data.attest/bindings");
+    let bindings = host
+        .root
+        .join(crate::keys::ring::files::relative(
+            crate::keys::ring::testing::DATA_ATTEST,
+        ))
+        .join("bindings");
     for entry in std::fs::read_dir(&bindings).expect("listed") {
         std::fs::remove_file(entry.expect("an entry").path()).expect("removed");
     }
@@ -753,7 +756,14 @@ fn a_reopened_frontier_is_checked_for_its_resource_and_its_items() {
 fn a_binding_that_was_never_kept_is_issued_again() {
     let host = Host::new("legacy");
     let ring = &host.rings[1];
-    std::fs::remove_dir_all(host.root.join("host/keys/data.attest/bindings")).expect("removed");
+    std::fs::remove_dir_all(
+        host.root
+            .join(crate::keys::ring::files::relative(
+                crate::keys::ring::testing::DATA_ATTEST,
+            ))
+            .join("bindings"),
+    )
+    .expect("removed");
     ring.maintain_now().expect("maintained");
     let (_, seq, _) = ring.frontier().expect("read").expect("a key");
     let kept = ring
@@ -767,7 +777,9 @@ fn a_binding_that_was_never_kept_is_issued_again() {
 fn an_archived_key_is_retained_never_in_the_exported_jwks() {
     let host = Host::new("export-archived");
     host.rotate();
-    let directory = host.root.join("host/keys/data.attest");
+    let directory = host.root.join(crate::keys::ring::files::relative(
+        crate::keys::ring::testing::DATA_ATTEST,
+    ));
     // The successor takes over, then the predecessor's `retain` ends.
     for step in [700, 7_300] {
         host.wall.jump(step);

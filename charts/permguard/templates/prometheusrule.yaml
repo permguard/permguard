@@ -128,29 +128,8 @@ spec:
           annotations:
             summary: "The control plane rejected a decision-log batch"
             runbook_url: "https://docs.permguard.com/how-it-works/evidence"
-        - alert: PermguardDecisionStoreRefusingBatches
-          expr: increase(permguard_decisions_refusals_total[5m]) > 0
-          labels:
-            severity: warning
-          annotations:
-            summary: "The decision store refused one or more batches"
-            runbook_url: "https://docs.permguard.com/how-it-works/evidence"
-        - alert: PermguardDecisionStreamClosed
-          expr: increase(permguard_decisions_streams_closed_total[1h]) > 0
-          labels:
-            severity: critical
-          annotations:
-            summary: "A decision stream was permanently closed"
-            runbook_url: "https://docs.permguard.com/how-it-works/evidence"
     - name: permguard.tls
       rules:
-        - alert: PermguardRevocationListExpiringSoon
-          expr: (permguard_tls_crl_expiry_timestamp_seconds - time()) / 86400 < {{ int $rules.tls.crlExpiryDays }}
-          labels:
-            severity: critical
-          annotations:
-            summary: "{{`{{ $labels.surface }}`}} CRL expires soon"
-            runbook_url: "https://docs.permguard.com/command-line/operations"
         - alert: PermguardCertificateExpiringSoon
           expr: (permguard_tls_certificate_expiry_timestamp_seconds - time()) / 86400 < {{ int $rules.tls.certificateExpiryDays }}
           labels:
@@ -182,4 +161,87 @@ spec:
           annotations:
             summary: "{{`{{ $labels.component }}`}} refused a token status list the Authority Plane served"
             runbook_url: "https://docs.permguard.com/authority-plane"
+    - name: permguard.iam
+      rules:
+        - alert: PermguardAttestationExpiringSoon
+          expr: (permguard_attestation_expiry_timestamp_seconds - time()) / 86400 < {{ int $rules.attestation.expiryDays }}
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{`{{ $labels.component }}`}}: the attestation of its {{`{{ $labels.space }}`}} space expires soon; past it no new token is asked with it"
+            runbook_url: "https://docs.permguard.com/authority-plane"
+        - alert: PermguardTokenRenewalFailing
+          expr: increase(permguard_token_renewals_total{outcome="failed"}[15m]) > 3
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{`{{ $labels.component }}`}} cannot renew its tokens at the Authority Plane; the tokens held serve until they end"
+            runbook_url: "https://docs.permguard.com/authority-plane"
+        - alert: PermguardRevocationDegraded
+          expr: max by (component) (permguard_revocation_degraded) > 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "{{`{{ $labels.component }}`}} holds a status list past revocation.max_staleness: every operation but decision.evaluate refused"
+            runbook_url: "https://docs.permguard.com/authority-plane"
+        - alert: PermguardRevocationsUnread
+          expr: max by (component, space) (permguard_revocations_degraded) > 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "{{`{{ $labels.component }}`}}: its {{`{{ $labels.space }}`}} has not read the Authority Plane's revocations within revocation.max_staleness and refuses every write"
+            runbook_url: "https://docs.permguard.com/authority-plane"
+        - alert: PermguardPlatformUnreachable
+          expr: max by (component) (permguard_platform_unreachable) > 0
+          for: {{ $rules.platform.unreachableFor }}
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{`{{ $labels.component }}`}} cannot reach its Platform Plane; it works on the platform record it holds"
+            runbook_url: "https://docs.permguard.com/command-line/operations"
+        - alert: PermguardPlatformChanged
+          expr: max by (component) (permguard_platform_changed) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: "{{`{{ $labels.component }}`}}: the Platform Plane publishes a document this Host does not follow (platform_changed)"
+            runbook_url: "https://docs.permguard.com/command-line/operations"
+        - alert: PermguardAuthorityDocumentConflict
+          expr: increase(permguard_authority_published_rejected_total{reason="conflict"}[15m]) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: "{{`{{ $labels.component }}`}}: the Authority Plane published two documents at one revision; the one held is kept"
+            runbook_url: "https://docs.permguard.com/authority-plane"
+        - alert: PermguardDpopNonceSaturation
+          expr: increase(permguard_dpop_nonce_saturation_total[10m]) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{`{{ $labels.component }}`}}: its DPoP jti cache filled and its nonce changed; raise dpop.jti_cache or find who floods it"
+            runbook_url: "https://docs.permguard.com/command-line/operations"
+        - alert: PermguardRegistrationClone
+          expr: increase(permguard_registrations_refused_total{reason="registration_clone"}[10m]) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: "{{`{{ $labels.component }}`}} refused a registration from another boot beside a live session: two copies of one volume run at once"
+            runbook_url: "https://docs.permguard.com/command-line/operations"
+        - alert: PermguardHostsSilent
+          expr: sum by (component) (permguard_audit_hosts{liveness=~"stale|dead"}) > 0 or sum by (component) (permguard_inventory_hosts{liveness=~"stale|dead"}) > 0
+          for: {{ $rules.hosts.silentFor }}
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{`{{ $labels.component }}`}}: a Host that ships or reports here has gone stale or dead"
+            runbook_url: "https://docs.permguard.com/command-line/operations"
+        - alert: PermguardAuditQuarantineFilling
+          expr: max by (component) (permguard_audit_quarantine_bytes) > {{ int64 $rules.audit.quarantineBytes }}
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{`{{ $labels.component }}`}}: the Audit Plane's quarantine nears audit.quarantine.quota; batches past it are refused"
+            runbook_url: "https://docs.permguard.com/command-line/operations"
 {{- end }}

@@ -124,9 +124,8 @@ pub struct ListenerView {
     pub name: String,
     /// `host`, `plane_public` or `telemetry`.
     pub class: String,
-    /// `none`, `tls`, `mutual_tls` or `upstream_tls`.
+    /// `none`, `tls`, `mutual_tls`, `mutual_tls_optional` or `upstream_tls`.
     pub authentication: String,
-    pub client_allow: bool,
     /// `1.2` or `1.3` when the process serves TLS on it; present even when null, as every member
     /// of the status document is.
     #[serde(default)]
@@ -139,7 +138,6 @@ impl From<&permguard_core::ListenerReport> for ListenerView {
             name: report.name.clone(),
             class: report.class.as_str().to_owned(),
             authentication: report.authentication.as_str().to_owned(),
-            client_allow: report.client_allow,
             tls_min_version: report.tls_min_version.map(ToOwned::to_owned),
         }
     }
@@ -148,7 +146,7 @@ impl From<&permguard_core::ListenerReport> for ListenerView {
 impl HostApi {
     /// `GET /host/v1/status`.
     pub fn status(&self, actor: &Actor) -> Result<StatusView, Refusal> {
-        let _admitted = self.admit(actor, operations::LIFECYCLE_READ)?;
+        let _admitted = self.admit_host(actor, operations::LIFECYCLE_READ)?;
         Ok(self.status_view())
     }
 
@@ -158,8 +156,7 @@ impl HostApi {
         let report = lifecycle.report(HOST);
         // What the process serves without: the Host's own capabilities, then every Plane's and
         // service's, which their own `/health` reports and an operator reads here (BUG-0426),
-        // then every ring whose prepublished key is held back past its window (BUG-0439), then
-        // every required task of a member past its offline grace (BUG-0437).
+        // then every required task of a member past its offline grace (BUG-0437).
         let degraded = report
             .degraded
             .into_iter()
@@ -171,21 +168,6 @@ impl HostApi {
                     .flat_map(|component| component.degraded),
             )
             .map(Into::into)
-            .chain(self.keys.rings().iter().filter_map(|ring| {
-                let held = ring.held_activation()?;
-                Some(DegradedView {
-                    capability: format!("keys.{}.activation", ring.id()),
-                    reason: format!(
-                        "a prepublished key of epoch {} is due since {} and waits for the \
-                         membership(s) {} to pin it: the active key goes on signing",
-                        held.epoch,
-                        permguard_core::time::to_rfc3339(
-                            i64::try_from(held.due_at).unwrap_or(i64::MAX)
-                        ),
-                        held.waiting.join(", ")
-                    ),
-                })
-            }))
             // Then every required task of a membership this Host holds as a member that stands
             // past its lease and its offline grace (BUG-0437).
             .chain(self.offline_tasks().into_iter().map(|offline| {
@@ -257,7 +239,6 @@ mod tests {
                 name: "host-api".to_owned(),
                 class: "host".to_owned(),
                 authentication: "mutual_tls".to_owned(),
-                client_allow: true,
                 tls_min_version: Some("1.3".to_owned()),
             }]
         );

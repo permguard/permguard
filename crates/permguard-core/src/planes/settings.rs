@@ -11,11 +11,15 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+use crate::assurance::AssuranceProfile;
+use crate::attestation::{Attestation, AttestationKeys, AttestationSection};
+use crate::config::SETTING_MIRRORS_EXPIRE_AFTER;
 use crate::decisions::{
     DecisionStoreSection, DecisionsSection, EventStoreSection, EventsSection, IncludeSection,
     LogDestination,
 };
 use crate::mirrors::MirrorsSection;
+use crate::network::Network;
 use crate::storage::StorageSection;
 use crate::{Config, TlsSettings, TlsVersion, Value};
 
@@ -28,22 +32,19 @@ pub use crate::config::SETTING_RUNTIME_PLANES;
 pub const SETTING_RUNTIME_OPTIONAL_PLANES: &str = "PERMGUARD_RUNTIME_OPTIONAL_PLANES";
 
 /// Runtime setting keys for control-plane public addresses.
-/// Where this plane tells the world to reach it. See [`SETTING_DATA_HTTP_ADVERTISED_URL`].
-pub const SETTING_CONTROL_HTTP_ADVERTISED_URL: &str = "PERMGUARD_CONTROL_HTTP_ADVERTISED_URL";
+/// Where this plane tells the world to reach it. See [`SETTING_DATA_HTTP_PUBLIC_URL`].
+pub const SETTING_CONTROL_HTTP_PUBLIC_URL: &str = "PERMGUARD_CONTROL_HTTP_PUBLIC_URL";
 /// Where this plane's gRPC is reached, when that is not where it binds: what the process registry
 /// names as its `grpc_endpoint` (owner decision of 2026-11-15). See
-/// [`SETTING_DATA_HTTP_ADVERTISED_URL`].
-pub const SETTING_CONTROL_GRPC_ADVERTISED_URL: &str = "PERMGUARD_CONTROL_GRPC_ADVERTISED_URL";
+/// [`SETTING_DATA_HTTP_PUBLIC_URL`].
+pub const SETTING_CONTROL_GRPC_PUBLIC_URL: &str = "PERMGUARD_CONTROL_GRPC_PUBLIC_URL";
 pub const SETTING_CONTROL_HTTP_ENABLED: &str = "PERMGUARD_CONTROL_HTTP_ENABLED";
 pub const SETTING_CONTROL_HTTP_ADDR: &str = "PERMGUARD_CONTROL_HTTP_ADDR";
 pub const SETTING_CONTROL_HTTP_TLS_ENABLED: &str = "PERMGUARD_CONTROL_HTTP_TLS_ENABLED";
 pub const SETTING_CONTROL_HTTP_TLS_CERT: &str = "PERMGUARD_CONTROL_HTTP_TLS_CERT";
 pub const SETTING_CONTROL_HTTP_TLS_KEY: &str = "PERMGUARD_CONTROL_HTTP_TLS_KEY";
-pub const SETTING_CONTROL_HTTP_TLS_CLIENT_CA: &str = "PERMGUARD_CONTROL_HTTP_TLS_CLIENT_CA";
 pub const SETTING_CONTROL_HTTP_TLS_CLIENT_AUTH: &str = "PERMGUARD_CONTROL_HTTP_TLS_CLIENT_AUTH";
-pub const SETTING_CONTROL_HTTP_TLS_CRL: &str = "PERMGUARD_CONTROL_HTTP_TLS_CRL";
 pub const SETTING_CONTROL_HTTP_TLS_MIN_VERSION: &str = "PERMGUARD_CONTROL_HTTP_TLS_MIN_VERSION";
-pub const SETTING_CONTROL_HTTP_TLS_ALLOW: &str = "PERMGUARD_CONTROL_HTTP_TLS_ALLOW";
 pub const SETTING_CONTROL_HTTP_TLS_TERMINATED_UPSTREAM: &str =
     "PERMGUARD_CONTROL_HTTP_TLS_TERMINATED_UPSTREAM";
 pub const SETTING_CONTROL_GRPC_ENABLED: &str = "PERMGUARD_CONTROL_GRPC_ENABLED";
@@ -51,11 +52,8 @@ pub const SETTING_CONTROL_GRPC_ADDR: &str = "PERMGUARD_CONTROL_GRPC_ADDR";
 pub const SETTING_CONTROL_GRPC_TLS_ENABLED: &str = "PERMGUARD_CONTROL_GRPC_TLS_ENABLED";
 pub const SETTING_CONTROL_GRPC_TLS_CERT: &str = "PERMGUARD_CONTROL_GRPC_TLS_CERT";
 pub const SETTING_CONTROL_GRPC_TLS_KEY: &str = "PERMGUARD_CONTROL_GRPC_TLS_KEY";
-pub const SETTING_CONTROL_GRPC_TLS_CLIENT_CA: &str = "PERMGUARD_CONTROL_GRPC_TLS_CLIENT_CA";
 pub const SETTING_CONTROL_GRPC_TLS_CLIENT_AUTH: &str = "PERMGUARD_CONTROL_GRPC_TLS_CLIENT_AUTH";
-pub const SETTING_CONTROL_GRPC_TLS_CRL: &str = "PERMGUARD_CONTROL_GRPC_TLS_CRL";
 pub const SETTING_CONTROL_GRPC_TLS_MIN_VERSION: &str = "PERMGUARD_CONTROL_GRPC_TLS_MIN_VERSION";
-pub const SETTING_CONTROL_GRPC_TLS_ALLOW: &str = "PERMGUARD_CONTROL_GRPC_TLS_ALLOW";
 pub const SETTING_CONTROL_GRPC_TLS_TERMINATED_UPSTREAM: &str =
     "PERMGUARD_CONTROL_GRPC_TLS_TERMINATED_UPSTREAM";
 
@@ -66,50 +64,41 @@ pub const SETTING_CONTROL_GRPC_TLS_TERMINATED_UPSTREAM: &str =
 /// or a load balancer they are not the same string. `0.0.0.0` in particular is a *listening*
 /// address and nothing can dial it — a document naming it sends every client that follows a link
 /// nowhere.
-pub const SETTING_DATA_HTTP_ADVERTISED_URL: &str = "PERMGUARD_DATA_HTTP_ADVERTISED_URL";
+pub const SETTING_DATA_HTTP_PUBLIC_URL: &str = "PERMGUARD_DATA_HTTP_PUBLIC_URL";
 /// Where this plane's gRPC is reached, when that is not where it binds. See
-/// [`SETTING_CONTROL_GRPC_ADVERTISED_URL`].
-pub const SETTING_DATA_GRPC_ADVERTISED_URL: &str = "PERMGUARD_DATA_GRPC_ADVERTISED_URL";
+/// [`SETTING_CONTROL_GRPC_PUBLIC_URL`].
+pub const SETTING_DATA_GRPC_PUBLIC_URL: &str = "PERMGUARD_DATA_GRPC_PUBLIC_URL";
 pub const SETTING_DATA_HTTP_ENABLED: &str = "PERMGUARD_DATA_HTTP_ENABLED";
 pub const SETTING_DATA_HTTP_ADDR: &str = "PERMGUARD_DATA_HTTP_ADDR";
 pub const SETTING_DATA_HTTP_TLS_ENABLED: &str = "PERMGUARD_DATA_HTTP_TLS_ENABLED";
 pub const SETTING_DATA_HTTP_TLS_CERT: &str = "PERMGUARD_DATA_HTTP_TLS_CERT";
 pub const SETTING_DATA_HTTP_TLS_KEY: &str = "PERMGUARD_DATA_HTTP_TLS_KEY";
-pub const SETTING_DATA_HTTP_TLS_CLIENT_CA: &str = "PERMGUARD_DATA_HTTP_TLS_CLIENT_CA";
 pub const SETTING_DATA_HTTP_TLS_CLIENT_AUTH: &str = "PERMGUARD_DATA_HTTP_TLS_CLIENT_AUTH";
-pub const SETTING_DATA_HTTP_TLS_CRL: &str = "PERMGUARD_DATA_HTTP_TLS_CRL";
 pub const SETTING_DATA_HTTP_TLS_MIN_VERSION: &str = "PERMGUARD_DATA_HTTP_TLS_MIN_VERSION";
-pub const SETTING_DATA_HTTP_TLS_ALLOW: &str = "PERMGUARD_DATA_HTTP_TLS_ALLOW";
 pub const SETTING_DATA_HTTP_TLS_TERMINATED_UPSTREAM: &str =
     "PERMGUARD_DATA_HTTP_TLS_TERMINATED_UPSTREAM";
 pub use crate::config::{SETTING_DATA_GRPC_ADDR, SETTING_DATA_GRPC_ENABLED};
 pub const SETTING_DATA_GRPC_TLS_ENABLED: &str = "PERMGUARD_DATA_GRPC_TLS_ENABLED";
 pub const SETTING_DATA_GRPC_TLS_CERT: &str = "PERMGUARD_DATA_GRPC_TLS_CERT";
 pub const SETTING_DATA_GRPC_TLS_KEY: &str = "PERMGUARD_DATA_GRPC_TLS_KEY";
-pub const SETTING_DATA_GRPC_TLS_CLIENT_CA: &str = "PERMGUARD_DATA_GRPC_TLS_CLIENT_CA";
 pub const SETTING_DATA_GRPC_TLS_CLIENT_AUTH: &str = "PERMGUARD_DATA_GRPC_TLS_CLIENT_AUTH";
-pub const SETTING_DATA_GRPC_TLS_CRL: &str = "PERMGUARD_DATA_GRPC_TLS_CRL";
 pub const SETTING_DATA_GRPC_TLS_MIN_VERSION: &str = "PERMGUARD_DATA_GRPC_TLS_MIN_VERSION";
-pub const SETTING_DATA_GRPC_TLS_ALLOW: &str = "PERMGUARD_DATA_GRPC_TLS_ALLOW";
 pub const SETTING_DATA_GRPC_TLS_TERMINATED_UPSTREAM: &str =
     "PERMGUARD_DATA_GRPC_TLS_TERMINATED_UPSTREAM";
 
 /// Runtime setting keys for authority-plane public addresses: its token endpoint, keys, lists and
-/// accounts, over HTTP and gRPC alike. See [`SETTING_DATA_HTTP_ADVERTISED_URL`].
-pub const SETTING_AUTHORITY_HTTP_ADVERTISED_URL: &str = "PERMGUARD_AUTHORITY_HTTP_ADVERTISED_URL";
+/// accounts, over HTTP and gRPC alike. See [`SETTING_DATA_HTTP_PUBLIC_URL`].
+pub const SETTING_AUTHORITY_HTTP_PUBLIC_URL: &str = "PERMGUARD_AUTHORITY_HTTP_PUBLIC_URL";
 /// Where this plane's gRPC is reached, when that is not where it binds. See
-/// [`SETTING_CONTROL_GRPC_ADVERTISED_URL`].
-pub const SETTING_AUTHORITY_GRPC_ADVERTISED_URL: &str = "PERMGUARD_AUTHORITY_GRPC_ADVERTISED_URL";
+/// [`SETTING_CONTROL_GRPC_PUBLIC_URL`].
+pub const SETTING_AUTHORITY_GRPC_PUBLIC_URL: &str = "PERMGUARD_AUTHORITY_GRPC_PUBLIC_URL";
 pub const SETTING_AUTHORITY_HTTP_ENABLED: &str = "PERMGUARD_AUTHORITY_HTTP_ENABLED";
 pub const SETTING_AUTHORITY_HTTP_ADDR: &str = "PERMGUARD_AUTHORITY_HTTP_ADDR";
 pub const SETTING_AUTHORITY_HTTP_TLS_ENABLED: &str = "PERMGUARD_AUTHORITY_HTTP_TLS_ENABLED";
 pub const SETTING_AUTHORITY_HTTP_TLS_CERT: &str = "PERMGUARD_AUTHORITY_HTTP_TLS_CERT";
 pub const SETTING_AUTHORITY_HTTP_TLS_KEY: &str = "PERMGUARD_AUTHORITY_HTTP_TLS_KEY";
-pub const SETTING_AUTHORITY_HTTP_TLS_CLIENT_CA: &str = "PERMGUARD_AUTHORITY_HTTP_TLS_CLIENT_CA";
 pub const SETTING_AUTHORITY_HTTP_TLS_CLIENT_AUTH: &str = "PERMGUARD_AUTHORITY_HTTP_TLS_CLIENT_AUTH";
-pub const SETTING_AUTHORITY_HTTP_TLS_CRL: &str = "PERMGUARD_AUTHORITY_HTTP_TLS_CRL";
 pub const SETTING_AUTHORITY_HTTP_TLS_MIN_VERSION: &str = "PERMGUARD_AUTHORITY_HTTP_TLS_MIN_VERSION";
-pub const SETTING_AUTHORITY_HTTP_TLS_ALLOW: &str = "PERMGUARD_AUTHORITY_HTTP_TLS_ALLOW";
 pub const SETTING_AUTHORITY_HTTP_TLS_TERMINATED_UPSTREAM: &str =
     "PERMGUARD_AUTHORITY_HTTP_TLS_TERMINATED_UPSTREAM";
 pub const SETTING_AUTHORITY_GRPC_ENABLED: &str = "PERMGUARD_AUTHORITY_GRPC_ENABLED";
@@ -117,59 +106,114 @@ pub const SETTING_AUTHORITY_GRPC_ADDR: &str = "PERMGUARD_AUTHORITY_GRPC_ADDR";
 pub const SETTING_AUTHORITY_GRPC_TLS_ENABLED: &str = "PERMGUARD_AUTHORITY_GRPC_TLS_ENABLED";
 pub const SETTING_AUTHORITY_GRPC_TLS_CERT: &str = "PERMGUARD_AUTHORITY_GRPC_TLS_CERT";
 pub const SETTING_AUTHORITY_GRPC_TLS_KEY: &str = "PERMGUARD_AUTHORITY_GRPC_TLS_KEY";
-pub const SETTING_AUTHORITY_GRPC_TLS_CLIENT_CA: &str = "PERMGUARD_AUTHORITY_GRPC_TLS_CLIENT_CA";
 pub const SETTING_AUTHORITY_GRPC_TLS_CLIENT_AUTH: &str = "PERMGUARD_AUTHORITY_GRPC_TLS_CLIENT_AUTH";
-pub const SETTING_AUTHORITY_GRPC_TLS_CRL: &str = "PERMGUARD_AUTHORITY_GRPC_TLS_CRL";
 pub const SETTING_AUTHORITY_GRPC_TLS_MIN_VERSION: &str = "PERMGUARD_AUTHORITY_GRPC_TLS_MIN_VERSION";
-pub const SETTING_AUTHORITY_GRPC_TLS_ALLOW: &str = "PERMGUARD_AUTHORITY_GRPC_TLS_ALLOW";
 pub const SETTING_AUTHORITY_GRPC_TLS_TERMINATED_UPSTREAM: &str =
     "PERMGUARD_AUTHORITY_GRPC_TLS_TERMINATED_UPSTREAM";
 
-/// Where a Host reaches the Authority Plane whose tokens it verifies (`2-security/8` Where it
-/// runs): its public URL, which every token names as `iss`. Set on the Authority Plane's Server
-/// too, it is the issuer it signs as.
-pub const SETTING_AUTHORITY_URL: &str = "PERMGUARD_AUTHORITY_URL";
-/// Where a Host fetches the Authority Plane's keys and lists, when not at `authority.url`:
-/// `https://` for its REST routes, `grpcs://` for its `TokenService` over gRPC (owner decision of
-/// 2026-11-15). The issuer stays `authority.url`: a name, whichever transport serves it.
-pub const SETTING_AUTHORITY_ENDPOINT: &str = "PERMGUARD_AUTHORITY_ENDPOINT";
-/// The audience every token names: one value per cluster, `permguard` unless stated.
-pub const SETTING_AUTHORITY_AUDIENCE: &str = "PERMGUARD_AUTHORITY_AUDIENCE";
-/// The authority the Authority Plane's certificate is checked against, beside the system's.
-pub const SETTING_AUTHORITY_TLS_CA: &str = "PERMGUARD_AUTHORITY_TLS_CA";
-/// Whether the Authority Plane this Server trusts runs elsewhere, at `authority.url`, even when
-/// this binary registers one (HX-4): its own stays dormant, and the key set and status lists are
-/// fetched from there. `false` unless stated.
-pub const SETTING_AUTHORITY_EXTERNAL: &str = "PERMGUARD_AUTHORITY_EXTERNAL";
-/// The operations of Planes that run in other processes, which the Authority Plane of this one
-/// lets an account's scopes name beside its own Planes' (HX-6): comma-separated, each
-/// `<plane>.<verb>`. Read by the Authority Plane alone.
-pub const SETTING_AUTHORITY_OPERATIONS: &str = "PERMGUARD_AUTHORITY_OPERATIONS";
+/// The Control Plane's own attestation (target): its certificate, key and chain, or its SVID.
+pub const CONTROL_ATTESTATION: AttestationKeys = AttestationKeys {
+    cert: "PERMGUARD_CONTROL_ATTESTATION_CERT",
+    key: "PERMGUARD_CONTROL_ATTESTATION_KEY",
+    chain: "PERMGUARD_CONTROL_ATTESTATION_CHAIN",
+    spiffe_socket: "PERMGUARD_CONTROL_ATTESTATION_SPIFFE_SOCKET",
+    spiffe_id: "PERMGUARD_CONTROL_ATTESTATION_SPIFFE_ID",
+};
+/// The Data Plane's own attestation (target).
+pub const DATA_ATTESTATION: AttestationKeys = AttestationKeys {
+    cert: "PERMGUARD_DATA_ATTESTATION_CERT",
+    key: "PERMGUARD_DATA_ATTESTATION_KEY",
+    chain: "PERMGUARD_DATA_ATTESTATION_CHAIN",
+    spiffe_socket: "PERMGUARD_DATA_ATTESTATION_SPIFFE_SOCKET",
+    spiffe_id: "PERMGUARD_DATA_ATTESTATION_SPIFFE_ID",
+};
+/// The Control Plane a Data Plane follows (`req1-iam-community.md` Run a Plane with its
+/// attestation): where to connect, its Peer API, and who must answer there.
+pub const SETTING_DATA_CONTROL_URL: &str = "PERMGUARD_DATA_CONTROL_URL";
+pub const SETTING_DATA_CONTROL_IDENTIFIER: &str = "PERMGUARD_DATA_CONTROL_IDENTIFIER";
 
-/// Every setting of the `authority` section: read by every Server, whatever Planes it runs.
-pub const AUTHORITY_SETTINGS: [&str; 6] = [
-    SETTING_AUTHORITY_URL,
-    SETTING_AUTHORITY_ENDPOINT,
-    SETTING_AUTHORITY_AUDIENCE,
-    SETTING_AUTHORITY_TLS_CA,
-    SETTING_AUTHORITY_EXTERNAL,
-    SETTING_AUTHORITY_OPERATIONS,
-];
+/// The Authority Plane's own attestation (target): the credential its listener serves as
+/// `…/authority-plane`, never an authority it trusts, which is runtime state.
+pub const AUTHORITY_ATTESTATION: AttestationKeys = AttestationKeys {
+    cert: "PERMGUARD_AUTHORITY_ATTESTATION_CERT",
+    key: "PERMGUARD_AUTHORITY_ATTESTATION_KEY",
+    chain: "PERMGUARD_AUTHORITY_ATTESTATION_CHAIN",
+    spiffe_socket: "PERMGUARD_AUTHORITY_ATTESTATION_SPIFFE_SOCKET",
+    spiffe_id: "PERMGUARD_AUTHORITY_ATTESTATION_SPIFFE_ID",
+};
 
-/// Whether `authority.external` says the Authority Plane runs elsewhere; a value that is not a
-/// boolean is refused.
-pub fn authority_external(config: &Config) -> Result<bool> {
-    config
-        .setting(SETTING_AUTHORITY_EXTERNAL)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map_or(Ok(false), |value| {
-            parse_bool(value).with_context(|| format!("reading {SETTING_AUTHORITY_EXTERNAL}"))
-        })
+/// The private networks the Authority Plane's trust fetcher may reach (target): addresses or
+/// networks in CIDR notation, comma, space or line separated; none unless stated, so no bundle
+/// endpoint or CRL address resolving to a loopback, private, link-local or unspecified address is
+/// ever fetched.
+pub const SETTING_AUTHORITY_EGRESS_ALLOW: &str = "PERMGUARD_AUTHORITY_EGRESS_ALLOW";
+
+/// The recovery principals the Audit Plane admits (D-892): each the Host whose restored Authority
+/// Plane it may reconcile and the SHA-256 fingerprint of the recovery principal's certificate,
+/// `<host identifier> sha256:<hex>`, one a line, from `auditPlane.recovery`. Read by the Audit
+/// Plane alone, for the export of that Authority Plane's space and nothing else.
+pub const SETTING_AUDIT_RECOVERY: &str = "PERMGUARD_AUDIT_RECOVERY";
+
+/// One recovery principal the Audit Plane admits: the Host whose Authority Plane's space it may
+/// read over mutual TLS with no token, and its certificate's fingerprint, 64 lower-case hex.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryPrincipal {
+    pub host: crate::identifier::Identifier,
+    pub fingerprint: String,
 }
 
-/// The operations `authority.operations` lists, each an operation of a Plane's own; one that is
-/// not is refused by name.
+/// The recovery principals `auditPlane.recovery` names: none unless stated. An entry whose `host`
+/// is not a Host's identifier or whose `fingerprint` is not `sha256:<64 hex>` is refused.
+pub fn audit_recovery(config: &Config) -> Result<Vec<RecoveryPrincipal>> {
+    config
+        .setting(SETTING_AUDIT_RECOVERY)
+        .map_or(Ok(Vec::new()), recovery_principals)
+        .with_context(|| format!("reading {SETTING_AUDIT_RECOVERY}"))
+}
+
+fn recovery_principals(text: &str) -> Result<Vec<RecoveryPrincipal>> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let (host, fingerprint) = line
+                .split_once(char::is_whitespace)
+                .ok_or_else(|| anyhow::anyhow!("`{line}` names a `host` and a `fingerprint`"))?;
+            recovery_principal(host.trim(), fingerprint.trim())
+        })
+        .collect()
+}
+
+fn recovery_principal(host: &str, fingerprint: &str) -> Result<RecoveryPrincipal> {
+    let host = crate::identifier::Identifier::parse(host)
+        .map_err(|error| anyhow::anyhow!("`host` `{host}`: {error}"))?;
+    if host.kind() != crate::identifier::Kind::Host {
+        anyhow::bail!(
+            "`host` is `{host}`: a recovery principal recovers the Authority Plane of a Host, \
+             `…/host/<host_id>`"
+        );
+    }
+    let lower = fingerprint.to_ascii_lowercase();
+    let hex = lower.strip_prefix("sha256:").unwrap_or(&lower);
+    if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        anyhow::bail!(
+            "`fingerprint` is `{fingerprint}`: the SHA-256 of the recovery principal's \
+             certificate, `sha256:<64 hex>`"
+        );
+    }
+    Ok(RecoveryPrincipal {
+        host,
+        fingerprint: hex.to_owned(),
+    })
+}
+
+/// The operations of Planes that run in other processes, which the Authority Plane's metadata
+/// lists beside its own Planes' (HX-6): comma-separated, each `<plane>.<verb>`, from
+/// `authorityPlane.operations`. Read by the Authority Plane alone.
+pub const SETTING_AUTHORITY_OPERATIONS: &str = "PERMGUARD_AUTHORITY_OPERATIONS";
+
+/// The operations `authorityPlane.operations` lists, each an operation of a Plane's own; one that
+/// is not is refused by name.
 pub fn authority_operations(config: &Config) -> Result<Vec<String>> {
     let Some(listed) = config.setting(SETTING_AUTHORITY_OPERATIONS) else {
         return Ok(Vec::new());
@@ -202,9 +246,12 @@ pub struct PlaneSettingKeys {
     id: &'static str,
     http: PlaneEndpointKeys,
     grpc: PlaneEndpointKeys,
-    /// The plane's signing ring: whether it is composed, and where it lives; none for the
-    /// Authority Plane, whose `authority.tokens` ring is the Host's, under `host/keys`.
+    /// The plane's signing ring: whether it is composed, and the directory setting that is refused
+    /// now that its set lives in its space; none for the Authority Plane, whose sets are opened in
+    /// its space with no setting of their own.
     keys: Option<(&'static str, &'static str)>,
+    /// The plane's own attestation, the credential its space proves who it is with (target).
+    attestation: AttestationKeys,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,7 +261,7 @@ pub struct PlaneEndpointKeys {
     /// Where this endpoint is advertised, when it differs from where it binds. Empty for gRPC:
     /// discovery documents publish HTTP addresses, and there is nothing to advertise for a
     /// surface no document links to.
-    pub advertised_url: Option<&'static str>,
+    pub public_url: Option<&'static str>,
     pub tls: PlaneTlsKeys,
 }
 
@@ -223,11 +270,8 @@ pub struct PlaneTlsKeys {
     pub enabled: &'static str,
     pub cert: &'static str,
     pub key: &'static str,
-    pub client_ca: &'static str,
-    /// `required` or `optional` (WP-8.1).
+    /// `none` or `attestation` (`req1-iam-community.md` Configure a listener).
     pub client_auth: &'static str,
-    pub crl: &'static str,
-    pub allow: &'static str,
     pub min_version: &'static str,
     /// An ingress or a sidecar terminates TLS in front of the endpoint (WP-2.11).
     pub terminated_upstream: &'static str,
@@ -243,12 +287,18 @@ pub struct PlaneSection {
 impl PlaneSettingKeys {
     /// The keys of a plane with no signing ring of its own, as
     /// [`plane_setting_keys!`](crate::plane_setting_keys) builds them.
-    pub const fn new(id: &'static str, http: PlaneEndpointKeys, grpc: PlaneEndpointKeys) -> Self {
+    pub const fn new(
+        id: &'static str,
+        http: PlaneEndpointKeys,
+        grpc: PlaneEndpointKeys,
+        attestation: AttestationKeys,
+    ) -> Self {
         Self {
             id,
             http,
             grpc,
             keys: None,
+            attestation,
         }
     }
 
@@ -267,20 +317,22 @@ impl PlaneSettingKeys {
         self.grpc
     }
 
+    /// The keys of the plane's own attestation.
+    pub const fn attestation(&self) -> AttestationKeys {
+        self.attestation
+    }
+
     pub const CONTROL: Self = Self {
         id: "control",
         http: PlaneEndpointKeys {
             enabled: SETTING_CONTROL_HTTP_ENABLED,
             addr: SETTING_CONTROL_HTTP_ADDR,
-            advertised_url: Some(SETTING_CONTROL_HTTP_ADVERTISED_URL),
+            public_url: Some(SETTING_CONTROL_HTTP_PUBLIC_URL),
             tls: PlaneTlsKeys {
                 enabled: SETTING_CONTROL_HTTP_TLS_ENABLED,
                 cert: SETTING_CONTROL_HTTP_TLS_CERT,
                 key: SETTING_CONTROL_HTTP_TLS_KEY,
-                client_ca: SETTING_CONTROL_HTTP_TLS_CLIENT_CA,
                 client_auth: SETTING_CONTROL_HTTP_TLS_CLIENT_AUTH,
-                crl: SETTING_CONTROL_HTTP_TLS_CRL,
-                allow: SETTING_CONTROL_HTTP_TLS_ALLOW,
                 min_version: SETTING_CONTROL_HTTP_TLS_MIN_VERSION,
                 terminated_upstream: SETTING_CONTROL_HTTP_TLS_TERMINATED_UPSTREAM,
             },
@@ -288,15 +340,12 @@ impl PlaneSettingKeys {
         grpc: PlaneEndpointKeys {
             enabled: SETTING_CONTROL_GRPC_ENABLED,
             addr: SETTING_CONTROL_GRPC_ADDR,
-            advertised_url: Some(SETTING_CONTROL_GRPC_ADVERTISED_URL),
+            public_url: Some(SETTING_CONTROL_GRPC_PUBLIC_URL),
             tls: PlaneTlsKeys {
                 enabled: SETTING_CONTROL_GRPC_TLS_ENABLED,
                 cert: SETTING_CONTROL_GRPC_TLS_CERT,
                 key: SETTING_CONTROL_GRPC_TLS_KEY,
-                client_ca: SETTING_CONTROL_GRPC_TLS_CLIENT_CA,
                 client_auth: SETTING_CONTROL_GRPC_TLS_CLIENT_AUTH,
-                crl: SETTING_CONTROL_GRPC_TLS_CRL,
-                allow: SETTING_CONTROL_GRPC_TLS_ALLOW,
                 min_version: SETTING_CONTROL_GRPC_TLS_MIN_VERSION,
                 terminated_upstream: SETTING_CONTROL_GRPC_TLS_TERMINATED_UPSTREAM,
             },
@@ -305,6 +354,7 @@ impl PlaneSettingKeys {
             crate::config::SETTING_CONTROL_KEYS_ENABLED,
             crate::config::SETTING_CONTROL_KEYS_DIRECTORY,
         )),
+        attestation: CONTROL_ATTESTATION,
     };
 
     pub const DATA: Self = Self {
@@ -312,15 +362,12 @@ impl PlaneSettingKeys {
         http: PlaneEndpointKeys {
             enabled: SETTING_DATA_HTTP_ENABLED,
             addr: SETTING_DATA_HTTP_ADDR,
-            advertised_url: Some(SETTING_DATA_HTTP_ADVERTISED_URL),
+            public_url: Some(SETTING_DATA_HTTP_PUBLIC_URL),
             tls: PlaneTlsKeys {
                 enabled: SETTING_DATA_HTTP_TLS_ENABLED,
                 cert: SETTING_DATA_HTTP_TLS_CERT,
                 key: SETTING_DATA_HTTP_TLS_KEY,
-                client_ca: SETTING_DATA_HTTP_TLS_CLIENT_CA,
                 client_auth: SETTING_DATA_HTTP_TLS_CLIENT_AUTH,
-                crl: SETTING_DATA_HTTP_TLS_CRL,
-                allow: SETTING_DATA_HTTP_TLS_ALLOW,
                 min_version: SETTING_DATA_HTTP_TLS_MIN_VERSION,
                 terminated_upstream: SETTING_DATA_HTTP_TLS_TERMINATED_UPSTREAM,
             },
@@ -328,15 +375,12 @@ impl PlaneSettingKeys {
         grpc: PlaneEndpointKeys {
             enabled: SETTING_DATA_GRPC_ENABLED,
             addr: SETTING_DATA_GRPC_ADDR,
-            advertised_url: Some(SETTING_DATA_GRPC_ADVERTISED_URL),
+            public_url: Some(SETTING_DATA_GRPC_PUBLIC_URL),
             tls: PlaneTlsKeys {
                 enabled: SETTING_DATA_GRPC_TLS_ENABLED,
                 cert: SETTING_DATA_GRPC_TLS_CERT,
                 key: SETTING_DATA_GRPC_TLS_KEY,
-                client_ca: SETTING_DATA_GRPC_TLS_CLIENT_CA,
                 client_auth: SETTING_DATA_GRPC_TLS_CLIENT_AUTH,
-                crl: SETTING_DATA_GRPC_TLS_CRL,
-                allow: SETTING_DATA_GRPC_TLS_ALLOW,
                 min_version: SETTING_DATA_GRPC_TLS_MIN_VERSION,
                 terminated_upstream: SETTING_DATA_GRPC_TLS_TERMINATED_UPSTREAM,
             },
@@ -345,6 +389,7 @@ impl PlaneSettingKeys {
             crate::config::SETTING_DATA_KEYS_ENABLED,
             crate::config::SETTING_DATA_KEYS_DIRECTORY,
         )),
+        attestation: DATA_ATTESTATION,
     };
 
     pub const AUTHORITY: Self = Self {
@@ -352,15 +397,12 @@ impl PlaneSettingKeys {
         http: PlaneEndpointKeys {
             enabled: SETTING_AUTHORITY_HTTP_ENABLED,
             addr: SETTING_AUTHORITY_HTTP_ADDR,
-            advertised_url: Some(SETTING_AUTHORITY_HTTP_ADVERTISED_URL),
+            public_url: Some(SETTING_AUTHORITY_HTTP_PUBLIC_URL),
             tls: PlaneTlsKeys {
                 enabled: SETTING_AUTHORITY_HTTP_TLS_ENABLED,
                 cert: SETTING_AUTHORITY_HTTP_TLS_CERT,
                 key: SETTING_AUTHORITY_HTTP_TLS_KEY,
-                client_ca: SETTING_AUTHORITY_HTTP_TLS_CLIENT_CA,
                 client_auth: SETTING_AUTHORITY_HTTP_TLS_CLIENT_AUTH,
-                crl: SETTING_AUTHORITY_HTTP_TLS_CRL,
-                allow: SETTING_AUTHORITY_HTTP_TLS_ALLOW,
                 min_version: SETTING_AUTHORITY_HTTP_TLS_MIN_VERSION,
                 terminated_upstream: SETTING_AUTHORITY_HTTP_TLS_TERMINATED_UPSTREAM,
             },
@@ -368,21 +410,30 @@ impl PlaneSettingKeys {
         grpc: PlaneEndpointKeys {
             enabled: SETTING_AUTHORITY_GRPC_ENABLED,
             addr: SETTING_AUTHORITY_GRPC_ADDR,
-            advertised_url: Some(SETTING_AUTHORITY_GRPC_ADVERTISED_URL),
+            public_url: Some(SETTING_AUTHORITY_GRPC_PUBLIC_URL),
             tls: PlaneTlsKeys {
                 enabled: SETTING_AUTHORITY_GRPC_TLS_ENABLED,
                 cert: SETTING_AUTHORITY_GRPC_TLS_CERT,
                 key: SETTING_AUTHORITY_GRPC_TLS_KEY,
-                client_ca: SETTING_AUTHORITY_GRPC_TLS_CLIENT_CA,
                 client_auth: SETTING_AUTHORITY_GRPC_TLS_CLIENT_AUTH,
-                crl: SETTING_AUTHORITY_GRPC_TLS_CRL,
-                allow: SETTING_AUTHORITY_GRPC_TLS_ALLOW,
                 min_version: SETTING_AUTHORITY_GRPC_TLS_MIN_VERSION,
                 terminated_upstream: SETTING_AUTHORITY_GRPC_TLS_TERMINATED_UPSTREAM,
             },
         },
         keys: None,
+        attestation: AUTHORITY_ATTESTATION,
     };
+
+    /// The Platform Plane's (target): one HTTP listener, served with its attestation, and no
+    /// gRPC; its section is read whole by [`platform_plane_settings`].
+    pub const PLATFORM: Self = crate::plane_setting_keys!("platform", "PERMGUARD_PLATFORM_PLANE");
+
+    /// The Audit Plane's (target): its public listener, HTTP and gRPC, and its attestation.
+    pub const AUDIT: Self = crate::plane_setting_keys!("audit", "PERMGUARD_AUDIT_PLANE");
+    /// The Inventory Plane's (target): its public listeners and its attestation, under
+    /// `inventoryPlane`.
+    pub const INVENTORY: Self =
+        crate::plane_setting_keys!("inventory", "PERMGUARD_INVENTORY_PLANE");
 
     pub const fn addresses(self) -> PlaneAddresses {
         PlaneAddresses::settings(self.http, self.grpc)
@@ -394,9 +445,23 @@ impl PlaneSettingKeys {
         if let Some((enabled, directory)) = self.keys {
             settings.extend([enabled, directory]);
         }
+        settings.extend(self.attestation.settings());
+        // The trust fetcher, and the operations its metadata lists, are the Authority Plane's
+        // alone.
+        if self.id == "authority" {
+            settings.extend([SETTING_AUTHORITY_EGRESS_ALLOW, SETTING_AUTHORITY_OPERATIONS]);
+        }
+        // The recovery principals it admits are the Audit Plane's alone.
+        if self.id == "audit" {
+            settings.push(SETTING_AUDIT_RECOVERY);
+        }
+        // The Control Plane it follows is the Data Plane's alone.
+        if self.id == "data" {
+            settings.extend([SETTING_DATA_CONTROL_URL, SETTING_DATA_CONTROL_IDENTIFIER]);
+        }
         // Where each transport is reached: the documents' links, and the registry's
         // `grpc_endpoint`.
-        for key in [self.http.advertised_url, self.grpc.advertised_url]
+        for key in [self.http.public_url, self.grpc.public_url]
             .into_iter()
             .flatten()
         {
@@ -407,17 +472,14 @@ impl PlaneSettingKeys {
 }
 
 impl PlaneEndpointKeys {
-    pub const fn settings(self) -> [&'static str; 11] {
+    pub const fn settings(self) -> [&'static str; 8] {
         [
             self.enabled,
             self.addr,
             self.tls.enabled,
             self.tls.cert,
             self.tls.key,
-            self.tls.client_ca,
             self.tls.client_auth,
-            self.tls.crl,
-            self.tls.allow,
             self.tls.min_version,
             self.tls.terminated_upstream,
         ]
@@ -426,7 +488,8 @@ impl PlaneEndpointKeys {
 
 /// The setting keys of a plane's section, spelled as the first-party planes spell theirs, under
 /// `prefix`: `plane_setting_keys!("edge", "PERMGUARD_EDGE")` names `PERMGUARD_EDGE_HTTP_ADDR`,
-/// `PERMGUARD_EDGE_HTTP_TLS_CERT`, `PERMGUARD_EDGE_GRPC_ADDR` and the rest.
+/// `PERMGUARD_EDGE_HTTP_TLS_CERT`, `PERMGUARD_EDGE_GRPC_ADDR`, `PERMGUARD_EDGE_ATTESTATION_CERT`
+/// and the rest.
 ///
 /// A macro because every layer of the configuration keys its settings by `&'static str`: the
 /// names are built at compile time, so nothing is leaked or allocated at run time.
@@ -447,21 +510,25 @@ macro_rules! plane_setting_keys {
             $id,
             $crate::plane_setting_keys!(@endpoint $prefix, "HTTP"),
             $crate::plane_setting_keys!(@endpoint $prefix, "GRPC"),
+            $crate::attestation::AttestationKeys {
+                cert: concat!($prefix, "_ATTESTATION_CERT"),
+                key: concat!($prefix, "_ATTESTATION_KEY"),
+                chain: concat!($prefix, "_ATTESTATION_CHAIN"),
+                spiffe_socket: concat!($prefix, "_ATTESTATION_SPIFFE_SOCKET"),
+                spiffe_id: concat!($prefix, "_ATTESTATION_SPIFFE_ID"),
+            },
         )
     };
     (@endpoint $prefix:literal, $protocol:literal) => {
         $crate::planes::settings::PlaneEndpointKeys {
             enabled: concat!($prefix, "_", $protocol, "_ENABLED"),
             addr: concat!($prefix, "_", $protocol, "_ADDR"),
-            advertised_url: Some(concat!($prefix, "_", $protocol, "_ADVERTISED_URL")),
+            public_url: Some(concat!($prefix, "_", $protocol, "_PUBLIC_URL")),
             tls: $crate::planes::settings::PlaneTlsKeys {
                 enabled: concat!($prefix, "_", $protocol, "_TLS_ENABLED"),
                 cert: concat!($prefix, "_", $protocol, "_TLS_CERT"),
                 key: concat!($prefix, "_", $protocol, "_TLS_KEY"),
-                client_ca: concat!($prefix, "_", $protocol, "_TLS_CLIENT_CA"),
                 client_auth: concat!($prefix, "_", $protocol, "_TLS_CLIENT_AUTH"),
-                crl: concat!($prefix, "_", $protocol, "_TLS_CRL"),
-                allow: concat!($prefix, "_", $protocol, "_TLS_ALLOW"),
                 min_version: concat!($prefix, "_", $protocol, "_TLS_MIN_VERSION"),
                 terminated_upstream: concat!($prefix, "_", $protocol, "_TLS_TERMINATED_UPSTREAM"),
             },
@@ -475,8 +542,70 @@ pub const fn addresses_for_plane(id: &str) -> Option<PlaneAddresses> {
         b"control" => Some(PlaneSettingKeys::CONTROL.addresses()),
         b"data" => Some(PlaneSettingKeys::DATA.addresses()),
         b"authority" => Some(PlaneSettingKeys::AUTHORITY.addresses()),
+        b"platform" => Some(PlaneSettingKeys::PLATFORM.addresses()),
+        b"audit" => Some(PlaneSettingKeys::AUDIT.addresses()),
+        b"inventory" => Some(PlaneSettingKeys::INVENTORY.addresses()),
         _ => None,
     }
+}
+
+/// The `platformPlane` section, read whole and checked ([`PlatformPlaneConfig::parse`]): the
+/// settings of its one public listener, HTTP only, served over TLS with its own attestation, which
+/// proves who it is to every Host under `platform.anchor` (`req1-iam-community.md` Platform Plane,
+/// Public, and proved). What it publishes is no setting: the Plane reads the section itself.
+///
+/// [`PlatformPlaneConfig::parse`]: crate::platform::PlatformPlaneConfig::parse
+pub fn platform_plane_settings(value: &Value) -> Result<Vec<(String, String)>> {
+    use crate::attestation::Attestation;
+
+    let platform = crate::platform::PlatformPlaneConfig::parse(value)?;
+    let keys = PlaneSettingKeys::PLATFORM;
+    let path = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    // The listener serves the attestation: the one stated, its key a file or held by the Host's
+    // custody (D-961), or the development one `autogenerate` writes, below the volume as every TLS
+    // path, when none is (the start refuses it otherwise).
+    let (cert, key, chain) = match platform.attestation() {
+        Some(Attestation::Files { cert, key, chain }) => (
+            path(cert),
+            key.file()
+                .map_or_else(|| key.to_string(), |file| path(file)),
+            chain.as_deref().map(path),
+        ),
+        Some(Attestation::Spiffe { .. }) => anyhow::bail!(
+            "platformPlane.attestation is an SVID: the Platform Plane's listener serves its \
+             attestation, so it is a certificate and its key (platformPlane.attestation.cert and \
+             .key)"
+        ),
+        None => (
+            "tls/platform-plane.pem".to_owned(),
+            "tls/platform-plane.key".to_owned(),
+            None,
+        ),
+    };
+    let mut settings = vec![
+        (keys.http.enabled, "true".to_owned()),
+        (keys.http.addr, platform.addr().to_owned()),
+        (keys.http.tls.enabled, "true".to_owned()),
+        (keys.http.tls.cert, cert.clone()),
+        (keys.http.tls.key, key.clone()),
+        (keys.grpc.enabled, "false".to_owned()),
+    ];
+    if platform.attestation().is_some() {
+        settings.extend([(keys.attestation.cert, cert), (keys.attestation.key, key)]);
+    }
+    if let Some(chain) = chain {
+        settings.push((keys.attestation.chain, chain));
+    }
+    if let Some(public_url) = platform.stated_public_url() {
+        settings.push((
+            keys.http.public_url.unwrap_or_default(),
+            public_url.to_owned(),
+        ));
+    }
+    Ok(settings
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect())
 }
 
 pub fn runtime_settings(value: &Value) -> Result<Vec<(String, String)>> {
@@ -500,70 +629,13 @@ pub fn runtime_settings(value: &Value) -> Result<Vec<(String, String)>> {
     Ok(settings)
 }
 
-/// The `authority` section: where this Server reaches the Authority Plane, and the audience.
-pub fn authority_settings(value: &Value) -> Result<Vec<(String, String)>> {
-    #[derive(Debug, Default, Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct AuthoritySection {
-        #[serde(default)]
-        url: Option<String>,
-        #[serde(default)]
-        endpoint: Option<String>,
-        #[serde(default)]
-        audience: Option<String>,
-        #[serde(default)]
-        tls: AuthorityTls,
-        #[serde(default)]
-        external: Option<bool>,
-        #[serde(default)]
-        operations: Option<Vec<String>>,
-    }
-    #[derive(Debug, Default, Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct AuthorityTls {
-        #[serde(default)]
-        ca: Option<String>,
-    }
-
-    let section: AuthoritySection =
-        serde_norway::from_value(value.clone()).context("parsing the authority section")?;
-    Ok([
-        (SETTING_AUTHORITY_URL, section.url),
-        (SETTING_AUTHORITY_ENDPOINT, section.endpoint),
-        (SETTING_AUTHORITY_AUDIENCE, section.audience),
-        (SETTING_AUTHORITY_TLS_CA, section.tls.ca),
-        (
-            SETTING_AUTHORITY_EXTERNAL,
-            section.external.map(|external| external.to_string()),
-        ),
-        (
-            SETTING_AUTHORITY_OPERATIONS,
-            section.operations.map(|operations| operations.join(",")),
-        ),
-    ]
-    .into_iter()
-    .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value)))
-    .collect())
-}
-
 pub fn plane_settings(value: &Value, keys: PlaneSettingKeys) -> Result<Vec<(String, String)>> {
     let section: PlaneSectionConfig = plane_section(value)?;
     let mut settings = Vec::new();
 
     if let Some(public) = section.public {
-        let plane = format!("{}Plane.public", keys.id);
-        push_endpoint_settings(
-            &mut settings,
-            keys.http,
-            public.http.as_ref(),
-            &format!("{plane}.http"),
-        )?;
-        push_endpoint_settings(
-            &mut settings,
-            keys.grpc,
-            public.grpc.as_ref(),
-            &format!("{plane}.grpc"),
-        )?;
+        push_endpoint_settings(&mut settings, keys.http, public.http.as_ref());
+        push_endpoint_settings(&mut settings, keys.grpc, public.grpc.as_ref());
 
         if matches!(public.http, Some(EndpointSection::Addr(_)))
             && public.grpc.is_none()
@@ -644,6 +716,99 @@ pub fn plane_settings(value: &Value, keys: PlaneSettingKeys) -> Result<Vec<(Stri
         settings.extend(storage.settings());
     }
 
+    // Governance is runtime state, never a file: no `rights` under any Plane (target).
+    if section.rights.is_some() {
+        anyhow::bail!(
+            "`{}Plane.rights` is refused: the rights live in the Authority Plane's state, changed at \
+             runtime with `permguard authority rights`, never in a configuration",
+            keys.id
+        );
+    }
+
+    if let Some(attestation) = &section.attestation {
+        let block = format!("{}Plane.attestation", keys.id);
+        let attestation: AttestationSection = serde_norway::from_value(attestation.clone())
+            .with_context(|| {
+                if keys.id == "authority" {
+                    format!(
+                        "`{block}` is the Authority Plane's own credential, `cert`, `key` and \
+                         `chain` or `spiffe`: the authorities it trusts live in its state, set at \
+                         runtime with `permguard authority attestations`"
+                    )
+                } else {
+                    format!("parsing `{block}`")
+                }
+            })?;
+        attestation.attestation(&block)?;
+        settings.extend(attestation.settings(keys.attestation));
+    }
+
+    if let Some(control) = &section.control {
+        if keys.id != "data" {
+            anyhow::bail!(
+                "`control` belongs to the Data Plane: it names the Control Plane a Data Plane \
+                 follows, and the `{}` plane follows none",
+                keys.id
+            );
+        }
+        settings.extend([
+            (SETTING_DATA_CONTROL_URL.to_owned(), control.url.clone()),
+            (
+                SETTING_DATA_CONTROL_IDENTIFIER.to_owned(),
+                control.identifier.clone(),
+            ),
+        ]);
+    }
+
+    if let Some(egress) = &section.egress {
+        if keys.id != "authority" {
+            anyhow::bail!(
+                "`egress` belongs to the Authority Plane: it bounds what its trust fetcher reaches, \
+                 and the `{}` plane fetches no trust material",
+                keys.id
+            );
+        }
+        if let Some(allow) = &egress.allow {
+            let joined = allow.join("\n");
+            egress_networks(&joined).context("authorityPlane.egress.allow")?;
+            settings.push((SETTING_AUTHORITY_EGRESS_ALLOW.to_owned(), joined));
+        }
+    }
+
+    if let Some(recovery) = &section.recovery {
+        if keys.id != "audit" {
+            anyhow::bail!(
+                "`recovery` belongs to the Audit Plane: it names the recovery principals that read \
+                 a restored Authority Plane's export there, and the `{}` plane keeps no trail of \
+                 Hosts",
+                keys.id
+            );
+        }
+        let lines: Vec<String> = recovery
+            .iter()
+            .map(|entry| {
+                recovery_principal(&entry.host, &entry.fingerprint)
+                    .map(|principal| format!("{} sha256:{}", principal.host, principal.fingerprint))
+            })
+            .collect::<Result<_>>()
+            .context("auditPlane.recovery")?;
+        settings.push((SETTING_AUDIT_RECOVERY.to_owned(), lines.join("\n")));
+    }
+
+    if let Some(operations) = &section.operations {
+        if keys.id != "authority" {
+            anyhow::bail!(
+                "`operations` belongs to the Authority Plane: it names the operations of Planes \
+                 in other processes its metadata lists, and the `{}` plane issues no token",
+                keys.id
+            );
+        }
+        settings.push((
+            SETTING_AUTHORITY_OPERATIONS.to_owned(),
+            operations.join(","),
+        ));
+    }
+
     if let Some(signing) = section.keys {
         let Some((enabled_key, directory_key)) = keys.keys else {
             if keys.id == "authority" {
@@ -654,7 +819,7 @@ pub fn plane_settings(value: &Value, keys: PlaneSettingKeys) -> Result<Vec<(Stri
             }
             anyhow::bail!(
                 "`keys` names the Control or the Data Plane's own ring, and the `{}` plane has \
-                 none: the rings it signs with are the Host's, under host/keys",
+                 none: the sets it signs with are kept in its space, spaces/<plane_id>/keys",
                 keys.id
             );
         };
@@ -669,15 +834,14 @@ pub fn plane_settings(value: &Value, keys: PlaneSettingKeys) -> Result<Vec<(Stri
     Ok(settings)
 }
 
-/// The settings an endpoint section states; `path` is where the file states it, for a refusal.
+/// The settings an endpoint section states.
 fn push_endpoint_settings(
     settings: &mut Vec<(String, String)>,
     keys: PlaneEndpointKeys,
     endpoint: Option<&EndpointSection>,
-    path: &str,
-) -> Result<()> {
+) {
     let Some(endpoint) = endpoint else {
-        return Ok(());
+        return;
     };
 
     if let Some(enabled) = endpoint.enabled() {
@@ -688,22 +852,16 @@ fn push_endpoint_settings(
         settings.push((keys.addr.to_owned(), addr));
     }
 
-    if let (Some(key), Some(url)) = (keys.advertised_url, endpoint.advertised_url()) {
+    if let (Some(key), Some(url)) = (keys.public_url, endpoint.public_url()) {
         settings.push(((*key).to_owned(), url));
     }
 
     if let Some(tls) = endpoint.tls() {
-        push_tls_settings(settings, keys.tls, tls, &format!("{path}.tls"))?;
+        push_tls_settings(settings, keys.tls, tls);
     }
-    Ok(())
 }
 
-fn push_tls_settings(
-    settings: &mut Vec<(String, String)>,
-    keys: PlaneTlsKeys,
-    tls: &TlsSection,
-    path: &str,
-) -> Result<()> {
+fn push_tls_settings(settings: &mut Vec<(String, String)>, keys: PlaneTlsKeys, tls: &TlsSection) {
     if let Some(enabled) = &tls.enabled {
         settings.push((keys.enabled.to_owned(), enabled.as_setting_value()));
     }
@@ -714,24 +872,16 @@ fn push_tls_settings(
         ));
     }
 
-    // A list is one setting whose value has lines in it: `dn:` entries contain commas, so the
-    // newline is the only safe separator.
-    let allow = crate::config_file::allow_setting(&format!("{path}.allow"), tls.allow.as_deref())?;
-
     for (key, value) in [
         (keys.cert, tls.cert.as_ref()),
         (keys.key, tls.key.as_ref()),
-        (keys.client_ca, tls.client_ca.as_ref()),
         (keys.client_auth, tls.client_auth.as_ref()),
-        (keys.crl, tls.crl.as_ref()),
-        (keys.allow, allow.as_ref()),
         (keys.min_version, tls.min_version.as_ref()),
     ] {
         if let Some(value) = value {
             settings.push((key.to_owned(), value.clone()));
         }
     }
-    Ok(())
 }
 
 /// A plane section read whole. A retired key is a field only so it is refused by name, so an
@@ -876,6 +1026,108 @@ pub fn event_producer_keys(value: &Value) -> Result<Vec<crate::decisions::EventP
     Ok(events.producer_keys().to_vec())
 }
 
+/// The plane's own attestation, as the settings in force state it (target); `None` when none is.
+pub fn plane_attestation(config: &Config, keys: PlaneSettingKeys) -> Result<Option<Attestation>> {
+    Attestation::stated(keys.attestation, |key| config.setting(key))
+}
+
+/// The private networks `authorityPlane.egress.allow` lets the trust fetcher reach: none unless
+/// stated.
+pub fn authority_egress_allow(config: &Config) -> Result<Vec<Network>> {
+    config
+        .setting(SETTING_AUTHORITY_EGRESS_ALLOW)
+        .map_or(Ok(Vec::new()), egress_networks)
+        .with_context(|| format!("reading {SETTING_AUTHORITY_EGRESS_ALLOW}"))
+}
+
+/// The Control Plane a Data Plane follows (`req1-iam-community.md` Run a Plane with its
+/// attestation, `dataPlane.control`): the URL says where to connect, its Peer API, the identifier
+/// who must answer there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowedControl {
+    pub url: String,
+    pub identifier: crate::identifier::Identifier,
+}
+
+/// The Control Plane the Data Plane of `config` follows, as `dataPlane.control` states it: `None`
+/// when it names none. Refused when only one of the two is stated, when the identifier is not a
+/// Control Plane's, or when the URL is not `https`.
+pub fn followed_control(config: &Config) -> Result<Option<FollowedControl>> {
+    let (url, identifier) = (
+        config.setting(SETTING_DATA_CONTROL_URL),
+        config.setting(SETTING_DATA_CONTROL_IDENTIFIER),
+    );
+    let (url, identifier) = match (url, identifier) {
+        (None, None) => return Ok(None),
+        (Some(url), Some(identifier)) => (url.trim(), identifier.trim()),
+        _ => anyhow::bail!(
+            "`dataPlane.control` names the Control Plane a Data Plane follows by both its `url` \
+             ({SETTING_DATA_CONTROL_URL}) and its `identifier` ({SETTING_DATA_CONTROL_IDENTIFIER})"
+        ),
+    };
+    let identifier = crate::identifier::Identifier::parse(identifier)
+        .map_err(|error| anyhow::anyhow!("`dataPlane.control.identifier`: {error}"))?;
+    if identifier.kind() != crate::identifier::Kind::ControlPlane {
+        anyhow::bail!(
+            "`dataPlane.control.identifier` is `{identifier}`: a Data Plane follows a Control \
+             Plane, `…/control-plane/<name>`"
+        );
+    }
+    if !url.starts_with("https://") {
+        anyhow::bail!(
+            "`dataPlane.control.url` is `{url}`: the Control Plane's Peer API is reached over \
+             `https`, its attestation proving who answers"
+        );
+    }
+    Ok(Some(FollowedControl {
+        url: url.to_owned(),
+        identifier,
+    }))
+}
+
+/// Refuses, at start, a plane's target settings that cannot be read or that its profile forbids:
+/// its own attestation, the Authority Plane's egress rules, the Audit Plane's recovery
+/// principals, a Data Plane under `regulated` without `mirrors.expire_after`, and the Control
+/// Plane a Data Plane follows.
+pub fn check_plane_settings(config: &Config, keys: PlaneSettingKeys) -> Result<()> {
+    plane_attestation(config, keys)?;
+    if keys.id == PlaneSettingKeys::AUTHORITY.id {
+        authority_egress_allow(config)?;
+    }
+    if keys.id == PlaneSettingKeys::AUDIT.id {
+        audit_recovery(config)?;
+    }
+    if keys.id == PlaneSettingKeys::DATA.id {
+        regulated_mirrors_bound(config)?;
+        followed_control(config)?;
+    }
+    Ok(())
+}
+
+/// Under `regulated` a Data Plane bounds how long it serves from mirrors it cannot refresh:
+/// `dataPlane.mirrors.expire_after` is the bound of a tenant fence on a Data Plane cut off from its
+/// Control Plane, so it is required, and above zero, which states no bound.
+fn regulated_mirrors_bound(config: &Config) -> Result<()> {
+    if config.assurance().profile() == AssuranceProfile::Regulated
+        && config.mirrors_expire_after().is_none()
+    {
+        anyhow::bail!(
+            "the `regulated` profile requires `dataPlane.mirrors.expire_after` \
+             ({SETTING_MIRRORS_EXPIRE_AFTER}), a duration above zero: past it a Data Plane cut off \
+             from its Control Plane refuses its zones, so a tenant fence takes effect within a bound"
+        );
+    }
+    Ok(())
+}
+
+/// The networks of a list written comma, space or line separated.
+fn egress_networks(text: &str) -> Result<Vec<Network>> {
+    text.split(|character: char| character == ',' || character.is_whitespace())
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| entry.parse::<Network>().map_err(anyhow::Error::msg))
+        .collect()
+}
+
 /// A Plane setting written as a boolean, read as every other one is: the same spellings, and a
 /// refusal that names them all (BUG-0218).
 pub fn parse_bool(value: &str) -> Result<bool> {
@@ -888,10 +1140,7 @@ fn states_tls(config: &Config, keys: PlaneTlsKeys) -> bool {
         keys.enabled,
         keys.cert,
         keys.key,
-        keys.client_ca,
         keys.client_auth,
-        keys.crl,
-        keys.allow,
         keys.min_version,
     ]
     .into_iter()
@@ -935,6 +1184,28 @@ pub fn tls_for(config: &Config, keys: PlaneTlsKeys) -> Result<Option<TlsSettings
         return Ok(None);
     }
 
+    let client_auth = config
+        .setting(keys.client_auth)
+        .map(|client_auth| {
+            client_auth
+                .parse::<crate::ClientAuth>()
+                .with_context(|| format!("reading {}", keys.client_auth))
+        })
+        .transpose()?;
+    // A proxy that ends TLS in front of the listener drops the client certificate: no key could be
+    // proved (`req1-iam-community.md` Configure a listener).
+    if client_auth == Some(crate::ClientAuth::Attestation)
+        && own_termination(config, keys)? == Some(true)
+    {
+        anyhow::bail!(
+            "{} is `attestation` beside {}: a proxy that ends TLS in front of the listener drops \
+             the client certificate, so no key is proved; an `attestation` listener does its own \
+             TLS",
+            keys.client_auth,
+            keys.terminated_upstream
+        );
+    }
+
     let cert = config.setting(keys.cert);
     let key = config.setting(keys.key);
 
@@ -950,30 +1221,6 @@ pub fn tls_for(config: &Config, keys: PlaneTlsKeys) -> Result<Option<TlsSettings
         (None, Some(_)) => anyhow::bail!("{} is set but {} is not", keys.key, keys.cert),
     };
 
-    if let Some(client_ca) = config.setting(keys.client_ca) {
-        tls = tls.with_client_ca(client_ca);
-    }
-
-    if let Some(crl) = config.setting(keys.crl) {
-        tls = tls.with_crl(crl);
-    }
-
-    if let Some(value) = config.setting(keys.allow) {
-        let allow = crate::config::parse_allowed(value)
-            .with_context(|| format!("reading {}", keys.allow))?;
-
-        if !allow.is_empty() && tls.client_ca().is_none() {
-            anyhow::bail!(
-                "{} names peers this endpoint answers but {} demands no client certificate: an \
-                 allow list with no identity to check is a list nothing can satisfy",
-                keys.allow,
-                keys.client_ca
-            );
-        }
-
-        tls = tls.with_allow(allow);
-    }
-
     if let Some(min_version) = config.setting(keys.min_version) {
         tls = tls.with_min_version(
             min_version
@@ -982,14 +1229,9 @@ pub fn tls_for(config: &Config, keys: PlaneTlsKeys) -> Result<Option<TlsSettings
         );
     }
 
-    if let Some(client_auth) = config.setting(keys.client_auth) {
-        tls = tls.with_client_auth(
-            client_auth
-                .parse()
-                .with_context(|| format!("reading {}", keys.client_auth))?,
-        );
+    if let Some(client_auth) = client_auth {
+        tls = tls.with_client_auth(client_auth);
     }
-    crate::config::check_client_auth(&tls, keys.client_auth)?;
 
     let tls = tls.resolved_in(config.working_dir());
     let tls = if config.tls_reload() {
@@ -1058,6 +1300,52 @@ pub struct PlaneSectionConfig {
     /// operations ring that seals the audit trail.
     #[serde(default)]
     keys: Option<PlaneKeysSection>,
+    /// The plane's own attestation (target). Held untyped so the Authority Plane's refusal names
+    /// where its trusted authorities live — see [`plane_settings`].
+    #[serde(default)]
+    attestation: Option<Value>,
+    /// The Control Plane a Data Plane follows (target): Data Plane only.
+    #[serde(default)]
+    control: Option<ControlSection>,
+    /// What the Authority Plane's trust fetcher may reach beyond the public network (target).
+    #[serde(default)]
+    egress: Option<EgressSection>,
+    /// The operations of Planes in other processes the Authority Plane's metadata lists (HX-6).
+    #[serde(default)]
+    operations: Option<Vec<String>>,
+    /// The recovery principals the Audit Plane admits for a restored Authority Plane's export
+    /// (D-892): Audit Plane only.
+    #[serde(default)]
+    recovery: Option<Vec<RecoverySection>>,
+    /// Retired before it was written: rights are runtime state, read only so a file that names
+    /// them is refused saying where they live.
+    #[serde(default)]
+    rights: Option<Value>,
+}
+
+/// `dataPlane.control`: the Control Plane a Data Plane follows, by its Peer API and its identifier.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ControlSection {
+    url: String,
+    identifier: String,
+}
+
+/// One entry of `auditPlane.recovery`: the Host whose restored Authority Plane the recovery
+/// principal reconciles, and its certificate's fingerprint.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecoverySection {
+    host: String,
+    fingerprint: String,
+}
+
+/// `authorityPlane.egress`: the private destinations the trust fetcher may reach.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EgressSection {
+    #[serde(default)]
+    allow: Option<Vec<String>>,
 }
 
 /// A plane's signing-ring block: whether the ring is composed, and where it lives. The lifecycle
@@ -1082,7 +1370,7 @@ struct PlanePublicSection {
 
 #[derive(Debug)]
 // Boxed because the two arms are lopsided — a bare address is a string, the settings form now
-// carries an advertised URL on top of the TLS block — and this is deserialized once at startup,
+// carries a public URL on top of the TLS block — and this is deserialized once at startup,
 // where an indirection costs nothing and the size of the enum matters even less.
 enum EndpointSection {
     Addr(String),
@@ -1146,10 +1434,10 @@ impl EndpointSection {
     }
 
     /// Where this endpoint is advertised, when it differs from where it binds.
-    fn advertised_url(&self) -> Option<String> {
+    fn public_url(&self) -> Option<String> {
         match self {
             Self::Addr(_) => None,
-            Self::Settings(settings) => settings.advertised_url.clone(),
+            Self::Settings(settings) => settings.public_url.clone(),
         }
     }
 }
@@ -1164,7 +1452,7 @@ struct EndpointSettings {
     /// What the discovery documents publish, when that is not `addr`. A pod binds `0.0.0.0` and
     /// is reached at its Service; the two are different strings and both have to be stated.
     #[serde(default)]
-    advertised_url: Option<String>,
+    public_url: Option<String>,
     #[serde(default)]
     tls: Option<TlsSection>,
 }
@@ -1178,18 +1466,9 @@ struct TlsSection {
     cert: Option<String>,
     #[serde(default)]
     key: Option<String>,
-    #[serde(default)]
-    client_ca: Option<String>,
-    /// `required` (the default) or `optional`: a connection without a client certificate admitted,
-    /// its requests authenticated by a bearer token (WP-8.1).
+    /// `none` (TLS, the default) or `attestation` (mTLS).
     #[serde(default)]
     client_auth: Option<String>,
-    #[serde(default)]
-    crl: Option<String>,
-    /// Who, of everybody `client_ca` signed, this endpoint answers: `cn:`, `dn:` or `sha256:`
-    /// entries. Empty means the handshake is the whole decision.
-    #[serde(default)]
-    allow: Option<Vec<String>>,
     #[serde(default, deserialize_with = "tls_version")]
     min_version: Option<String>,
     /// An ingress or a sidecar terminates TLS in front of the endpoint, which serves in the clear
@@ -1286,39 +1565,30 @@ mod tests {
         serde_norway::from_str(text).expect("the YAML parses")
     }
 
-    /// HX-4: `authority.external` travels as a setting, `false` unless stated.
+    /// HX-6: `authorityPlane.operations` travels as one setting, and names Planes' own operations
+    /// alone; another Plane's section refuses it.
     #[test]
-    fn the_authority_section_says_whether_the_authority_plane_runs_elsewhere() {
-        let settings = authority_settings(&value("url: https://sts.example\nexternal: true\n"))
-            .expect("the section reads");
-        assert!(settings.contains(&(SETTING_AUTHORITY_EXTERNAL.to_owned(), "true".to_owned())));
-
-        let settings =
-            authority_settings(&value("url: https://sts.example\n")).expect("the section reads");
-        assert!(
-            settings
-                .iter()
-                .all(|(key, _)| key != SETTING_AUTHORITY_EXTERNAL)
-        );
-
-        assert!(authority_settings(&value("external: perhaps\n")).is_err());
-    }
-
-    /// HX-6: `authority.operations` travels as one setting, and names Planes' own operations
-    /// alone.
-    #[test]
-    fn the_authority_section_lists_the_operations_of_planes_elsewhere() {
-        let settings =
-            authority_settings(&value("operations: [reme.rules.write, reme.events.read]\n"))
-                .expect("the section reads");
+    fn the_authority_plane_lists_the_operations_of_planes_elsewhere() {
+        let settings = plane_settings(
+            &value("operations: [reme.rules.write, reme.events.read]\n"),
+            PlaneSettingKeys::AUTHORITY,
+        )
+        .expect("the section reads");
         assert!(settings.contains(&(
             SETTING_AUTHORITY_OPERATIONS.to_owned(),
             "reme.rules.write,reme.events.read".to_owned()
         )));
+        assert!(
+            plane_settings(
+                &value("operations: [reme.rules.write]\n"),
+                PlaneSettingKeys::CONTROL
+            )
+            .is_err()
+        );
         let config = |listed: &str| {
             crate::Config::from_layers(
                 crate::config::BuildSettings::new("0.0.0-test", "2022", "Nitro Agility S.r.l."),
-                AUTHORITY_SETTINGS,
+                [SETTING_AUTHORITY_OPERATIONS],
                 crate::config::Layers::new()
                     .with_file([(SETTING_AUTHORITY_OPERATIONS.to_owned(), listed.to_owned())]),
             )
@@ -1357,7 +1627,377 @@ mod tests {
             assert_eq!(built.http(), written.http(), "{}", written.id());
             assert_eq!(built.grpc(), written.grpc(), "{}", written.id());
             assert_eq!(built.addresses(), written.addresses(), "{}", written.id());
+            assert_eq!(
+                built.attestation(),
+                written.attestation(),
+                "{}",
+                written.id()
+            );
         }
+    }
+
+    /// A Config holding `pairs` as its environment, the keys of `planes` declared.
+    fn config_of(planes: &[PlaneSettingKeys], pairs: &[(&str, &str)]) -> Config {
+        crate::Config::from_layers(
+            crate::BuildSettings::new("1.2.3", "2026", "Build Holder"),
+            planes.iter().flat_map(|keys| keys.settings()),
+            crate::Layers::new().with_environment(
+                pairs
+                    .iter()
+                    .map(|(key, value)| ((*key).to_owned(), (*value).to_owned())),
+            ),
+        )
+        .expect("the layers build a config")
+    }
+
+    /// Target: a Data Plane names the Control Plane it follows by its Peer API's URL and its
+    /// identifier, both, a Control Plane's, over `https`; no other Plane names one
+    /// (`req1-iam-community.md` Run a Plane with its attestation).
+    #[test]
+    fn a_data_plane_names_the_control_plane_it_follows() {
+        const BILLING: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+        let settings = plane_settings(
+            &value(&format!(
+                "control:\n  url: https://cp.billing.acme.internal:5445\n  identifier: {BILLING}\n"
+            )),
+            PlaneSettingKeys::DATA,
+        )
+        .expect("the section reads");
+        let pairs: Vec<(&str, &str)> = settings
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        let followed = followed_control(&config_of(&[PlaneSettingKeys::DATA], &pairs))
+            .expect("read")
+            .expect("named");
+        assert_eq!(followed.url, "https://cp.billing.acme.internal:5445");
+        assert_eq!(followed.identifier.to_string(), BILLING);
+        assert_eq!(
+            followed_control(&config_of(&[PlaneSettingKeys::DATA], &[])).expect("read"),
+            None
+        );
+
+        let refused = plane_settings(
+            &value(&format!(
+                "control:\n  url: https://cp:5445\n  identifier: {BILLING}\n"
+            )),
+            PlaneSettingKeys::CONTROL,
+        )
+        .expect_err("a Control Plane follows none");
+        assert!(
+            refused.to_string().contains("belongs to the Data Plane"),
+            "{refused}"
+        );
+        for (url, identifier, why) in [
+            ("https://cp:5445", "", "both"),
+            ("http://cp:5445", BILLING, "https"),
+            (
+                "https://cp:5445",
+                "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-02",
+                "follows a Control Plane",
+            ),
+        ] {
+            let mut pairs = vec![(SETTING_DATA_CONTROL_URL, url)];
+            if !identifier.is_empty() {
+                pairs.push((SETTING_DATA_CONTROL_IDENTIFIER, identifier));
+            }
+            let refused = check_plane_settings(
+                &config_of(&[PlaneSettingKeys::DATA], &pairs),
+                PlaneSettingKeys::DATA,
+            )
+            .expect_err("refused at start");
+            assert!(format!("{refused:#}").contains(why), "{refused:#}");
+        }
+    }
+
+    /// Target: each space states its own attestation in its section, files or an SVID, read back
+    /// typed from the settings in force.
+    #[test]
+    fn a_plane_reads_its_own_attestation_from_its_section() {
+        let settings = plane_settings(
+            &value(
+                "attestation:\n  cert: data-plane.pem\n  key: data-plane.key\n  chain: chain.pem\n",
+            ),
+            PlaneSettingKeys::DATA,
+        )
+        .expect("the section reads");
+        assert_eq!(
+            settings,
+            vec![
+                (
+                    DATA_ATTESTATION.cert.to_owned(),
+                    "data-plane.pem".to_owned()
+                ),
+                (DATA_ATTESTATION.key.to_owned(), "data-plane.key".to_owned()),
+                (DATA_ATTESTATION.chain.to_owned(), "chain.pem".to_owned()),
+            ]
+        );
+        let pairs: Vec<(&str, &str)> = settings
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        assert_eq!(
+            plane_attestation(
+                &config_of(&[PlaneSettingKeys::DATA], &pairs),
+                PlaneSettingKeys::DATA
+            )
+            .expect("read"),
+            Some(Attestation::Files {
+                cert: "data-plane.pem".into(),
+                key: crate::attestation::AttestationKey::File("data-plane.key".into()),
+                chain: Some("chain.pem".into()),
+            })
+        );
+
+        let svid = plane_settings(
+            &value(
+                "attestation:\n  spiffe:\n    socket: unix:///run/spire/sockets/agent.sock\n    id: spiffe://acme.com/eu-west-1/control-plane/billing\n",
+            ),
+            PlaneSettingKeys::CONTROL,
+        )
+        .expect("an SVID");
+        assert_eq!(svid.len(), 2);
+        assert_eq!(svid[1].0, CONTROL_ATTESTATION.spiffe_id);
+
+        let refused = format!(
+            "{:#}",
+            plane_settings(
+                &value("attestation:\n  key: a.key\n"),
+                PlaneSettingKeys::DATA
+            )
+            .expect_err("a key alone")
+        );
+        assert!(
+            refused.contains("`dataPlane.attestation.cert` and `dataPlane.attestation.key`"),
+            "{refused}"
+        );
+    }
+
+    /// Target: `authorityPlane.attestation` is the Authority Plane's own credential; the
+    /// authorities it trusts are runtime state, refused in the file naming the command that sets
+    /// them, and so are rights under any Plane.
+    #[test]
+    fn the_authority_plane_takes_its_own_attestation_never_the_authorities_it_trusts() {
+        plane_settings(
+            &value("attestation:\n  cert: authority-plane.pem\n  key: authority-plane.key\n"),
+            PlaneSettingKeys::AUTHORITY,
+        )
+        .expect("its own credential");
+        for governance in [
+            "attestation:\n  id: acme-ca\n  format: x509\n  anchor: { file: ./acme-ca.pem }\n  prefixes: [\"permguard://acme.com/global/eu-west-1/\"]\n",
+            "attestation:\n  - id: acme-ca\n",
+        ] {
+            let refused = format!(
+                "{:#}",
+                plane_settings(&value(governance), PlaneSettingKeys::AUTHORITY)
+                    .expect_err("an authority it trusts")
+            );
+            assert!(
+                refused.contains("`permguard authority attestations`"),
+                "{refused}"
+            );
+        }
+        for keys in [
+            PlaneSettingKeys::AUTHORITY,
+            PlaneSettingKeys::CONTROL,
+            PlaneSettingKeys::DATA,
+        ] {
+            let refused = plane_settings(&value("rights: []\n"), keys)
+                .expect_err("rights are runtime state")
+                .to_string();
+            assert!(
+                refused.contains("`permguard authority rights`"),
+                "{refused}"
+            );
+        }
+    }
+
+    /// Target: `authorityPlane.egress.allow` lists the private networks the trust fetcher may
+    /// reach, none unless stated; another Plane has no fetcher, and a network of every address
+    /// lifts the rules, so both are refused.
+    #[test]
+    fn the_authority_plane_reads_the_private_networks_its_fetcher_may_reach() {
+        let settings = plane_settings(
+            &value("egress:\n  allow: [10.20.0.0/16, \"192.0.2.7\", \"fd00::/8\"]\n"),
+            PlaneSettingKeys::AUTHORITY,
+        )
+        .expect("the egress block reads");
+        assert_eq!(
+            settings,
+            vec![(
+                SETTING_AUTHORITY_EGRESS_ALLOW.to_owned(),
+                "10.20.0.0/16\n192.0.2.7\nfd00::/8".to_owned()
+            )]
+        );
+        let config = config_of(
+            &[PlaneSettingKeys::AUTHORITY],
+            &[(&settings[0].0, &settings[0].1)],
+        );
+        let allowed = authority_egress_allow(&config).expect("read");
+        assert_eq!(allowed.len(), 3);
+        assert!(allowed[0].contains("10.20.3.4".parse().expect("an address")));
+        assert!(!allowed[0].contains("10.21.0.1".parse().expect("an address")));
+        assert!(
+            authority_egress_allow(&config_of(&[PlaneSettingKeys::AUTHORITY], &[]))
+                .expect("read")
+                .is_empty(),
+            "no private destination unless stated"
+        );
+
+        let refused = plane_settings(
+            &value("egress:\n  allow: [10.0.0.0/8]\n"),
+            PlaneSettingKeys::DATA,
+        )
+        .expect_err("a Data Plane fetches no trust material")
+        .to_string();
+        assert!(
+            refused.contains("belongs to the Authority Plane"),
+            "{refused}"
+        );
+        for every in ["0.0.0.0/0", "::/0", "intranet.acme.internal"] {
+            let refused = format!(
+                "{:#}",
+                plane_settings(
+                    &value(&format!("egress:\n  allow: [\"{every}\"]\n")),
+                    PlaneSettingKeys::AUTHORITY
+                )
+                .expect_err("refused")
+            );
+            assert!(refused.contains("authorityPlane.egress.allow"), "{refused}");
+        }
+    }
+
+    /// D-892: `auditPlane.recovery` names each recovery principal the Audit Plane admits for a
+    /// restored Authority Plane's export, a Host's identifier and its certificate's fingerprint;
+    /// another Plane holds none, and a malformed entry is refused by name.
+    #[test]
+    fn the_audit_plane_names_its_recovery_principals() {
+        let host =
+            "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+        let fingerprint = "AB".repeat(32);
+        let settings = plane_settings(
+            &value(&format!(
+                "recovery:\n  - host: {host}\n    fingerprint: sha256:{fingerprint}\n"
+            )),
+            PlaneSettingKeys::AUDIT,
+        )
+        .expect("the recovery block reads");
+        let config = config_of(
+            &[PlaneSettingKeys::AUDIT],
+            &[(&settings[0].0, &settings[0].1)],
+        );
+        assert_eq!(
+            audit_recovery(&config).expect("read"),
+            vec![RecoveryPrincipal {
+                host: crate::identifier::Identifier::parse(host).expect("a Host"),
+                fingerprint: "ab".repeat(32),
+            }]
+        );
+        assert!(
+            audit_recovery(&config_of(&[PlaneSettingKeys::AUDIT], &[]))
+                .expect("read")
+                .is_empty(),
+            "no recovery principal unless stated"
+        );
+        let refused = plane_settings(
+            &value(&format!(
+                "recovery:\n  - host: {host}\n    fingerprint: sha256:{fingerprint}\n"
+            )),
+            PlaneSettingKeys::CONTROL,
+        )
+        .expect_err("a Control Plane keeps no trail of Hosts")
+        .to_string();
+        assert!(refused.contains("belongs to the Audit Plane"), "{refused}");
+        for (named, print) in [
+            (
+                "permguard://acme.com/global/eu-west-1/authority-plane",
+                format!("sha256:{fingerprint}"),
+            ),
+            (host, "sha256:abc".to_owned()),
+        ] {
+            let refused = format!(
+                "{:#}",
+                plane_settings(
+                    &value(&format!(
+                        "recovery:\n  - host: {named}\n    fingerprint: {print}\n"
+                    )),
+                    PlaneSettingKeys::AUDIT
+                )
+                .expect_err("refused")
+            );
+            assert!(refused.contains("auditPlane.recovery"), "{refused}");
+        }
+    }
+
+    /// Target: what the environment states of a plane's attestation or egress rules is refused at
+    /// start by its setting, as the file's is.
+    #[test]
+    fn a_plane_setting_the_environment_breaks_is_refused_at_start_by_name() {
+        let planes = [PlaneSettingKeys::DATA, PlaneSettingKeys::AUTHORITY];
+        check_plane_settings(&config_of(&planes, &[]), PlaneSettingKeys::DATA)
+            .expect("nothing stated");
+        let refused = format!(
+            "{:#}",
+            check_plane_settings(
+                &config_of(&planes, &[(DATA_ATTESTATION.cert, "data-plane.pem")]),
+                PlaneSettingKeys::DATA
+            )
+            .expect_err("a certificate without its key")
+        );
+        assert!(
+            refused.contains("PERMGUARD_DATA_ATTESTATION_CERT and PERMGUARD_DATA_ATTESTATION_KEY"),
+            "{refused}"
+        );
+        let refused = format!(
+            "{:#}",
+            check_plane_settings(
+                &config_of(&planes, &[(SETTING_AUTHORITY_EGRESS_ALLOW, "0.0.0.0/0")]),
+                PlaneSettingKeys::AUTHORITY
+            )
+            .expect_err("every address")
+        );
+        assert!(
+            refused.contains("PERMGUARD_AUTHORITY_EGRESS_ALLOW"),
+            "{refused}"
+        );
+    }
+
+    /// Target (Revocation bounds, Extension points: Fence bound): under `regulated` a Data Plane
+    /// states `mirrors.expire_after`, above zero, or does not start; below `regulated`, and for
+    /// every other Plane, it stays optional.
+    #[test]
+    fn a_regulated_data_plane_without_mirrors_expire_after_is_refused_at_start() {
+        let planes = [PlaneSettingKeys::DATA, PlaneSettingKeys::CONTROL];
+        let regulated = (crate::config::SETTING_ASSURANCE_PROFILE, "regulated");
+        for stated in [None, Some("0s")] {
+            let mut pairs = vec![regulated];
+            pairs.extend(stated.map(|bound| (SETTING_MIRRORS_EXPIRE_AFTER, bound)));
+            let refused = format!(
+                "{:#}",
+                check_plane_settings(&config_of(&planes, &pairs), PlaneSettingKeys::DATA)
+                    .expect_err("a regulated Data Plane without a bound")
+            );
+            assert!(
+                refused.contains("dataPlane.mirrors.expire_after")
+                    && refused.contains(SETTING_MIRRORS_EXPIRE_AFTER),
+                "{refused}"
+            );
+        }
+        check_plane_settings(
+            &config_of(&planes, &[regulated, (SETTING_MIRRORS_EXPIRE_AFTER, "10m")]),
+            PlaneSettingKeys::DATA,
+        )
+        .expect("a regulated Data Plane with its bound");
+        check_plane_settings(&config_of(&planes, &[regulated]), PlaneSettingKeys::CONTROL)
+            .expect("a Control Plane mirrors nothing");
+        check_plane_settings(
+            &config_of(
+                &planes,
+                &[(crate::config::SETTING_ASSURANCE_PROFILE, "production")],
+            ),
+            PlaneSettingKeys::DATA,
+        )
+        .expect("optional in production");
     }
 
     const EDGE: PlaneSettingKeys = crate::plane_setting_keys!("edge", "PERMGUARD_EDGE");
@@ -1368,7 +2008,7 @@ mod tests {
     fn an_outside_plane_reads_its_listeners_and_tls_from_its_section() {
         let settings = plane_settings(
             &value(
-                "public:\n  http:\n    addr: 127.0.0.1:9443\n    advertised_url: https://edge.example\n    tls:\n      cert: certs/edge.pem\n      key: certs/edge.key\n  grpc: 127.0.0.1:9444\n",
+                "public:\n  http:\n    addr: 127.0.0.1:9443\n    public_url: https://edge.example\n    tls:\n      cert: certs/edge.pem\n      key: certs/edge.key\n  grpc: 127.0.0.1:9444\n",
             ),
             EDGE,
         )
@@ -1376,7 +2016,7 @@ mod tests {
 
         for (key, expected) in [
             ("PERMGUARD_EDGE_HTTP_ADDR", "127.0.0.1:9443"),
-            ("PERMGUARD_EDGE_HTTP_ADVERTISED_URL", "https://edge.example"),
+            ("PERMGUARD_EDGE_HTTP_PUBLIC_URL", "https://edge.example"),
             ("PERMGUARD_EDGE_HTTP_TLS_CERT", "certs/edge.pem"),
             ("PERMGUARD_EDGE_HTTP_TLS_KEY", "certs/edge.key"),
             ("PERMGUARD_EDGE_GRPC_ADDR", "127.0.0.1:9444"),
@@ -1388,7 +2028,11 @@ mod tests {
                 "{key} = {expected} in {settings:?}"
             );
         }
-        assert!(EDGE.settings().contains(&"PERMGUARD_EDGE_HTTP_TLS_CRL"));
+        assert!(
+            EDGE.settings()
+                .contains(&"PERMGUARD_EDGE_HTTP_TLS_CLIENT_AUTH")
+        );
+        assert!(!EDGE.settings().contains(&"PERMGUARD_EDGE_HTTP_TLS_CRL"));
     }
 
     /// The blocks that belong to the Control and the Data Plane are refused by name on any other,
@@ -1455,38 +2099,33 @@ mod tests {
         }
     }
 
-    /// BUG-0418: a plane listener's `tls.allow` written with no entry, or with an empty or blank
-    /// one, is refused naming its key, never read as no list; a written list reaches the settings.
+    /// `req1-iam-community.md` Configure a listener: `terminated_upstream` is refused with
+    /// `client_auth: attestation`, naming both, since a proxy that ends TLS drops the client
+    /// certificate; `attestation` with TLS of its own reads.
     #[test]
-    fn an_empty_allow_list_or_entry_is_refused_naming_its_key() {
-        for (allow, says) in [
-            ("[\"\"]", "`dataPlane.public.http.tls.allow[0]` is empty"),
-            ("[\"  \"]", "`dataPlane.public.http.tls.allow[0]` is empty"),
-            (
-                "[\"cn:a\", \"\"]",
-                "`dataPlane.public.http.tls.allow[1]` is empty",
-            ),
-            ("[]", "`dataPlane.public.http.tls.allow` lists no peer"),
-        ] {
-            let block = format!(
-                "public:\n  http:\n    addr: 127.0.0.1:9094\n    tls:\n      allow: {allow}\n"
-            );
-            let refused = format!(
-                "{:#}",
-                plane_settings(&value(&block), PlaneSettingKeys::DATA).expect_err(allow)
-            );
-            assert!(refused.contains(says), "{allow}: {refused}");
-        }
-        let block = "public:\n  http:\n    addr: 127.0.0.1:9094\n    tls:\n      allow: [\"cn:a\", \"cn:b\"]\n";
-        let settings =
-            plane_settings(&value(block), PlaneSettingKeys::DATA).expect("a written list reads");
-        assert!(
-            settings.contains(&(
-                PlaneSettingKeys::DATA.http.tls.allow.to_owned(),
-                "cn:a\ncn:b".to_owned()
-            )),
-            "{settings:?}"
+    fn attestation_is_refused_behind_an_upstream_termination() {
+        let keys = PlaneSettingKeys::DATA.grpc.tls;
+        let behind = config_of(
+            &[PlaneSettingKeys::DATA],
+            &[
+                (keys.client_auth, "attestation"),
+                (keys.terminated_upstream, "true"),
+            ],
         );
+        let refused = format!("{:#}", tls_for(&behind, keys).expect_err("refused"));
+        assert!(
+            refused.contains(keys.client_auth) && refused.contains(keys.terminated_upstream),
+            "{refused}"
+        );
+        let own = config_of(
+            &[PlaneSettingKeys::DATA],
+            &[
+                (keys.client_auth, "attestation"),
+                (keys.cert, "tls/server.pem"),
+                (keys.key, "tls/server.key"),
+            ],
+        );
+        assert!(tls_for(&own, keys).expect("read").expect("TLS").is_mutual());
     }
 
     /// `controlPlane.decisions.accept`: absent is `None`, declared is its three lists, a member the
@@ -1659,7 +2298,7 @@ mod tests {
         .expect_err("the server list is retired")
         .to_string();
         assert!(
-            refused.contains("is retired") && refused.contains("members join"),
+            refused.contains("is retired") && refused.contains("dataPlane.control"),
             "{refused}"
         );
 
@@ -1783,7 +2422,7 @@ mod tests {
         assert_eq!(
             plane_settings(
                 &value(
-                    "public:\n  grpc:\n    addr: 127.0.0.1:6443\n    tls:\n      enabled: true\n      cert: tls/grpc.pem\n      key: tls/grpc.key\n      client_ca: tls/clients.pem\n      crl: tls/clients.crl\n      min_version: '1.3'\n"
+                    "public:\n  grpc:\n    addr: 127.0.0.1:6443\n    tls:\n      enabled: true\n      cert: tls/grpc.pem\n      key: tls/grpc.key\n      client_auth: attestation\n      min_version: '1.3'\n"
                 ),
                 PlaneSettingKeys::CONTROL,
             )
@@ -1803,12 +2442,8 @@ mod tests {
                     "tls/grpc.key".to_owned()
                 ),
                 (
-                    SETTING_CONTROL_GRPC_TLS_CLIENT_CA.to_owned(),
-                    "tls/clients.pem".to_owned()
-                ),
-                (
-                    SETTING_CONTROL_GRPC_TLS_CRL.to_owned(),
-                    "tls/clients.crl".to_owned()
+                    SETTING_CONTROL_GRPC_TLS_CLIENT_AUTH.to_owned(),
+                    "attestation".to_owned()
                 ),
                 (
                     SETTING_CONTROL_GRPC_TLS_MIN_VERSION.to_owned(),
@@ -1816,5 +2451,33 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// `req1-iam-community.md` Files on the volume, A structural change (S-001): the Data Plane
+    /// keeps its records only on its Host's stream, so the settings of its legacy stores, the
+    /// version 1 decision spool's directory, the event journals' directory and their segment size,
+    /// are gone: a file naming one is refused at start by name, never read.
+    #[test]
+    fn the_data_plane_legacy_store_settings_are_refused_by_name() {
+        for (block, says) in [
+            (
+                "decisions:\n  log:\n    spool:\n      directory: data/decisions/spool\n",
+                "unknown field `directory`",
+            ),
+            (
+                "events:\n  directory: data/events\n",
+                "unknown field `directory`",
+            ),
+            (
+                "events:\n  stream:\n    segment_bytes: 32M\n",
+                "unknown field `segment_bytes`",
+            ),
+        ] {
+            let refused = format!(
+                "{:#}",
+                plane_settings(&value(block), PlaneSettingKeys::DATA).expect_err(block)
+            );
+            assert!(refused.contains(says), "{block}: {refused}");
+        }
     }
 }

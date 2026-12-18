@@ -66,7 +66,7 @@ fn open(tag: &str) -> (Volume, FileHolds, Mutations, Arc<Trail>) {
 }
 
 fn ledger() -> String {
-    format!("plane/control/zone/{ZONE}/ledger/{LEDGER}")
+    format!("plane/control/tenant/application/profile/native/zone/{ZONE}/ledger/{LEDGER}")
 }
 
 fn new_hold(resource: String, deadline: Deadline) -> NewHold {
@@ -137,16 +137,28 @@ fn a_hold_is_written_listed_and_released() {
 fn a_hold_names_ids_and_exactly_one_deadline() {
     let later = Deadline::Expires(NOW + 1);
     assert!(validate(&new_hold(ledger(), later), NOW).is_ok());
-    assert!(validate(&new_hold(format!("plane/control/zone/{ZONE}"), later), NOW).is_ok());
+    assert!(
+        validate(
+            &new_hold(
+                format!("plane/control/tenant/application/profile/native/zone/{ZONE}"),
+                later
+            ),
+            NOW
+        )
+        .is_ok()
+    );
     for resource in [
-        "plane/control/zone/delivery/ledger/policies".to_owned(),
-        format!("plane/data/zone/{ZONE}/ledger/{LEDGER}"),
+        "plane/control/tenant/application/profile/native/zone/delivery/ledger/policies".to_owned(),
+        format!("plane/data/tenant/application/profile/native/zone/{ZONE}/ledger/{LEDGER}"),
         "plane/control".to_owned(),
         "host".to_owned(),
-        format!("plane/control/zone/{ZONE}/ledger/../x"),
+        format!("plane/control/tenant/application/profile/native/zone/{ZONE}/ledger/../x"),
         // The catalog mints lowercase ids, and a hold compares them byte for byte (after the
         // review): an upper-case one would hold nothing.
-        format!("plane/control/zone/{}/ledger/{LEDGER}", ZONE.to_uppercase()),
+        format!(
+            "plane/control/tenant/application/profile/native/zone/{}/ledger/{LEDGER}",
+            ZONE.to_uppercase()
+        ),
     ] {
         assert!(
             matches!(
@@ -206,7 +218,9 @@ fn a_hold_file_that_breaks_the_rules_does_not_read() {
         hold(serde_json::json!({"review_at": NOW + 1, "expires_at": NOW + 1})),
         hold(serde_json::json!({})),
         hold(serde_json::json!({"review_at": NOW + 1, "extra": 1})),
-        hold(serde_json::json!({"review_at": NOW + 1, "resource": "plane/control/zone/delivery"})),
+        hold(
+            serde_json::json!({"review_at": NOW + 1, "resource": "plane/control/tenant/application/profile/native/zone/delivery"}),
+        ),
         hold(serde_json::json!({"review_at": NOW + 1, "owner": "\u{202e}"})),
         hold(serde_json::json!({"review_at": u64::MAX})),
         hold(serde_json::json!({"review_at": NOW + 1, "reason": "x".repeat(9 * 1024)})),
@@ -252,7 +266,11 @@ fn an_expired_hold_keeps_nothing_and_one_past_review_still_keeps() {
     assert!(reviewed.keeps(ZONE, LEDGER, NOW + 1_000_000));
     assert!(!reviewed.keeps(ZONE, OTHER, NOW));
 
-    let zone = hold(format!("plane/control/zone/{ZONE}"), None, Some(NOW + 10));
+    let zone = hold(
+        format!("plane/control/tenant/application/profile/native/zone/{ZONE}"),
+        None,
+        Some(NOW + 10),
+    );
     assert!(zone.keeps(ZONE, LEDGER, NOW));
     assert!(zone.keeps(ZONE, OTHER, NOW));
     assert!(!zone.keeps(OTHER, LEDGER, NOW));
@@ -451,8 +469,12 @@ fn a_hold_removed_or_edited_outside_an_operation_is_detected() {
         .expect("added")
     };
     let removed = added(ledger());
-    let edited = added(format!("plane/control/zone/{ZONE}"));
-    let released = added(format!("plane/control/zone/{OTHER}"));
+    let edited = added(format!(
+        "plane/control/tenant/application/profile/native/zone/{ZONE}"
+    ));
+    let released = added(format!(
+        "plane/control/tenant/application/profile/native/zone/{OTHER}"
+    ));
     release(
         &mutations,
         &store,
@@ -524,7 +546,7 @@ fn a_file_the_index_lacks_keeps_and_a_missing_index_is_refused() {
         &store,
         Initiator::System("cli".to_owned()),
         new_hold(
-            format!("plane/control/zone/{ZONE}"),
+            format!("plane/control/tenant/application/profile/native/zone/{ZONE}"),
             Deadline::Expires(NOW + 86_400),
         ),
         NOW,
@@ -647,7 +669,7 @@ fn a_hold_lifted_with_its_index_rewritten_is_named_by_the_trail() {
     };
     let removed = added(ledger(), Deadline::Review(NOW + 86_400));
     let expired = added(
-        format!("plane/control/zone/{ZONE}"),
+        format!("plane/control/tenant/application/profile/native/zone/{ZONE}"),
         Deadline::Expires(NOW + 86_400),
     );
     let checked = checked(&store, &trail);
@@ -816,7 +838,7 @@ fn an_add_recorded_without_its_facts_is_checked_for_presence_and_resource() {
     assert_eq!(checked.list().expect("sound"), vec![moved]);
     // Its resource is.
     let mut widened = hold.clone();
-    widened.resource = format!("plane/control/zone/{ZONE}");
+    widened.resource = format!("plane/control/tenant/application/profile/native/zone/{ZONE}");
     store.rewrite_for_tests(&widened).expect("rewritten");
     assert!(checked.list().is_err(), "another resource");
     // And so is its presence.
@@ -874,4 +896,122 @@ fn an_add_the_trail_does_not_record_is_refused() {
         "{refused:?}"
     );
     assert!(store.list().expect("lists").is_empty());
+}
+
+/// Every file below `root`, whatever its depth.
+fn every_file(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).expect("lists").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// SEC-048 and ARCH-010 on a volume (`req1-iam-community.md` Resource profile; Release gate): a
+/// resource persisted in a hold, its audit record and the mutation's journal keeps the canonical
+/// `profile/native` segment as text, no file or directory of the volume is a profile, and a
+/// resource with no profile, or another, is refused before anything is written. The same on
+/// `postgresql-s3`: `permguard-s3` `tests/profile.rs`.
+#[test]
+fn sec_048_arch_010_a_persisted_resource_keeps_profile_native_and_no_path_is_a_profile_on_a_volume()
+{
+    let root = scratch("profile");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("a test volume");
+    let store = FileHolds::open(&volume).expect("the holds open");
+    let time = Arc::new(TimeGuard::new(
+        Arc::new(ManualClock::at(NOW as i64)),
+        Arc::new(ManualMonotonic::default()),
+        Duration::from_secs(30),
+    ));
+    let stamp = crate::audit::Stamp {
+        host_id: [1; 16],
+        boot_id: [2; 16],
+        build: "9.9.9".to_owned(),
+        config_revision: permguard_objects::digest::Digest::compute(b"settings"),
+    };
+    let audit = Arc::new(
+        crate::audit::Engine::open(&volume, stamp, Arc::clone(&time), None).expect("opens"),
+    );
+    let mutations = Mutations::open(&volume, Arc::clone(&audit) as Arc<dyn Projection>, time)
+        .expect("the journal opens");
+    let added = add(
+        &mutations,
+        &store,
+        Initiator::System("cli".to_owned()),
+        new_hold(ledger(), Deadline::Expires(NOW + 60)),
+        NOW,
+    )
+    .expect("added");
+    assert_eq!(added.resource, ledger());
+
+    let files = every_file(&root);
+    let written = files.len();
+    let mut kept = Vec::new();
+    for path in &files {
+        let relative = path.strip_prefix(&root).expect("below the volume");
+        assert!(
+            relative
+                .components()
+                .all(|part| !matches!(part.as_os_str().to_str(), Some("profile" | "native"))),
+            "a profile dimension: {}",
+            relative.display()
+        );
+        let text =
+            String::from_utf8_lossy(&crate::storage::testing::read_held(path).expect("reads"))
+                .into_owned();
+        assert!(
+            !text.contains(&format!("tenant/application/zone/{ZONE}")),
+            "{} keeps a zone without its profile",
+            relative.display()
+        );
+        if text.contains(&ledger()) {
+            kept.push(relative.to_path_buf());
+        }
+    }
+    let kept_in = |part: &str| {
+        kept.iter()
+            .any(|path| path.components().any(|piece| piece.as_os_str() == part))
+    };
+    assert!(
+        kept_in(DIRECTORY),
+        "the hold keeps its resource whole: {kept:?}"
+    );
+    assert!(
+        kept_in("trails"),
+        "its audit record keeps it whole: {kept:?}"
+    );
+
+    // No profile where a zone follows, another profile, or `profile/*`: refused, nothing written.
+    for refused in [
+        format!("plane/control/tenant/application/zone/{ZONE}/ledger/{LEDGER}"),
+        format!("plane/control/tenant/application/profile/iam/zone/{ZONE}/ledger/{LEDGER}"),
+        "plane/control/tenant/application/profile/*".to_owned(),
+    ] {
+        let answer = add(
+            &mutations,
+            &store,
+            Initiator::System("cli".to_owned()),
+            new_hold(refused.clone(), Deadline::Expires(NOW + 60)),
+            NOW,
+        );
+        assert!(
+            matches!(answer, Err(MutationError::Refused(HoldError::Invalid(_)))),
+            "{refused}: {answer:?}"
+        );
+    }
+    assert_eq!(
+        every_file(&root).len(),
+        written,
+        "a refused hold writes nothing"
+    );
+    assert_eq!(store.list().expect("lists"), vec![added]);
+    let _ = std::fs::remove_dir_all(root);
 }

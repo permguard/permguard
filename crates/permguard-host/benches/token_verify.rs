@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_core::authz::{Resource, operations};
-use permguard_host::authz::access_tokens::{Anchor, verify};
+use permguard_host::authz::access_tokens::{Anchor, Listener, verify};
 use permguard_host::authz::status_lists::{HeldList, HeldLists, PinnedKey};
 use permguard_objects::status_list::{ENTRIES, StatusList};
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
@@ -47,13 +47,17 @@ fn main() {
     let now = 1_800_000_000_u64;
     let anchor = Anchor {
         issuer: ISSUER.to_owned(),
-        audience: "permguard".to_owned(),
+        authority: permguard_core::identifier::Identifier::parse(
+            "permguard://acme.com/global/eu-west-1/authority-plane",
+        )
+        .expect("the Authority Plane's identifier"),
         keys: vec![PinnedKey {
             kid: "authority.tokens:k1".to_owned(),
             algorithm: "EdDSA",
             public_key: pair.public_key().as_ref().to_vec(),
         }],
-        bound_only: false,
+        regulated: false,
+        max_staleness: 300,
     };
     // A list as large as the Authority Plane opens one, the token's entry in its middle.
     let lists = HeldLists::in_memory();
@@ -71,11 +75,16 @@ fn main() {
         .expect("held");
     let header = serde_json::json!({"alg": "EdDSA", "kid": "authority.tokens:k1", "typ": "at+jwt"});
     let claims = serde_json::json!({
-        "iss": ISSUER, "sub": "sa:billing", "client_id": "pgak_BILLINGBILLINGBILLI",
-        "aud": "permguard", "scope": "decision.evaluate event.submit",
-        "permguard_scopes": [{
-            "operations": ["decision.evaluate", "event.submit"],
-            "selector": "plane/data/zone/0198f2aa-0000-7000-8000-000000000010/*",
+        "iss": ISSUER,
+        "sub": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing",
+        "client_id": "pgak_BILLINGBILLINGBILLI",
+        "aud": "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+        "scope": "decision.evaluate event.submit",
+        "permguard_tenant": {"id": "application", "type": "application"},
+        "authorization_details": [{
+            "type": permguard_core::authz::SCOPE_TYPE,
+            "actions": ["decision.evaluate", "event.submit"],
+            "selector": "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*",
         }],
         "iat": now, "nbf": now, "exp": now + 3_600,
         "jti": "0198f2aa-0000-7000-8000-000000000020",
@@ -92,12 +101,25 @@ fn main() {
     );
     let ledger = Resource::ledger(
         "data",
+        permguard_core::identifier::Tenant::Application,
         "0198f2aa-0000-7000-8000-000000000010",
         "0198f2aa-0000-7000-8000-000000000011",
     );
 
+    let audiences = [permguard_core::identifier::Identifier::parse(
+        "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+    )
+    .expect("the Data Plane")];
+    let listener = Listener {
+        profile: permguard_core::authz::ListenerProfile::Tls,
+        certificate: None,
+        audiences: &audiences,
+        scheme: permguard_core::authz::TokenScheme::Bearer,
+        proof: None,
+    };
     let once = || {
-        let verified = verify(black_box(&token), &anchor, &lists, now).expect("verified");
+        let verified =
+            verify(black_box(&token), &anchor, &lists, now, &listener).expect("verified");
         assert!(
             verified
                 .grant

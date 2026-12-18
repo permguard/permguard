@@ -40,3 +40,5 @@ permguard-host = { workspace = true, features = ["test-support"] }
 permguard-core = { workspace = true, features = ["test-support"] }
 permguard-std = { workspace = true, features = ["catalog"] }
 postgres = { workspace = true }
+# A platform record as the Platform Plane publishes it, from its YAML section.
+serde_norway.workspace = true

@@ -1,0 +1,59 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "permguard-inventory-plane-server"
+description = "The Permguard inventory plane served: its HTTP and gRPC reads, its module and its binary."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Not a library: this workspace is one product, released as binaries and images from one tag.
+publish = false
+
+# The Inventory Plane on its own: one per partition, the one its Platform Plane names. The
+# all-in-one binary registers this package's module beside its Planes.
+[[bin]]
+name = "permguard-inventory-plane"
+path = "src/main.rs"
+# The binary documents nothing of its own, and its name is the domain library's.
+doc = false
+required-features = ["bin"]
+
+[features]
+default = ["bin"]
+# The Plane's own binary: the kit with what a Permguard program owns, its command line, its
+# process's signals, the Platform Plane's and the Authority Plane's client, the OTLP exporter, the
+# remote custodies and the postgresql-s3 backend. A composition that registers this Plane's module
+# in a server of its own names the package with `default-features = false` and links the kit alone.
+bin = [
+    "permguard-server/cli",
+    "permguard-server/signals",
+    "permguard-server/authority-refresh",
+    "permguard-server/otel",
+    "permguard-server/kms",
+    "dep:permguard-s3",
+]
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+permguard-core.workspace = true
+permguard-host.workspace = true
+permguard-inventory-plane.workspace = true
+# The server kit: this Plane's module is registered with it. What the binary owns beside the kit
+# is the `bin` feature's.
+permguard-server.workspace = true
+permguard-s3 = { workspace = true, optional = true, features = ["backend"] }
+# The actor a request carries, read where a route authorizes.
+permguard-transport.workspace = true
+# The contract this package speaks, generated once for the workspace.
+permguard-contracts = { workspace = true, features = ["inventory-server"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tonic.workspace = true
+tracing.workspace = true
+

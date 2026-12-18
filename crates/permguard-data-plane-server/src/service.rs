@@ -161,6 +161,14 @@ impl PlaneModule for DataPlaneModule {
         "data plane"
     }
 
+    /// Another Data Plane, for another space of this Host: each decides from its own mirrors,
+    /// records its own decisions and follows its own Control Plane through the memberships of its
+    /// own space (`req1-iam-community.md` Host, Kinds: one Host may run Data Planes of different
+    /// clusters, each in its own membership with its own Control Plane).
+    fn another(&self) -> Option<Box<dyn PlaneModule>> {
+        Some(module())
+    }
+
     fn section(&self) -> Option<permguard_server::plane::PlaneSection> {
         Some(permguard_server::plane::PlaneSection {
             name: "dataPlane",
@@ -219,7 +227,11 @@ impl PlaneModule for DataPlaneModule {
     /// event loop keeps the history's floors. A plane fed by other means, or one that records
     /// nothing, is a legitimate deployment.
     fn services(&self) -> Vec<Box<dyn permguard_core::PlaneTask>> {
-        permguard_data_plane::plane::services()
+        let mut services = permguard_data_plane::plane::services();
+        // The Control Plane its space follows, published to its Host, which registers the space's
+        // keys there (Memberships, step 3).
+        services.push(Box::new(permguard_server::plane::following::Follow));
+        services
     }
 
     fn grpc_routes(&self, context: &PlaneContext<'_>) -> Router {

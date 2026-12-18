@@ -14,7 +14,9 @@
 //! | `objectives.evidence_shipping_lag`    | duration | 1s to 365d        | the decision spool's `age`, within the margin                         |
 //! | `objectives.evidence_freshness`       | duration | 100ms to 1h       | `operations.streams.ship_linger`, at most half of it; never required  |
 //! | `objectives.spool_headroom`           | percent  | 1% to 90%         | —                                                                     |
-//! | `objectives.checkpoint_export_lag`    | duration | 1s to 365d        | `operations.audit.checkpoints.max_lag`, within the margin             |
+//! | `objectives.audit_ingestion_lag`      | duration | 1s to 365d        | `operations.audit.ship.max_lag`, within the margin                    |
+//! | `objectives.audit_acknowledgement_lag`| duration | 1s to 365d        | `operations.audit.ship.max_lag`, within the margin                    |
+//! | `objectives.audit_silence`            | duration | 1s to 365d        | `operations.audit.ship.max_lag` and `audit.ship_interval`, within the margin |
 //! | `objectives.backup_interval`          | duration | 1m to 365d        | `operations.backup.retention`, longer than it                         |
 //! | `objectives.restore_test_interval`    | duration | 1h to 365d        | `operations.backup.retention`, at most it                             |
 //! | `objectives.key_recovery_owner`       | label    | 1 to 128 bytes    | —                                                                     |
@@ -23,6 +25,13 @@
 //! and a resend take up to 15s and the watch reads once every 15s, so the shipping watch never
 //! counts a stream stalled before 30s, four fifths of 38s, and a shorter objective is measured
 //! against that floor (BUG-0250).
+//!
+//! The three audit objectives measure the Host against its Audit Plane (`req1-iam-community.md`
+//! Audit Plane): `audit_ingestion_lag` the age of the oldest record no Audit Plane acknowledged,
+//! `audit_acknowledgement_lag` the age of the oldest seal none acknowledged, and `audit_silence`
+//! how long since the Audit Plane last acknowledged a batch or a heartbeat, which comes at every
+//! `audit.ship_interval` when nothing else does. They replace `checkpoint_export_lag`, the bound of
+//! the removed task `audit.checkpoints`, which a file that still names it is refused for.
 //!
 //! `evidence_freshness` is the p99 a deployment holds its evidence to, from an append to its
 //! acknowledgement (iteration 04, G1): a deployment may leave it out at any profile, the product's
@@ -61,7 +70,12 @@ pub struct Objectives {
     pub evidence_freshness: Option<Duration>,
     /// The share of the decision spool kept free, in percent.
     pub spool_headroom: Option<u8>,
-    pub checkpoint_export_lag: Option<Duration>,
+    /// The age of the oldest record no Audit Plane acknowledged.
+    pub audit_ingestion_lag: Option<Duration>,
+    /// The age of the oldest seal no Audit Plane acknowledged.
+    pub audit_acknowledgement_lag: Option<Duration>,
+    /// How long since the Audit Plane last acknowledged a batch or a heartbeat.
+    pub audit_silence: Option<Duration>,
     pub backup_interval: Option<Duration>,
     pub restore_test_interval: Option<Duration>,
     pub key_recovery_owner: Option<String>,
@@ -87,8 +101,16 @@ pub struct ObjectivesSection {
     pub evidence_freshness: Option<String>,
     #[serde(default)]
     pub spool_headroom: Option<String>,
+    /// Removed with the task `audit.checkpoints`: read only so a file that still names it is
+    /// refused, naming the three audit objectives that replace it.
     #[serde(default)]
     pub checkpoint_export_lag: Option<String>,
+    #[serde(default)]
+    pub audit_ingestion_lag: Option<String>,
+    #[serde(default)]
+    pub audit_acknowledgement_lag: Option<String>,
+    #[serde(default)]
+    pub audit_silence: Option<String>,
     #[serde(default)]
     pub backup_interval: Option<String>,
     #[serde(default)]
@@ -137,6 +159,14 @@ impl ObjectivesSection {
     /// The objectives, every value read and bounded.
     pub fn read(&self) -> Result<Objectives> {
         let seconds = Duration::from_secs;
+        if self.checkpoint_export_lag.is_some() {
+            bail!(
+                "objectives.checkpoint_export_lag is removed with the task `audit.checkpoints`: \
+                 the Host ships its trails to its Audit Plane, measured by \
+                 objectives.audit_ingestion_lag, objectives.audit_acknowledgement_lag and \
+                 objectives.audit_silence; replace it"
+            );
+        }
         let max_volume_size = match &self.max_volume_size {
             None => None,
             Some(value) => {
@@ -209,9 +239,21 @@ impl ObjectivesSection {
                 seconds(3_600),
             )?,
             spool_headroom,
-            checkpoint_export_lag: bounded(
-                "checkpoint_export_lag",
-                &self.checkpoint_export_lag,
+            audit_ingestion_lag: bounded(
+                "audit_ingestion_lag",
+                &self.audit_ingestion_lag,
+                seconds(1),
+                seconds(365 * DAY),
+            )?,
+            audit_acknowledgement_lag: bounded(
+                "audit_acknowledgement_lag",
+                &self.audit_acknowledgement_lag,
+                seconds(1),
+                seconds(365 * DAY),
+            )?,
+            audit_silence: bounded(
+                "audit_silence",
+                &self.audit_silence,
                 seconds(1),
                 seconds(365 * DAY),
             )?,
@@ -240,7 +282,10 @@ pub struct Limits {
     pub mirrors_stale_after: Option<Option<Duration>>,
     /// `Some` when this process spools decisions: the spool's `age`.
     pub decision_spool_age: Option<Duration>,
-    pub audit_checkpoints_max_lag: Duration,
+    /// `operations.audit.ship.max_lag`.
+    pub audit_ship_max_lag: Duration,
+    /// `audit.ship_interval`: a heartbeat at least this often when nothing else is shipped.
+    pub audit_ship_interval: Duration,
     pub backup_retention: Option<Duration>,
     pub host_quota_bytes: Option<u64>,
     /// `Some` when this process ships streams: `operations.streams.ship_linger`.
@@ -264,10 +309,12 @@ impl Objectives {
                 self.evidence_shipping_lag.is_none(),
             ),
             ("spool_headroom", self.spool_headroom.is_none()),
+            ("audit_ingestion_lag", self.audit_ingestion_lag.is_none()),
             (
-                "checkpoint_export_lag",
-                self.checkpoint_export_lag.is_none(),
+                "audit_acknowledgement_lag",
+                self.audit_acknowledgement_lag.is_none(),
             ),
+            ("audit_silence", self.audit_silence.is_none()),
             ("backup_interval", self.backup_interval.is_none()),
             (
                 "restore_test_interval",
@@ -326,13 +373,30 @@ impl Objectives {
                 (linger * 2).as_millis()
             ));
         }
-        if let Some(objective) = self.checkpoint_export_lag
-            && limits.audit_checkpoints_max_lag > within_margin(objective)
+        for (key, objective) in [
+            ("audit_ingestion_lag", self.audit_ingestion_lag),
+            ("audit_acknowledgement_lag", self.audit_acknowledgement_lag),
+            ("audit_silence", self.audit_silence),
+        ] {
+            if let Some(objective) = objective
+                && limits.audit_ship_max_lag > within_margin(objective)
+            {
+                found.push(format!(
+                    "operations.audit.ship.max_lag ({}s) passes the margin of objectives.{key} \
+                     ({}s): at most {}s",
+                    secs(limits.audit_ship_max_lag),
+                    secs(objective),
+                    secs(within_margin(objective))
+                ));
+            }
+        }
+        if let Some(objective) = self.audit_silence
+            && limits.audit_ship_interval >= within_margin(objective)
         {
             found.push(format!(
-                "operations.audit.checkpoints.max_lag ({}s) passes the margin of \
-                 objectives.checkpoint_export_lag ({}s): at most {}s",
-                secs(limits.audit_checkpoints_max_lag),
+                "audit.ship_interval ({}s) is not under the margin of objectives.audit_silence \
+                 ({}s): a heartbeat comes every interval, so under {}s",
+                secs(limits.audit_ship_interval),
                 secs(objective),
                 secs(within_margin(objective))
             ));
@@ -391,7 +455,9 @@ impl Objectives {
                 .evidence_freshness
                 .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)),
             spool_headroom_percent: self.spool_headroom,
-            checkpoint_export_lag_seconds: secs(self.checkpoint_export_lag),
+            audit_ingestion_lag_seconds: secs(self.audit_ingestion_lag),
+            audit_acknowledgement_lag_seconds: secs(self.audit_acknowledgement_lag),
+            audit_silence_seconds: secs(self.audit_silence),
             backup_interval_seconds: secs(self.backup_interval),
             restore_test_interval_seconds: secs(self.restore_test_interval),
             key_recovery_owner: self.key_recovery_owner.clone(),
@@ -423,7 +489,11 @@ pub struct ObjectivesReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spool_headroom_percent: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub checkpoint_export_lag_seconds: Option<u64>,
+    pub audit_ingestion_lag_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audit_acknowledgement_lag_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audit_silence_seconds: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup_interval_seconds: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -449,7 +519,10 @@ mod tests {
             evidence_shipping_lag: text("15m"),
             evidence_freshness: None,
             spool_headroom: text("20%"),
-            checkpoint_export_lag: text("1h"),
+            checkpoint_export_lag: None,
+            audit_ingestion_lag: text("1h"),
+            audit_acknowledgement_lag: text("1h"),
+            audit_silence: text("1h"),
             backup_interval: text("24h"),
             restore_test_interval: text("30d"),
             key_recovery_owner: text("security-team"),
@@ -460,7 +533,8 @@ mod tests {
         Limits {
             mirrors_stale_after: Some(Some(Duration::from_secs(240))),
             decision_spool_age: Some(Duration::from_secs(600)),
-            audit_checkpoints_max_lag: Duration::from_secs(1800),
+            audit_ship_max_lag: Duration::from_secs(1800),
+            audit_ship_interval: Duration::from_secs(60),
             backup_retention: Some(Duration::from_secs(90 * DAY)),
             host_quota_bytes: Some(80 << 30),
             ship_linger: Some(Duration::from_millis(200)),
@@ -578,7 +652,7 @@ mod tests {
                 .expect("reads")
                 .missing()
                 .len(),
-            11
+            13
         );
     }
 
@@ -611,10 +685,10 @@ mod tests {
             ),
             (
                 Limits {
-                    audit_checkpoints_max_lag: Duration::from_secs(2881),
+                    audit_ship_interval: Duration::from_secs(2880),
                     ..limits()
                 },
-                "max_lag (2881s)",
+                "audit.ship_interval (2880s)",
             ),
             (
                 Limits {
@@ -666,5 +740,42 @@ mod tests {
             within_margin(Duration::from_secs(300)),
             Duration::from_secs(240)
         );
+    }
+
+    /// The three audit objectives each bound `operations.audit.ship.max_lag`, and the removed
+    /// `checkpoint_export_lag` is refused naming them.
+    #[test]
+    fn the_audit_objectives_bound_the_ship_lag_and_replace_the_checkpoint_export_lag() {
+        let objectives = complete().read().expect("reads");
+        let found = objectives.inconsistencies(&Limits {
+            audit_ship_max_lag: Duration::from_secs(2881),
+            ..limits()
+        });
+        assert_eq!(found.len(), 3, "{found:?}");
+        for key in [
+            "audit_ingestion_lag",
+            "audit_acknowledgement_lag",
+            "audit_silence",
+        ] {
+            assert!(
+                found
+                    .iter()
+                    .any(|said| said.contains("max_lag (2881s)") && said.contains(key)),
+                "{key}: {found:?}"
+            );
+        }
+        let refused = ObjectivesSection {
+            checkpoint_export_lag: Some("1h".to_owned()),
+            ..complete()
+        }
+        .read()
+        .expect_err("removed");
+        let said = refused.to_string();
+        assert!(
+            said.contains("checkpoint_export_lag") && said.contains("audit_ingestion_lag"),
+            "{said}"
+        );
+        let report = objectives.report("validated");
+        assert_eq!(report.audit_silence_seconds, Some(3_600));
     }
 }

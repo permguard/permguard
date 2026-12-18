@@ -1,0 +1,1755 @@
+{
+  "comment": "DPoP of the Planes (iteration 1, WP-78; D-781, D-1167); see README.md and dpop.py. Every private key here is a test key and signs nothing else.",
+  "version": 1,
+  "now": 1797096500,
+  "nonce": "dpop-vectors-replica-nonce",
+  "iat_window": 60,
+  "algorithms": [
+    "ES256",
+    "ES384",
+    "EdDSA",
+    "RS256",
+    "PS256"
+  ],
+  "codes": [
+    "dpop_proof_replayed",
+    "invalid_dpop_proof",
+    "use_dpop_nonce"
+  ],
+  "keys": [
+    {
+      "name": "es256",
+      "alg": "ES256",
+      "test_key": true,
+      "private_jwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+        "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE",
+        "d": "wT4xEOiU8C-uhjXuDblkfsO8omAS1eOrRYsfDURVCMo"
+      },
+      "public_jwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+        "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+      },
+      "thumbprint": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo"
+    },
+    {
+      "name": "es384",
+      "alg": "ES384",
+      "test_key": true,
+      "private_jwk": {
+        "kty": "EC",
+        "crv": "P-384",
+        "x": "X3mHBayR_DWh_uf49fmm_V1p5d0Ln9bLIoJpIZ00dYu2F6Gto7iJWHR-lpHUpuIp",
+        "y": "UidQprCuIDLZ5XGzKqF1XzE0-4h6gRdWu2WmKolYs-Q9B9fD9CUu8TU6SZGMk-Fy",
+        "d": "XKfmjXLrobInpGsoGJwH3rzmH4GixIXhHqTXw7BTV1l2ljeNf7KI380hFFCTqyfY"
+      },
+      "public_jwk": {
+        "kty": "EC",
+        "crv": "P-384",
+        "x": "X3mHBayR_DWh_uf49fmm_V1p5d0Ln9bLIoJpIZ00dYu2F6Gto7iJWHR-lpHUpuIp",
+        "y": "UidQprCuIDLZ5XGzKqF1XzE0-4h6gRdWu2WmKolYs-Q9B9fD9CUu8TU6SZGMk-Fy"
+      },
+      "thumbprint": "E6wgFKgIpi-_7hTS-pxYSzpLRgbZ9wnGLIBa7hASnT8"
+    },
+    {
+      "name": "eddsa",
+      "alg": "EdDSA",
+      "test_key": true,
+      "private_jwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+        "d": "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A"
+      },
+      "public_jwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+      },
+      "thumbprint": "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"
+    },
+    {
+      "name": "rsa",
+      "alg": "PS256",
+      "test_key": true,
+      "private_jwk": {
+        "kty": "RSA",
+        "n": "wNybr_jQrttkE2V1g3Z8Y8byAjH7FpE5wZbtpeCkHE6mYXdzfTZ5_zYws4vTk6iq7CxWAEnMTpqpZh8AXjaXKg5ok9UUOjktLA6oApf8VdwqyNqtiVOeKed7LDcemfRmCPXg2mFX3-C1LNh9ca7OJyH06Z01aIilNdSrwQQKgjjUFmjvMeb-rZ6D_v-UTbON_Hl0xHNQjbMdn4XVSfui-ww1zedyhTzqiVbBskLfxr910AcWtuaj3EwS-Dg0L3jdiv7xDsiSGOJwU3z2LsIuP6rLCfgcpirFj8GSthyd5djhVeiiFO7T2n-iiXLWMhPZsHBrCiglF0ExRPqUBIzngQ",
+        "e": "AQAB",
+        "d": "TBj_6UBQ_x2b8DdRVezzid8e8JTOEQp-co9d99yahHzYE48xZ4-ONZApST773cBoqMWZrYVw8vb9rki_OW1q2fJTezlRQOP8meyyiEt2Cl7UFuqKHKx8tOYcaMba8T5I4HI8JY7RQIoGkspdPPUPbMtuOpuITlXUclgW6RLyHo0iukxiW5hBqfid7gaDfPqnzBd6AM5a9zA6zoGGrD85BMMvH9dwL8ykTc9t-aDKjsgRVZz7KQi3T_68_TBTQOdzZ9LGy2RxJn2jz1TpoKxh5mGv_svh43TFf2BKrAwUDphd6H62Lr1Pf3SXbig9VVaDNPjlt4UE3Axo2OaoYY6KkQ",
+        "p": "_3_FC1Hc2oLh2oRbcHEh4R9DayC1g5pRaz675oAB2O4Fq2U49fNIE141FSVEhCuIZ9YJiD2dFJaqc2jE8AMrN8BT9LnVXXLSOdAB9OKil_h-tF-Qwz_QgZWUka_UPwDycCIhURfR8pA8irQIJfYGOZKxwdsJKrEolfBVr6-Wnq0",
+        "q": "wT1m5AYbuxFmhkTUxd4cq9ZHSsmk9EmMRCLVEX17DwsDjVG34ZsGv5ASrYpIiRclHWxmWT3_mDHSPdb5N3gjlwxP3IWgDTBG77C-zLGWNg3L_K8Eq7QoqGtpioKbfRyXrJAl2mdplOe86_M9A_3N9s3mybsJv8Vy3-JLwsd5aqU",
+        "dp": "i7dVC1Gi0iMMWrBSSHS1MCQme-iRGfxDVcAihHOvju7qTsW1llmJKn4zzPJqO1SK7S1QXR5ETcPuRdofB5jUA1K7FnKgyM9HQrIKv91HSI9syjoQMZUt8g7YBar_B8z-xm8DhRLfjiNt1_OHGSsmUEl1xyp-IshqB0Q7tyzv0qk",
+        "dq": "uA4Z8Fp5E0bRllX9K7IRMQLZyLwjZ6Kd_VAIDa6tBXkCGxqYwEP-u3sory6lRB5NdacIHTxWNMpPbCNUIKdHjtllP6_u8GDpT-fS8_i6ECY4AydYlYr1puUYE5uvKg2P0gdCZrJU-EV5xmtZ1HFsOgWIKuEBui0A64oJiy6f0Rk",
+        "qi": "7GjseIrfI4no5XSNsOWbO_FRpvQAMgs-yTC6TxPgMF62WahcNTXwUuRSENTLgy5lCuvbledfBzAfrVC5Y1GSBwRH6qYJevZ2x68cxYLL-ChvNQ4xA8gIYFkcAjhudzhWvGAlrsK8UBA1x--a4ykjYoB9nJdXbFbNEcQseLFeg1U"
+      },
+      "public_jwk": {
+        "kty": "RSA",
+        "n": "wNybr_jQrttkE2V1g3Z8Y8byAjH7FpE5wZbtpeCkHE6mYXdzfTZ5_zYws4vTk6iq7CxWAEnMTpqpZh8AXjaXKg5ok9UUOjktLA6oApf8VdwqyNqtiVOeKed7LDcemfRmCPXg2mFX3-C1LNh9ca7OJyH06Z01aIilNdSrwQQKgjjUFmjvMeb-rZ6D_v-UTbON_Hl0xHNQjbMdn4XVSfui-ww1zedyhTzqiVbBskLfxr910AcWtuaj3EwS-Dg0L3jdiv7xDsiSGOJwU3z2LsIuP6rLCfgcpirFj8GSthyd5djhVeiiFO7T2n-iiXLWMhPZsHBrCiglF0ExRPqUBIzngQ",
+        "e": "AQAB"
+      },
+      "thumbprint": "MAPF4WV4ic0_1VmU1gObr71PFKGI82N-vQOHG7w5Kaw"
+    }
+  ],
+  "thumbprints": [
+    {
+      "name": "rfc7638_example",
+      "jwk": {
+        "kty": "RSA",
+        "n": "0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw",
+        "e": "AQAB",
+        "alg": "RS256",
+        "kid": "2011-04-29"
+      },
+      "thumbprint": "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
+    },
+    {
+      "name": "es256",
+      "jwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+        "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+      },
+      "thumbprint": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo"
+    },
+    {
+      "name": "es384",
+      "jwk": {
+        "kty": "EC",
+        "crv": "P-384",
+        "x": "X3mHBayR_DWh_uf49fmm_V1p5d0Ln9bLIoJpIZ00dYu2F6Gto7iJWHR-lpHUpuIp",
+        "y": "UidQprCuIDLZ5XGzKqF1XzE0-4h6gRdWu2WmKolYs-Q9B9fD9CUu8TU6SZGMk-Fy"
+      },
+      "thumbprint": "E6wgFKgIpi-_7hTS-pxYSzpLRgbZ9wnGLIBa7hASnT8"
+    },
+    {
+      "name": "eddsa",
+      "jwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+      },
+      "thumbprint": "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"
+    },
+    {
+      "name": "rsa",
+      "jwk": {
+        "kty": "RSA",
+        "n": "wNybr_jQrttkE2V1g3Z8Y8byAjH7FpE5wZbtpeCkHE6mYXdzfTZ5_zYws4vTk6iq7CxWAEnMTpqpZh8AXjaXKg5ok9UUOjktLA6oApf8VdwqyNqtiVOeKed7LDcemfRmCPXg2mFX3-C1LNh9ca7OJyH06Z01aIilNdSrwQQKgjjUFmjvMeb-rZ6D_v-UTbON_Hl0xHNQjbMdn4XVSfui-ww1zedyhTzqiVbBskLfxr910AcWtuaj3EwS-Dg0L3jdiv7xDsiSGOJwU3z2LsIuP6rLCfgcpirFj8GSthyd5djhVeiiFO7T2n-iiXLWMhPZsHBrCiglF0ExRPqUBIzngQ",
+        "e": "AQAB"
+      },
+      "thumbprint": "MAPF4WV4ic0_1VmU1gObr71PFKGI82N-vQOHG7w5Kaw"
+    },
+    {
+      "name": "es256_with_more_members",
+      "jwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+        "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE",
+        "use": "sig",
+        "kid": "ignored"
+      },
+      "thumbprint": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo"
+    },
+    {
+      "name": "symmetric_key",
+      "jwk": {
+        "kty": "oct",
+        "k": "YSBzaGFyZWQgc2VjcmV0"
+      },
+      "thumbprint": null
+    }
+  ],
+  "ath": [
+    {
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+    },
+    {
+      "access_token": "a.b.c",
+      "ath": "hF4wRIgJ4ryJWOsCW_x5UjXROwd6U9DDq70jhRcNybg"
+    },
+    {
+      "access_token": "eyJhbGciOiJFUzI1NiJ9.e30.c2ln",
+      "ath": "E2ttONh1sD1zwHXFE8fH21SGQ5my65IRYl87KWSpu9o"
+    }
+  ],
+  "htu": {
+    "url_of": [
+      {
+        "public_url": "https://dp-01.billing.acme.internal:7443",
+        "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      {
+        "public_url": "https://dp-01.billing.acme.internal:7443/",
+        "path": "/access/v1/evaluation",
+        "htu": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation"
+      },
+      {
+        "public_url": "https://authority.acme.internal:8443",
+        "path": "/authority/v1/token",
+        "htu": "https://authority.acme.internal:8443/authority/v1/token"
+      },
+      {
+        "public_url": "https://authority.acme.internal:8443",
+        "path": "/permguard.authority.v1.TokenService/IssueToken",
+        "htu": "https://authority.acme.internal:8443/permguard.authority.v1.TokenService/IssueToken"
+      },
+      {
+        "public_url": "https://gateway.acme.example/billing",
+        "path": "/access/v1/evaluation",
+        "htu": "https://gateway.acme.example/billing/access/v1/evaluation"
+      }
+    ],
+    "compare": [
+      {
+        "htu": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation",
+        "expected": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation",
+        "matches": true,
+        "why": "the same URL"
+      },
+      {
+        "htu": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation?trace=1",
+        "expected": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation",
+        "matches": true,
+        "why": "the query is not compared"
+      },
+      {
+        "htu": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation#part",
+        "expected": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation",
+        "matches": true,
+        "why": "the fragment is not compared"
+      },
+      {
+        "htu": "HTTPS://DP-01.Billing.Acme.Internal:7443/access/v1/evaluation",
+        "expected": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation",
+        "matches": true,
+        "why": "scheme and host in any case"
+      },
+      {
+        "htu": "https://dp-01.billing.acme.internal:7443/ACCESS/v1/evaluation",
+        "expected": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation",
+        "matches": false,
+        "why": "the path is compared as it is"
+      },
+      {
+        "htu": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation/",
+        "expected": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation",
+        "matches": false,
+        "why": "a trailing slash is another path"
+      },
+      {
+        "htu": "https://dp-01.billing.acme.internal/access/v1/evaluation",
+        "expected": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation",
+        "matches": false,
+        "why": "another port"
+      },
+      {
+        "htu": "http://dp-01.billing.acme.internal:7443/access/v1/evaluation",
+        "expected": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation",
+        "matches": false,
+        "why": "another scheme"
+      },
+      {
+        "htu": "https://user@dp-01.billing.acme.internal:7443/access/v1/evaluation",
+        "expected": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation",
+        "matches": false,
+        "why": "userinfo is refused"
+      },
+      {
+        "htu": "wss://dp-01.billing.acme.internal:7443/access/v1/evaluation",
+        "expected": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation",
+        "matches": false,
+        "why": "only http and https"
+      },
+      {
+        "htu": "dp-01.billing.acme.internal:7443/access/v1/evaluation",
+        "expected": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation",
+        "matches": false,
+        "why": "no scheme"
+      },
+      {
+        "htu": "https://authority.acme.internal:443/authority/v1/token",
+        "expected": "https://authority.acme.internal/authority/v1/token",
+        "matches": true,
+        "why": "the default port of https is left out"
+      },
+      {
+        "htu": "http://localhost:80/authority/v1/token",
+        "expected": "http://localhost/authority/v1/token",
+        "matches": true,
+        "why": "the default port of http is left out"
+      },
+      {
+        "htu": "https://authority.acme.internal",
+        "expected": "https://authority.acme.internal/",
+        "matches": true,
+        "why": "no path is the root"
+      }
+    ]
+  },
+  "proofs": [
+    {
+      "name": "es256_grpc_accepted",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000000",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDAiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NTAwLCJub25jZSI6ImRwb3AtdmVjdG9ycy1yZXBsaWNhLW5vbmNlIiwiYXRoIjoibk43TGo5enJUeWR2UkJUYUdEZmxocGZuZk9XNW1oZ1hRZjN0bUlSS1NwQSJ9.BEcckzdaBoQT_MNi2ePvRvOH2Vnji2KSx-ImvKLLSBezhlsfvkLcRbbqxYHXDCwAtUfitWqwcUWAfZO4Be7Fig",
+      "outcomes": [
+        {
+          "accepted": true,
+          "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo"
+        }
+      ]
+    },
+    {
+      "name": "es384_rest_accepted",
+      "plane": "data-plane",
+      "key": "es384",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/access/v1/evaluation",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "E6wgFKgIpi-_7hTS-pxYSzpLRgbZ9wnGLIBa7hASnT8",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES384",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-384",
+          "x": "X3mHBayR_DWh_uf49fmm_V1p5d0Ln9bLIoJpIZ00dYu2F6Gto7iJWHR-lpHUpuIp",
+          "y": "UidQprCuIDLZ5XGzKqF1XzE0-4h6gRdWu2WmKolYs-Q9B9fD9CUu8TU6SZGMk-Fy"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000001",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMzg0IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0zODQiLCJ4IjoiWDNtSEJheVJfRFdoX3VmNDlmbW1fVjFwNWQwTG45YkxJb0pwSVowMGRZdTJGNkd0bzdpSldIUi1scEhVcHVJcCIsInkiOiJVaWRRcHJDdUlETFo1WEd6S3FGMVh6RTAtNGg2Z1JkV3UyV21Lb2xZcy1ROUI5ZkQ5Q1V1OFRVNlNaR01rLUZ5In19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9hY2Nlc3MvdjEvZXZhbHVhdGlvbiIsImlhdCI6MTc5NzA5NjUwMCwibm9uY2UiOiJkcG9wLXZlY3RvcnMtcmVwbGljYS1ub25jZSIsImF0aCI6Im5ON0xqOXpyVHlkdlJCVGFHRGZsaHBmbmZPVzVtaGdYUWYzdG1JUktTcEEifQ.QWZdsn7EkGB-AQUBujyCpl4QHciC1qF-F7CQ01oZ8-s2Oa3xzP_EFKS8aU4yj6Q_vTXNVB0aEsaw4DqdsAOBNOVF3Nx1me9YygetmWZntZ3E_0vozLeXfho11qBvb2GD",
+      "outcomes": [
+        {
+          "accepted": true,
+          "jkt": "E6wgFKgIpi-_7hTS-pxYSzpLRgbZ9wnGLIBa7hASnT8"
+        }
+      ]
+    },
+    {
+      "name": "eddsa_grpc_accepted",
+      "plane": "data-plane",
+      "key": "eddsa",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "EdDSA",
+        "jwk": {
+          "kty": "OKP",
+          "crv": "Ed25519",
+          "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000002",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDIiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NTAwLCJub25jZSI6ImRwb3AtdmVjdG9ycy1yZXBsaWNhLW5vbmNlIiwiYXRoIjoibk43TGo5enJUeWR2UkJUYUdEZmxocGZuZk9XNW1oZ1hRZjN0bUlSS1NwQSJ9.igII_Bf1l40_3O3tXoQOzosa9ce-d8_UmlpTkOzXsns10bvOmS72Ezm5NXWGukhkCwRQ0U4ArI4_jxG6B5mnAA",
+      "outcomes": [
+        {
+          "accepted": true,
+          "jkt": "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"
+        }
+      ]
+    },
+    {
+      "name": "ps256_rest_accepted",
+      "plane": "data-plane",
+      "key": "rsa",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/access/v1/evaluation",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "MAPF4WV4ic0_1VmU1gObr71PFKGI82N-vQOHG7w5Kaw",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "PS256",
+        "jwk": {
+          "kty": "RSA",
+          "n": "wNybr_jQrttkE2V1g3Z8Y8byAjH7FpE5wZbtpeCkHE6mYXdzfTZ5_zYws4vTk6iq7CxWAEnMTpqpZh8AXjaXKg5ok9UUOjktLA6oApf8VdwqyNqtiVOeKed7LDcemfRmCPXg2mFX3-C1LNh9ca7OJyH06Z01aIilNdSrwQQKgjjUFmjvMeb-rZ6D_v-UTbON_Hl0xHNQjbMdn4XVSfui-ww1zedyhTzqiVbBskLfxr910AcWtuaj3EwS-Dg0L3jdiv7xDsiSGOJwU3z2LsIuP6rLCfgcpirFj8GSthyd5djhVeiiFO7T2n-iiXLWMhPZsHBrCiglF0ExRPqUBIzngQ",
+          "e": "AQAB"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000003",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IlBTMjU2IiwiandrIjp7Imt0eSI6IlJTQSIsIm4iOiJ3Tnlicl9qUXJ0dGtFMlYxZzNaOFk4YnlBakg3RnBFNXdaYnRwZUNrSEU2bVlYZHpmVFo1X3pZd3M0dlRrNmlxN0N4V0FFbk1UcHFwWmg4QVhqYVhLZzVvazlVVU9qa3RMQTZvQXBmOFZkd3F5TnF0aVZPZUtlZDdMRGNlbWZSbUNQWGcybUZYMy1DMUxOaDljYTdPSnlIMDZaMDFhSWlsTmRTcndRUUtnampVRm1qdk1lYi1yWjZEX3YtVVRiT05fSGwweEhOUWpiTWRuNFhWU2Z1aS13dzF6ZWR5aFR6cWlWYkJza0xmeHI5MTBBY1d0dWFqM0V3Uy1EZzBMM2pkaXY3eERzaVNHT0p3VTN6MkxzSXVQNnJMQ2ZnY3BpckZqOEdTdGh5ZDVkamhWZWlpRk83VDJuLWlpWExXTWhQWnNIQnJDaWdsRjBFeFJQcVVCSXpuZ1EiLCJlIjoiQVFBQiJ9fQ.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDMiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9hY2Nlc3MvdjEvZXZhbHVhdGlvbiIsImlhdCI6MTc5NzA5NjUwMCwibm9uY2UiOiJkcG9wLXZlY3RvcnMtcmVwbGljYS1ub25jZSIsImF0aCI6Im5ON0xqOXpyVHlkdlJCVGFHRGZsaHBmbmZPVzVtaGdYUWYzdG1JUktTcEEifQ.e69rA4g_KIsZW7oiD_EjwLACy8WSeE3euxyIThIc1vBO0UudErF3kLzdsJ1uBKNkyM08wjWh9mU6541WjnSkTNc_jRQ5_vZ99uxqO6f0uj9ujohKQrjr8xQc_vz69jVDKwjdR0ySoRJuyrwLHiSZ8lFeTNNPSL_U5ugw6AqGtp4nAlYuuWJ9ZGRhjYiqABsSkCLSpa_p6B8kwCemYBUD8H60_0C5s5rR2p7gYhoSKPEaqsEiKUd_8Ho7P3l15VC8OqhykguRnWxQfm48zw0inadKy5ntAttpktpCf3M1qmOYtnQE9eSI1MweVRE9EJVMfNl7ggHdeizXDd-wIkljpg",
+      "outcomes": [
+        {
+          "accepted": true,
+          "jkt": "MAPF4WV4ic0_1VmU1gObr71PFKGI82N-vQOHG7w5Kaw"
+        }
+      ]
+    },
+    {
+      "name": "rs256_grpc_accepted",
+      "plane": "data-plane",
+      "key": "rsa",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "MAPF4WV4ic0_1VmU1gObr71PFKGI82N-vQOHG7w5Kaw",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "RS256",
+        "jwk": {
+          "kty": "RSA",
+          "n": "wNybr_jQrttkE2V1g3Z8Y8byAjH7FpE5wZbtpeCkHE6mYXdzfTZ5_zYws4vTk6iq7CxWAEnMTpqpZh8AXjaXKg5ok9UUOjktLA6oApf8VdwqyNqtiVOeKed7LDcemfRmCPXg2mFX3-C1LNh9ca7OJyH06Z01aIilNdSrwQQKgjjUFmjvMeb-rZ6D_v-UTbON_Hl0xHNQjbMdn4XVSfui-ww1zedyhTzqiVbBskLfxr910AcWtuaj3EwS-Dg0L3jdiv7xDsiSGOJwU3z2LsIuP6rLCfgcpirFj8GSthyd5djhVeiiFO7T2n-iiXLWMhPZsHBrCiglF0ExRPqUBIzngQ",
+          "e": "AQAB"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000004",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IlJTMjU2IiwiandrIjp7Imt0eSI6IlJTQSIsIm4iOiJ3Tnlicl9qUXJ0dGtFMlYxZzNaOFk4YnlBakg3RnBFNXdaYnRwZUNrSEU2bVlYZHpmVFo1X3pZd3M0dlRrNmlxN0N4V0FFbk1UcHFwWmg4QVhqYVhLZzVvazlVVU9qa3RMQTZvQXBmOFZkd3F5TnF0aVZPZUtlZDdMRGNlbWZSbUNQWGcybUZYMy1DMUxOaDljYTdPSnlIMDZaMDFhSWlsTmRTcndRUUtnampVRm1qdk1lYi1yWjZEX3YtVVRiT05fSGwweEhOUWpiTWRuNFhWU2Z1aS13dzF6ZWR5aFR6cWlWYkJza0xmeHI5MTBBY1d0dWFqM0V3Uy1EZzBMM2pkaXY3eERzaVNHT0p3VTN6MkxzSXVQNnJMQ2ZnY3BpckZqOEdTdGh5ZDVkamhWZWlpRk83VDJuLWlpWExXTWhQWnNIQnJDaWdsRjBFeFJQcVVCSXpuZ1EiLCJlIjoiQVFBQiJ9fQ.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NTAwLCJub25jZSI6ImRwb3AtdmVjdG9ycy1yZXBsaWNhLW5vbmNlIiwiYXRoIjoibk43TGo5enJUeWR2UkJUYUdEZmxocGZuZk9XNW1oZ1hRZjN0bUlSS1NwQSJ9.L37TpHICGDvwWid8xpie5qTApsM4OtkJXvS5KCFpZUSEE4XWAfcj7ixZLa_IcbYc9jCzJEkXt5FcJty_V5BmwPo94Y2ZC57KROH2TVKoaPSChqrZ_CoQCqJUTjMRfPUMZ16yt59OGGYwSr9ySkSlSwmoNJ_5jBzmKVReS4ZTFE-UkAzXPZYFXddNprKlCuyJSmYt9798q4oDbVvqVGBu6XG-vuWKEamIKFAwHmoTptTqGDEQdoJ5UaUiOeHAeeoKgTFklS9MSCfOec6WGMbwbLHjF-nMUvufKcacYfGXoPRZPJmqzLbHPA6Iw9wuqyB8wKHRobxk9gvhQKTIS78LZw",
+      "outcomes": [
+        {
+          "accepted": true,
+          "jkt": "MAPF4WV4ic0_1VmU1gObr71PFKGI82N-vQOHG7w5Kaw"
+        }
+      ]
+    },
+    {
+      "name": "token_endpoint_rest_accepted",
+      "plane": "authority-plane",
+      "key": "es256",
+      "public_url": "https://authority.acme.internal:8443",
+      "path": "/authority/v1/token",
+      "request": {
+        "method": "POST",
+        "url": "https://authority.acme.internal:8443/authority/v1/token"
+      },
+      "access_token": null,
+      "jkt": null,
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000005",
+        "htm": "POST",
+        "htu": "https://authority.acme.internal:8443/authority/v1/token",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDUiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9hdXRob3JpdHkuYWNtZS5pbnRlcm5hbDo4NDQzL2F1dGhvcml0eS92MS90b2tlbiIsImlhdCI6MTc5NzA5NjUwMCwibm9uY2UiOiJkcG9wLXZlY3RvcnMtcmVwbGljYS1ub25jZSJ9.GmUF0qFSDfpo6pMr8pS07O20CKbIUoCmSpvnAyqHVc1dkpONfQJ2BDPQgf4hhOWAxsZHxxOfko2i_5TQ5zyHsA",
+      "outcomes": [
+        {
+          "accepted": true,
+          "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo"
+        }
+      ]
+    },
+    {
+      "name": "token_endpoint_grpc_accepted",
+      "plane": "authority-plane",
+      "key": "eddsa",
+      "public_url": "https://authority.acme.internal:8443",
+      "path": "/permguard.authority.v1.TokenService/IssueToken",
+      "request": {
+        "method": "POST",
+        "url": "https://authority.acme.internal:8443/permguard.authority.v1.TokenService/IssueToken"
+      },
+      "access_token": null,
+      "jkt": null,
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "EdDSA",
+        "jwk": {
+          "kty": "OKP",
+          "crv": "Ed25519",
+          "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000006",
+        "htm": "POST",
+        "htu": "https://authority.acme.internal:8443/permguard.authority.v1.TokenService/IssueToken",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDYiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9hdXRob3JpdHkuYWNtZS5pbnRlcm5hbDo4NDQzL3Blcm1ndWFyZC5hdXRob3JpdHkudjEuVG9rZW5TZXJ2aWNlL0lzc3VlVG9rZW4iLCJpYXQiOjE3OTcwOTY1MDAsIm5vbmNlIjoiZHBvcC12ZWN0b3JzLXJlcGxpY2Etbm9uY2UifQ.eCVE1J4GxFF_9VmmSGebndLS37OcWSs5EWDe0zOqaXJKH-Ppk892fD854dSqwXUEs3dQGBhJDOA-sTRDhV2SBA",
+      "outcomes": [
+        {
+          "accepted": true,
+          "jkt": "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"
+        }
+      ]
+    },
+    {
+      "name": "htu_with_query_and_default_port_accepted",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/access/v1/evaluation",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000007",
+        "htm": "POST",
+        "htu": "HTTPS://DP-01.billing.ACME.internal:7443/access/v1/evaluation?trace=1#x",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDciLCJodG0iOiJQT1NUIiwiaHR1IjoiSFRUUFM6Ly9EUC0wMS5iaWxsaW5nLkFDTUUuaW50ZXJuYWw6NzQ0My9hY2Nlc3MvdjEvZXZhbHVhdGlvbj90cmFjZT0xI3giLCJpYXQiOjE3OTcwOTY1MDAsIm5vbmNlIjoiZHBvcC12ZWN0b3JzLXJlcGxpY2Etbm9uY2UiLCJhdGgiOiJuTjdMajl6clR5ZHZSQlRhR0RmbGhwZm5mT1c1bWhnWFFmM3RtSVJLU3BBIn0.sQKKihy9PydNEVlxUvCADd_jedGGd0aq1sVqhpdcu3cndmxCAszdkxT2JRrito9uMDdXp-CoOntxXjkGz5VgsQ",
+      "outcomes": [
+        {
+          "accepted": true,
+          "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo"
+        }
+      ]
+    },
+    {
+      "name": "iat_a_minute_old_accepted",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000008",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096440,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDgiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NDQwLCJub25jZSI6ImRwb3AtdmVjdG9ycy1yZXBsaWNhLW5vbmNlIiwiYXRoIjoibk43TGo5enJUeWR2UkJUYUdEZmxocGZuZk9XNW1oZ1hRZjN0bUlSS1NwQSJ9.IORQ44sP79atva8Q_QH1FCRB1rJVq1g1WAfb9KSOm6DvJ_BfQProJdnaK1aoOysurVlOjNOjR1UipE0M71gSyQ",
+      "outcomes": [
+        {
+          "accepted": true,
+          "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo"
+        }
+      ]
+    },
+    {
+      "name": "iat_a_minute_ahead_accepted",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000009",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096560,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDkiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NTYwLCJub25jZSI6ImRwb3AtdmVjdG9ycy1yZXBsaWNhLW5vbmNlIiwiYXRoIjoibk43TGo5enJUeWR2UkJUYUdEZmxocGZuZk9XNW1oZ1hRZjN0bUlSS1NwQSJ9.vjyQRk4GJ1aftARoYZR_xn9rDrbaSgh2kZ2AL5It52uNUUWUJXaXne4ZiYGIOf163-111tQEtq5gh7qR65Axzg",
+      "outcomes": [
+        {
+          "accepted": true,
+          "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo"
+        }
+      ]
+    },
+    {
+      "name": "replayed_jti",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-00000000000a",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMGEiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NTAwLCJub25jZSI6ImRwb3AtdmVjdG9ycy1yZXBsaWNhLW5vbmNlIiwiYXRoIjoibk43TGo5enJUeWR2UkJUYUdEZmxocGZuZk9XNW1oZ1hRZjN0bUlSS1NwQSJ9.RO3IQiCHbS--0ykFirlsQqhJEmMp1s01KDqwo_BlW0YAONOQyjjVbQ8G3RIokpcQHsfZ9FNUFIBwxFNMhU5DgA",
+      "outcomes": [
+        {
+          "accepted": true,
+          "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo"
+        },
+        {
+          "accepted": false,
+          "code": "dpop_proof_replayed",
+          "check": "jti_replayed"
+        }
+      ]
+    },
+    {
+      "name": "wrong_htm",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/access/v1/evaluation",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-00000000000b",
+        "htm": "GET",
+        "htu": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMGIiLCJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL2RwLTAxLmJpbGxpbmcuYWNtZS5pbnRlcm5hbDo3NDQzL2FjY2Vzcy92MS9ldmFsdWF0aW9uIiwiaWF0IjoxNzk3MDk2NTAwLCJub25jZSI6ImRwb3AtdmVjdG9ycy1yZXBsaWNhLW5vbmNlIiwiYXRoIjoibk43TGo5enJUeWR2UkJUYUdEZmxocGZuZk9XNW1oZ1hRZjN0bUlSS1NwQSJ9.3z0DmEAS_ZRnrKfnfgWxXmi8l-eAG8A5btDU65BxmypSoqLowIEAfhvw3IaSSSeBAvrcqxn-4V9elhVI47Y5qQ",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "htm"
+        }
+      ]
+    },
+    {
+      "name": "htm_in_lower_case",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/access/v1/evaluation",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-00000000000c",
+        "htm": "post",
+        "htu": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMGMiLCJodG0iOiJwb3N0IiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9hY2Nlc3MvdjEvZXZhbHVhdGlvbiIsImlhdCI6MTc5NzA5NjUwMCwibm9uY2UiOiJkcG9wLXZlY3RvcnMtcmVwbGljYS1ub25jZSIsImF0aCI6Im5ON0xqOXpyVHlkdlJCVGFHRGZsaHBmbmZPVzVtaGdYUWYzdG1JUktTcEEifQ.n_mA-PJ5Me_XFQi-RKoRtA4gSpWL-BVeJYCsI8m0CZQq8mP3R_7ycT7mJ5R-MPRFzT149MMb_dRLOKb3UwvZhQ",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "htm"
+        }
+      ]
+    },
+    {
+      "name": "htu_of_another_operation",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-00000000000d",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/EvaluateBatch",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMGQiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlQmF0Y2giLCJpYXQiOjE3OTcwOTY1MDAsIm5vbmNlIjoiZHBvcC12ZWN0b3JzLXJlcGxpY2Etbm9uY2UiLCJhdGgiOiJuTjdMajl6clR5ZHZSQlRhR0RmbGhwZm5mT1c1bWhnWFFmM3RtSVJLU3BBIn0.VLSXi8oKaxgatXu2M2k36GAXU1dOu2L0i4gsD99bQjAwbuyZ11scuBWWndodawmrvbZlGYx9THAh8tfadG_JFA",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "htu"
+        }
+      ]
+    },
+    {
+      "name": "htu_of_another_host",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-00000000000e",
+        "htm": "POST",
+        "htu": "https://dp-02.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMGUiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMi5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NTAwLCJub25jZSI6ImRwb3AtdmVjdG9ycy1yZXBsaWNhLW5vbmNlIiwiYXRoIjoibk43TGo5enJUeWR2UkJUYUdEZmxocGZuZk9XNW1oZ1hRZjN0bUlSS1NwQSJ9.hlYADFmgzjAFI4dNpCKWkfB3lHhh_iVczLhjnnf1sy-C5DAOxIeKBeEhs0fJFTRq9UlbVaYEc-d7QTDCUP1MxQ",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "htu"
+        }
+      ]
+    },
+    {
+      "name": "htu_over_http",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-00000000000f",
+        "htm": "POST",
+        "htu": "http://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMGYiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cDovL2RwLTAxLmJpbGxpbmcuYWNtZS5pbnRlcm5hbDo3NDQzL3Blcm1ndWFyZC5kYXRhLnYxLlBvbGljeURlY2lzaW9uUG9pbnQvRXZhbHVhdGUiLCJpYXQiOjE3OTcwOTY1MDAsIm5vbmNlIjoiZHBvcC12ZWN0b3JzLXJlcGxpY2Etbm9uY2UiLCJhdGgiOiJuTjdMajl6clR5ZHZSQlRhR0RmbGhwZm5mT1c1bWhnWFFmM3RtSVJLU3BBIn0.kYwvFh4nQMTxi0PZbKvulPNk_ebkY5YTmHjv4P2yWsg35J4QMRIlfnBD6_KaNtwbZ5hoefQg1fHlFDMenewCig",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "htu"
+        }
+      ]
+    },
+    {
+      "name": "htu_with_a_trailing_slash",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/access/v1/evaluation",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000010",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/access/v1/evaluation/",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMTAiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9hY2Nlc3MvdjEvZXZhbHVhdGlvbi8iLCJpYXQiOjE3OTcwOTY1MDAsIm5vbmNlIjoiZHBvcC12ZWN0b3JzLXJlcGxpY2Etbm9uY2UiLCJhdGgiOiJuTjdMajl6clR5ZHZSQlRhR0RmbGhwZm5mT1c1bWhnWFFmM3RtSVJLU3BBIn0.gSXvw0v_ja3ULhhFves6owp2qgE3s_6sxsZ4O-1A4xwzevtLZbol7P3IwEGiwzJrQpwK6Ju_h3gQgtsVDn6vpw",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "htu"
+        }
+      ]
+    },
+    {
+      "name": "token_endpoint_htu_of_another_path",
+      "plane": "authority-plane",
+      "key": "es256",
+      "public_url": "https://authority.acme.internal:8443",
+      "path": "/authority/v1/token",
+      "request": {
+        "method": "POST",
+        "url": "https://authority.acme.internal:8443/authority/v1/token"
+      },
+      "access_token": null,
+      "jkt": null,
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000011",
+        "htm": "POST",
+        "htu": "https://authority.acme.internal:8443/authority/v1/tokens",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMTEiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9hdXRob3JpdHkuYWNtZS5pbnRlcm5hbDo4NDQzL2F1dGhvcml0eS92MS90b2tlbnMiLCJpYXQiOjE3OTcwOTY1MDAsIm5vbmNlIjoiZHBvcC12ZWN0b3JzLXJlcGxpY2Etbm9uY2UifQ.gSzCtX_nQc7CBQ77wJfAxZzm_lHuAs9bgSHg9-dCQ-IlLt62ez8zuC_0jIB6Nd8XsMV9UNLeYk-wZIIvD-uC3A",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "htu"
+        }
+      ]
+    },
+    {
+      "name": "wrong_ath",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000012",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "hYJ4W0JDmB1yW4ZWflZGc8UED0fzKRzrPF0fuJljSjc"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMTIiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NTAwLCJub25jZSI6ImRwb3AtdmVjdG9ycy1yZXBsaWNhLW5vbmNlIiwiYXRoIjoiaFlKNFcwSkRtQjF5VzRaV2ZsWkdjOFVFRDBmektSenJQRjBmdUpsalNqYyJ9.q07AMVDH4tZxYjmn3ZbmOGnGIk-K2HpACvXK1vB59W7-hze_gJBUmpdqobS76UhwmHFdlbdt0gVPYekXuk60Ew",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "ath"
+        }
+      ]
+    },
+    {
+      "name": "no_ath",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000013",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMTMiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NTAwLCJub25jZSI6ImRwb3AtdmVjdG9ycy1yZXBsaWNhLW5vbmNlIn0.uEs_8C9vcvrH9MDwlZ-jeE24UqBaDHCTPEkh9wdwV7WYOewRxp5uLmgcNRPBvECAFmU5-YdhvJ-vZWqtmlHzQg",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "ath"
+        }
+      ]
+    },
+    {
+      "name": "jkt_of_another_key",
+      "plane": "data-plane",
+      "key": "es384",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES384",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-384",
+          "x": "X3mHBayR_DWh_uf49fmm_V1p5d0Ln9bLIoJpIZ00dYu2F6Gto7iJWHR-lpHUpuIp",
+          "y": "UidQprCuIDLZ5XGzKqF1XzE0-4h6gRdWu2WmKolYs-Q9B9fD9CUu8TU6SZGMk-Fy"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000014",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMzg0IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0zODQiLCJ4IjoiWDNtSEJheVJfRFdoX3VmNDlmbW1fVjFwNWQwTG45YkxJb0pwSVowMGRZdTJGNkd0bzdpSldIUi1scEhVcHVJcCIsInkiOiJVaWRRcHJDdUlETFo1WEd6S3FGMVh6RTAtNGg2Z1JkV3UyV21Lb2xZcy1ROUI5ZkQ5Q1V1OFRVNlNaR01rLUZ5In19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMTQiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NTAwLCJub25jZSI6ImRwb3AtdmVjdG9ycy1yZXBsaWNhLW5vbmNlIiwiYXRoIjoibk43TGo5enJUeWR2UkJUYUdEZmxocGZuZk9XNW1oZ1hRZjN0bUlSS1NwQSJ9.456iWkXbk22zaprMcgJct3l3Yzs4lPjEFxUoJjPlaf6bFzgOjg6frkFNzq0Icyueyo-nwIyhm3Z78oTpjyjCAYt2Gsk_x_3u5bRdo0QCccQCrcs6V6kI6EXqMScCUbRK",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "jkt"
+        }
+      ]
+    },
+    {
+      "name": "iat_too_old",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000015",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096439,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMTUiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NDM5LCJub25jZSI6ImRwb3AtdmVjdG9ycy1yZXBsaWNhLW5vbmNlIiwiYXRoIjoibk43TGo5enJUeWR2UkJUYUdEZmxocGZuZk9XNW1oZ1hRZjN0bUlSS1NwQSJ9.Fx24OGCOEyKUykZ9AnsqRktnn6SpifTWmYJOFsSnixR-zSu6KnvfYCzyz5XXKQndHTCtC0w3XddlNPRjcyoHqQ",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "iat"
+        }
+      ]
+    },
+    {
+      "name": "iat_too_far_ahead",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000016",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096561,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMTYiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NTYxLCJub25jZSI6ImRwb3AtdmVjdG9ycy1yZXBsaWNhLW5vbmNlIiwiYXRoIjoibk43TGo5enJUeWR2UkJUYUdEZmxocGZuZk9XNW1oZ1hRZjN0bUlSS1NwQSJ9.zOCczth0EguwkMV8pQomX9E8lJ75PX9lUJM2oRSQgx-W_oRpVQQSJVF5B0pl79-GpomKbU1dI0ukYghomWY0jw",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "iat"
+        }
+      ]
+    },
+    {
+      "name": "iat_not_a_number",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000017",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": "1797096500",
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMTciLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoiMTc5NzA5NjUwMCIsIm5vbmNlIjoiZHBvcC12ZWN0b3JzLXJlcGxpY2Etbm9uY2UiLCJhdGgiOiJuTjdMajl6clR5ZHZSQlRhR0RmbGhwZm5mT1c1bWhnWFFmM3RtSVJLU3BBIn0.DC2cS9SSK5YkHWQnLCHirwSFIYWsYAAQfdmIohYeeXxqvhho0Dap-4R9X6aO_K2loWrIh0iQ_rHKhtSzACPN3Q",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "iat"
+        }
+      ]
+    },
+    {
+      "name": "typ_jwt",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "JWT",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000018",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJKV1QiLCJhbGciOiJFUzI1NiIsImp3ayI6eyJrdHkiOiJFQyIsImNydiI6IlAtMjU2IiwieCI6IlVIY096RWpGYlM1MzJ1VzR6V3k3M29jWnNBVUM4VWdpUEVSUHpheGdTSzAiLCJ5IjoiMmJXR3FOQkJCNURzX05SNWs5UEdmaDIxRklNd2pPZU9Jb19DYzJ3VTlxRSJ9fQ.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMTgiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NTAwLCJub25jZSI6ImRwb3AtdmVjdG9ycy1yZXBsaWNhLW5vbmNlIiwiYXRoIjoibk43TGo5enJUeWR2UkJUYUdEZmxocGZuZk9XNW1oZ1hRZjN0bUlSS1NwQSJ9.z4LF3kx8QkepueZeQMDTUPOohpSK3dh3l7i6RFE7Hf4_0nthSarT3E8bHLLCKPajjDqEbk-H3tcWbDtCiaCCNg",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "typ"
+        }
+      ]
+    },
+    {
+      "name": "no_typ",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000019",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJhbGciOiJFUzI1NiIsImp3ayI6eyJrdHkiOiJFQyIsImNydiI6IlAtMjU2IiwieCI6IlVIY096RWpGYlM1MzJ1VzR6V3k3M29jWnNBVUM4VWdpUEVSUHpheGdTSzAiLCJ5IjoiMmJXR3FOQkJCNURzX05SNWs5UEdmaDIxRklNd2pPZU9Jb19DYzJ3VTlxRSJ9fQ.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMTkiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NTAwLCJub25jZSI6ImRwb3AtdmVjdG9ycy1yZXBsaWNhLW5vbmNlIiwiYXRoIjoibk43TGo5enJUeWR2UkJUYUdEZmxocGZuZk9XNW1oZ1hRZjN0bUlSS1NwQSJ9.xboqaO_Te34nZrfltTnhcvmoeCjMPyX9jB7B28rmZ2UeIOPBGPE0QGYwqx-3epl9PlSntdJwNnzIsNrYQclq1g",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "typ"
+        }
+      ]
+    },
+    {
+      "name": "alg_none",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "none",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-00000000001a",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6Im5vbmUiLCJqd2siOnsia3R5IjoiRUMiLCJjcnYiOiJQLTI1NiIsIngiOiJVSGNPekVqRmJTNTMydVc0eld5NzNvY1pzQVVDOFVnaVBFUlB6YXhnU0swIiwieSI6IjJiV0dxTkJCQjVEc19OUjVrOVBHZmgyMUZJTXdqT2VPSW9fQ2Myd1U5cUUifX0.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMWEiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NTAwLCJub25jZSI6ImRwb3AtdmVjdG9ycy1yZXBsaWNhLW5vbmNlIiwiYXRoIjoibk43TGo5enJUeWR2UkJUYUdEZmxocGZuZk9XNW1oZ1hRZjN0bUlSS1NwQSJ9.Md6OKYCf3Ezt6if_3rNQyPqv0t1AV0-ElGfoc5yK8WjbxNczKyYTdBFC2W_rHly0RVJLmPyiXU6gJdsoWgVAxw",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "alg"
+        }
+      ]
+    },
+    {
+      "name": "alg_symmetric",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "HS256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-00000000001b",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkhTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMWIiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NTAwLCJub25jZSI6ImRwb3AtdmVjdG9ycy1yZXBsaWNhLW5vbmNlIiwiYXRoIjoibk43TGo5enJUeWR2UkJUYUdEZmxocGZuZk9XNW1oZ1hRZjN0bUlSS1NwQSJ9.tCE-hdHPFkPEMolYgLuyZ8AwqnpiMHqpTpbbjMi7n2Qy9Tg6xspzviFsSU8Ab_gM2TaIXUH2OOT0d6Bm7t5bZQ",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "alg"
+        }
+      ]
+    },
+    {
+      "name": "alg_of_another_key_type",
+      "plane": "data-plane",
+      "key": "eddsa",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "OKP",
+          "crv": "Ed25519",
+          "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-00000000001c",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMWMiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NTAwLCJub25jZSI6ImRwb3AtdmVjdG9ycy1yZXBsaWNhLW5vbmNlIiwiYXRoIjoibk43TGo5enJUeWR2UkJUYUdEZmxocGZuZk9XNW1oZ1hRZjN0bUlSS1NwQSJ9.mbcKioIAaB1Gk6r9yuRpddVn5OM5J1B6aByHWN0MHCvFcJP5AivUWraTZQdAba3mC-SXzGoSYLuSjr8bplv0CQ",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "signature"
+        }
+      ]
+    },
+    {
+      "name": "signature_does_not_verify",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-00000000001d-altered",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMWQtYWx0ZXJlZCIsImh0bSI6IlBPU1QiLCJodHUiOiJodHRwczovL2RwLTAxLmJpbGxpbmcuYWNtZS5pbnRlcm5hbDo3NDQzL3Blcm1ndWFyZC5kYXRhLnYxLlBvbGljeURlY2lzaW9uUG9pbnQvRXZhbHVhdGUiLCJpYXQiOjE3OTcwOTY1MDAsIm5vbmNlIjoiZHBvcC12ZWN0b3JzLXJlcGxpY2Etbm9uY2UiLCJhdGgiOiJuTjdMajl6clR5ZHZSQlRhR0RmbGhwZm5mT1c1bWhnWFFmM3RtSVJLU3BBIn0.hdqlK58S2_kCAA2OJ3R0q0Mz4SBYncRSQO6VIoZQ6ciNAyyxO3KtvrZdEJX5CaRcqwHZnsvssuwxeE5ywzo-6A",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "signature"
+        }
+      ]
+    },
+    {
+      "name": "jwk_with_its_private_key",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE",
+          "d": "wT4xEOiU8C-uhjXuDblkfsO8omAS1eOrRYsfDURVCMo"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-00000000001e",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIiwiZCI6IndUNHhFT2lVOEMtdWhqWHVEYmxrZnNPOG9tQVMxZU9yUllzZkRVUlZDTW8ifX0.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMWUiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NTAwLCJub25jZSI6ImRwb3AtdmVjdG9ycy1yZXBsaWNhLW5vbmNlIiwiYXRoIjoibk43TGo5enJUeWR2UkJUYUdEZmxocGZuZk9XNW1oZ1hRZjN0bUlSS1NwQSJ9.0whr9MxeB63tRFc8otYieUgF-74ERiA0fFUX2KfDYAt4KpT_Z-7aoM7DkM8DhIgwf-ARuZmbfuIakaw7s6Adrg",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "private_key"
+        }
+      ]
+    },
+    {
+      "name": "no_jwk",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256"
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-00000000001f",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2In0.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMWYiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NTAwLCJub25jZSI6ImRwb3AtdmVjdG9ycy1yZXBsaWNhLW5vbmNlIiwiYXRoIjoibk43TGo5enJUeWR2UkJUYUdEZmxocGZuZk9XNW1oZ1hRZjN0bUlSS1NwQSJ9.j-2rvPoLNWjjg3GHFxYoJfyMy_OMZANhwJOUU4AmVpn4ZIwQ1r3Oyb3dCPruLUFI9-ffCClqhIPV6HuNJsnNjA",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "jwk"
+        }
+      ]
+    },
+    {
+      "name": "no_jti",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NTAwLCJub25jZSI6ImRwb3AtdmVjdG9ycy1yZXBsaWNhLW5vbmNlIiwiYXRoIjoibk43TGo5enJUeWR2UkJUYUdEZmxocGZuZk9XNW1oZ1hRZjN0bUlSS1NwQSJ9.3xr3K-9c5s4KpQg1RBkE83FefBNLRzqjqNnkDttbJtKIWKkj4Q80-z6sig965LzeKVySRkqIIP3dmxMlRLjlRw",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "jti"
+        }
+      ]
+    },
+    {
+      "name": "no_htu",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000021",
+        "htm": "POST",
+        "iat": 1797096500,
+        "nonce": "dpop-vectors-replica-nonce",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMjEiLCJodG0iOiJQT1NUIiwiaWF0IjoxNzk3MDk2NTAwLCJub25jZSI6ImRwb3AtdmVjdG9ycy1yZXBsaWNhLW5vbmNlIiwiYXRoIjoibk43TGo5enJUeWR2UkJUYUdEZmxocGZuZk9XNW1oZ1hRZjN0bUlSS1NwQSJ9.RXrWKo0Nl67wvm5A4hNA7eazv-LTnvWQa1lu-sWgXraAFlpT00YYej-7QWhLPg8lVzoa3GPOWyr0gobcEE2iyA",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "htu"
+        }
+      ]
+    },
+    {
+      "name": "no_nonce",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000022",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096500,
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMjIiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NTAwLCJhdGgiOiJuTjdMajl6clR5ZHZSQlRhR0RmbGhwZm5mT1c1bWhnWFFmM3RtSVJLU3BBIn0.bqdyPU-Tb3LFEoOyxYqSYEjGC2yCSZwR5JolL9vLLTqvC95e3ZGFwHd98HnFKSPy48_VnVy7p6GpI_5zf-AG6w",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "use_dpop_nonce",
+          "check": "nonce"
+        }
+      ]
+    },
+    {
+      "name": "another_nonce",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000023",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096500,
+        "nonce": "a-nonce-of-another-replica",
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMjMiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NTAwLCJub25jZSI6ImEtbm9uY2Utb2YtYW5vdGhlci1yZXBsaWNhIiwiYXRoIjoibk43TGo5enJUeWR2UkJUYUdEZmxocGZuZk9XNW1oZ1hRZjN0bUlSS1NwQSJ9.jK9LO0CuA2lsLWd7iC2ZeL2vq40biGwa2fvh2oqrZvkucc_uhNlaZcoNJ5K7oaUxGxxkl_giFEZHitjEkaX9eg",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "use_dpop_nonce",
+          "check": "nonce"
+        }
+      ]
+    },
+    {
+      "name": "nonce_not_text",
+      "plane": "data-plane",
+      "key": "es256",
+      "public_url": "https://dp-01.billing.acme.internal:7443",
+      "path": "/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+      "request": {
+        "method": "POST",
+        "url": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate"
+      },
+      "access_token": "eyJhbGciOiJFZERTQSIsImtpZCI6InRva2VucyIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJwZXJtZ3VhcmQ6Ly9hY21lLmNvbS9nbG9iYWwvZXUtd2VzdC0xL2FwcGxpY2F0aW9uL2NoZWNrb3V0In0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbi1ub3QtY2hlY2tlZC1ieS1kcG9w",
+      "jkt": "31XaKOWBSyliBiXjWuyFojkAwrmaKS9Y0DxSlIWjXbo",
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "ES256",
+        "jwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "UHcOzEjFbS532uW4zWy73ocZsAUC8UgiPERPzaxgSK0",
+          "y": "2bWGqNBBB5Ds_NR5k9PGfh21FIMwjOeOIo_Cc2wU9qE"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000024",
+        "htm": "POST",
+        "htu": "https://dp-01.billing.acme.internal:7443/permguard.data.v1.PolicyDecisionPoint/Evaluate",
+        "iat": 1797096500,
+        "nonce": 7,
+        "ath": "nN7Lj9zrTydvRBTaGDflhpfnfOW5mhgXQf3tmIRKSpA"
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiVUhjT3pFakZiUzUzMnVXNHpXeTczb2Nac0FVQzhVZ2lQRVJQemF4Z1NLMCIsInkiOiIyYldHcU5CQkI1RHNfTlI1azlQR2ZoMjFGSU13ak9lT0lvX0NjMndVOXFFIn19.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMjQiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9kcC0wMS5iaWxsaW5nLmFjbWUuaW50ZXJuYWw6NzQ0My9wZXJtZ3VhcmQuZGF0YS52MS5Qb2xpY3lEZWNpc2lvblBvaW50L0V2YWx1YXRlIiwiaWF0IjoxNzk3MDk2NTAwLCJub25jZSI6NywiYXRoIjoibk43TGo5enJUeWR2UkJUYUdEZmxocGZuZk9XNW1oZ1hRZjN0bUlSS1NwQSJ9.O4_9X99mm7Cq4kK2r06Rr8o960hn_X0nIKl_3gu8lNmLWbnLJwfuJurv_6-HWZx9B-9WY9wataDM-G7yAoOcqQ",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "invalid_dpop_proof",
+          "check": "nonce_type"
+        }
+      ]
+    },
+    {
+      "name": "token_endpoint_no_nonce",
+      "plane": "authority-plane",
+      "key": "eddsa",
+      "public_url": "https://authority.acme.internal:8443",
+      "path": "/authority/v1/token",
+      "request": {
+        "method": "POST",
+        "url": "https://authority.acme.internal:8443/authority/v1/token"
+      },
+      "access_token": null,
+      "jkt": null,
+      "header": {
+        "typ": "dpop+jwt",
+        "alg": "EdDSA",
+        "jwk": {
+          "kty": "OKP",
+          "crv": "Ed25519",
+          "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+        }
+      },
+      "claims": {
+        "jti": "0198f2aa-0000-7000-8000-000000000025",
+        "htm": "POST",
+        "htu": "https://authority.acme.internal:8443/authority/v1/token",
+        "iat": 1797096500
+      },
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiMTFxWUFZS3hDcmZWU183VHlXUUhPZzdoY3ZQYXBpTWxyd0lhYVBjSFVSbyJ9fQ.eyJqdGkiOiIwMTk4ZjJhYS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMjUiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9hdXRob3JpdHkuYWNtZS5pbnRlcm5hbDo4NDQzL2F1dGhvcml0eS92MS90b2tlbiIsImlhdCI6MTc5NzA5NjUwMH0.0uvUmSXMFS11cWKJjdkUBr5ZhnaSSBtnVPzaG0OQ9CBGdXcibL3VFtX1nyKk6tm2v-Luct3KXfTuxOuf_3NhDQ",
+      "outcomes": [
+        {
+          "accepted": false,
+          "code": "use_dpop_nonce",
+          "check": "nonce"
+        }
+      ]
+    }
+  ]
+}

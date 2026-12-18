@@ -4,11 +4,11 @@
 //! What a Plane is given: its own context, never the Host's (P1, P2).
 //!
 //! A Plane runs inside the Host, and the Host's [`ServerContext`] carries what only the Host may
-//! touch: the operations ring, the realms' rings and trails, the raw audit sink, the rings it
-//! maintains, every other Plane's handles, and the lifecycle of every component. [`PlaneContext`]
-//! is the Plane's view of it, built by the composition root for one Plane: what the Plane serves
-//! from, the handles the Host registered for that Plane and no other, and a [`PlaneHealth`] that
-//! reads the process's health and reports only the Plane's own requirements and services.
+//! touch: the operations ring, the raw audit sink, the rings it maintains, every other Plane's
+//! handles, and the lifecycle of every component. [`PlaneContext`] is the Plane's view of it,
+//! built by the composition root for one Plane: what the Plane serves from, the handles the Host
+//! registered for that Plane and no other, and a [`PlaneHealth`] that reads the process's health
+//! and reports only the Plane's own requirements and services.
 //!
 //! The split is by type: none of the Host's accessors exists here, so a Plane cannot reach them
 //! however it is written. `scripts/check-composition-root.sh` keeps [`PlaneContext::new`] and
@@ -44,14 +44,23 @@ impl<'a> PlaneContext<'a> {
         self.plane
     }
 
+    /// What the Plane answers as, its attestation's identifier; `None` when the composition read
+    /// no attestation for it.
+    pub fn identifier(&self) -> Option<&crate::identifier::Identifier> {
+        self.server.identifier(self.plane)
+    }
+
     /// The identity of the product the Plane belongs to.
     pub fn identity(&self) -> &ProductIdentity {
         self.server.identity()
     }
 
-    /// The effective configuration.
+    /// The effective configuration: the Plane's own, its kind's section the entry of its space,
+    /// when the Host runs it as one of several of its kind.
     pub fn config(&self) -> &Config {
-        self.server.config()
+        self.server
+            .plane_instance(self.plane)
+            .map_or_else(|| self.server.config(), |instance| &instance.config)
     }
 
     /// Where the numbers the Plane records about itself go.
@@ -59,9 +68,13 @@ impl<'a> PlaneContext<'a> {
         self.server.metrics()
     }
 
-    /// The catalog of zones and ledgers, when this build composed one.
+    /// The catalog of zones and ledgers, when this build composed one: the Plane's own, kept in
+    /// its space, when the Host runs it as one of its instances.
     pub fn catalog(&self) -> Option<&Arc<dyn Catalog>> {
-        self.server.catalog()
+        match self.server.plane_instance(self.plane) {
+            Some(instance) => instance.catalog.as_ref(),
+            None => self.server.catalog(),
+        }
     }
 
     /// The handles the Host registered for this Plane, as the type the composition stored them as.
@@ -160,6 +173,19 @@ impl PlaneHealth {
         self.health
             .lifecycle()
             .wait(self.plane, requirement, reason, now);
+    }
+
+    /// Names the Plane's `capability` unavailable for `reason`, its phase and readiness untouched:
+    /// what serves keeps serving, and the paths that need the capability refuse on their own.
+    pub fn degrade(&self, capability: &str, reason: impl Into<String>) {
+        self.health
+            .lifecycle()
+            .degrade(self.plane, capability, reason);
+    }
+
+    /// Withdraws a [`PlaneHealth::degrade`].
+    pub fn restore(&self, capability: &str) {
+        self.health.lifecycle().restore(self.plane, capability);
     }
 
     /// Holds the process's readiness under `key`, reported as the Host's degraded `capability`

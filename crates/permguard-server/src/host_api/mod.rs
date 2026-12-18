@@ -1,19 +1,26 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Host listener (WP-2.5): REST under `/host/v1` and gRPC in `permguard.host.v1`, on one
-//! port, over the one facade `permguard_host::api::HostApi`. The handlers here decode, hand the
-//! actor the boundary decided to the facade, and map its answer onto the wire; nothing is
-//! decided in this module.
+//! The Host's two APIs (`req1-iam-community.md` APIs), over the one facade
+//! `permguard_host::api::HostApi`. The handlers here decode, hand the actor the boundary decided
+//! to the facade, and map its answer onto the wire; nothing is decided in this module.
 //!
-//! The listener is the `admin` section of the configuration: `admin.addr`, `admin.tls` and
-//! `admin.allow` (owner decision, 2026-10-06). TLS is required and mutual TLS with it, except on
-//! a loopback bind under `development_mode`; `admin.allow` is a peer gate before the credential
-//! mapper; every route authorizes with the caller's access token, or the bootstrap principal.
+//! | API            | Listener                          | Serves                                    |
+//! | -------------- | --------------------------------- | ----------------------------------------- |
+//! | Operations API | `admin`, `5444`: [`HostApiService`] | REST under `/host/v1`, gRPC in `permguard.host.v1`, for operators |
+//! | Peer API       | `peer`, `5445`: [`PeerApiService`]  | The PeerChannel: membership requests, joins, task sessions; Key registration at a Control, Audit or Inventory Plane: `RegistrationService`, `/host/v1/registrations/…`; `audit.ship` and `inventory.report`: `SharedPlaneService`, `/host/v1/audit-ship`, `/host/v1/inventory-report` |
+//!
+//! The Operations API is the `admin` section of the configuration: `admin.addr` and `admin.tls`
+//! (owner decision, 2026-10-06). TLS is required and mutual TLS with it, `client_auth:
+//! attestation`, except on a loopback bind under `development_mode`; every route authorizes with
+//! the caller's access token, or the recovery principal. The Peer API is `peer.addr`: one listener
+//! for every space of the Host, each space's attestation picked by the server name its caller
+//! asks, a token's `aud` held to that space.
 
 pub mod grpc;
 pub mod http;
 pub mod peer;
+pub mod peer_service;
 pub mod service;
 pub(crate) mod wire;
 
@@ -31,19 +38,92 @@ use tonic::service::RoutesBuilder;
 use permguard_core::Disclosure;
 use permguard_host::api::HostApi;
 
+pub use peer_service::PeerApiService;
+
+/// The largest message `SharedPlaneService` reads: a batch or a report of 1 MiB, base64url in
+/// REST and raw here, with room for its framing.
+const SHARED_PLANE_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
 pub use service::HostApiService;
 
-/// The `component` every record of the listener carries.
+/// The `component` every record of the Operations API's listener carries.
 pub const COMPONENT: &str = "host-api";
+/// The `component` every record of the Peer API's listener carries.
+pub const PEER_COMPONENT: &str = "peer-api";
 
-/// Both transports of the Host API on one router: the REST routes and the gRPC services, the
-/// path nothing serves answered as the protocol's own "no such thing".
+/// The Operations API, both transports on one router: the REST routes and the gRPC services, the
+/// path nothing serves answered as the protocol's own "no such thing". The PeerChannel is the Peer
+/// API's: here it is `UNIMPLEMENTED`.
 pub fn routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
     let rest = http::routes(Arc::clone(&api), disclosure);
     crate::plane::shared_port(rest, grpc_routes(api, disclosure).into_axum_router())
 }
 
-/// The gRPC services of the Host API, for a composition that serves them on their own.
+/// The Peer API (`req1-iam-community.md` APIs): the PeerChannel, on which membership requests,
+/// joins, task sessions and audit shipping are each a frame of a peer session, the Host
+/// identity's document a peer reads to know whom that channel proves, and Key registration at a
+/// Control, Audit or Inventory Plane of this Host, `RegistrationService` and its REST routes, and
+/// `audit.ship` and `inventory.report` to the Audit and Inventory Plane of this Host,
+/// `SharedPlaneService` and its REST routes, each call under the token of its caller; every other
+/// path is the Operations API's, `UNIMPLEMENTED` here.
+pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
+    let mut routes = RoutesBuilder::default();
+    let peer_served = grpc::Served::new(Arc::clone(&api), disclosure).on_the_peer_api();
+    routes.add_service(
+        v1::identity_service_server::IdentityServiceServer::new(peer_served.clone())
+            .max_decoding_message_size(peer::MAX_MESSAGE_BYTES),
+    );
+    routes.add_service(
+        v1::registration_service_server::RegistrationServiceServer::new(peer_served.clone()),
+    );
+    routes.add_service(
+        v1::shared_plane_service_server::SharedPlaneServiceServer::new(peer_served)
+            .max_decoding_message_size(SHARED_PLANE_MESSAGE_BYTES),
+    );
+    let registration = format!(
+        "/{}",
+        <v1::registration_service_server::RegistrationServiceServer<grpc::Served> as tonic::server::NamedService>::NAME
+    );
+    let shared = format!(
+        "/{}",
+        <v1::shared_plane_service_server::SharedPlaneServiceServer<grpc::Served> as tonic::server::NamedService>::NAME
+    );
+    let served = [
+        peer::channel_path(),
+        format!(
+            "/{}/GetIdentity",
+            permguard_core::domains::grpc::HOST_IDENTITY_SERVICE
+        ),
+        format!("{registration}/Challenge"),
+        format!("{registration}/Enroll"),
+        format!("{registration}/Register"),
+        format!("{shared}/Ship"),
+        format!("{shared}/ShipHeartbeat"),
+        format!("{shared}/Report"),
+        format!("{shared}/ReportHeartbeat"),
+    ];
+    let grpc = routes
+        .routes()
+        .into_axum_router()
+        .layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let answered = served.iter().any(|path| request.uri().path() == path);
+                async move {
+                    if answered {
+                        return next.run(request).await;
+                    }
+                    tonic::Status::unimplemented(
+                        "the Peer API serves the PeerChannel, the Host identity, Key registration, \
+                         `audit.ship` and `inventory.report` alone: operators use the Operations \
+                         API, `admin.addr`",
+                    )
+                    .into_http()
+                }
+            },
+        ));
+    crate::plane::shared_port(http::peer_routes(api, disclosure), grpc)
+}
+
+/// The gRPC services of the Operations API, for a composition that serves them on their own.
 pub fn grpc_routes(api: Arc<HostApi>, disclosure: Disclosure) -> tonic::service::Routes {
     let mut routes = RoutesBuilder::default();
     let served = grpc::Served::new(api, disclosure);
@@ -55,6 +135,9 @@ pub fn grpc_routes(api: Arc<HostApi>, disclosure: Disclosure) -> tonic::service:
         served.clone(),
     ));
     routes.add_service(v1::membership_service_server::MembershipServiceServer::new(
+        served.clone(),
+    ));
+    routes.add_service(v1::grant_service_server::GrantServiceServer::new(
         served.clone(),
     ));
     routes.add_service(v1::evidence_service_server::EvidenceServiceServer::new(

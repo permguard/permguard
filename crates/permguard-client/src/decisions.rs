@@ -20,6 +20,7 @@
 // An import one transport alone uses is idle in a build that carries the other alone.
 #![cfg_attr(not(all(feature = "http", feature = "grpc")), allow(unused_imports))]
 
+use permguard_core::identifier::Tenant;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -72,6 +73,8 @@ pub fn client(
 pub enum ReadScope {
     /// One tenant's records.
     Tenant {
+        /// The tenant the zone belongs to: only its records are read.
+        tenant: Tenant,
         /// The zone that owns them.
         zone: String,
         /// The ledger they were decided from.
@@ -79,11 +82,22 @@ pub enum ReadScope {
     },
     /// One producer's whole stream — the privileged, deployment-wide read.
     Stream {
+        /// The tenant whose runs alone are looked in.
+        tenant: Tenant,
         /// The producer.
         pdp_id: String,
         /// Which incarnation of it.
         instance: String,
     },
+}
+
+impl ReadScope {
+    /// The tenant the scope names.
+    pub fn tenant(&self) -> Tenant {
+        match self {
+            Self::Tenant { tenant, .. } | Self::Stream { tenant, .. } => *tenant,
+        }
+    }
 }
 
 /// What a reader is asking for: how far, from where, and to what end.
@@ -268,9 +282,11 @@ pub trait DecisionReader {
     ///
     /// The shape is the signers document both transports serve: the receiver's `acked` frontier
     /// and the `spans`, each carrying `from`, `kid` and the public JWK itself. The bounds are an
-    /// inclusive offset range; zero means unbounded on that side.
+    /// inclusive offset range; zero means unbounded on that side. The run is looked for among the
+    /// runs of `tenant` alone.
     fn signers(
         &self,
+        tenant: Tenant,
         pdp_id: &str,
         instance: &str,
         from_seq: u64,
@@ -320,13 +336,14 @@ impl DecisionReader for HttpSink {
 
     fn signers(
         &self,
+        tenant: Tenant,
         pdp_id: &str,
         instance: &str,
         from_seq: u64,
         until_seq: u64,
     ) -> Result<serde_json::Value, ReadError> {
         let mut path = format!(
-            "/decisions/v1/streams/{}/{}/signers?",
+            "/decisions/v1/streams/{}/{}/signers?tenant={tenant}",
             crate::encode::value(pdp_id),
             crate::encode::value(instance)
         );
@@ -381,13 +398,21 @@ impl DecisionReader for HttpSink {
         // a caller chose, and one carrying a URL delimiter would otherwise change which request
         // this is rather than being refused.
         let mut path = match scope {
-            ReadScope::Tenant { zone, ledger } => format!(
-                "/decisions/v1/zones/{}/ledgers/{}/records?",
+            ReadScope::Tenant {
+                tenant,
+                zone,
+                ledger,
+            } => format!(
+                "/decisions/v1/zones/{}/ledgers/{}/records?tenant={tenant}",
                 crate::encode::value(zone),
                 crate::encode::value(ledger)
             ),
-            ReadScope::Stream { pdp_id, instance } => format!(
-                "/decisions/v1/streams/{}/{}/records?",
+            ReadScope::Stream {
+                tenant,
+                pdp_id,
+                instance,
+            } => format!(
+                "/decisions/v1/streams/{}/{}/records?tenant={tenant}",
                 crate::encode::value(pdp_id),
                 crate::encode::value(instance)
             ),

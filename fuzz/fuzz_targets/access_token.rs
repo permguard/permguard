@@ -16,7 +16,10 @@ fn anchor() -> &'static Anchor {
     static ANCHOR: OnceLock<Anchor> = OnceLock::new();
     ANCHOR.get_or_init(|| Anchor {
         issuer: ISSUER.to_owned(),
-        audience: "permguard".to_owned(),
+        authority: permguard_core::identifier::Identifier::parse(
+            "permguard://authority.example/global/local/authority-plane",
+        )
+        .unwrap_or_else(|_| unreachable!("a constant identifier")),
         keys: vec![PinnedKey {
             kid: "authority.tokens:k1".to_owned(),
             algorithm: "EdDSA",
@@ -26,7 +29,8 @@ fn anchor() -> &'static Anchor {
                 0xf7, 0x07, 0x51, 0x1a,
             ],
         }],
-        bound_only: false,
+        regulated: false,
+        max_staleness: 300,
     })
 }
 
@@ -37,8 +41,15 @@ fuzz_target!(|data: &[u8]| {
     let _ = access_tokens::is_access_token(token);
     let _ = access_tokens::key_id_of(token);
     let lists = HeldLists::in_memory();
+    let listener = access_tokens::Listener {
+        profile: permguard_core::authz::ListenerProfile::Tls,
+        certificate: None,
+        audiences: &[],
+        scheme: permguard_core::authz::TokenScheme::Bearer,
+        proof: None,
+    };
     assert!(
-        access_tokens::verify(token, anchor(), &lists, 1_800_000_000).is_err(),
+        access_tokens::verify(token, anchor(), &lists, 1_800_000_000, &listener).is_err(),
         "nothing verifies without the list it names"
     );
     // A status list token comes over the same network, from the same Authority Plane.

@@ -12,6 +12,7 @@
 //! ```text
 //! endpoint:    flag  >  environment  >  configuration file  >  compiled default
 //! zone/ledger: flag  >  workspace  >  whatever the request states
+//! tenant:      --tenant beside the flags, `application` when left out  >  the workspace's
 //! ```
 //!
 //! The endpoint follows the layered pipeline every setting in this CLI
@@ -32,13 +33,14 @@ use permguard_client::TlsOptions;
 use crate::args::Globals;
 use crate::engine::{FsStore, Workspace};
 use crate::failure::Failure;
-use crate::session;
 use crate::settings::Store;
 use crate::trace::Trace;
 
 /// What a command was told, before the workspace and the settings are read.
 #[derive(Debug, Default, Clone)]
 pub struct Asked {
+    /// `--tenant`, when the caller named one: the tenant of `--zone`, or of a producer stream.
+    pub tenant: Option<String>,
     /// `--zone`, when the caller named one.
     pub zone: Option<String>,
     /// `--ledger`, when the caller named one.
@@ -52,6 +54,11 @@ pub struct Asked {
 pub struct Target {
     /// The endpoint, resolved through the layers.
     pub endpoint: String,
+    /// The Plane's identifier: what its token is asked for.
+    pub identifier: permguard_core::identifier::Identifier,
+    /// The tenant of the zone to act on: `--tenant`, `application` when left out, or the tenant
+    /// the workspace tracks (`req1-iam-community.md` CL CLI: "`--tenant` beside `--zone`").
+    pub tenant: permguard_core::identifier::Tenant,
     /// The zone to act on, when anything named one.
     pub zone: Option<String>,
     /// The ledger to act on, when anything named one.
@@ -72,32 +79,212 @@ impl Target {
     }
 }
 
-/// Resolves the endpoint a command sends to, and the store it is about.
-///
-/// `setting` is the settings key whose layers name the endpoint — the data
-/// plane's for a decision, the control plane's for an administrative command —
-/// so this stays one function rather than one per surface.
+/// The tenant `--tenant` names wherever a zone is named: `application` when left out
+/// (`req1-iam-community.md` CL CLI), `administration`, `application` or a UUID in lower case.
+pub fn tenant(named: Option<&str>) -> Result<permguard_core::identifier::Tenant, Failure> {
+    match named {
+        None => Ok(permguard_core::identifier::Tenant::Application),
+        Some(named) => permguard_core::identifier::Tenant::parse(named).ok_or_else(|| {
+            Failure::usage(format!(
+                "--tenant `{named}` is not a tenant: `administration`, `application` or a UUID in \
+                 lower case"
+            ))
+        }),
+    }
+}
+
+/// A Plane a command talks to (`req1-iam-community.md` CLI, Workspace remotes, Resolution).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Plane {
+    Control,
+    Data,
+}
+
+impl Plane {
+    fn identifier_key(self) -> &'static str {
+        match self {
+            Self::Control => "control-plane.identifier",
+            Self::Data => "data-plane.identifier",
+        }
+    }
+
+    fn endpoint_key(self) -> &'static str {
+        match self {
+            Self::Control => "control-plane.endpoint",
+            Self::Data => "data-plane.endpoint",
+        }
+    }
+
+    fn flags(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Control => ("--control-plane", "--control-endpoint"),
+            Self::Data => ("--data-plane", "--data-endpoint"),
+        }
+    }
+
+    fn kind(self) -> permguard_core::identifier::Kind {
+        match self {
+            Self::Control => permguard_core::identifier::Kind::ControlPlane,
+            Self::Data => permguard_core::identifier::Kind::DataPlane,
+        }
+    }
+}
+
+/// A Plane, by the identifier its token is asked for, and the address it is reached at.
+#[derive(Debug, Clone)]
+pub struct Reached {
+    pub identifier: permguard_core::identifier::Identifier,
+    pub endpoint: String,
+}
+
+/// The Plane `plane` a command talks to: its identifier, `--control-plane` or `--data-plane`,
+/// their variable or setting, required, with no default; and its address, `--control-endpoint`
+/// or `--data-endpoint`, their variable or setting, which override resolution, else resolved
+/// from the identifier (`req1-iam-community.md` CL CLI, Resolution).
+pub fn plane(
+    plane: Plane,
+    globals: &Globals,
+    store: &Store,
+    trace: &Trace,
+) -> Result<Reached, Failure> {
+    use permguard_core::identifier::Identifier;
+    let (identifier_flag, endpoint_flag) = plane.flags();
+    let flagged = match plane {
+        Plane::Control => globals.control_plane.as_deref(),
+        Plane::Data => globals.data_plane.as_deref(),
+    };
+    let key = plane.identifier_key();
+    let setting = crate::settings::setting(key)
+        .ok_or_else(|| Failure::internal(format!("`{key}` is not a setting")))?;
+    let named = crate::settings::resolve(
+        setting,
+        store.file(),
+        flagged,
+        &crate::settings::environment,
+    );
+    if named.value.trim().is_empty() {
+        return Err(Failure::usage(format!(
+            "no {key} is configured: the Plane a command talks to is named by its identifier, \
+             with no default; pass {identifier_flag}, set {}, or run `permguard config set {key} \
+             <identifier>`",
+            setting.env
+        )));
+    }
+    let identifier = Identifier::parse(named.value.trim())
+        .ok()
+        .filter(|identifier| identifier.kind() == plane.kind())
+        .ok_or_else(|| {
+            Failure::usage(format!(
+                "{key} is `{}` (from the {}), which is not a `{}` identifier: \
+                 permguard://<org>/<partition>/<region>/{}/<name>",
+                named.value,
+                named.origin,
+                plane.kind(),
+                plane.kind()
+            ))
+        })?;
+    trace.say(format!("{key} = {identifier} [{}]", named.origin));
+    let endpoint_flag_value = match plane {
+        Plane::Control => globals.control_endpoint.as_deref(),
+        Plane::Data => globals.data_endpoint.as_deref(),
+    };
+    let given = match endpoint_flag_value {
+        Some(value) => Some(value.to_owned()),
+        None => setting_value(plane.endpoint_key(), store).map(|(value, _)| value),
+    };
+    let resolved = crate::resolve::address(
+        &identifier,
+        given.as_deref(),
+        store.file().resolve_entries(),
+    )
+    .map_err(|error| {
+        Failure::usage(match &given {
+            Some(_) => format!("{endpoint_flag} or {}: {error}", plane.endpoint_key()),
+            None => error,
+        })
+    })?;
+    let endpoint = permguard_client::Endpoint::parse(&resolved.address)
+        .map(|endpoint| endpoint.to_string())
+        .map_err(|error| Failure::usage(error.to_string()))?;
+    trace.say(format!(
+        "{identifier} is reached at {endpoint} [{}]",
+        resolved.by
+    ));
+    proved_transport(globals, store, &identifier, &endpoint)?;
+    Ok(Reached {
+        identifier,
+        endpoint,
+    })
+}
+
+/// Refuses the Plane `identifier` at `address` in the clear once `auth.client.platform_anchor` is
+/// set (D-1069, D-883): the anchor says every Plane proves its identifier before anything is
+/// sent, and an `http://` or `grpc://` address has no certificate to prove it with, so nothing is
+/// sent there. Without an anchor a development workspace reaches it with no credential and no
+/// proof (D-1036).
+pub fn proved_transport(
+    globals: &Globals,
+    store: &Store,
+    identifier: &impl std::fmt::Display,
+    address: &str,
+) -> Result<(), Failure> {
+    let scheme = address
+        .split_once("://")
+        .map(|(scheme, _)| scheme.to_ascii_lowercase());
+    if !matches!(scheme.as_deref(), Some("http" | "grpc")) {
+        return Ok(());
+    }
+    let Some(anchor) = crate::platform::anchor(globals, store)? else {
+        return Ok(());
+    };
+    let secure = if scheme.as_deref() == Some("http") {
+        "https://"
+    } else {
+        "grpcs://"
+    };
+    Err(Failure::usage(format!(
+        "{identifier} is reached at `{address}`, in the clear: auth.client.platform_anchor \
+         (`{}`) asks every Plane to prove its identifier before anything is sent, which only \
+         TLS can: reach it as {secure} instead",
+        anchor.file
+    ))
+    .named("validation", permguard_core::codes::client::TLS_EXPECTED))
+}
+
+/// Resolves the Plane a command sends to, and the store it is about.
 pub fn resolve(
-    setting: &str,
-    flag: Option<&str>,
+    plane_of: Plane,
     asked: &Asked,
     globals: &Globals,
     store: &Store,
     trace: &Trace,
 ) -> Result<Target, Failure> {
-    let endpoint = session::resolve_endpoint_url(setting, flag, store, trace)?;
+    // Read before anything is reached: a tenant that is none is the caller's to fix.
+    let tenant_asked = tenant(asked.tenant.as_deref())?;
+    let reached = plane(plane_of, globals, store, trace)?;
+    let endpoint = reached.endpoint.clone();
+    let identifier = reached.identifier;
+    let target = |tenant, zone, ledger, ids, origin| Target {
+        endpoint: endpoint.clone(),
+        identifier: identifier.clone(),
+        tenant,
+        zone,
+        ledger,
+        ids,
+        origin,
+    };
 
     // The flags win, always: they are the most specific thing anybody said.
     if let (Some(zone), Some(ledger)) = (&asked.zone, &asked.ledger) {
-        trace.say(format!("store = {zone}/{ledger} [flags]"));
+        trace.say(format!("store = {tenant_asked}/{zone}/{ledger} [flags]"));
 
-        return Ok(Target {
-            endpoint,
-            zone: Some(zone.clone()),
-            ledger: Some(ledger.clone()),
-            ids: None,
-            origin: "flag",
-        });
+        return Ok(target(
+            tenant_asked,
+            Some(zone.clone()),
+            Some(ledger.clone()),
+            None,
+            "flag",
+        ));
     }
     if asked.zone.is_some() != asked.ledger.is_some() {
         return Err(Failure::usage(
@@ -108,13 +295,7 @@ pub fn resolve(
     if asked.ignore_workspace {
         trace.say("store = whatever the request states [--ignore-workspace]");
 
-        return Ok(Target {
-            endpoint,
-            zone: None,
-            ledger: None,
-            ids: None,
-            origin: "payload",
-        });
+        return Ok(target(tenant_asked, None, None, None, "payload"));
     }
 
     // A person standing in a checked-out ledger means this ledger.
@@ -123,47 +304,144 @@ pub fn resolve(
     if let Ok(config) = workspace.config()
         && let Some(tracked) = config.ledger
     {
+        // The workspace names its ledger's tenant with its zone: a `--tenant` alone would name
+        // the tenant of a zone nobody named.
+        if asked.tenant.is_some() {
+            return Err(Failure::usage(
+                "--tenant names the tenant of --zone: state --zone and --ledger with it, or leave \
+                 it out to act on the ledger this workspace tracks, in its own tenant",
+            ));
+        }
+        let tracked_tenant = permguard_core::identifier::Tenant::parse(&tracked.tenant)
+            .ok_or_else(|| {
+                Failure::usage(format!(
+                    "the workspace tracks a ledger of the tenant `{}`, which is not a tenant: \
+                     check it out again",
+                    tracked.tenant
+                ))
+            })?;
         trace.say(format!(
-            "store = {}/{} [workspace]",
-            tracked.zone, tracked.ledger
+            "store = {}/{}/{} [workspace]",
+            tracked_tenant, tracked.zone, tracked.ledger
         ));
 
         let ids = (!tracked.zone_id.is_empty() && !tracked.ledger_id.is_empty())
             .then(|| (tracked.zone_id.clone(), tracked.ledger_id.clone()));
-        return Ok(Target {
-            endpoint,
-            zone: Some(tracked.zone),
-            ledger: Some(tracked.ledger),
+        return Ok(target(
+            tracked_tenant,
+            Some(tracked.zone),
+            Some(tracked.ledger),
             ids,
-            origin: "workspace",
-        });
+            "workspace",
+        ));
     }
 
     trace.say("store = whatever the request states [no workspace]");
 
-    Ok(Target {
-        endpoint,
-        zone: None,
-        ledger: None,
-        ids: None,
-        origin: "payload",
-    })
+    Ok(target(tenant_asked, None, None, None, "payload"))
 }
 
-/// The operator's material for every network command (TC-1): the TLS paths a flag states, or
-/// the configuration; the key by `tls.key_ref` (`env:NAME` or `file:PATH`) instead of a file; and
-/// the bearer token from `--token-file` or `auth.token_file`. A relative path from a flag or the
-/// environment is resolved against the working directory, one from the configuration file
-/// against that file's directory (owner decision of 2026-10-10), so no file planted where a
-/// command runs becomes a trust anchor. Nothing secret is ever traced: `-v` names the files,
-/// never what they hold.
-pub fn tls(globals: &Globals, store: &Store, trace: &Trace) -> Result<TlsOptions, Failure> {
+/// What a connection toward `resource`, a Plane's or a Host's identifier, the Authority Plane when
+/// `None`, shows and sends (`req1-iam-community.md` CLI, After the token): the configured
+/// credential, one at most, its token asked for that destination and of the listener's profile;
+/// or the token a file gives, as it is. A relative path from a flag or the environment is resolved
+/// against the working directory, one from the configuration file against that file's directory
+/// (owner decision of 2026-10-10). Nothing secret is ever traced.
+pub fn tls(
+    globals: &Globals,
+    store: &Store,
+    trace: &Trace,
+    resource: Option<&permguard_core::identifier::Identifier>,
+) -> Result<TlsOptions, Failure> {
     let mut options = base_tls(globals, store, trace)?;
-    // Without `--token-file`, the configured client's token: every Plane and Host API takes it.
-    if options.token.is_none()
-        && let Some(token) = crate::client_token::token(globals, store, trace)?
-    {
-        options.token = Some(token);
+    match crate::client_token::configured(globals, store, trace)? {
+        Some(crate::client_token::Configured::TokenFile(named)) => {
+            trace.say(format!("bearer token: {}", named.display()));
+            options.token = Some(read_token(&named)?);
+        }
+        Some(_) => {
+            if let Some(client) = crate::client_token::client(globals, store, trace)? {
+                let resource = resource.map(ToString::to_string);
+                trace.say(format!(
+                    "its token is asked for {}",
+                    resource.as_deref().unwrap_or("the Authority Plane")
+                ));
+                options.authorizer = Some(std::sync::Arc::new(client).toward(resource.as_deref()));
+            }
+        }
+        None => {}
+    }
+    Ok(options)
+}
+
+/// What a connection to the Plane `identifier` shows and sends, as [`tls`] says, and what its
+/// server proves before anything is sent: its certificate's one URI SAN is `identifier`, checked
+/// after its DNS name, whatever `--tls-skip-verify` says (`req1-iam-community.md` Who the server is,
+/// CL CLI; SEC-021).
+pub fn plane_tls(
+    globals: &Globals,
+    store: &Store,
+    trace: &Trace,
+    identifier: &permguard_core::identifier::Identifier,
+) -> Result<TlsOptions, Failure> {
+    let mut options = tls(globals, store, trace, Some(identifier))?;
+    trace.say(format!("its server must prove {identifier}"));
+    options.expect_identifier = Some(identifier.to_string());
+    Ok(options)
+}
+
+/// What a connection to the Operations API shows and sends (`req1-iam-community.md` APIs: a call
+/// carries a token for what it is about). Toward `resource`, the Host or a space a call is about,
+/// the configured credential's token for it, as [`tls`] gives it, once a Platform Plane names the
+/// Authority Plane to ask it of. Otherwise the Host's own material alone, the one credential
+/// configured checked first: the certificate on the connection, which the Host's recovery
+/// principal is recognised by, or the token a file gives. A credential that obtains its tokens, an
+/// access key or an SVID, is refused before anything is sent: its token is asked for a destination,
+/// and a call naming none has none to ask for, so no token of another destination, the Authority
+/// Plane's included, ever reaches whatever answers at `--host-endpoint` (After the token: one
+/// `aud` per destination).
+pub fn host_tls(
+    globals: &Globals,
+    store: &Store,
+    trace: &Trace,
+    resource: Option<&permguard_core::identifier::Identifier>,
+) -> Result<TlsOptions, Failure> {
+    if resource.is_some() && crate::platform::is_named(globals, store)? {
+        return tls(globals, store, trace, resource);
+    }
+    let mut options = base_tls(globals, store, trace)?;
+    match crate::client_token::configured(globals, store, trace)? {
+        None => {}
+        Some(crate::client_token::Configured::TokenFile(named)) => {
+            trace.say(format!("bearer token: {}", named.display()));
+            options.token = Some(read_token(&named)?);
+        }
+        Some(crate::client_token::Configured::Certificate { certificate, key }) => {
+            options.cert_file = Some(certificate);
+            match key {
+                crate::client_token::KeyOf::File(key) => options.key_file = Some(key),
+                crate::client_token::KeyOf::Pem(pem) => {
+                    options.key_pem = Some(permguard_client::tls::Credential::new(pem.to_vec()));
+                }
+            }
+        }
+        Some(asking) => {
+            return Err(Failure::usage(match resource {
+                None => format!(
+                    "{} asks its token for what a call is about, and this call names nothing: \
+                     name the Host with --host <identifier>, or a space with --space \
+                     <identifier>",
+                    asking.named()
+                ),
+                Some(resource) => format!(
+                    "{} asks its token for {resource} of the Authority Plane the Platform Plane \
+                     names: reach the Platform Plane at --platform-endpoint or \
+                     auth.client.platform_endpoint, or name it with --platform or \
+                     auth.client.platform",
+                    asking.named()
+                ),
+            }));
+        }
     }
     Ok(options)
 }
@@ -232,31 +510,44 @@ pub(crate) fn server_name_of(
     Ok(Some(value))
 }
 
-/// [`tls`] without the client's token: the operator's material and `--token-file` alone, what the
-/// Authority Plane's own connection starts from.
-pub fn base_tls(globals: &Globals, store: &Store, trace: &Trace) -> Result<TlsOptions, Failure> {
-    let path = |flag: &Option<std::path::PathBuf>, key: &str| -> Option<std::path::PathBuf> {
-        match flag {
+/// How the server's certificate is checked, and nothing of the client: its authority, its name,
+/// and whether verification is off.
+pub fn base_tls(globals: &Globals, store: &Store, _trace: &Trace) -> Result<TlsOptions, Failure> {
+    Ok(TlsOptions {
+        ca_file: match &globals.tls_ca_file {
             Some(flag) => Some(rooted_at(&globals.workdir, flag)),
-            None => configured(key, store, globals),
-        }
-    };
-    let mut options = TlsOptions {
-        ca_file: path(&globals.tls_ca_file, "tls.ca_file"),
-        cert_file: path(&globals.tls_cert_file, "tls.cert_file"),
+            None => configured("tls.ca_file", store, globals),
+        },
+        cert_file: None,
         key_file: None,
         server_name: server_name(globals, store)?,
         skip_verify: skip_verify(globals)?,
         key_pem: None,
         token: None,
+        authorizer: None,
+        server_trust: None,
+        expect_identifier: None,
+    })
+}
+
+/// The attestation the flags or the configuration name, a certificate and its key, when they
+/// name one: the key a flag (or its variable) names, then a reference, `tls.key_ref`, then the
+/// configuration file, where naming it twice is a mistake rather than a precedence. Half an
+/// attestation, a certificate without its key or a key without its certificate, is refused.
+pub fn attestation_files(
+    globals: &Globals,
+    store: &Store,
+    trace: &Trace,
+) -> Result<Option<(std::path::PathBuf, crate::client_token::KeyOf)>, Failure> {
+    use crate::client_token::KeyOf;
+    let certificate = match &globals.tls_cert_file {
+        Some(flag) => Some(rooted_at(&globals.workdir, flag)),
+        None => configured("tls.cert_file", store, globals),
     };
-    // The client key, the most specific statement winning: a flag (or its variable), then a
-    // reference in the environment, then the configuration file, where naming it twice is a
-    // mistake rather than a precedence.
     let key_file = setting_value("tls.key_file", store);
     let key_ref = setting_value("tls.key_ref", store);
-    if let Some(flag) = &globals.tls_key_file {
-        options.key_file = Some(rooted_at(&globals.workdir, flag));
+    let key = if let Some(flag) = &globals.tls_key_file {
+        Some(KeyOf::File(rooted_at(&globals.workdir, flag)))
     } else {
         match (key_ref, key_file) {
             (
@@ -269,32 +560,35 @@ pub fn base_tls(globals: &Globals, store: &Store, trace: &Trace) -> Result<TlsOp
                 ));
             }
             (Some((reference, origin)), _) => {
-                key_by_reference(&mut options, &reference, origin, store, globals, trace)?;
+                Some(key_by_reference(&reference, origin, store, globals, trace)?)
             }
-            (None, Some(_)) => options.key_file = configured("tls.key_file", store, globals),
-            (None, None) => {}
+            (None, Some(_)) => configured("tls.key_file", store, globals).map(KeyOf::File),
+            (None, None) => None,
         }
-    }
-    let token_file = match &globals.token_file {
-        Some(flag) => Some(rooted_at(&globals.workdir, flag)),
-        None => configured("auth.token_file", store, globals),
     };
-    if let Some(named) = token_file {
-        trace.say(format!("bearer token: {}", named.display()));
-        options.token = Some(read_token(&named)?);
+    match (certificate, key) {
+        (Some(certificate), Some(key)) => Ok(Some((certificate, key))),
+        (None, None) => Ok(None),
+        (Some(_), None) => Err(Failure::usage(
+            "the attestation's certificate is configured without its key: tls.key_file \
+             (--tls-key-file) or tls.key_ref",
+        )),
+        (None, Some(_)) => Err(Failure::usage(
+            "the attestation's key is configured without its certificate: tls.cert_file \
+             (--tls-cert-file)",
+        )),
     }
-    Ok(options)
 }
 
 /// The key a `tls.key_ref` names: a variable's PEM, or a file resolved as its origin resolves.
 fn key_by_reference(
-    options: &mut TlsOptions,
     reference: &str,
     origin: crate::settings::Origin,
     store: &Store,
     globals: &Globals,
     trace: &Trace,
-) -> Result<(), Failure> {
+) -> Result<crate::client_token::KeyOf, Failure> {
+    use crate::client_token::KeyOf;
     match reference.split_once(':') {
         Some(("env", name)) if !name.is_empty() => {
             trace.say(format!("client key: the variable {name} [tls.key_ref]"));
@@ -313,23 +607,20 @@ fn key_by_reference(
                     "`tls.key_ref` names the variable {name}, which is empty"
                 )));
             }
-            options.key_pem = Some(permguard_client::tls::Credential::new(pem));
+            Ok(KeyOf::Pem(zeroize::Zeroizing::new(pem.into_bytes())))
         }
         Some(("file", named)) if !named.is_empty() => {
             trace.say(format!("client key: {named} [tls.key_ref]"));
             let named = std::path::Path::new(named);
-            options.key_file = Some(match origin {
+            Ok(KeyOf::File(match origin {
                 crate::settings::Origin::File => rooted_at(&config_dir(store), named),
                 _ => rooted_at(&globals.workdir, named),
-            });
+            }))
         }
-        _ => {
-            return Err(Failure::usage(
-                "`tls.key_ref` is a reference: env:NAME or file:PATH",
-            ));
-        }
+        _ => Err(Failure::usage(
+            "`tls.key_ref` is a reference: env:NAME or file:PATH",
+        )),
     }
-    Ok(())
 }
 
 /// A setting the environment or the file states, with where it came from; never a compiled
@@ -366,7 +657,7 @@ fn config_dir(store: &Store) -> std::path::PathBuf {
 }
 
 /// `path` as is when absolute, below `base` otherwise.
-fn rooted_at(base: &std::path::Path, path: &std::path::Path) -> std::path::PathBuf {
+pub(crate) fn rooted_at(base: &std::path::Path, path: &std::path::Path) -> std::path::PathBuf {
     if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -424,6 +715,16 @@ pub fn check_class(command: &str, class: Class, globals: &Globals) -> Result<(),
             matches!(class, Class::Data | Class::Planes),
         ),
         (
+            "--control-plane",
+            globals.control_plane.is_some(),
+            matches!(class, Class::Control | Class::Planes),
+        ),
+        (
+            "--data-plane",
+            globals.data_plane.is_some(),
+            matches!(class, Class::Data | Class::Planes),
+        ),
+        (
             "--host-endpoint",
             globals.host_endpoint.is_some(),
             class == Class::Host,
@@ -437,5 +738,116 @@ pub fn check_class(command: &str, class: Class, globals: &Globals) -> Result<(),
             class.reaches()
         ))),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+    use permguard_core::identifier::Tenant;
+
+    const THEIRS: &str = "0198f2aa-0000-7000-8000-000000000077";
+
+    /// A workspace in a fresh directory, tracking `acme/main` of the tenant `THEIRS`.
+    fn tracking(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "permguard-target-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("created");
+        let store = FsStore::new(&dir);
+        let workspace = Workspace::open(&store);
+        let mut config = crate::engine::workspace::config::WorkspaceConfig::new();
+        config.ledger = Some(crate::engine::workspace::config::LedgerConfig {
+            remote: "origin".to_owned(),
+            tenant: THEIRS.to_owned(),
+            zone: "acme".to_owned(),
+            ledger: "main".to_owned(),
+            zone_id: String::new(),
+            ledger_id: String::new(),
+        });
+        workspace.save_config(&config).expect("saved");
+        dir
+    }
+
+    fn globals(workdir: std::path::PathBuf) -> Globals {
+        Globals {
+            output: crate::output::OutputFormat::Terminal,
+            verbose: false,
+            workdir,
+            config: None,
+            control_plane: None,
+            control_endpoint: None,
+            data_plane: Some("permguard://localhost/global/local/data-plane/local".to_owned()),
+            data_endpoint: Some("http://127.0.0.1:1".to_owned()),
+            spiffe_socket: None,
+            spiffe_id: None,
+            platform_anchor: None,
+            host_endpoint: None,
+            volume: None,
+            token_file: None,
+            access_key: None,
+            secret_key_file: None,
+            platform: None,
+            platform_endpoint: None,
+            accept_identity: None,
+            authority_tls_ca_file: None,
+            authority_tls_server_name: None,
+            tls_ca_file: None,
+            tls_cert_file: None,
+            tls_key_file: None,
+            tls_server_name: None,
+            tls_skip_verify: false,
+        }
+    }
+
+    fn asked(tenant: Option<&str>, zone: Option<&str>) -> Asked {
+        Asked {
+            tenant: tenant.map(str::to_owned),
+            zone: zone.map(str::to_owned),
+            ledger: zone.map(|_| "main".to_owned()),
+            ignore_workspace: false,
+        }
+    }
+
+    /// `req1-iam-community.md` CL CLI ("`--tenant` is taken wherever a zone is named, and is
+    /// `application` when left out"): the tenant goes with the zone that names it, the flags' or
+    /// the workspace's, and a `--tenant` alone never re-tenants the workspace's zone.
+    #[test]
+    fn the_tenant_goes_with_the_zone_that_names_it() {
+        let dir = tracking("tenant");
+        let globals = globals(dir.clone());
+        let store = Store::open(dir.join("absent-config.yml")).expect("an empty configuration");
+        let trace = Trace::new(false);
+        let resolve = |asked: &Asked| {
+            resolve(Plane::Data, asked, &globals, &store, &trace).map_err(|failure| failure.message)
+        };
+
+        let workspace = resolve(&asked(None, None)).expect("the workspace's ledger");
+        assert_eq!(
+            (workspace.tenant.to_string(), workspace.origin),
+            (THEIRS.to_owned(), "workspace")
+        );
+        let flags = resolve(&asked(None, Some("acme"))).expect("the flags' ledger");
+        assert_eq!(
+            (flags.tenant, flags.origin),
+            (Tenant::Application, "flag"),
+            "left out beside --zone: application"
+        );
+        let named = resolve(&asked(Some(THEIRS), Some("acme"))).expect("named beside --zone");
+        assert_eq!(named.tenant.to_string(), THEIRS);
+        let alone = resolve(&asked(Some("application"), None))
+            .map(|target| target.origin)
+            .expect_err("a tenant alone in a workspace");
+        assert!(alone.contains("--zone"), "{alone}");
+        let malformed = resolve(&asked(Some("Application"), Some("acme")))
+            .map(|target| target.origin)
+            .expect_err("no tenant");
+        assert!(malformed.contains("is not a tenant"), "{malformed}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

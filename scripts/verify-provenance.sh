@@ -38,14 +38,14 @@ builder_workflow="${repository}/.github/workflows/release-build.yml"
 case "${phase}" in
     files)
         listing=checksums.txt
-        # Five binaries on six platforms, at the least.
-        minimum=30
+        # Eight binaries on six platforms, at the least.
+        minimum=48
         ;;
     images)
         listing=digests.txt
-        # Five images (cli, all-in-one, authority plane, control plane, data plane) in each of
-        # two registries.
-        minimum=10
+        # Eight images (cli, all-in-one, the Authority, Control and Data Planes, the Platform,
+        # Audit and Inventory Planes) in each of two registries.
+        minimum=16
         ;;
     *)
         printf '%s\n' "${usage}" >&2

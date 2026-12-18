@@ -64,7 +64,7 @@ impl VerifyService {
     }
 }
 
-/// One sampled pass over the objects below `zones`.
+/// One sampled pass over the objects below `zones`, this plane's data.
 pub fn pass(zones: &Path, mode: Mode, budget: &mut Budget) -> Report {
     let mut report = Report::new();
     if zones.is_dir()
@@ -109,7 +109,7 @@ pub fn pass_stores(
         );
         report.complete = false;
     };
-    let zones = match catalog.list_zones() {
+    let zones = match catalog.all_zones() {
         Ok(zones) => zones,
         Err(error) => {
             incomplete(&mut report, &error);
@@ -117,7 +117,7 @@ pub fn pass_stores(
         }
     };
     for zone in zones {
-        let held = match catalog.list_ledgers(&Selector::Id(zone.id.clone())) {
+        let held = match catalog.list_ledgers(zone.tenant, &Selector::Id(zone.id.clone())) {
             Ok(held) => held,
             Err(error) => {
                 incomplete(&mut report, &error);
@@ -125,7 +125,7 @@ pub fn pass_stores(
             }
         };
         for ledger in held {
-            let store = ledgers.ledger(&zone.id, &ledger.id);
+            let store = ledgers.ledger(zone.tenant, &zone.id, &ledger.id);
             let objects = match store.list_objects() {
                 Ok(objects) => objects,
                 Err(error) => {
@@ -174,13 +174,12 @@ impl PlaneTask for VerifyService {
 
     fn start<'a>(&'a self, context: &'a PlaneContext<'a>) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            let zones = context.config().zones_directory();
+            // This plane's data in its space: every tenant's ledgers below it.
+            let zones = crate::plane::data_directory(context);
             let metrics = context.metrics().clone();
             // On a backend with no volume the objects are the ledgers' stores', not files below
             // the zones directory (WP-28.2).
-            let shared = context
-                .extension::<crate::plane::ZoneStores>()
-                .zip(context.catalog().cloned());
+            let shared = crate::plane::shared_zone_stores(context).zip(context.catalog().cloned());
             // One instance spends a pass's budget: the job's lease (WP-28.2).
             let jobs = context
                 .extension::<permguard_host::jobs::Jobs>()
@@ -199,7 +198,9 @@ impl PlaneTask for VerifyService {
                             Some((stores, catalog)) => {
                                 pass_stores(catalog.as_ref(), stores.ledgers.as_ref(), mode, budget)
                             }
-                            None => pass(&zones, mode, budget),
+                            None => zones
+                                .as_deref()
+                                .map_or_else(Report::new, |zones| pass(zones, mode, budget)),
                         };
                         true
                     });
@@ -271,6 +272,9 @@ mod tests {
         .expect("encoded")
     }
 
+    /// A ledger's directory below a plane's data.
+    const LEDGER: &str = "tenants/application/zones/zone-a/ledgers/ledger-1";
+
     fn ledger(tag: &str) -> (std::path::PathBuf, FileObjectStore) {
         let zones = std::env::temp_dir().join(format!(
             "permguard-control-verify-{tag}-{}-{:?}",
@@ -278,7 +282,7 @@ mod tests {
             std::thread::current().id()
         ));
         let _ = std::fs::remove_dir_all(&zones);
-        let store = FileObjectStore::new(zones.join("zone-a").join("ledger-1"));
+        let store = FileObjectStore::new(zones.join(LEDGER));
         (zones, store)
     }
 
@@ -293,7 +297,8 @@ mod tests {
         let damaged = digests[7].to_string();
         let hex = &damaged["sha256:".len()..];
         let file = zones
-            .join("zone-a/ledger-1/objects")
+            .join(LEDGER)
+            .join("objects")
             .join(&hex[..2])
             .join(&hex[2..]);
         std::fs::write(&file, b"rot").expect("corrupted");
@@ -336,7 +341,9 @@ mod tests {
         let hex = &digest["sha256:".len()..];
         let root = zones.join("volume");
         let file = root
-            .join("data/zones/zone-a/ledger-1/objects")
+            .join("spaces/0198f2aa-0000-7000-8000-000000000001/data")
+            .join(LEDGER)
+            .join("objects")
             .join(&hex[..2])
             .join(&hex[2..]);
         std::fs::create_dir_all(file.parent().expect("fan")).expect("tree");
@@ -356,14 +363,15 @@ mod tests {
         let object = blob("permit(principal, action, resource);");
         let digest = store.put_object(&object).expect("stored").0.to_string();
         let hex = &digest["sha256:".len()..];
-        let relative = Path::new("zone-a/ledger-1/objects")
+        let relative = Path::new(LEDGER)
+            .join("objects")
             .join(&hex[..2])
             .join(&hex[2..]);
         let stored = std::fs::read(zones.join(&relative)).expect("read");
         assert_eq!(crate::store::object_check(&relative, &stored), Some(true));
         assert_eq!(crate::store::object_check(&relative, b"rot"), Some(false));
         assert_eq!(
-            crate::store::object_check(Path::new("zone-a/ledger-1/FORMAT"), b"1\n"),
+            crate::store::object_check(&Path::new(LEDGER).join("FORMAT"), b"1\n"),
             None,
             "not an object"
         );

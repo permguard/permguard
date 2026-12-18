@@ -61,7 +61,15 @@ struct Consumer {
 
 impl StreamConsumerReads for Consumer {
     fn runs(&self, resource: &Resource) -> Result<Vec<ConsumedRun>, String> {
-        assert_eq!(resource, &Resource::ledger("data", ZONE, LEDGER));
+        assert_eq!(
+            resource,
+            &Resource::ledger(
+                "data",
+                permguard_core::identifier::Tenant::Application,
+                ZONE,
+                LEDGER
+            )
+        );
         Ok(self
             .runs
             .lock()
@@ -71,7 +79,12 @@ impl StreamConsumerReads for Consumer {
             .collect())
     }
 
-    fn locate(&self, _: &[u8; 16], _: &[u8; 16]) -> Result<Option<Resource>, String> {
+    fn locate(
+        &self,
+        _: permguard_core::identifier::Tenant,
+        _: &[u8; 16],
+        _: &[u8; 16],
+    ) -> Result<Option<Resource>, String> {
         Ok(None)
     }
 
@@ -124,7 +137,12 @@ impl StreamConsumerReads for Consumer {
     }
 
     fn resources(&self) -> Result<Vec<Resource>, String> {
-        Ok(vec![Resource::ledger("data", ZONE, LEDGER)])
+        Ok(vec![Resource::ledger(
+            "data",
+            permguard_core::identifier::Tenant::Application,
+            ZONE,
+            LEDGER,
+        )])
     }
 }
 
@@ -256,7 +274,13 @@ fn what_the_consumer_pruned_leaves_the_index_and_the_floor_follows_the_horizon()
         .expect("read");
     imported.refresh_floors(250).expect("measured");
     let floor = consumer.floor.lock().unwrap().clone().expect("registered");
-    let resource = Resource::ledger("data", ZONE, LEDGER).to_string();
+    let resource = Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        ZONE,
+        LEDGER,
+    )
+    .to_string();
     assert_eq!(
         floor.retention_safe(&resource, &RUN),
         Some(2),
@@ -294,7 +318,13 @@ fn the_shared_view_names_what_is_behind_the_verified_checkpoint() {
 
     let checkpoint = Checkpoint {
         coordinator: [2; 16],
-        resource: Resource::ledger("data", ZONE, LEDGER).to_string(),
+        resource: Resource::ledger(
+            "data",
+            permguard_core::identifier::Tenant::Application,
+            ZONE,
+            LEDGER,
+        )
+        .to_string(),
         revision: [3; 32],
         origins: vec![
             CheckpointOrigin {
@@ -306,7 +336,7 @@ fn the_shared_view_names_what_is_behind_the_verified_checkpoint() {
                     admitted_at: None,
                     anchor: None,
                 }],
-                pins: Vec::new(),
+                keys: Vec::new(),
             },
             // This Host's own stream, named among the origins: never behind.
             CheckpointOrigin {
@@ -318,7 +348,7 @@ fn the_shared_view_names_what_is_behind_the_verified_checkpoint() {
                     admitted_at: None,
                     anchor: None,
                 }],
-                pins: Vec::new(),
+                keys: Vec::new(),
             },
         ],
         issued_at: 1,
@@ -404,7 +434,13 @@ fn an_origin_the_checkpoint_no_longer_names_leaves_shared_decisions() {
 
     let checkpoint = Checkpoint {
         coordinator: [2; 16],
-        resource: Resource::ledger("data", ZONE, LEDGER).to_string(),
+        resource: Resource::ledger(
+            "data",
+            permguard_core::identifier::Tenant::Application,
+            ZONE,
+            LEDGER,
+        )
+        .to_string(),
         revision: [3; 32],
         origins: vec![CheckpointOrigin {
             host_id: ORIGIN,
@@ -415,7 +451,7 @@ fn an_origin_the_checkpoint_no_longer_names_leaves_shared_decisions() {
                 admitted_at: None,
                 anchor: None,
             }],
-            pins: Vec::new(),
+            keys: Vec::new(),
         }],
         issued_at: 1,
         channel_binding: [4; 32],
@@ -874,7 +910,13 @@ fn a_ledger_nobody_read_gets_its_floor_and_the_horizon_is_exclusive() {
     // No decision read the ledger.
     imported.refresh_floors(300).expect("measured");
     let floor = consumer.floor.lock().unwrap().clone().expect("registered");
-    let resource = Resource::ledger("data", ZONE, LEDGER).to_string();
+    let resource = Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        ZONE,
+        LEDGER,
+    )
+    .to_string();
     assert_eq!(
         floor.retention_safe(&resource, &RUN),
         Some(2),
@@ -924,11 +966,25 @@ fn a_checkpoint_that_does_not_read_or_names_another_ledger_vouches_for_nothing()
         .expect("encodes")
     };
     *consumer.state.lock().unwrap() = Some(state(
-        signed(&Resource::ledger("data", ZONE, "elsewhere").to_string()),
+        signed(
+            &Resource::ledger(
+                "data",
+                permguard_core::identifier::Tenant::Application,
+                ZONE,
+                "elsewhere",
+            )
+            .to_string(),
+        ),
         [3; 32],
     ));
     assert!(imported.shared(ZONE, LEDGER).is_err(), "another ledger");
-    let ours = Resource::ledger("data", ZONE, LEDGER).to_string();
+    let ours = Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        ZONE,
+        LEDGER,
+    )
+    .to_string();
     *consumer.state.lock().unwrap() = Some(state(signed(&ours), [9; 32]));
     assert!(imported.shared(ZONE, LEDGER).is_err(), "another origin set");
     *consumer.state.lock().unwrap() = Some(state(signed(&ours), [3; 32]));

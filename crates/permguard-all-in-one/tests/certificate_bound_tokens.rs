@@ -1,23 +1,43 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Certificate-bound tokens on a running all-in-one (iteration 06, D16, RFC 8705).
+//! Certificate-bound tokens on a running all-in-one (`req1-iam-community.md` Token profiles,
+//! RFC 8705).
 //!
-//! The Authority Plane and the Control Plane ask for a client certificate and admit a connection
-//! without one. A token asked over a connection presenting a certificate carries that
-//! certificate's `x5t#S256`, and the Control Plane admits it only on a connection presenting the
-//! same certificate: another certificate, or none, is refused `401`, over REST and over gRPC
-//! alike. A token asked without a certificate is unbound, and admitted under `development`.
+//! The Authority Plane's own listener asks for a client certificate without requiring one, verified
+//! against the authorities it registered; the Control Plane's listener is `client_auth:
+//! attestation`. A workload attested by its certificate obtains a token for the Control Plane that
+//! carries the certificate's `x5t#S256`, and the Control Plane admits it only on a connection
+//! presenting the same certificate: another certificate is refused `401`, and a connection with
+//! none never completes its handshake, over REST and over gRPC alike. An access key's token is a
+//! bearer, never bound, whatever the connection presents: its holder never reaches the
+//! `attestation` listener (`req1-iam-community.md` Who can use mTLS), and on a connection whose
+//! certificate proves a key it is refused (SEC-004). The Control and Data Planes answer as the
+//! identifiers of their attestations, issued by the test's own authority.
 
 #![allow(clippy::expect_used)]
+
+mod support;
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::Arc;
 
 use base64::Engine as _;
+use permguard_authority_plane::rights::{self, Entry, Rights};
+use permguard_authority_plane::state::files::FileTable;
+use permguard_client::authority::{Anchor, AuthorityTerms, TrustedAuthority};
 use permguard_client::narrate::Silent;
 use permguard_client::tls::{Credential, TlsOptions};
+use permguard_core::identifier::Identifier;
+
+/// The development Authority Plane's identifier, as the volume's attestation names it.
+const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
+/// The Control Plane the tokens are asked for.
+const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/local";
+/// The workloads the test's authority attests.
+const ATTESTED: &str = "permguard://localhost/global/local/application/";
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
@@ -37,20 +57,27 @@ fn free_port() -> u16 {
         .port()
 }
 
-struct Running {
-    child: Child,
-    dir: PathBuf,
-}
+/// The scratch directory, the volume, removed at the end.
+struct Scratch(PathBuf);
 
-impl Drop for Running {
+impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-/// An authority, a server certificate for `localhost`, and two client certificates.
+/// The runtime running on a scratch directory, stopped when dropped.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// An authority, a server certificate for `localhost`, and two client certificates attesting
+/// two workloads.
 struct Pki {
     ca: PathBuf,
     one: (PathBuf, PathBuf, Vec<u8>),
@@ -71,11 +98,23 @@ fn pki(dir: &Path) -> Pki {
     let authority = params.self_signed(&authority_key).expect("self-signed");
     let issuer = rcgen::Issuer::from_params(&params, &authority_key);
     let ca = write("ca.pem", &authority.pem());
-    let issue = |stem: &str, names: Vec<String>| {
+    // Its key too: provisioning signs the Host's own attestation with it once the Host's
+    // identity is open, every space starting with its attestation.
+    write("ca.key", &authority_key.serialize_pem());
+    let issue = |stem: &str, names: Vec<String>, uri: Option<String>| {
         let mut asked = rcgen::CertificateParams::new(names).expect("parameters");
         asked
             .distinguished_name
             .push(rcgen::DnType::CommonName, stem);
+        if let Some(uri) = uri {
+            asked.subject_alt_names = vec![rcgen::SanType::URI(
+                rcgen::string::Ia5String::try_from(uri).expect("a URI"),
+            )];
+            asked.extended_key_usages = vec![
+                rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+                rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+            ];
+        }
         let key = rcgen::KeyPair::generate().expect("a key");
         let certificate = asked.signed_by(&key, &issuer).expect("signed");
         (
@@ -84,24 +123,64 @@ fn pki(dir: &Path) -> Pki {
             certificate.der().to_vec(),
         )
     };
-    let _ = issue("server", vec!["localhost".to_owned()]);
+    let _ = issue("server", vec!["localhost".to_owned()], None);
+    // The Authority Plane's own attestation, under the test's authority: provisioning makes none
+    // beside a PKI it did not make.
+    let _ = issue(
+        "authority-plane",
+        Vec::new(),
+        Some(AUTHORITY_PLANE.to_owned()),
+    );
+    // The Platform Plane's, which its listener serves and every Host proves under the anchor.
+    let _ = issue(
+        "platform-plane",
+        Vec::new(),
+        Some(support::PLATFORM_PLANE.to_owned()),
+    );
+    // The Control Plane's and the Data Plane's, the identifiers their listeners answer as.
+    let _ = issue("control-plane", Vec::new(), Some(CONTROL_PLANE.to_owned()));
+    let _ = issue(
+        "data-plane",
+        Vec::new(),
+        Some("permguard://localhost/global/local/data-plane/local".to_owned()),
+    );
     Pki {
         ca,
-        one: issue("client-one", vec!["client-one".to_owned()]),
-        other: issue("client-other", vec!["client-other".to_owned()]),
+        one: issue(
+            "client-one",
+            Vec::new(),
+            Some(format!("{ATTESTED}client-one")),
+        ),
+        other: issue(
+            "client-other",
+            Vec::new(),
+            Some(format!("{ATTESTED}client-other")),
+        ),
     }
 }
 
-fn start(tag: &str) -> (Running, Pki, u16, u16) {
-    let dir = std::env::temp_dir().join(format!("permguard-bound-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("the scratch directory is created");
-    let pki = pki(&dir);
-    let (authority, control, data, host) = (free_port(), free_port(), free_port(), free_port());
-    // Both transports on one port, each asking for a client certificate and admitting none.
-    let public = |port: u16| {
-        let tls = "tls: { cert: tls/server.pem, key: tls/server.key, client_ca: tls/ca.pem, \
-                   client_auth: optional }";
+/// The ports the runtime listens on.
+#[derive(Clone, Copy)]
+struct Ports {
+    authority: u16,
+    control: u16,
+    data: u16,
+    host: u16,
+}
+
+fn configure(dir: &Path) -> Ports {
+    let ports = Ports {
+        authority: free_port(),
+        control: free_port(),
+        data: free_port(),
+        host: free_port(),
+    };
+    // Both transports on one port: the Authority Plane asks for a client certificate by itself,
+    // the other Planes require one.
+    let public = |port: u16, client_auth: &str| {
+        let tls = format!(
+            "tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: {client_auth} }}"
+        );
         format!(
             "http: {{ enabled: true, addr: 127.0.0.1:{port}, {tls} }}\n    \
              grpc: {{ enabled: true, addr: 127.0.0.1:{port}, {tls} }}"
@@ -112,25 +191,35 @@ fn start(tag: &str) -> (Running, Pki, u16, u16) {
         format!(
             "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n\
              log:\n  level: info\n  format: json\n\
-             host:\n  addr: 127.0.0.1:{host}\n\
-             runtime:\n  planes: [authority, control, data]\n\
-             authority:\n  url: https://localhost:{authority}\n\
+             host:\n  addr: 127.0.0.1:{}\n\
+             runtime:\n  planes: [platform, authority, control, data]\n\
+             {}\
              authorityPlane:\n  public:\n    {}\n\
+             \x20 attestation: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }}\n\
              operations:\n\
              \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
-             \x20 secrets: {{ provider: directory, coordinator_root_ref: zone-root }}\n\
+             \x20 secrets: {{ provider: directory }}\n\
              \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
              controlPlane:\n  public:\n    {}\n\
-             dataPlane:\n  public:\n    {}\n",
-            public(authority),
-            public(control),
-            public(data),
+             \x20 attestation: {{ cert: tls/control-plane.pem, key: tls/control-plane.key }}\n\
+             dataPlane:\n  public:\n    {}\n\
+             \x20 attestation: {{ cert: tls/data-plane.pem, key: tls/data-plane.key }}\n",
+            ports.host,
+            support::platform(free_port(), &format!("https://localhost:{}", ports.authority), &support::SHARED),
+            public(ports.authority, "none"),
+            public(ports.control, "attestation"),
+            public(ports.data, "attestation"),
         ),
     )
     .expect("the config writes");
+    ports
+}
+
+/// Starts the runtime on `dir`, configured already, and waits until it serves.
+fn start(dir: &Path) -> Running {
     let mut child = binary()
         .arg(dir.join("config.yml"))
-        .env("PERMGUARD_WORKING_DIR", &dir)
+        .env("PERMGUARD_WORKING_DIR", dir)
         .stdout(std::process::Stdio::piped())
         .stderr(std::fs::File::create(dir.join("stderr.log")).expect("a log"))
         .spawn()
@@ -145,20 +234,49 @@ fn start(tag: &str) -> (Running, Pki, u16, u16) {
             Ok(read) => seen.push_str(&String::from_utf8_lossy(&buffer[..read])),
         }
     }
-    let running = Running { child, dir };
+    let running = Running(child);
     assert!(
         seen.contains("server.started"),
         "{seen}\n{}",
-        std::fs::read_to_string(running.dir.join("stderr.log")).unwrap_or_default()
+        std::fs::read_to_string(dir.join("stderr.log")).unwrap_or_default()
     );
     std::thread::spawn(move || std::io::copy(&mut stdout, &mut std::io::sink()));
-    (running, pki, authority, control)
+    running
+}
+
+/// Gives the attested workload `client-one` `zone-manager` on the Control Plane's tree, as
+/// `authority rights bootstrap` writes an entry: offline, the runtime stopped.
+fn seed_rights(dir: &Path) {
+    let volume = permguard_host::storage::volume::hold(dir).expect("the volume is held");
+    let plane = permguard_host::storage::Dir::open(
+        &permguard_host::spaces::state_at(dir, permguard_core::identifier::Kind::AuthorityPlane)
+            .expect("the space registry")
+            .expect("the Authority Plane's space"),
+    )
+    .expect("the Authority Plane's directory");
+    let options = volume.journal_options(permguard_host::storage::journal::Options::default());
+    let (table, _) =
+        FileTable::<Entry>::open(&plane, rights::DIRECTORY, options).expect("the rights open");
+    let own = Identifier::parse(AUTHORITY_PLANE).expect("an identifier");
+    let entry: Entry = serde_json::from_value(serde_json::json!({
+        "identifier": format!("{ATTESTED}client-one"),
+        "grants": [{ "resource": CONTROL_PLANE, "scopes": ["zone-manager@plane/control/*"] }],
+    }))
+    .expect("an entry");
+    Rights::new(table as Arc<_>, own)
+        .seed(entry, "test", permguard_core::time::unix_now())
+        .expect("seeded");
 }
 
 /// The administrator's key the Authority Plane wrote on its first start.
 fn admin_key(dir: &Path) -> (String, String) {
-    let text = std::fs::read_to_string(dir.join("planes/authority/admin.key"))
-        .expect("the administrator's key is written");
+    let text = std::fs::read_to_string(
+        permguard_host::spaces::state_at(dir, permguard_core::identifier::Kind::AuthorityPlane)
+            .expect("the space registry")
+            .expect("the Authority Plane's space")
+            .join("admin.key"),
+    )
+    .expect("the administrator's key is written");
     let field = |name: &str| {
         text.lines()
             .find_map(|line| line.strip_prefix(name).map(str::trim).map(str::to_owned))
@@ -176,14 +294,16 @@ fn tls(pki: &Pki, client: Option<&(PathBuf, PathBuf, Vec<u8>)>) -> TlsOptions {
     }
 }
 
-fn token(endpoint: &str, tls: &TlsOptions, key: &(String, String)) -> String {
+/// A token for the Control Plane: with the access key `key`, or, without one, with the
+/// certificate `tls` presents attesting `client_id`.
+fn token(endpoint: &str, tls: &TlsOptions, client_id: &str, secret: Option<&str>) -> String {
     permguard_client::authority::client(endpoint, tls, Box::new(Silent))
         .expect("the Authority Plane's client")
         .issue_token(&permguard_client::authority::TokenAsk {
-            access_key: key.0.clone(),
-            secret_key: zeroize::Zeroizing::new(key.1.clone()),
-            scope: None,
-            lifetime: None,
+            client_id: client_id.to_owned(),
+            secret_key: zeroize::Zeroizing::new(secret.unwrap_or_default().to_owned()),
+            resource: Some(CONTROL_PLANE.to_owned()),
+            ..permguard_client::authority::TokenAsk::default()
         })
         .unwrap_or_else(|failure| panic!("a token at {endpoint}: {}", failure.detail))
         .access_token
@@ -195,10 +315,10 @@ fn zones(endpoint: &str, tls: &TlsOptions, token: &str) -> Result<usize, String>
         token: Some(Credential::new(token.as_bytes().to_vec())),
         ..tls.clone()
     };
-    permguard_client::catalog::client(endpoint, &tls, Box::new(Silent))
+    permguard_client::catalog::client(endpoint, &tls, Box::new(Silent), None)
         .expect("the catalog's client")
         .list_zones(None, None)
-        .map(|zones| zones.len())
+        .map(|zones| zones.zones.len())
         .map_err(|failure| format!("{} {}", failure.reason, failure.detail))
 }
 
@@ -209,16 +329,23 @@ fn thumbprint(der: &[u8]) -> String {
 
 #[test]
 fn a_token_bound_to_a_certificate_is_refused_with_another_or_none() {
-    let (running, pki, authority, control) = start("bound");
-    let key = admin_key(&running.dir);
+    let dir = std::env::temp_dir().join(format!("permguard-bound-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the scratch directory is created");
+    let scratch = Scratch(dir);
+    let pki = pki(&scratch.0);
+    let ports = configure(&scratch.0);
+    let key = admin_key_after_first_start(&scratch.0, &pki, ports);
+    seed_rights(&scratch.0);
+    let _running = start(&scratch.0);
     for (scheme, secure) in [("https", "REST"), ("grpcs", "gRPC")] {
-        let authority = format!("{scheme}://localhost:{authority}");
-        let control = format!("{scheme}://localhost:{control}");
+        let authority = format!("{scheme}://localhost:{}", ports.authority);
+        let control = format!("{scheme}://localhost:{}", ports.control);
         let one = tls(&pki, Some(&pki.one));
         let other = tls(&pki, Some(&pki.other));
         let none = tls(&pki, None);
 
-        let bound = token(&authority, &one, &key);
+        let bound = token(&authority, &one, &format!("{ATTESTED}client-one"), None);
         let claims =
             permguard_host::authz::access_tokens::claims_of(&bound).expect("the claims read");
         assert_eq!(
@@ -226,22 +353,92 @@ fn a_token_bound_to_a_certificate_is_refused_with_another_or_none() {
             Some(thumbprint(&pki.one.2).as_str()),
             "{secure}: bound to the certificate it was asked with"
         );
+        assert_eq!(
+            claims["sub"].as_str(),
+            Some(format!("{ATTESTED}client-one").as_str())
+        );
+        assert_eq!(claims["aud"].as_str(), Some(CONTROL_PLANE), "{secure}");
         zones(&control, &one, &bound)
             .unwrap_or_else(|refused| panic!("{secure}: its own certificate: {refused}"));
-        for (with, presented) in [("another certificate", &other), ("no certificate", &none)] {
-            let refused = zones(&control, presented, &bound)
-                .expect_err("a bound token replayed elsewhere is refused");
-            assert!(
-                refused.contains("unauthenticated"),
-                "{secure}, {with}: {refused}"
-            );
-        }
+        let refused = zones(&control, &other, &bound)
+            .expect_err("a bound token replayed with another certificate is refused");
+        assert!(refused.contains("unauthenticated"), "{secure}: {refused}");
+        let refused = zones(&control, &none, &bound)
+            .expect_err("no certificate, no handshake on an `attestation` listener");
+        assert!(
+            refused.contains("tls_client_certificate_required"),
+            "{secure}: {refused}"
+        );
 
-        let unbound = token(&authority, &none, &key);
+        // An access key's token is a bearer, though the connection presented a certificate, and
+        // its holder, with no certificate, never reaches the `attestation` listener.
+        let unbound = token(&authority, &one, &key.0, Some(&key.1));
         let claims =
             permguard_host::authz::access_tokens::claims_of(&unbound).expect("the claims read");
         assert!(claims.get("cnf").is_none(), "{secure}: {claims}");
-        zones(&control, &none, &unbound)
-            .unwrap_or_else(|refused| panic!("{secure}: unbound, under development: {refused}"));
+        let refused = zones(&control, &none, &unbound)
+            .expect_err("an access key reaches no `attestation` listener");
+        assert!(
+            refused.contains("tls_client_certificate_required"),
+            "{secure}: {refused}"
+        );
+        // SEC-004: on a connection whose certificate proves a key, a token bound to none is
+        // refused.
+        let refused = zones(&control, &one, &unbound)
+            .expect_err("a bearer where the listener proves keys by certificate");
+        assert!(refused.contains("unauthenticated"), "{secure}: {refused}");
     }
+}
+
+/// Starts the runtime once, trusts the test's authority for the workloads under [`ATTESTED`]
+/// with the administrator's token, and stops it: the administrator's key.
+fn admin_key_after_first_start(dir: &Path, pki: &Pki, ports: Ports) -> (String, String) {
+    let running = start(dir);
+    let key = admin_key(dir);
+    let endpoint = format!("https://localhost:{}", ports.authority);
+    let none = tls(pki, None);
+    let admin = permguard_client::authority::client(
+        &endpoint,
+        &TlsOptions {
+            token: Some(Credential::new(
+                permguard_client::authority::client(&endpoint, &none, Box::new(Silent))
+                    .expect("the Authority Plane's client")
+                    .issue_token(&permguard_client::authority::TokenAsk {
+                        client_id: key.0.clone(),
+                        secret_key: zeroize::Zeroizing::new(key.1.clone()),
+                        ..permguard_client::authority::TokenAsk::default()
+                    })
+                    .unwrap_or_else(|failure| {
+                        panic!("the administrator's token: {}", failure.detail)
+                    })
+                    .access_token
+                    .into_bytes(),
+            )),
+            ..none.clone()
+        },
+        Box::new(Silent),
+    )
+    .expect("the Authority Plane's client");
+    admin
+        .set_authority(
+            "",
+            &TrustedAuthority {
+                id: "test-ca".to_owned(),
+                owner: None,
+                state: None,
+                format: "x509".to_owned(),
+                anchor: Some(Anchor {
+                    pem: std::fs::read_to_string(&pki.ca).expect("the CA reads"),
+                }),
+                crl: None,
+                prefixes: vec![ATTESTED.to_owned()],
+                trust_domain: None,
+                bundle: None,
+                map: Vec::new(),
+            },
+            &AuthorityTerms::default(),
+        )
+        .unwrap_or_else(|failure| panic!("the authority is set: {}", failure.detail));
+    drop(running);
+    key
 }

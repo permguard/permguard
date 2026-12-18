@@ -52,7 +52,9 @@ pub struct Home {
 /// The protocol versions this build speaks, as the document lists them.
 pub const PROTOCOLS: &[&str] = &[protected::HOST_SESSION];
 /// What the identity key signs for others than itself.
-const SIGNS_FOR_OTHERS: &[&str] = &[protected::HOST_PROOF, protected::HOST_RING_BINDING];
+const SIGNS_FOR_OTHERS: &[&str] = &[protected::HOST_RING_BINDING, protected::HOST_ENROLLMENT];
+/// What the identity key signs beside other keys, one signature of a COSE_Sign.
+const COUNTERSIGNS: &[&str] = &[protected::HOST_KEY_REGISTRATION];
 /// The domain intents of a rotation carry.
 pub const DOMAIN: &str = "identity";
 /// The operation a rotation is.
@@ -770,6 +772,13 @@ impl Identity {
         self.boot.boot_id
     }
 
+    /// The generation of the claim this start serves under: on a volume its claim generation,
+    /// raised before a new owner takes it; on a shared backend none, `0`, its instances fenced by
+    /// their lease generation instead.
+    pub fn generation(&self) -> u64 {
+        self.boot.generation
+    }
+
     pub fn epoch(&self) -> u64 {
         self.read().epoch
     }
@@ -800,6 +809,34 @@ impl Identity {
     /// The signed document of the current epoch.
     pub fn document(&self) -> Vec<u8> {
         self.read().envelope.clone()
+    }
+
+    /// The public key of every epoch this identity has held, the first first: each one after it
+    /// the key its succession names, verified under the key before. What attests a key set the
+    /// identity bound at any epoch (`restore reconcile --keys`).
+    pub fn public_keys(&self) -> Result<Vec<PublicKey>, IdentityError> {
+        let current = self.read();
+        let suite = current.public.suite;
+        let mut keys = vec![PublicKey {
+            suite,
+            bytes: self.first_public.clone(),
+        }];
+        for bytes in &current.successions {
+            let verified = Sign1::decode(bytes)
+                .and_then(|envelope| {
+                    let held = keys.last().map(|key| key.bytes.clone()).unwrap_or_default();
+                    envelope
+                        .verify(suite, &held, protected::HOST_SUCCESSION)
+                        .map(<[u8]>::to_vec)
+                })
+                .map_err(corrupt)?;
+            let record = Succession::decode(&verified)?;
+            keys.push(PublicKey {
+                suite,
+                bytes: record.public_key,
+            });
+        }
+        Ok(keys)
     }
 
     /// Every succession record, oldest first.
@@ -887,6 +924,37 @@ impl Identity {
             content_type,
             payload,
         )
+    }
+
+    /// Adds the current key's signature to `envelope`, under the kid `kid`: only a key
+    /// registration, which the identity signs beside the attestation key and every key it
+    /// registers (`req1-iam-community.md` Key registration). Answers the epoch it signed with.
+    pub fn countersign(
+        &self,
+        envelope: &mut permguard_objects::cose::Sign,
+        kid: &[u8],
+    ) -> Result<u64, IdentityError> {
+        if self.is_retired() {
+            return Err(IdentityError::Retired);
+        }
+        let content_type = envelope
+            .content_type()
+            .map_err(|error| IdentityError::Refused(error.to_string()))?;
+        if !COUNTERSIGNS.contains(&content_type.as_str()) {
+            return Err(IdentityError::Refused(format!(
+                "the identity key does not sign `{content_type}`"
+            )));
+        }
+        let current = self.read();
+        let (epoch, suite) = (current.epoch, current.public.suite);
+        envelope
+            .add(suite.cose_alg(), kid, |bytes| {
+                self.provider
+                    .sign(&slot(epoch), suite, bytes)
+                    .map_err(|error| error.to_string())
+            })
+            .map_err(|error| IdentityError::Refused(error.to_string()))?;
+        Ok(epoch)
     }
 
     /// Rotates to the next epoch, inside the operation `applying` names: refused when
@@ -1182,6 +1250,21 @@ impl Identity {
 /// instance within this bound.
 pub const FRESH_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Takes, for the operation `applying` names, the next number of the Host's own space's
+/// `security_seq` (`req1-iam-community.md` Restore and clone): a rotation and a reset of the
+/// identity are security mutations of the Host, their outcome records carrying the number.
+pub(crate) fn numbered(
+    mutations: &dyn crate::operations::mutation::Engine,
+    applying: &crate::operations::mutation::Applying<'_>,
+) -> Result<(), crate::operations::mutation::Failure<IdentityError>> {
+    mutations
+        .security_seq(applying, &crate::spaces::PlaneId::HOST)
+        .map(|_| ())
+        .map_err(|why| {
+            crate::operations::mutation::Failure::Refused(IdentityError::Unavailable(why.into()))
+        })
+}
+
 /// Rotates `identity` as `initiator`, with no request id: the offline CLI. `expected_epoch` is
 /// the epoch the operator read.
 pub fn rotate(
@@ -1203,6 +1286,7 @@ pub fn rotate(
             target: Some(format!("epoch:{}", expected_epoch.saturating_add(1))),
         },
         |applying| {
+            numbered(mutations, applying)?;
             let rotated = identity
                 .rotate(applying, Some(expected_epoch), now)
                 .map_err(|error| match error {

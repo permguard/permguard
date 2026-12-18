@@ -41,4 +41,6 @@ name = "stream_crash"
 required-features = ["crash-points"]
 
 [dev-dependencies]
+# The test names of the spaces' key sets (`keys::ring::testing`).
+permguard-host = { workspace = true, features = ["test-support"] }
 proptest.workspace = true

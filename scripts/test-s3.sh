@@ -9,7 +9,7 @@
 # bucket, points `PERMGUARD_TEST_S3` and `PERMGUARD_TEST_S3_CA` at them, runs the tests, and
 # removes the container whatever happened.
 #
-#   scripts/test-s3.sh                      the tests of the client's own crate
+#   scripts/test-s3.sh                      the tests of the client of the bucket, alone
 #   scripts/test-s3.sh -E 'test(list)'      a part of them: arguments replace the selection
 #   scripts/test-s3.sh --then <command…>    runs the command with the server up, so
 #                                           `scripts/test-s3.sh --then scripts/test-postgres.sh`
@@ -18,6 +18,10 @@
 # Without Docker, start a server yourself and set `PERMGUARD_TEST_S3` as
 # `host=… port=… bucket=… access=… secret=… region=…`: the tests need nothing else. Every test
 # works under a prefix of its own.
+#
+# The run names the servers it set up in `PERMGUARD_TEST_SERVERS`: there a test that would skip for
+# lack of a server fails, so a backend run is never green by skipping. Alone it selects only the
+# tests that need no PostgreSQL; the stores kept on both run under `--then scripts/test-postgres.sh`.
 
 set -euo pipefail
 
@@ -78,6 +82,7 @@ fi
 
 export PERMGUARD_TEST_S3_CA="${WORK}/tls/ca.crt"
 export PERMGUARD_TEST_S3="host=127.0.0.1 port=${PORT} bucket=${BUCKET} access=${ACCESS} secret=${SECRET} region=us-east-1"
+export PERMGUARD_TEST_SERVERS="${PERMGUARD_TEST_SERVERS:+${PERMGUARD_TEST_SERVERS} }s3"
 
 cd "${ROOT}"
 if [ "${1:-}" = "--then" ]; then
@@ -88,6 +93,6 @@ fi
 if [ "$#" -gt 0 ]; then
     FILTER=("$@")
 else
-    FILTER=(-E 'package(permguard-s3)')
+    FILTER=(-E 'binary_id(permguard-s3::bucket)')
 fi
 cargo nextest run --workspace --all-features --locked "${FILTER[@]}"

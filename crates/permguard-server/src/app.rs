@@ -20,7 +20,7 @@ use anyhow::Result;
 
 use permguard_core::{
     AuditSink, BoxFuture, BuildSettings, Catalog, Config, ConfigSection, Metrics, ProductIdentity,
-    Realm, RealmConfig, SecretStore, ServerHost, Service, Storage, Value,
+    SecretStore, ServerHost, Service, Storage, Value,
 };
 
 use permguard_runtime::Composition;
@@ -76,8 +76,8 @@ impl std::ops::Deref for App {
 
 impl App {
     /// Composes a server from the identity it presents and the collaborators it always needs: the
-    /// kit, with no process ownership. It publishes its listeners and, as a member, reaches its
-    /// coordinators over the Host listener's own certificate; it installs no signal handler, parses
+    /// kit, with no process ownership. It publishes its listeners and, as a member, reaches the
+    /// Control Planes its spaces follow with their tokens; it installs no signal handler, parses
     /// no command line and opens no client of its own. Whoever assembles it says when it stops
     /// ([`Self::with_shutdown_signal`]) and adds what its program selects.
     ///
@@ -92,16 +92,13 @@ impl App {
     ) -> Self {
         Self {
             composition: Composition::new(identity, build_settings, server, storage, audit)
-                // How this Host, as a member, reaches its coordinators: over the Host listener's
-                // own certificate, verifying them against its client CA; without one, a join is
-                // refused.
-                .with_peer_connector(|config, session| {
-                    permguard_client::peer::connector(
-                        config.admin_tls().as_ref(),
-                        session,
-                        config.host_coordinator_endpoints(),
-                    )
-                })
+                // How this Host, as a member, reaches the Control Planes its spaces follow: each
+                // session with the token of the space it acts for, the server proved by its
+                // attestation as the identifier the space's configuration names.
+                .with_peer_connector(permguard_client::peer::connector)
+                // How this Host reaches the Audit and Inventory Plane its platform record names
+                // when they run elsewhere: on their Peer API, each proved under `platform.anchor`.
+                .with_shared_peers(permguard_client::shared_planes::peers)
                 // Every listener and what it demands of its clients (WP-2.11).
                 .with_listeners(crate::plane::listeners::listeners),
             #[cfg(feature = "cli")]
@@ -162,19 +159,27 @@ impl App {
         self
     }
 
-    /// The Authority Plane's key set and lists, fetched by the client library's Authority surface
-    /// over the transport the source's scheme names (RD-11).
+    /// The Platform Plane's document, read into the platform record, and the Authority Plane's key
+    /// set and lists it names, fetched by the client library over https, each server proved under
+    /// `platform.anchor` (RD-11; `req1-iam-community.md` Platform Plane): every Host reads them.
+    /// The same library reads a space's X.509-SVID and the published mapping that names it.
     #[cfg(feature = "authority-refresh")]
     pub fn with_authority_client(mut self) -> Self {
         self.composition = self
             .composition
+            .with_svid_client(std::sync::Arc::new(crate::svid::SvidReader::default()))
             .with_authority_refresh(|trust, source, observing| {
+                let anchor = permguard_host::authz::server::PlatformAnchor::read(&source.anchor)
+                    .map_err(anyhow::Error::msg)?;
                 let refreshing = crate::authority_refresh::drive(
                     trust,
                     crate::authority_refresh::Source {
+                        platform: source.platform,
                         url: source.url,
-                        ca: source.ca,
-                        allow_http: source.allow_http,
+                        anchor: std::sync::Arc::new(anchor),
+                        platform_refresh: source.platform_refresh,
+                        refresh: source.refresh,
+                        fetch_authority: source.fetch_authority,
                     },
                     crate::authority_refresh::Observing {
                         health: observing.health,
@@ -188,8 +193,8 @@ impl App {
         self
     }
 
-    /// The server a Permguard binary is: the kit, the process's signals and the Authority Plane's
-    /// client.
+    /// The server a Permguard binary is: the kit, the process's signals and the Platform Plane's and
+    /// the Authority Plane's client.
     #[cfg(all(feature = "signals", feature = "authority-refresh"))]
     pub fn new(
         identity: ProductIdentity,
@@ -234,6 +239,20 @@ impl App {
         self
     }
 
+    /// Supplies the step that writes the Host's own attestation once its identity is open.
+    ///
+    /// A build that registers none never writes one: its Host is given its attestation.
+    pub fn with_host_attestation_provisioner<F>(mut self, provisioner: F) -> Self
+    where
+        F: Fn(&Config, &str) -> Result<()> + Send + Sync + 'static,
+    {
+        self.composition = self
+            .composition
+            .with_host_attestation_provisioner(provisioner);
+
+        self
+    }
+
     /// Supplies the secret store this build resolves references from.
     ///
     /// A build that registers none can still run: it simply has nowhere to resolve a secret, and
@@ -267,12 +286,13 @@ impl App {
     }
 
     /// Supplies how this build keeps zones and ledgers.
-    /// Names how the control plane's signing ring is built.
+    /// Names how the `attest` set of each Control Plane's space is built.
     pub fn with_control_signing_keys_factory<F>(mut self, factory: F) -> Self
     where
         F: Fn(
                 &Config,
                 &permguard_host::keys::registry::Opener<'_>,
+                permguard_host::spaces::PlaneId,
             ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>>
             + Send
             + Sync
@@ -283,12 +303,13 @@ impl App {
         self
     }
 
-    /// Names how the data plane's signing ring is built.
+    /// Names how the `attest` set of each Data Plane's space is built.
     pub fn with_data_signing_keys_factory<F>(mut self, factory: F) -> Self
     where
         F: Fn(
                 &Config,
                 &permguard_host::keys::registry::Opener<'_>,
+                permguard_host::spaces::PlaneId,
             ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>>
             + Send
             + Sync
@@ -316,7 +337,10 @@ impl App {
 
     pub fn with_catalog_factory<F>(mut self, factory: F) -> Self
     where
-        F: Fn(&Config) -> Result<Option<Arc<dyn Catalog>>> + Send + Sync + 'static,
+        F: Fn(&Config, &std::path::Path) -> Result<Option<Arc<dyn Catalog>>>
+            + Send
+            + Sync
+            + 'static,
     {
         self.composition = self.composition.with_catalog_factory(factory);
 
@@ -332,20 +356,6 @@ impl App {
         F: Fn(&Config) -> Result<Option<Arc<dyn AuditSink>>> + Send + Sync + 'static,
     {
         self.composition = self.composition.with_audit_factory(factory);
-
-        self
-    }
-
-    /// Supplies how this build assembles one realm from its resolved configuration.
-    ///
-    /// A build that composes this can host realms; one that does not, cannot — and if a configuration
-    /// declares a realm anyway, [`App::realms_for`] refuses to start rather than silently hosting
-    /// none, because a realm nobody serves is a client's token nobody will verify.
-    pub fn with_realm_factory<F>(mut self, factory: F) -> Self
-    where
-        F: Fn(&Config, &RealmConfig) -> Result<Realm> + Send + Sync + 'static,
-    {
-        self.composition = self.composition.with_realm_factory(factory);
 
         self
     }
@@ -517,6 +527,15 @@ impl App {
         F: Fn(Config, &Value) -> Result<Config> + Send + Sync + 'static,
     {
         self.composition = self.composition.with_structured_section(name, apply);
+
+        self
+    }
+
+    /// Lets the section `name`, the one the Plane kind `plane` reads, be a list: one entry per
+    /// space, each Plane of the kind configured by its entry alone (`req1-iam-community.md` Host,
+    /// several Planes of one kind).
+    pub fn with_instanced_section(mut self, name: &'static str, plane: &'static str) -> Self {
+        self.composition = self.composition.with_instanced_section(name, plane);
 
         self
     }

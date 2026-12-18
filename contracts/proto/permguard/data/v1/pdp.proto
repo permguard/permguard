@@ -148,6 +148,11 @@ message EvaluateRequest {
   // (DEC-0019, BUG-0209). A plane that cannot sign refuses rather than answer
   // unsigned.
   optional string request_nonce = 14;
+  // The tenant the zone belongs to: `administration`, `application` or a UUID
+  // in lower case; `application` when empty. The zone and the ledger are
+  // looked for among that tenant's alone: one of another tenant is, to this
+  // request, one the plane does not serve.
+  string tenant = 15;
 }
 
 // The two audiences of one reason.
@@ -285,38 +290,6 @@ service TemporalPolicyDecisionPoint {
   // publishes at `/.well-known/permguard-pdp-temporal-v1alpha1-configuration`.
   rpc GetTemporalConfiguration(GetTemporalConfigurationRequest)
       returns (GetTemporalConfigurationResponse);
-  // This plane's own journal watermarks and signer history for one ledger —
-  // which key signed which stretch, public keys included. The same document
-  // the HTTP binding serves at `/temporal/v1alpha1/zones/{zone}/ledgers/{ledger}/signers`.
-  rpc GetSigners(GetTemporalSignersRequest) returns (GetTemporalSignersResponse);
-}
-
-message GetTemporalSignersRequest {
-  string zone = 1;
-  string ledger = 2;
-  // Inclusive offset range; leave both zero for the whole history.
-  uint64 from_seq = 3;
-  uint64 until_seq = 4;
-}
-
-// One stretch of the journal and the key that signed it.
-message TemporalSignerSpan {
-  uint64 from_seq = 1;
-  string kid = 2;
-  // The public key itself, as this plane publishes it: a JWK, as JSON.
-  bytes jwk = 3;
-}
-
-message GetTemporalSignersResponse {
-  // The producer identity this plane writes its streams under.
-  string producer_class = 1;
-  string producer = 2;
-  string instance = 3;
-  // This plane's own watermarks: durable, then signed, then acknowledged.
-  uint64 durable_through = 4;
-  uint64 signed_through = 5;
-  uint64 acked_through = 6;
-  repeated TemporalSignerSpan spans = 7;
 }
 
 // Which policy store an occurrence belongs to.
@@ -330,6 +303,11 @@ message EventStore {
   // Which of the ledger's profiles. `default` when empty, and it must be a
   // profile of this interface's type.
   string profile = 3;
+  // The tenant the zone belongs to: `administration`, `application` or a UUID
+  // in lower case; `application` when empty. The zone and the ledger are
+  // looked for among that tenant's alone: one of another tenant is, to this
+  // submission, one the plane does not serve.
+  string tenant = 4;
 }
 
 // The typed occurrence: which registered contract it is, and its payload.

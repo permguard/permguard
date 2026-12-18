@@ -51,27 +51,33 @@ spec:
       "host" (dict "addr" (printf "0.0.0.0:%d" (int $dp.ports.telemetry)))
 }}
 {{- $scheme := ternary "https" "http" (or (not (empty $dp.tls.secretName)) (eq (toString (dig "public" "http" "tls" "enabled" false $g.extraConfig)) "true")) }}
-{{- $advertised := $dp.advertisedUrl | default (printf "%s://%s:%d" $scheme $g.base (int $dp.ports.http)) | trimSuffix "/" }}
-{{- $http := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int $dp.ports.http)) "advertised_url" $advertised }}
+{{- $publicUrl := $dp.publicUrl | default (printf "%s://%s:%d" $scheme $g.base (int $dp.ports.http)) | trimSuffix "/" }}
+{{- $http := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int $dp.ports.http)) "public_url" $publicUrl }}
 {{- $grpc := dict "enabled" true "addr" (printf "0.0.0.0:%d" (int $dp.ports.grpc)) }}
 {{- if $tls }}
 {{- $_ := set $http "tls" $tls }}
 {{- $_ := set $grpc "tls" $tls }}
 {{- end }}
 {{- $_ := set $config "dataPlane" (dict "public" (dict "http" $http "grpc" $grpc)) }}
+{{- /*
+The Control Plane it follows: where each replica joins at start, and who must answer there
+(`req1-iam-community.md` Run a Plane with its attestation).
+*/ -}}
+{{- if $g.control.url }}
+{{- $_ := set $config.dataPlane "control" $g.control }}
+{{- end }}
+{{- /*
+Its attestations: in the file when its replicas share them, else each replica's by its ordinal, in
+its environment (`permguard.groupPodSpec`).
+*/ -}}
+{{- if not $stateful }}
+{{- $config = mergeOverwrite $config (include "permguard.attestationConfig" (dict "attestations" $g.attestations "spaces" (list "host" "data")) | fromYaml) }}
+{{- end }}
 {{- with $dp.tls.trustedProxies }}
 {{- $_ := set $config "public" (dict "trusted_proxies" .) }}
 {{- end }}
-{{- /* The cluster's Authority Plane, whose keys and status lists the group fetches itself. */ -}}
-{{- $authority := dict "url" (include "permguard.authorityUrl" $) }}
-{{- if $dp.tls.secretName }}
-{{- $_ := set $authority "tls" (dict "ca" "/etc/permguard-tls/ca.crt") }}
-{{- end }}
-{{- $_ := set $config "authority" $authority }}
-{{- /* A group that joins by itself (TD-5) mirrors what its memberships grant, unless told not to. */ -}}
-{{- if $g.join }}
-{{- $_ := set $config.dataPlane "mirrors" (dict "enabled" "true" "interval" "30s") }}
-{{- end }}
+{{- /* The partition's Platform Plane, which names the Authority Plane the group's tokens come from. */ -}}
+{{- $config = mergeOverwrite $config (include "permguard.platformConfig" $ | fromYaml) }}
 {{- $merged := mergeOverwrite $config (deepCopy $g.extraConfig) }}
 {{- $merged = mergeOverwrite (include "permguard.hostControlsConfig" $ | fromYaml) $merged }}
 {{- $merged = mergeOverwrite $merged (include "permguard.assuranceConfig" $g.assurance | fromYaml) }}
@@ -104,9 +110,9 @@ data:
     {{- $configText | nindent 4 }}
 ---
 {{- /*
-The memberships its replicas are invited with: what `permguard host members invite create` takes
+The memberships its replicas join under: what `permguard host members grants create` takes
 (`--selector`, `--min-assurance`, `--tasks`), `control` for the Control Plane tree's tasks and
-`data` for the group's own (TD-5). The chart cannot approve a Host; it states exactly what each
+`data` for the group's own. The chart cannot approve a Host; it states exactly what each
 replica of this group may be granted, and nothing wider.
 */}}
 {{- $memberships := include "permguard.groupMemberships" $g | fromJson }}
@@ -269,7 +275,7 @@ spec:
       targetPort: telemetry
       protocol: TCP
     {{- if $dp.hostListener.enabled }}
-    # Each replica's Host listener, where an operator runs its `host members join`.
+    # Each replica's Host listener, its Operations API.
     - name: host
       port: {{ $dp.hostListener.port }}
       targetPort: host

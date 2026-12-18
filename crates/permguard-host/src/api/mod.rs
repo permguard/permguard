@@ -22,23 +22,26 @@
 //! of the state.
 
 pub mod audit;
+pub mod authority;
 pub mod backups;
 pub mod bounds;
 pub mod config;
 pub mod drain;
 pub mod gc;
-pub mod host_input;
 pub mod identity;
 pub mod imports;
 pub mod keys;
 pub mod members;
+pub mod peer_planes;
 pub mod plans;
+pub mod registrations;
 pub mod replay;
 pub mod reset;
 pub mod sessions;
 pub mod status;
 pub mod streams;
 
+use permguard_core::idempotency::Idempotency;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -56,9 +59,9 @@ pub use identity::{
     IdentityRotated, IdentityVerified, IdentityView, RotateIdentity, VerifyIdentity,
 };
 pub use keys::{
-    HeldActivationView, KeyBundlePage, KeyBundleQuery, KeyRevoked, KeyStateView, PlanKeyRevoke,
-    RingBinding, RingBindings, RingKeyStates, RingRotated, RingSummary, RingView, Rings,
-    RotateRing, RunKeyRevoke,
+    KeyBundlePage, KeyBundleQuery, KeyRevoked, KeyStateView, PlanKeyRevoke, RingBinding,
+    RingBindings, RingKeyStates, RingRotated, RingSummary, RingView, Rings, RotateRing,
+    RunKeyRevoke,
 };
 pub use replay::Replay;
 pub use status::{Assurance, ComponentView, DegradedView, StatusView};
@@ -140,44 +143,22 @@ impl Refusal {
     }
 }
 
-/// What a mutation carries beside its own members: its request id and, when the record it
+/// What a mutation carries beside its own members: its idempotency key and, when the record it
 /// replaces has one, the revision it expects.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mutation {
-    /// The caller's name for this attempt; a retry carries the same one.
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to (`req1-iam-community.md` Management
+    /// APIs, Retry): optional, a change without one applied whenever it is asked.
+    pub idempotency: Idempotency,
     /// The revision the caller read, when it read one.
-    #[serde(default)]
     pub expected_revision: Option<u64>,
 }
 
 impl Mutation {
-    /// Refuses a request id outside its bounds: absent, empty, over
-    /// [`MAX_REQUEST_ID_BYTES`], or carrying a control character.
-    pub fn validated(&self) -> Result<&str, Refusal> {
-        let id = self.request_id.as_str();
-        if id.is_empty() {
-            return Err(Refusal::new(
-                ErrorClass::Validation,
-                codes::host::REQUEST_ID_REQUIRED,
-                "every mutation carries a `request_id`",
-            ));
-        }
-        if id.len() > MAX_REQUEST_ID_BYTES {
-            return Err(Refusal::new(
-                ErrorClass::Validation,
-                codes::host::REQUEST_ID_REQUIRED,
-                format!("`request_id` is longer than {MAX_REQUEST_ID_BYTES} bytes"),
-            ));
-        }
-        if id.chars().any(char::is_control) {
-            return Err(Refusal::new(
-                ErrorClass::Validation,
-                codes::host::REQUEST_ID_REQUIRED,
-                "`request_id` carries a control character",
-            ));
-        }
-        Ok(id)
+    /// The idempotency key, when the request gives one; one out of bounds is refused before any
+    /// intent.
+    pub fn validated(&self) -> Result<Option<&str>, Refusal> {
+        self.idempotency.key().map_err(Refusal::Api)
     }
 }
 
@@ -237,8 +218,10 @@ pub struct Composition {
     /// Every listener of the process and what it demands of its clients, as the status route
     /// publishes them (WP-2.11).
     pub listeners: Vec<permguard_core::ListenerReport>,
-    /// The memberships (WP-4.1); without them the membership routes are `unavailable`.
-    pub memberships: Option<Arc<members::MembershipService>>,
+    /// The membership side of each space that keeps one (WP-4.1; `req1-iam-community.md` Host
+    /// Space Capabilities, Membership sides); without any the membership routes are
+    /// `unavailable`.
+    pub memberships: Vec<Arc<members::MembershipService>>,
     /// The audit engine (WP-3.7); without it the audit routes are `audit_unavailable`.
     pub audit: Option<Arc<crate::audit::Engine>>,
 }
@@ -248,6 +231,8 @@ pub struct HostApi {
     authorization: Arc<Authorization>,
     replay: Replay,
     bounds: Bounds,
+    /// The peer sessions open on this Host, by principal (SEC-009, SEC-014).
+    session_bounds: Arc<crate::session::bounds::SessionBounds>,
     keys: Arc<crate::keys::registry::Registry>,
     health: Health,
     assurance: Assurance,
@@ -258,19 +243,16 @@ pub struct HostApi {
     time: Arc<crate::time::TimeGuard>,
     peer_sessions: sessions::PeerSessions,
     listeners: Vec<permguard_core::ListenerReport>,
-    memberships: Option<Arc<members::MembershipService>>,
+    memberships: Vec<Arc<members::MembershipService>>,
     audit: Option<Arc<crate::audit::Engine>>,
     /// The stream engine's reads (WP-5.7a), given once the server composed the engine.
     streams: Option<Arc<dyn streams::StreamReads>>,
-    /// The application-consistent snapshots (WP-7.8), given once the server opened them.
-    /// The volume's backups and the file engine whose barrier they raise.
-    backups: Option<(
-        Arc<crate::operations::backup::Backups>,
-        Arc<crate::operations::mutation::Mutations>,
-    )>,
-    /// Where the process keeps its state: on a backend with no volume a backup has nothing to
-    /// act on (iteration 03, decision E5).
-    backend: permguard_core::volume::Backend,
+    /// The spaces of this Host, as its registry holds them: what a call about a space's own is
+    /// checked against, the token's `aud` that space's identifier.
+    spaces: Vec<crate::spaces::Space>,
+    /// The application-consistent snapshots (WP-7.8), given once the server opened them, on the
+    /// volume or on the shared backend.
+    backups: Option<Arc<dyn crate::operations::backup::BackupStore>>,
     /// The recovery-key id and encryption profile every snapshot manifest binds.
     backup_labels: (Option<String>, Option<String>),
     /// The garbage-collection jobs the Planes provide (WP-7.11b), filled as they register.
@@ -285,8 +267,6 @@ pub struct HostApi {
     /// The shipper's wake, `true` asking it to reconcile, once the runtime drives one
     /// (iteration 04, WP-31.3).
     shipper: std::sync::OnceLock<Arc<dyn Fn(bool) + Send + Sync>>,
-    /// Called when an operator's revocation committed (BUG-0223).
-    rings_moved: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
     /// How this facade waits between the shipping passes of a drain it runs itself, once the
     /// runtime gives one (iteration 05, decision C10): this library holds no timer of its own.
     pause: std::sync::OnceLock<Pause>,
@@ -296,7 +276,19 @@ pub struct HostApi {
     /// does not stand (BUG-0099).
     token_standing: Option<Arc<dyn crate::authz::access_tokens::TokenStanding>>,
     /// The member's imported history, whose gaps an operator accepts (BUG-0128).
-    imports: Option<Arc<dyn crate::composition::StreamImport>>,
+    /// The history each space imports, a Data Plane's own (Host Space Capabilities, Streams).
+    imports: Vec<Arc<dyn crate::composition::StreamImport>>,
+    /// Every stream the Host ships, whatever space it lives in: what a drain, a reset and the
+    /// shipping watch judge; each side ships its own space's.
+    shipping: Option<Arc<dyn crate::composition::StreamShipping>>,
+    /// The Authority Plane's trust, whose Host identity an operator confirms
+    /// (`permguard host authority trust`).
+    authority: Option<Arc<crate::authz::AuthorityTrust>>,
+    /// Each space's attestation, the Host's first (`permguard host attestation show`).
+    attestations: Vec<crate::attestation::SpaceAttestation>,
+    /// The Audit and Inventory Planes of this Host the Peer API serves, each published once its
+    /// Plane composed.
+    peer_planes: Arc<peer_planes::PeerServedPlanes>,
 }
 
 /// A wait of the given length, which the runtime's timer completes (iteration 05, decision C10).
@@ -323,6 +315,7 @@ impl HostApi {
             authorization: composition.authorization,
             replay: composition.replay,
             bounds: Bounds::default(),
+            session_bounds: Arc::default(),
             keys: composition.keys,
             health: composition.health,
             assurance: composition.assurance,
@@ -336,25 +329,53 @@ impl HostApi {
             memberships: composition.memberships,
             audit: composition.audit,
             streams: None,
+            spaces: Vec::new(),
             backups: None,
-            backend: permguard_core::volume::Backend::Files,
             backup_labels: (None, None),
             gc: Arc::default(),
             volume: None,
             local_shipping: None,
             ship_sessions: Arc::default(),
             shipper: std::sync::OnceLock::new(),
-            rings_moved: std::sync::OnceLock::new(),
             pause: std::sync::OnceLock::new(),
             approval_ttl: plans::DEFAULT_APPROVAL_TTL,
             token_standing: None,
-            imports: None,
+            imports: Vec::new(),
+            shipping: None,
+            authority: None,
+            attestations: Vec::new(),
+            peer_planes: Arc::default(),
         }
     }
 
-    /// This facade accepting the gaps of the history `imports` holds (BUG-0128).
+    /// The same, its Peer API serving the shared Planes `planes` holds, as each is published.
+    #[must_use]
+    pub fn with_peer_planes(mut self, planes: Arc<peer_planes::PeerServedPlanes>) -> Self {
+        self.peer_planes = planes;
+        self
+    }
+
+    /// This facade listing `attestations`, each space's, the Host's first
+    /// (`permguard host attestation show`).
+    pub fn with_attestations(
+        mut self,
+        attestations: Vec<crate::attestation::SpaceAttestation>,
+    ) -> Self {
+        self.attestations = attestations;
+        self
+    }
+
+    /// This facade judging `shipping`, every stream the Host ships, for a drain, a reset and the
+    /// shipping watch (WP-5.8).
+    pub fn with_shipping(mut self, shipping: Arc<dyn crate::composition::StreamShipping>) -> Self {
+        self.shipping = Some(shipping);
+        self
+    }
+
+    /// This facade accepting the gaps of the history `imports` holds too (BUG-0128): one a space
+    /// that imports.
     pub fn with_imports(mut self, imports: Arc<dyn crate::composition::StreamImport>) -> Self {
-        self.imports = Some(imports);
+        self.imports.push(imports);
         self
     }
 
@@ -370,16 +391,6 @@ impl HostApi {
         self
     }
 
-    /// Calls `hook` whenever an operator's revocation committed (BUG-0223): a revoked active key
-    /// is replaced at once, without the publish-ahead window, so the re-pin pass revises the
-    /// memberships this Host coordinates then, not at its next minute, and a member opening its
-    /// next session pins the replacement. Set once; a second hook is refused.
-    pub fn on_rings_moved(&self, hook: Arc<dyn Fn() + Send + Sync>) -> Result<(), String> {
-        self.rings_moved
-            .set(hook)
-            .map_err(|_| "the rings' hook is set already".to_owned())
-    }
-
     /// This facade shipping its Data Plane's streams to its own Control Plane through `local`
     /// on every ship pass.
     pub fn with_local_shipping(
@@ -390,22 +401,15 @@ impl HostApi {
         self
     }
 
-    /// This facade on a process that keeps its state on `backend` (iteration 03, decision E7).
-    pub fn with_backend(mut self, backend: permguard_core::volume::Backend) -> Self {
-        self.backend = backend;
-        self
-    }
-
-    /// This facade serving the volume's backups (WP-7.8), binding `recovery_key_id` and
-    /// `encryption_profile` in every manifest.
+    /// This facade serving the Host's backups (WP-7.8), on whichever backend keeps them, binding
+    /// `recovery_key_id` and `encryption_profile` in every manifest.
     pub fn with_backups(
         mut self,
-        backups: Arc<crate::operations::backup::Backups>,
-        engine: Arc<crate::operations::mutation::Mutations>,
+        backups: Arc<dyn crate::operations::backup::BackupStore>,
         recovery_key_id: Option<String>,
         encryption_profile: Option<String>,
     ) -> Self {
-        self.backups = Some((backups, engine));
+        self.backups = Some(backups);
         self.backup_labels = (recovery_key_id, encryption_profile);
         self
     }
@@ -420,6 +424,121 @@ impl HostApi {
     pub fn with_streams(mut self, streams: Arc<dyn streams::StreamReads>) -> Self {
         self.streams = Some(streams);
         self
+    }
+
+    /// The spaces of this Host, as its registry holds them.
+    pub fn with_spaces(mut self, spaces: Vec<crate::spaces::Space>) -> Self {
+        self.spaces = spaces;
+        self
+    }
+
+    /// [`Self::admit`] for a call about what is the Host's own, its configuration, keys, identity,
+    /// backups and plans: a token, when the caller holds one, is for the Host, `…/host/<host_id>`,
+    /// never for one of its spaces (`req1-iam-community.md` APIs).
+    fn admit_host(&self, actor: &Actor, operation: &str) -> Result<Admitted<'_>, Refusal> {
+        self.toward(
+            actor,
+            |audience| audience.kind() == permguard_core::identifier::Kind::Host,
+            "the Host, `…/host/<host_id>`",
+        )?;
+        self.admit(actor, operation)
+    }
+
+    /// [`Self::admit`] for a call about a key set of the space `plane_id`: a token, when the caller
+    /// holds one, is for the Host, whose keys they are, or for that space's identifier, `--space`;
+    /// never for another space. A token for the space carries what the Authority Plane gives
+    /// toward it, selectors of that space's Plane alone (Rights, Effective details), so an
+    /// operation that fits a Plane, `keys.read`, is asked there, `plane/<plane>`; the Host's
+    /// token, a caller with none, and an operation of the Host's alone, `keys.admin`, on the
+    /// Host.
+    fn admit_space(
+        &self,
+        actor: &Actor,
+        operation: &str,
+        plane_id: crate::spaces::PlaneId,
+    ) -> Result<Admitted<'_>, Refusal> {
+        let space = self
+            .spaces
+            .iter()
+            .find(|space| space.plane_id() == plane_id)
+            .ok_or_else(|| {
+                Refusal::new(
+                    ErrorClass::NotFound,
+                    codes::common::NOT_FOUND,
+                    format!("this Host runs no space {plane_id}"),
+                )
+            })?;
+        self.toward(
+            actor,
+            |audience| {
+                audience.kind() == permguard_core::identifier::Kind::Host
+                    || audience == space.identifier()
+            },
+            &format!("the Host or the space `{}`", space.identifier()),
+        )?;
+        if self.token_toward(actor).as_ref() == Some(space.identifier()) {
+            let plane = plane_of(space.identifier());
+            let selector = permguard_core::authz::Selector::exactly(plane.clone());
+            if permguard_core::authz::operation_fits(operation, &selector) {
+                return self.admit_on(actor, operation, &plane);
+            }
+        }
+        self.admit(actor, operation)
+    }
+
+    /// [`Self::admit`] for a call about the ring `name`: a space's set is that space's own, the
+    /// Host's rings the Host's (`req1-iam-community.md` CLI, `host keys` takes `--space`).
+    fn admit_ring(
+        &self,
+        actor: &Actor,
+        operation: &str,
+        name: &str,
+    ) -> Result<Admitted<'_>, Refusal> {
+        match crate::keys::ring::space_of(name) {
+            Some(plane_id) => self.admit_space(actor, operation, plane_id),
+            None => self.admit_host(actor, operation),
+        }
+    }
+
+    /// The destination of `actor`'s token: a space of this Host for a call made with `--space`,
+    /// the Host for one made with `--host`; `None` for a caller with no token.
+    pub(super) fn token_toward(
+        &self,
+        actor: &Actor,
+    ) -> Option<permguard_core::identifier::Identifier> {
+        let Actor::Authenticated(context) = actor else {
+            return None;
+        };
+        context.token()?;
+        context
+            .audience()
+            .and_then(|audience| permguard_core::identifier::Identifier::parse(audience).ok())
+    }
+
+    /// Refuses a token whose `aud` is not what the call is about: the operation's right is asked
+    /// toward that destination. A caller with no token, the recovery principal or a public grant,
+    /// is judged by the authorization alone.
+    fn toward(
+        &self,
+        actor: &Actor,
+        about: impl Fn(&permguard_core::identifier::Identifier) -> bool,
+        what: &str,
+    ) -> Result<(), Refusal> {
+        let Actor::Authenticated(context) = actor else {
+            return Ok(());
+        };
+        if context.token().is_none() {
+            return Ok(());
+        }
+        let toward = context
+            .audience()
+            .and_then(|audience| permguard_core::identifier::Identifier::parse(audience).ok());
+        if toward.as_ref().is_some_and(about) {
+            return Ok(());
+        }
+        Err(Refusal::from(AccessDenial::forbidden(format!(
+            "this call is about {what}: its token is asked toward it"
+        ))))
     }
 
     /// Whether `actor` may do `operation` on the Host itself, with the principal it acts as.
@@ -483,6 +602,29 @@ impl HostApi {
         })
     }
 
+    /// [`Self::admit`] on everything `selector` covers, whole: what a membership grant asks of its
+    /// maker (`req1-iam-community.md` Grants and delegation).
+    pub(super) fn admit_selector(
+        &self,
+        actor: &Actor,
+        operation: &str,
+        selector: &permguard_core::authz::Selector,
+    ) -> Result<Admitted<'_>, Refusal> {
+        self.authorization
+            .authorize_selector(actor, operation, selector)?;
+        let principal = actor.principal()?;
+        let permit = self.bounds.admit(&principal)?;
+        if let Actor::Authenticated(context) = actor
+            && let Some(token) = context.token()
+        {
+            self.record_token(&principal, token, operation, &Resource::host());
+        }
+        Ok(Admitted {
+            principal,
+            _permit: permit,
+        })
+    }
+
     /// Records that an access token allowed `operation`: its `jti`, so an administration through
     /// a token is traced to the issuance the Authority Plane recorded.
     fn record_token(
@@ -496,14 +638,16 @@ impl HostApi {
             return;
         };
         let target = resource.to_string();
+        let subject = principal.to_string();
         let facts = [
             ("jti", permguard_core::Fact::Text(&token.jti)),
             ("operation", permguard_core::Fact::Text(operation)),
         ];
         let event = permguard_core::AuditEvent::new(
             crate::audit::AUTHZ_TOKEN,
-            permguard_core::Subject::Principal(principal.as_str()),
+            permguard_core::Subject::Principal(&subject),
         )
+        .issued_by(principal.issuer())
         .on(&target)
         .with_facts(&facts);
         if let Err(error) = audit.append(&event, None) {
@@ -524,6 +668,56 @@ impl HostApi {
                 codes::host::REPLAY_UNAVAILABLE,
                 "no mutation journal is open on this process: nothing was applied",
             )
+        })
+    }
+
+    /// Takes, for the operation `applying` names, the next number of the Host's own space's
+    /// `security_seq` (`req1-iam-community.md` Restore and clone): a security mutation of the
+    /// Host, its outcome record carrying the number. The Host's key rings and its identity are
+    /// files of the Host (`host/`), so their mutations are numbered in its space.
+    fn numbered_in_host(
+        &self,
+        applying: &Applying<'_>,
+    ) -> Result<Option<permguard_core::security::SecuritySeq>, Failure<Refusal>> {
+        self.mutations()
+            .map_err(Failure::Refused)?
+            .security_seq(applying, &crate::spaces::PlaneId::HOST)
+            .map_err(|why| {
+                Failure::Refused(Refusal::new(
+                    ErrorClass::Unavailable,
+                    codes::common::UNAVAILABLE,
+                    why,
+                ))
+            })
+    }
+
+    /// Records `mutation`, a security mutation of the Host's own space numbered `seq`, whole, from
+    /// inside the operation `applying` names (`req1-iam-community.md` Restore and clone): what
+    /// `restore reconcile` replays. An engine that numbers nothing records nothing of its own.
+    fn record_in_host(
+        &self,
+        applying: &Applying<'_>,
+        principal: &Principal,
+        seq: Option<permguard_core::security::SecuritySeq>,
+        mutation: &crate::restore::host::Mutation,
+    ) -> Result<(), Failure<Refusal>> {
+        let Some(seq) = seq else {
+            return Ok(());
+        };
+        let name = principal.to_string();
+        crate::restore::host::record(
+            self.mutations().map_err(Failure::Refused)?,
+            applying,
+            permguard_core::Subject::Principal(&name),
+            seq,
+            mutation,
+        )
+        .map_err(|why| {
+            Failure::Indeterminate(Refusal::new(
+                ErrorClass::Unavailable,
+                codes::host::AUDIT_UNAVAILABLE,
+                format!("the security trail did not take the change's record: {why}"),
+            ))
         })
     }
 
@@ -552,14 +746,17 @@ impl HostApi {
         R: Serialize,
     {
         let mutations = self.mutations()?;
-        let request_id = mutation.validated()?;
-        let digest = replay::digest_of(request)?;
+        let request = RequestKey::of(&mutation.idempotency, operation, request)?;
         // Held from here to the answer, across both windows.
-        let _in_flight = self.replay.begin(principal, request_id)?;
+        let _in_flight = request
+            .as_ref()
+            .map(|key| self.replay.begin(principal, &key.request_id))
+            .transpose()?;
         // An answer the replay journal recorded before WP-3.6 answers until its window ends.
-        if let Some(stored) = self
-            .replay
-            .lookup::<T>(principal, request_id, operation, &digest)?
+        if let Some(key) = &request
+            && let Some(stored) =
+                self.replay
+                    .lookup::<T>(principal, &key.request_id, operation, &key.digest)?
         {
             return Ok(stored);
         }
@@ -568,11 +765,8 @@ impl HostApi {
                 domain,
                 operation,
                 action,
-                initiator: Initiator::Principal(principal.as_str().to_owned()),
-                request: Some(RequestKey {
-                    request_id: request_id.to_owned(),
-                    digest,
-                }),
+                initiator: Initiator::of(principal),
+                request,
                 target,
             },
             check,
@@ -618,12 +812,14 @@ impl HostApi {
         R: Serialize,
     {
         let mutations = self.mutations()?;
-        let request_id = mutation.validated()?;
-        let digest = replay::digest_of(request)?;
-        let _in_flight = self.replay.begin(principal, request_id)?;
-        if let Some(stored) = self
-            .replay
-            .lookup::<T>(principal, request_id, operation, &digest)?
+        let Some(request) = RequestKey::of(&mutation.idempotency, operation, request)? else {
+            // Without a key nothing was kept to answer from.
+            return Ok(None);
+        };
+        let _in_flight = self.replay.begin(principal, &request.request_id)?;
+        if let Some(stored) =
+            self.replay
+                .lookup::<T>(principal, &request.request_id, operation, &request.digest)?
         {
             return Ok(Some(stored));
         }
@@ -631,11 +827,8 @@ impl HostApi {
             domain,
             operation,
             action,
-            initiator: Initiator::Principal(principal.as_str().to_owned()),
-            request: Some(RequestKey {
-                request_id: request_id.to_owned(),
-                digest,
-            }),
+            initiator: Initiator::of(principal),
+            request: Some(request),
             target,
         };
         match mutations.replayed::<T, Refusal>(&begin) {
@@ -676,13 +869,22 @@ impl HostApi {
     }
 }
 
+/// The Plane tree a space's token carries its selectors on, `plane/<plane>`: the Authority Plane
+/// gives a destination selectors of its own Plane alone (Rights, Effective details).
+fn plane_of(space: &permguard_core::identifier::Identifier) -> Resource {
+    let kind = space.kind().as_str();
+    Resource::plane(kind.strip_suffix("-plane").unwrap_or(kind))
+}
+
 /// The refusal of a mutation the engine did not end applied.
 fn refusal_of_mutation(operation: &str, error: MutationError<Refusal>) -> Refusal {
     match error {
         MutationError::Refused(refusal) => refusal,
-        MutationError::RequestIdReused(detail) => {
-            Refusal::new(ErrorClass::Conflict, codes::host::REQUEST_ID_REUSED, detail)
-        }
+        MutationError::IdempotencyConflict(detail) => Refusal::new(
+            ErrorClass::Conflict,
+            codes::iam::IDEMPOTENCY_CONFLICT,
+            detail,
+        ),
         MutationError::InFlight(detail) => Refusal::new(
             ErrorClass::Unavailable,
             codes::host::REQUEST_IN_FLIGHT,
@@ -762,7 +964,7 @@ fn refusal_of_mutation(operation: &str, error: MutationError<Refusal>) -> Refusa
 }
 
 /// An admitted caller: the principal it acts as, holding its concurrency permit.
-struct Admitted<'a> {
+pub(super) struct Admitted<'a> {
     principal: Principal,
     /// Held for the life of the request; dropping it releases the slot.
     _permit: bounds::Permit<'a>,
@@ -909,12 +1111,88 @@ pub(crate) mod testing {
         dir
     }
 
+    /// The service account of the tenant `administration` the test caller `name` stands for: its
+    /// name in the characters an identifier takes.
+    pub(crate) fn principal(name: &str) -> Principal {
+        if let Ok(principal) = Principal::of_subject("https://authority.test", name) {
+            return principal;
+        }
+        let segment: String = name
+            .strip_prefix("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/")
+            .unwrap_or(name)
+            .chars()
+            .map(|c| match c {
+                'a'..='z' | '0'..='9' => c,
+                'A'..='Z' => c.to_ascii_lowercase(),
+                _ => '-',
+            })
+            .collect();
+        Principal::of_subject(
+            "https://authority.test",
+            &format!(
+                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/x{segment}"
+            ),
+        )
+        .expect("a principal")
+    }
+
     /// The bearer of a token of the Authority Plane holding `scopes`.
-    pub(crate) fn bearer(name: &str, scopes: Vec<permguard_core::authz::TokenScope>) -> Actor {
+    /// The test's Control Plane space, as `keys::ring::testing::spaces` attests it.
+    pub(crate) const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/local";
+    /// The test's Data Plane space.
+    pub(crate) const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/local";
+
+    /// `actor` with its token for the space whose set `ring` is, or for the Host for a Host ring:
+    /// what a call about that ring asks.
+    pub(crate) fn toward_ring(actor: &Actor, ring: &str) -> Actor {
+        let audience = match crate::keys::ring::space_of(ring) {
+            Some(space) if space == crate::keys::ring::testing::CONTROL_SPACE => CONTROL_PLANE,
+            Some(space) if space == crate::keys::ring::testing::DATA_SPACE => DATA_PLANE,
+            Some(_) => "permguard://localhost/global/local/authority-plane",
+            None => HOST,
+        };
+        match actor {
+            Actor::Authenticated(context) => match context.token() {
+                Some(grant) => {
+                    let mut grant = grant.clone();
+                    grant.audience = audience.to_owned();
+                    Actor::Authenticated(ActorContext::of_token(
+                        context.authorization_principal().clone(),
+                        grant,
+                    ))
+                }
+                None => actor.clone(),
+            },
+            _ => actor.clone(),
+        }
+    }
+
+    /// The Host a test's tokens are for, `…/host/<host_id>`: what a call about the Host's own asks.
+    pub(crate) const HOST: &str =
+        "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+
+    pub(crate) fn bearer(
+        name: &str,
+        scopes: Vec<permguard_core::authz::AuthorizationDetail>,
+    ) -> Actor {
+        bearer_toward(name, scopes, HOST)
+    }
+
+    /// [`bearer`], its token for `audience`: a space's identifier for a call about that space.
+    pub(crate) fn bearer_toward(
+        name: &str,
+        scopes: Vec<permguard_core::authz::AuthorizationDetail>,
+        audience: &str,
+    ) -> Actor {
         Actor::Authenticated(ActorContext::of_token(
-            Principal::new(name).expect("a principal"),
+            principal(name),
             permguard_core::authz::TokenGrant {
-                scopes,
+                tenant: None,
+                expires_at: u64::MAX,
+                degraded: false,
+                details: scopes,
+                audience: audience.to_owned(),
+                confirmation: permguard_core::authz::Confirmation::Bearer,
                 jti: format!("jti-of-{name}"),
                 list_uri: "https://authority.test/authority/v1/status-lists/l".to_owned(),
                 list_iat: 1,
@@ -926,14 +1204,14 @@ pub(crate) mod testing {
 
     std::thread_local! {
         /// The scopes each test caller's token holds, by name: a test thread's own.
-        static GRANTED: std::cell::RefCell<std::collections::BTreeMap<String, Vec<permguard_core::authz::TokenScope>>> =
+        static GRANTED: std::cell::RefCell<std::collections::BTreeMap<String, Vec<permguard_core::authz::AuthorizationDetail>>> =
             std::cell::RefCell::default();
     }
 
     /// Adds `operations` on `selector` to the scopes `name`'s token holds from now on.
     pub(crate) fn grant_to(name: &str, operations: &[&str], selector: &str) {
-        let scope = permguard_core::authz::TokenScope {
-            operations: operations.iter().map(|op| (*op).to_owned()).collect(),
+        let scope = permguard_core::authz::AuthorizationDetail {
+            actions: operations.iter().map(|op| (*op).to_owned()).collect(),
             selector: Selector::parse(selector).expect("a selector"),
         };
         GRANTED.with(|granted| {
@@ -953,7 +1231,7 @@ pub(crate) mod testing {
         bearer(name, scopes)
     }
 
-    pub(crate) const ADMIN: &str = "sa:admin";
+    pub(crate) const ADMIN: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/admin";
 
     /// A facade whose administrator's token holds every Host operation, on a volume that
     /// outlives the test (the claim is leaked on purpose: the store keeps the directory open).
@@ -994,6 +1272,7 @@ pub(crate) mod testing {
             approvals_required: 0,
             host_id: [0; 16],
             created_at: 0,
+            issuer: None,
         };
         let envelope = permguard_objects::cose::Sign1::sign_with(
             permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
@@ -1101,7 +1380,9 @@ pub(crate) mod testing {
         mutations
             .recover(&registry)
             .expect("the key mutations recover");
-        let memberships = crate::membership::Store::open(&volume).expect("the memberships open");
+        let memberships =
+            crate::membership::Store::open(&volume, crate::membership::sides::testing::SPACE)
+                .expect("the memberships open");
         mutations
             .recover(&crate::membership::Memberships(&memberships))
             .expect("the membership mutations recover");
@@ -1141,12 +1422,23 @@ pub(crate) mod testing {
             listeners: vec![permguard_core::ListenerReport::of(
                 permguard_core::listener::HOST_LISTENER,
                 permguard_core::ListenerClass::Host,
-                Some(&permguard_core::TlsSettings::new("c", "k").with_client_ca("ca")),
+                Some(
+                    &permguard_core::TlsSettings::new("c", "k")
+                        .with_client_auth(permguard_core::ClientAuth::Attestation),
+                ),
                 false,
-                true,
             )],
             audit: None,
-            memberships: Some(Arc::new(members::MembershipService {
+            memberships: vec![Arc::new(members::MembershipService {
+                space: crate::membership::sides::testing::space(),
+                // The Control Plane the facade's Data Plane follows, `dataPlane.control`.
+                control: Some(permguard_core::planes::settings::FollowedControl {
+                    url: "https://coordinator:7443".to_owned(),
+                    identifier: permguard_core::identifier::Identifier::parse(
+                        crate::session::testing::CONTROL_PLANE,
+                    )
+                    .expect("an identifier"),
+                }),
                 store: memberships,
                 // The coordinator's Planes consume shipped decisions and events and provide the
                 // mirror, as a Control Plane declares (WP-4.4, WP-6.2c1).
@@ -1168,27 +1460,61 @@ pub(crate) mod testing {
                 // these controls are untouched (WP-4.2).
                 appraisal: crate::membership::appraisal::tests::appraisal(),
                 live: Arc::default(),
-                streams: None,
                 shipping: None,
                 importing: None,
-            })),
+            })],
         });
+        // The test's spaces, whose sets a ring of a space names.
+        let api = api.with_spaces(crate::keys::ring::testing::spaces());
         (api, mutations, volume)
     }
 
     /// The administrator: every operation on the Host, and what [`grant_to`] added.
     pub(crate) fn admin() -> Actor {
-        let mut scopes = vec![permguard_core::authz::TokenScope {
-            operations: operations::ALL
+        admin_toward(HOST)
+    }
+
+    /// [`admin`], its token for `audience`: a space's identifier for a call about that space.
+    pub(crate) fn admin_toward(audience: &str) -> Actor {
+        let every = || {
+            operations::ALL
                 .iter()
                 .map(|operation| (*operation).to_owned())
-                .collect(),
+                .collect()
+        };
+        // The Host's own operations, and those a membership grant asks, and its reading, on the
+        // Planes' trees.
+        let mut scopes = vec![permguard_core::authz::AuthorizationDetail {
+            actions: every(),
             selector: Selector::under(Resource::host()),
         }];
+        // Toward a space, its key set read on its Plane, the selector the Authority Plane gives a
+        // token toward that space.
+        if let Ok(space) = permguard_core::identifier::Identifier::parse(audience)
+            && space.kind() != permguard_core::identifier::Kind::Host
+        {
+            scopes.push(permguard_core::authz::AuthorizationDetail {
+                actions: [operations::KEYS_READ.to_owned()].into(),
+                selector: Selector::under(super::plane_of(&space)),
+            });
+        }
+        scopes.extend(["plane/control/*", "plane/data/*"].map(|selector| {
+            permguard_core::authz::AuthorizationDetail {
+                actions: [
+                    operations::MEMBERS_GRANT,
+                    operations::MEMBERS_APPROVE,
+                    operations::MEMBERS_REVOKE,
+                    operations::MEMBERSHIP_READ,
+                ]
+                .map(str::to_owned)
+                .into(),
+                selector: Selector::parse(selector).expect("a selector"),
+            }
+        }));
         scopes.extend(
             GRANTED.with(|granted| granted.borrow().get(ADMIN).cloned().unwrap_or_default()),
         );
-        bearer(ADMIN, scopes)
+        bearer_toward(ADMIN, scopes, audience)
     }
 }
 
@@ -1196,36 +1522,122 @@ pub(crate) mod testing {
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use super::testing::{actor, admin, facade_with};
+    use super::testing::{actor, admin, facade, facade_with};
     use super::*;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use permguard_core::identifier::Identifier;
 
+    /// An idempotency key is optional, and bounded and printable when given.
     #[test]
-    fn a_request_id_is_bounded_and_printable() {
-        let short = Mutation {
-            request_id: "r-1".to_owned(),
+    fn an_idempotency_key_is_optional_bounded_and_printable() {
+        let keyed = |key: &str| Mutation {
+            idempotency: Idempotency::keyed(key),
             expected_revision: None,
         };
-        assert_eq!(short.validated().expect("fits"), "r-1");
-        for bad in [
-            String::new(),
-            "x".repeat(MAX_REQUEST_ID_BYTES + 1),
-            "a\u{7}b".to_owned(),
-        ] {
-            let refused = Mutation {
-                request_id: bad,
-                expected_revision: None,
-            }
-            .validated()
-            .expect_err("refused");
+        assert_eq!(keyed("r-1").validated().expect("fits"), Some("r-1"));
+        let none = Mutation {
+            idempotency: Idempotency::none(),
+            expected_revision: None,
+        };
+        assert_eq!(none.validated().expect("none"), None);
+        for bad in ["x".repeat(MAX_REQUEST_ID_BYTES + 1), "a\u{7}b".to_owned()] {
+            let refused = keyed(&bad).validated().expect_err("refused");
             let error = refused.error().expect("a domain refusal");
-            assert_eq!(error.code(), codes::host::REQUEST_ID_REQUIRED);
+            assert_eq!(error.code(), codes::common::INVALID_ARGUMENT);
             assert_eq!(error.http_status(), 400);
         }
     }
 
+    /// `permguard host attestation show` (`req1-iam-community.md` Run a Plane with its
+    /// attestation): each space's attestation, the Host's first, under `identity.read`, with its
+    /// identifier, its source, its authority, its expiry and its `x5t#S256`.
+    #[test]
+    fn the_attestations_are_listed_under_identity_read() {
+        use crate::attestation::{KeyAt, Source, SpaceAttestation};
+
+        let dir = std::env::temp_dir().join(format!(
+            "permguard-host-api-attestations-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("scratch");
+        let identifier = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
+        let mut params = rcgen::CertificateParams::new(Vec::new()).expect("params");
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "dp-01");
+        params.subject_alt_names.push(rcgen::SanType::URI(
+            rcgen::string::Ia5String::try_from(identifier).expect("a URI"),
+        ));
+        let key = rcgen::KeyPair::generate().expect("a key");
+        let certificate = params.self_signed(&key).expect("signed");
+        let path = dir.join("data-plane.pem");
+        std::fs::write(&path, certificate.pem()).expect("written");
+        let plane_id = crate::spaces::PlaneId::from_bytes([7; 16]);
+        let api = facade("attestations").with_attestations(vec![
+            SpaceAttestation {
+                space: None,
+                identifier: Identifier::parse(
+                    "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+                )
+                .expect("the Host"),
+                source: Source::Svid {
+                    socket: "unix:///run/spire/sockets/agent.sock".to_owned(),
+                    id: "spiffe://acme.com/eu-west-1/host/h".to_owned(),
+                },
+            },
+            SpaceAttestation {
+                space: Some(plane_id),
+                identifier: Identifier::parse(identifier).expect("the Data Plane"),
+                source: Source::Files {
+                    certificate: path.clone(),
+                    key: KeyAt::File(dir.join("data-plane.key")),
+                },
+            },
+        ]);
+        let refused = api
+            .attestations(&actor("spiffe://acme/nobody"))
+            .expect_err("no grant");
+        assert!(matches!(refused, Refusal::Denied(denial) if denial.http_status() == 403));
+        let listed = api.attestations(&admin()).expect("served").attestations;
+        assert_eq!(listed.len(), 2);
+        assert_eq!(
+            (listed[0].space.as_str(), listed[0].source.as_str()),
+            ("host", "svid")
+        );
+        assert_eq!(
+            listed[0].spiffe_id.as_deref(),
+            Some("spiffe://acme.com/eu-west-1/host/h")
+        );
+        assert_eq!((&listed[0].expires, &listed[0].x5t_s256), (&None, &None));
+        let data = &listed[1];
+        assert_eq!(data.space, plane_id.to_string());
+        assert_eq!(data.identifier, identifier);
+        assert_eq!(
+            (data.source.as_str(), data.key.as_deref()),
+            ("files", Some("file"))
+        );
+        assert_eq!(
+            data.authority.as_deref(),
+            Some("dp-01"),
+            "self-signed: itself"
+        );
+        let der = certificate.der().to_vec();
+        assert_eq!(
+            data.x5t_s256.as_deref(),
+            Some(
+                URL_SAFE_NO_PAD
+                    .encode(ring::digest::digest(&ring::digest::SHA256, &der))
+                    .as_str()
+            )
+        );
+        assert!(data.expires.as_deref().is_some_and(|at| at.ends_with('Z')));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn the_ring_bindings_are_read_under_identity_read() {
-        let api = facade_with("bindings", vec![crate::keys::ring::DATA_ATTEST]);
+        let api = facade_with("bindings", vec![crate::keys::ring::testing::DATA_ATTEST]);
         let refused = api
             .ring_bindings(&actor("spiffe://acme/nobody"))
             .expect_err("no grant");
@@ -1234,7 +1646,10 @@ mod tests {
         assert!(matches!(refused, Refusal::Denied(denial) if denial.http_status() == 401));
         let bindings = api.ring_bindings(&admin()).expect("served");
         assert_eq!(bindings.bindings.len(), 1);
-        assert_eq!(bindings.bindings[0].ring, crate::keys::ring::DATA_ATTEST);
+        assert_eq!(
+            bindings.bindings[0].ring,
+            crate::keys::ring::testing::DATA_ATTEST
+        );
         assert_eq!(bindings.bindings[0].epoch, 1);
     }
 }

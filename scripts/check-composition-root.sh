@@ -30,21 +30,27 @@ COMPOSITION_ROOTS=(
     "crates/permguard-s3/src/testing.rs"
     "crates/permguard-s3/src/backend.rs"
     "crates/permguard-s3/src/import.rs"
+    "crates/permguard-s3/src/restore.rs"
     "crates/permguard-control-plane-server/src/main.rs"
     "crates/permguard-data-plane-server/src/main.rs"
     "crates/permguard-authority-plane-server/src/main.rs"
     "crates/permguard-data-plane/src/embedded.rs"
     "crates/permguard-cli/src/commands/host.rs"
+    "crates/permguard-cli/src/commands/restore.rs"
+    "crates/permguard-cli/src/commands/shared.rs"
+    "crates/permguard-cli/src/commands/reconcile.rs"
     "crates/permguard-host/src/authz/mapper.rs"
     "crates/permguard-host/src/authz/oidc.rs"
+    "crates/permguard-host/src/authz/testing.rs"
+    "crates/permguard-host/src/membership/registration/testing.rs"
 )
-CONSTRUCTORS='[^d]FileKeyProvider::new|Ring::open\(|files::stores\(|FileRing::to_read|VolumeHome \{|Identity::open\(|Identity::provision(_with)?\(|Witnesses::open|ZoneKeys::open|Host::builder|PlaneContext::new|PlaneHealth::new|GrantStore::open|PrincipalMapper::new|Authorization::new|Authorization::public_only|Authorization::permissive|ActorContext::new|HostApi::new|Replay::new|FileReplay::open|FileHolds::open|FileMembers::open|Witnesses::open|ZoneKeys::open|FileSlots::new|FileRing::open|FileVersionWitnesses::new|FileIdentity::open|FileHeld::open|FileWitnesses::open|FileDeliveredKeys::open|FileClockMark::open|FileSeen::open|FileBootstrap::open|DefaultServerHost::new|FileCatalog::new|FileLedgers::new|FileObjectStore::new|FileArchives::new|FileCursorRoots::new|PostgresClockMark::new|PostgresMutations::new|PostgresReplay::new|PostgresTrails::new|PostgresSlots::new|PostgresDeliveredKeys::new|PostgresCursorRoots::new|Bucket::connect|PostgresLedgers::new|PostgresArchives::new|PostgresRuns::new|PostgresIdentity::new|PostgresRing::new|PostgresMembers::new|PostgresCatalog::new|PostgresWitnesses::new|PostgresVersionWitnesses::new|PostgresHeld::new|PostgresHolds::new|PostgresSeen::new|PostgresBootstrap::new|PostgresAccounts::new|PostgresTokens::new|PostgresMarks::new|Database::connect|cursorkey::load(_root)?\(|MemoryStorage::new|TracingAuditSink::new|RecordingAuditSink::new|HmacPseudonymizer::new|DirectorySecretStore::new|EnvironmentSecretStore::new|DirectoryKeyManager::new|DirectoryKeyManager::with_clock'
+CONSTRUCTORS='[^d]FileKeyProvider::new|Ring::open\(|files::stores\(|FileRing::to_read|VolumeHome \{|Identity::open\(|Identity::provision(_with)?\(|Witnesses::open|ZoneKeys::open|Host::builder|PlaneContext::new|PlaneHealth::new|GrantStore::open|PrincipalMapper::new|Authorization::new|Authorization::public_only|Authorization::permissive|ActorContext::new|HostApi::new|Replay::new|FileReplay::open|FileHolds::open|FileMembers::open|Witnesses::open|ZoneKeys::open|FileSlots::new|FileRing::open|FileVersionWitnesses::new|FileIdentity::open|FileHeld::open|FileWitnesses::open|FileDeliveredKeys::open|FileClockMark::open|FileSeen::open|FileBootstrap::open|DefaultServerHost::new|FileCatalog::new|FileLedgers::new|FileObjectStore::new|FileArchives::new|FileCursorRoots::new|PostgresClockMark::new|PostgresMutations::new|PostgresReplay::new|PostgresTrails::new|PostgresSlots::new|PostgresDeliveredKeys::new|PostgresCursorRoots::new|Bucket::connect|PostgresLedgers::new|PostgresArchives::new|PostgresRuns::new|PostgresIdentity::new|PostgresRing::new|PostgresMembers::new|PostgresCatalog::new|PostgresWitnesses::new|PostgresVersionWitnesses::new|PostgresHeld::new|PostgresHolds::new|PostgresSeen::new|PostgresBootstrap::new|PostgresAccounts::new|PostgresTokens::new|PostgresMarks::new|Database::connect|cursorkey::load(_root)?\(|MemoryStorage::new|TracingAuditSink::new|RecordingAuditSink::new|HmacPseudonymizer::new|DirectorySecretStore::new|EnvironmentSecretStore::new'
 
 # The files of the Host's file backend that make a store, or hand one to a composition root, for
 # another of them, and what they may construct or call among themselves.
 FILE_BACKEND=(
     "crates/permguard-host/src/identity/files.rs"
-    "crates/permguard-host/src/keys/migration.rs"
+    "crates/permguard-host/src/keys/home.rs"
     "crates/permguard-host/src/keys/ring/files.rs"
     "crates/permguard-host/src/keys/slots/files.rs"
     "crates/permguard-host/src/secrets/files.rs"
@@ -161,7 +167,7 @@ fi
 # A Plane reaches the Host's capabilities only through the handles its declaration was granted
 # (P1), and sees the Host only through its own `PlaneContext` (P2): the split is by type, since
 # `PlaneContext` has none of the Host's accessors. What the type system cannot say is that a Plane
-# crate never names the Host's types at all — `ServerContext`, with the operations ring, the realms,
+# crate never names the Host's types at all — `ServerContext`, with the operations ring,
 # the raw audit sink and the maintenance list, and `Health`, which sets the Host's own phase — so
 # that is checked here, in the Plane crates' non-test code. `handles.rs` reads the Plane's own
 # handles through its context; `plane_handles`, keyed by plane id, is the Host's.
@@ -173,7 +179,7 @@ PLANE_CRATES=(
     "crates/permguard-authority-plane/src"
     "crates/permguard-authority-plane-server/src"
 )
-HOST_ONLY='ServerContext|(^|[^A-Za-z_])Health([^A-Za-z_]|$)|(context|ctx|cx|server)\.keys\(\)|\.realms\(\)|(context|ctx|cx|server)\.audit\(\)|\.maintained_rings\(\)|\.with_plane_handles\(|\.with_maintained_ring\(|\.lifecycle\(\)|\.set_ready\(|\.set_live\('
+HOST_ONLY='ServerContext|(^|[^A-Za-z_])Health([^A-Za-z_]|$)|(context|ctx|cx|server)\.keys\(\)|(context|ctx|cx|server)\.audit\(\)|\.maintained_rings\(\)|\.with_plane_handles\(|\.with_maintained_ring\(|\.lifecycle\(\)|\.set_ready\(|\.set_live\('
 
 # The composition root of an embedded process (`11-refactoring`, Embedded public API and
 # lifecycle): it builds the Host's context for the Plane, as a server's entry point does, and is

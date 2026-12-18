@@ -98,18 +98,34 @@ pub struct Setting {
 /// Every setting there is.
 pub const SETTINGS: &[Setting] = &[
     Setting {
+        key: "control-plane.identifier",
+        description: "The Control Plane a command talks to, by identifier: its token's resource, proved by the Plane",
+        env: "PERMGUARD_CONTROL_PLANE",
+        default: "",
+        read: |file| file.control_plane.identifier.as_deref(),
+        write: |file, value| file.control_plane.identifier = value,
+    },
+    Setting {
         key: "control-plane.endpoint",
-        description: "Where the control plane is reached",
+        description: "Where the Control Plane is reached, overriding the address its identifier resolves to",
         env: "PERMGUARD_CONTROL_PLANE_ENDPOINT",
-        default: "http://127.0.0.1:6443",
+        default: "",
         read: |file| file.control_plane.endpoint.as_deref(),
         write: |file, value| file.control_plane.endpoint = value,
     },
     Setting {
+        key: "data-plane.identifier",
+        description: "The Data Plane a command talks to, by identifier: its token's resource, proved by the Plane",
+        env: "PERMGUARD_DATA_PLANE",
+        default: "",
+        read: |file| file.data_plane.identifier.as_deref(),
+        write: |file, value| file.data_plane.identifier = value,
+    },
+    Setting {
         key: "data-plane.endpoint",
-        description: "Where the data plane is reached",
+        description: "Where the Data Plane is reached, overriding the address its identifier resolves to",
         env: "PERMGUARD_DATA_PLANE_ENDPOINT",
-        default: "http://127.0.0.1:7443",
+        default: "",
         read: |file| file.data_plane.endpoint.as_deref(),
         write: |file, value| file.data_plane.endpoint = value,
     },
@@ -117,7 +133,7 @@ pub const SETTINGS: &[Setting] = &[
     // default: an unset one is absent, never a guess.
     Setting {
         key: "host.endpoint",
-        description: "Where the Host listener is reached",
+        description: "Where the Host's Operations API is reached",
         env: "PERMGUARD_HOST_ENDPOINT",
         default: "",
         read: |file| file.host.endpoint.as_deref(),
@@ -133,7 +149,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: "tls.cert_file",
-        description: "The operator's client certificate, for mutual TLS (PEM)",
+        description: "The attestation's certificate: the credential at the token endpoint, and the certificate on mutual-TLS listeners (PEM)",
         env: "PERMGUARD_TLS_CERT_FILE",
         default: "",
         read: |file| file.tls.cert_file.as_deref(),
@@ -141,7 +157,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: "tls.key_file",
-        description: "The private key of that certificate (PEM)",
+        description: "The attestation's private key (PEM)",
         env: "PERMGUARD_TLS_KEY_FILE",
         default: "",
         read: |file| file.tls.key_file.as_deref(),
@@ -196,12 +212,44 @@ pub const SETTINGS: &[Setting] = &[
         write: |file, value| file.auth.client.secret_file = value,
     },
     Setting {
-        key: "auth.client.authority_endpoint",
-        description: "Where the Authority Plane is reached: https:// or grpcs://",
-        env: "PERMGUARD_AUTHORITY_ENDPOINT",
+        key: "auth.client.spiffe.socket",
+        description: "The SPIFFE Workload API whose X.509-SVID is the credential: unix:///path or tcp://ip:port",
+        env: "PERMGUARD_SPIFFE_SOCKET",
         default: "",
-        read: |file| file.auth.client.authority_endpoint.as_deref(),
-        write: |file, value| file.auth.client.authority_endpoint = value,
+        read: |file| file.auth.client.spiffe.socket.as_deref(),
+        write: |file, value| file.auth.client.spiffe.socket = value,
+    },
+    Setting {
+        key: "auth.client.spiffe.id",
+        description: "The SPIFFE ID of the SVID taken, required when the socket gives more than one",
+        env: "PERMGUARD_SPIFFE_ID",
+        default: "",
+        read: |file| file.auth.client.spiffe.id.as_deref(),
+        write: |file, value| file.auth.client.spiffe.id = value,
+    },
+    Setting {
+        key: "auth.client.platform",
+        description: "The Platform Plane's identifier: what proves itself at its address, which is resolved from it when no endpoint is given",
+        env: "PERMGUARD_PLATFORM",
+        default: "",
+        read: |file| file.auth.client.platform.as_deref(),
+        write: |file, value| file.auth.client.platform = value,
+    },
+    Setting {
+        key: "auth.client.platform_endpoint",
+        description: "Where the Platform Plane is reached (https://), which names the Authority Plane tokens are asked of",
+        env: "PERMGUARD_PLATFORM_ENDPOINT",
+        default: "",
+        read: |file| file.auth.client.platform_endpoint.as_deref(),
+        write: |file, value| file.auth.client.platform_endpoint = value,
+    },
+    Setting {
+        key: "auth.client.platform_anchor",
+        description: "The certificate of the authority that attests the Platform Plane and the Authority Plane: both are proved under it, and a workspace remote's proof is checked from it (PEM)",
+        env: "PERMGUARD_PLATFORM_ANCHOR",
+        default: "",
+        read: |file| file.auth.client.platform_anchor.as_deref(),
+        write: |file, value| file.auth.client.platform_anchor = value,
     },
     Setting {
         key: "auth.client.tls_ca_file",
@@ -312,6 +360,10 @@ pub struct ConfigFile {
     auth: AuthSection,
     #[serde(skip_serializing_if = "WorkspaceSection::is_empty")]
     workspace: WorkspaceSection,
+    /// The resolution entries (`permguard config resolve`): an identifier, or a prefix ending
+    /// with `/`, and the address the Planes it covers are reached at.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    resolve: std::collections::BTreeMap<String, String>,
 }
 
 /// How the workspaces this CLI builds are kept: a team's own rules over what the format allows.
@@ -380,20 +432,45 @@ struct ClientSection {
     #[serde(skip_serializing_if = "Option::is_none")]
     secret_file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    authority_endpoint: Option<String>,
+    platform: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    platform_endpoint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tls_ca_file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tls_server_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     scope: Option<String>,
+    #[serde(skip_serializing_if = "SpiffeSection::is_empty")]
+    spiffe: SpiffeSection,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    platform_anchor: Option<String>,
+}
+
+/// The SVID the command line takes from the Workload API, used only when its socket is named.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct SpiffeSection {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    socket: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+}
+
+impl SpiffeSection {
+    fn is_empty(&self) -> bool {
+        self.socket.is_none() && self.id.is_none()
+    }
 }
 
 impl ClientSection {
     fn is_empty(&self) -> bool {
-        self.access_key.is_none()
+        self.spiffe.is_empty()
+            && self.platform_anchor.is_none()
+            && self.access_key.is_none()
             && self.secret_file.is_none()
-            && self.authority_endpoint.is_none()
+            && self.platform.is_none()
+            && self.platform_endpoint.is_none()
             && self.tls_ca_file.is_none()
             && self.tls_server_name.is_none()
             && self.scope.is_none()
@@ -404,21 +481,34 @@ impl ClientSection {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct Section {
     #[serde(skip_serializing_if = "Option::is_none")]
+    identifier: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     endpoint: Option<String>,
 }
 
 impl Section {
     fn is_empty(&self) -> bool {
-        self.endpoint.is_none()
+        self.identifier.is_none() && self.endpoint.is_none()
     }
 }
 
 impl ConfigFile {
     /// Whether the file states anything at all.
     pub fn is_empty(&self) -> bool {
-        SETTINGS
-            .iter()
-            .all(|setting| (setting.read)(self).is_none())
+        self.resolve.is_empty()
+            && SETTINGS
+                .iter()
+                .all(|setting| (setting.read)(self).is_none())
+    }
+
+    /// The resolution entries, by identifier or prefix.
+    pub fn resolve_entries(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.resolve
+    }
+
+    /// The resolution entries, to be changed.
+    pub fn resolve_entries_mut(&mut self) -> &mut std::collections::BTreeMap<String, String> {
+        &mut self.resolve
     }
 
     /// States a setting, or removes it when given nothing.
@@ -665,7 +755,8 @@ fn unknown_keys(tree: &serde_norway::Value) -> Vec<String> {
                 format!("{prefix}.{name}")
             };
             let section = format!("{path}.");
-            if known.contains(&path) {
+            // The resolution entries are keyed by identifier: a map of their own, read typed.
+            if known.contains(&path) || path == "resolve" {
                 continue;
             }
             if known.iter().any(|held| held.starts_with(&section)) {
@@ -737,12 +828,23 @@ mod tests {
         None
     }
 
+    /// `req1-iam-community.md` CL CLI: an endpoint is an address that overrides resolution,
+    /// with no default, and so is the Plane's identifier, which a command requires.
     #[test]
     fn test_a_setting_nothing_states_is_its_default() {
         let resolved = resolve(control(), &ConfigFile::default(), None, &nothing);
 
-        assert_eq!(resolved.value, "http://127.0.0.1:6443");
+        assert_eq!(resolved.value, "");
         assert_eq!(resolved.origin, Origin::Default);
+        for key in [
+            "control-plane.identifier",
+            "data-plane.identifier",
+            "control-plane.endpoint",
+            "data-plane.endpoint",
+        ] {
+            let setting = setting(key).expect("a setting");
+            assert_eq!(setting.default, "", "{key} has no default");
+        }
     }
 
     #[test]

@@ -9,6 +9,9 @@
 //! | `POST /host/v1/gc/{job}/plan`    | `gc.manage` | `{request_id, resource?}` | the receipt; the candidates, what is kept and why |
 //! | `POST /host/v1/gc/{job}/run`     | `gc.manage` | `{request_id, receipt}`   | what was removed, what was kept and why, receipt  |
 //!
+//! The job `tenant` takes a tenant of the Control Plane as its scope,
+//! `plane/control/tenant/<tenant>`, and deletes its data (Tenants on the volume, step 6).
+//!
 //! The grant is checked on the scope: the job's Plane when `resource` is absent, or a zone or
 //! ledger of it, and the run on the scope its plan names. A plan changes nothing. A run spends its
 //! plan in an operation of its own (`host.plan.consumed`), sweeps the scope again outside any
@@ -18,6 +21,7 @@
 //! before its record leaves its plan spent, and the caller plans again. No plan requires an
 //! approval: holds, pins, refs and the grace keep what must stay whoever runs it.
 
+use permguard_core::idempotency::Idempotency;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -44,8 +48,10 @@ pub const AUDIT_RAN: &str = "host.gc.ran";
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanGc {
-    #[serde(default)]
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     /// The Plane's zone or ledger to sweep, as a grant names it; the whole Plane when absent.
     #[serde(default)]
     pub resource: Option<String>,
@@ -72,8 +78,10 @@ pub struct GcPlanned {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunGc {
-    #[serde(default)]
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     /// The receipt the plan step answered.
     pub receipt: String,
 }
@@ -116,6 +124,15 @@ fn refusal_of(job: &str, step: &str, error: GcError) -> Refusal {
             codes::common::UNAVAILABLE,
             format!("the gc job `{job}` {step} nothing: {why}"),
         ),
+        GcError::Refused { code, why } => Refusal::new(
+            if code == codes::common::INVALID_ARGUMENT {
+                ErrorClass::Validation
+            } else {
+                ErrorClass::Conflict
+            },
+            code,
+            format!("the gc job `{job}` {step} nothing: {why}"),
+        ),
     }
 }
 
@@ -127,14 +144,9 @@ fn unknown_plan() -> Refusal {
     )
 }
 
-/// `resource` when it is the Plane `plane`, or a zone or a ledger of it.
+/// `resource` when it is the Plane `plane`, or a tenant, a zone or a ledger of it.
 fn within(plane: &str, resource: &Resource) -> bool {
-    match resource {
-        Resource::Plane { plane: of }
-        | Resource::Zone { plane: of, .. }
-        | Resource::Ledger { plane: of, .. } => of == plane,
-        Resource::Host => false,
-    }
+    resource.plane_id() == Some(plane)
 }
 
 impl HostApi {
@@ -143,8 +155,16 @@ impl HostApi {
         Arc::clone(&self.gc)
     }
 
-    /// `job` as the Host knows it and a Plane provides it.
-    fn provided_job(&self, job: &str) -> Result<Provided, Refusal> {
+    /// `job` as the Host knows it and a Plane provides it: the Plane of the space the actor's
+    /// token is for, when it is a space's (`req1-iam-community.md` APIs: a call to the Operations
+    /// API carries a token for what it is about); else the Plane of `scope`, when the call names
+    /// one; or the one Plane that provides it.
+    fn provided_job(
+        &self,
+        actor: &Actor,
+        job: &str,
+        scope: Option<&Resource>,
+    ) -> Result<Provided, Refusal> {
         let operation = gc::plan_operation(job).ok_or_else(|| {
             Refusal::new(
                 ErrorClass::NotFound,
@@ -155,13 +175,32 @@ impl HostApi {
                 ),
             )
         })?;
-        let (plane, handler) = self.gc.get(job).ok_or_else(|| {
-            Refusal::new(
-                ErrorClass::Unavailable,
-                codes::common::UNAVAILABLE,
-                format!("the Plane that provides the gc job `{job}` is not composed"),
-            )
-        })?;
+        let audience = match actor {
+            Actor::Authenticated(context) => context.audience(),
+            Actor::Anonymous | Actor::Unmapped { .. } => None,
+        };
+        let space = audience
+            .and_then(|audience| permguard_core::identifier::Identifier::parse(audience).ok())
+            .filter(|audience| audience.kind() != permguard_core::identifier::Kind::Host);
+        let (plane, handler) = self
+            .gc
+            .get(job, space.as_ref(), scope.and_then(Resource::plane_id))
+            .map_err(|unprovided| match unprovided {
+                gc::Unprovided::Missing => Refusal::new(
+                    ErrorClass::Unavailable,
+                    codes::common::UNAVAILABLE,
+                    format!("the Plane that provides the gc job `{job}` is not composed"),
+                ),
+                gc::Unprovided::Ambiguous(spaces) => invalid(format!(
+                    "the gc job `{job}` is provided in several spaces of this Host ({}): ask the \
+                 token for the space the call is about (`--space`)",
+                    spaces
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )),
+            })?;
         Ok(Provided {
             operation,
             plane,
@@ -171,8 +210,12 @@ impl HostApi {
 
     /// `POST /host/v1/gc/{job}/plan` (WP-7.11b).
     pub fn plan_gc(&self, actor: &Actor, job: &str, plan: PlanGc) -> Result<GcPlanned, Refusal> {
-        let provided = self.provided_job(job);
         let parsed = plan.resource.as_deref().map(Resource::parse);
+        let provided = self.provided_job(
+            actor,
+            job,
+            parsed.as_ref().and_then(|parsed| parsed.as_ref().ok()),
+        );
         // Admitted on the scope before anything is told: the Plane's when it is not named, the
         // Host's when neither the scope nor the job reads.
         let scope = match (&parsed, &provided) {
@@ -192,7 +235,7 @@ impl HostApi {
             )));
         }
         let mutation = Mutation {
-            request_id: plan.request_id.clone(),
+            idempotency: plan.idempotency.clone(),
             expected_revision: None,
         };
         let now = self.time.now_secs();
@@ -278,9 +321,9 @@ impl HostApi {
             .and_then(|receipt| Resource::parse(&receipt.target).ok());
         let scope = named.clone().unwrap_or_else(Resource::host);
         let admitted = self.admit_on(actor, operations::GC_MANAGE, &scope)?;
-        let provided = self.provided_job(job)?;
+        let provided = self.provided_job(actor, job, named.as_ref())?;
         let mutation = Mutation {
-            request_id: run.request_id.clone(),
+            idempotency: run.idempotency.clone(),
             expected_revision: None,
         };
         let now = self.time.now_secs();

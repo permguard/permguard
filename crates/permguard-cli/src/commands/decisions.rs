@@ -26,7 +26,6 @@ use crate::decisions::{Filter, MAX_PAGES, Page, report, verify_under};
 use crate::key_documents::KeyDocument;
 use permguard_client::decisions::{self, DecisionLog, ReadError, ReadScope, ReadWindow};
 use permguard_core::Jwk;
-use permguard_decisions::envelope::Signed;
 use serde_json::Value;
 
 use crate::args::{DecisionsAction, DecisionsQuery, Globals, SignersQuery};
@@ -233,29 +232,56 @@ fn as_records_print(id: &str) -> String {
 /// The scope an archive binds its records to.
 fn archive_scope(scope: &ReadScope) -> DecisionArchiveScope {
     match scope {
-        ReadScope::Tenant { zone, ledger } => DecisionArchiveScope::Tenant {
+        ReadScope::Tenant {
+            tenant,
+            zone,
+            ledger,
+        } => DecisionArchiveScope::Tenant {
+            tenant: tenant.to_string(),
             zone: zone.clone(),
             ledger: ledger.clone(),
         },
-        ReadScope::Stream { pdp_id, instance } => DecisionArchiveScope::Stream {
+        ReadScope::Stream {
+            tenant,
+            pdp_id,
+            instance,
+        } => DecisionArchiveScope::Stream {
+            tenant: tenant.to_string(),
             pdp: pdp_id.clone(),
             instance: instance.clone(),
         },
     }
 }
 
-/// The read scope an archive's records were bound to.
-fn read_scope(scope: &DecisionArchiveScope) -> ReadScope {
-    match scope {
-        DecisionArchiveScope::Tenant { zone, ledger } => ReadScope::Tenant {
+/// The read scope an archive's records were bound to: refused when the tenant it names is none.
+fn read_scope(scope: &DecisionArchiveScope) -> Result<ReadScope, Failure> {
+    let tenant_of = |named: &str| {
+        permguard_core::identifier::Tenant::parse(named).ok_or_else(|| {
+            Failure::usage(format!(
+                "the archive is bound to the tenant `{named}`, which is not a tenant"
+            ))
+        })
+    };
+    Ok(match scope {
+        DecisionArchiveScope::Tenant {
+            tenant,
+            zone,
+            ledger,
+        } => ReadScope::Tenant {
+            tenant: tenant_of(tenant)?,
             zone: zone.clone(),
             ledger: ledger.clone(),
         },
-        DecisionArchiveScope::Stream { pdp, instance } => ReadScope::Stream {
+        DecisionArchiveScope::Stream {
+            tenant,
+            pdp,
+            instance,
+        } => ReadScope::Stream {
+            tenant: tenant_of(tenant)?,
             pdp_id: pdp.clone(),
             instance: instance.clone(),
         },
-    }
+    })
 }
 
 /// Checks a decision export without asking the server that supplied it another question
@@ -325,7 +351,7 @@ fn only_instance(globals: &Globals, pdp_id: &str, trace: &Trace) -> Result<Strin
                 .to_owned(),
         ));
     }
-    let host = super::host::online_host(globals, trace, false).map_err(|failure| Failure {
+    let host = super::host::online_host(globals, trace).map_err(|failure| Failure {
         message: format!(
             "--pdp {pdp_id} names a producer and not which of its instances, and the Host \
              listener that lists them cannot be used: {}; name one with --instance",
@@ -406,7 +432,7 @@ fn bound(
         )
     };
     match scope {
-        DecisionArchiveScope::Stream { pdp, instance } => {
+        DecisionArchiveScope::Stream { pdp, instance, .. } => {
             match records.iter().find(|record| {
                 text(record, &["stream", "id"]).as_deref() != Some(pdp.as_str())
                     || text(record, &["stream", "instance"]).as_deref() != Some(instance.as_str())
@@ -418,8 +444,12 @@ fn bound(
                 None => Ok(()),
             }
         }
-        DecisionArchiveScope::Tenant { zone, ledger } => {
-            let binding = format!("{zone}/{ledger}");
+        DecisionArchiveScope::Tenant {
+            tenant,
+            zone,
+            ledger,
+        } => {
+            let binding = format!("{tenant}/{zone}/{ledger}");
             let is_id = |name: &str| {
                 matches!(
                     permguard_core::catalog::Selector::parse(name),
@@ -430,9 +460,22 @@ fn bound(
             let mut ledgers = Vec::new();
             for resource in resources {
                 match permguard_core::authz::Resource::parse(resource) {
+                    // Of the bound tenant alone: a batch of another tenant's ledger proves
+                    // nothing of this one, whatever its ids.
                     Ok(permguard_core::authz::Resource::Ledger {
-                        zone_id, ledger_id, ..
-                    }) => ledgers.push((resource, zone_id, ledger_id)),
+                        tenant: signed,
+                        zone_id,
+                        ledger_id,
+                        ..
+                    }) if signed.to_string() == *tenant => {
+                        ledgers.push((resource, zone_id, ledger_id))
+                    }
+                    Ok(permguard_core::authz::Resource::Ledger { .. }) => {
+                        return Err(format!(
+                            "the archive is bound to {binding}, and a batch proving its records \
+                             signs `{resource}`, a ledger of another tenant"
+                        ));
+                    }
                     _ => {
                         return Err(format!(
                             "the archive is bound to {binding}, and a batch proving its records \
@@ -528,20 +571,12 @@ fn whole(
     }
     let mut covered = std::collections::BTreeSet::new();
     for entry in envelopes {
-        let range = match super::host_proof::host_batch(
+        if let Some(Ok(batch)) = super::host_proof::host_batch(
             entry,
             Some(keys),
             permguard_core::domains::protected::DECISION_BATCH,
         ) {
-            Some(Ok(batch)) => Some((batch.first_seq, batch.last_seq)),
-            Some(Err(())) => None,
-            None => serde_json::from_value::<Signed>(entry.clone())
-                .ok()
-                .and_then(|signed| signed.verify(keys).ok())
-                .map(|attested| (attested.first_seq, attested.last_seq)),
-        };
-        if let Some((first, last)) = range {
-            covered.extend(first..=last);
+            covered.extend(batch.first_seq..=batch.last_seq);
         }
     }
     let held: std::collections::BTreeSet<u64> = records
@@ -596,7 +631,7 @@ fn verify_archive(
             permguard_core::codes::client::DECISION_EXPORT_TRUNCATED,
         ));
     }
-    let scope = read_scope(&archive.scope_binding);
+    let scope = read_scope(&archive.scope_binding)?;
     let checked = verify_under(
         &scope,
         &archive.records,
@@ -616,6 +651,7 @@ fn verify_archive(
             keys,
         );
     let query = DecisionsQuery {
+        tenant: None,
         zone: None,
         ledger: None,
         pdp: None,
@@ -932,6 +968,7 @@ fn signers(
     }
     let trace = Trace::new(globals.verbose);
     let stream = DecisionsQuery {
+        tenant: query.tenant.clone(),
         zone: None,
         ledger: None,
         pdp: query.pdp.clone(),
@@ -945,12 +982,18 @@ fn signers(
         ignore_workspace: true,
     };
     let (reader, scope) = connect(globals, &stream, &trace)?;
-    let ReadScope::Stream { pdp_id, instance } = scope else {
+    let ReadScope::Stream {
+        tenant,
+        pdp_id,
+        instance,
+    } = scope
+    else {
         return Err(run_not_named());
     };
 
     let document = reader
         .signers(
+            tenant,
             &pdp_id,
             &instance,
             from_seq.unwrap_or(0),
@@ -986,9 +1029,9 @@ fn connect(
     // records, resolved the way every other command resolves a store.
     if let (Some(pdp_id), Some(instance)) = (&query.pdp, &instance) {
         let target = target::resolve(
-            "control-plane.endpoint",
-            globals.control_endpoint.as_deref(),
+            crate::target::Plane::Control,
             &Asked {
+                tenant: query.tenant.clone(),
                 zone: None,
                 ledger: None,
                 ignore_workspace: true,
@@ -1003,7 +1046,7 @@ fn connect(
         ));
         let reader = decisions::client(
             &target.endpoint,
-            &target::tls(globals, &store, trace)?,
+            &target::plane_tls(globals, &store, trace, &target.identifier)?,
             crate::narrator::for_run(globals.verbose),
         )
         .map_err(Failure::usage)?;
@@ -1011,6 +1054,7 @@ fn connect(
         return Ok((
             reader,
             ReadScope::Stream {
+                tenant: target.tenant,
                 pdp_id: as_records_print(pdp_id),
                 instance: as_records_print(instance),
             },
@@ -1018,9 +1062,9 @@ fn connect(
     }
 
     let target = target::resolve(
-        "control-plane.endpoint",
-        globals.control_endpoint.as_deref(),
+        crate::target::Plane::Control,
         &Asked {
+            tenant: query.tenant.clone(),
             zone: query.zone.clone(),
             ledger: query.ledger.clone(),
             ignore_workspace: query.ignore_workspace,
@@ -1035,15 +1079,25 @@ fn connect(
              or read a whole producer stream with --pdp/--instance",
         ));
     };
-    trace.say(format!("reading {zone}/{ledger} from {}", target.endpoint));
+    trace.say(format!(
+        "reading {}/{zone}/{ledger} from {}",
+        target.tenant, target.endpoint
+    ));
     let reader = decisions::client(
         &target.endpoint,
-        &target::tls(globals, &store, trace)?,
+        &target::plane_tls(globals, &store, trace, &target.identifier)?,
         crate::narrator::for_run(globals.verbose),
     )
     .map_err(Failure::usage)?;
 
-    Ok((reader, ReadScope::Tenant { zone, ledger }))
+    Ok((
+        reader,
+        ReadScope::Tenant {
+            tenant: target.tenant,
+            zone,
+            ledger,
+        },
+    ))
 }
 
 /// The producer's published key set, when one was given.
@@ -1242,6 +1296,7 @@ mod host_verify {
         let key = Key::new("k1");
         let (records, proof, inclusion) = page(&key);
         let tenant = ReadScope::Tenant {
+            tenant: permguard_core::identifier::Tenant::Application,
             zone: "acme".to_owned(),
             ledger: "main".to_owned(),
         };
@@ -1266,6 +1321,7 @@ mod host_verify {
         let key = Key::new("k1");
         let (records, _, inclusion) = page(&key);
         let tenant = ReadScope::Tenant {
+            tenant: permguard_core::identifier::Tenant::Application,
             zone: "acme".to_owned(),
             ledger: "main".to_owned(),
         };
@@ -1342,6 +1398,7 @@ mod host_verify {
             &bytes,
         )];
         let stream = ReadScope::Stream {
+            tenant: permguard_core::identifier::Tenant::Application,
             pdp_id: "01".repeat(16),
             instance: "07".repeat(16),
         };
@@ -1357,6 +1414,7 @@ mod host_verify {
         let key = Key::new("k1");
         let (records, proof, inclusion) = page(&key);
         let tenant = ReadScope::Tenant {
+            tenant: permguard_core::identifier::Tenant::Application,
             zone: "acme".to_owned(),
             ledger: "main".to_owned(),
         };
@@ -1386,6 +1444,7 @@ mod host_verify {
         let (mut records, proof, inclusion) = page(&key);
         records.push(records[1].clone());
         let tenant = ReadScope::Tenant {
+            tenant: permguard_core::identifier::Tenant::Application,
             zone: "acme".to_owned(),
             ledger: "main".to_owned(),
         };
@@ -1519,6 +1578,7 @@ mod host_verify {
 
     fn tenant() -> ReadScope {
         ReadScope::Tenant {
+            tenant: permguard_core::identifier::Tenant::Application,
             zone: "acme".to_owned(),
             ledger: "main".to_owned(),
         }
@@ -1529,6 +1589,7 @@ mod host_verify {
         let key = Key::new("k1");
         let (records, proof, inclusion) = page(&key);
         let stream = ReadScope::Stream {
+            tenant: permguard_core::identifier::Tenant::Application,
             pdp_id: "01".repeat(16),
             instance: "07".repeat(16),
         };
@@ -1672,12 +1733,14 @@ mod archive_verify {
     fn scopes() -> [DecisionArchiveScope; 2] {
         [
             DecisionArchiveScope::Stream {
+                tenant: "application".to_owned(),
                 pdp: "01".repeat(16),
                 instance: "07".repeat(16),
             },
             // A tenant view of markers, which carry no tenant, is bound by the ids its batches
             // sign (BUG-0142).
             DecisionArchiveScope::Tenant {
+                tenant: "application".to_owned(),
                 zone: super::super::host_proof::testing::ZONE_ID.to_owned(),
                 ledger: super::super::host_proof::testing::LEDGER_ID.to_owned(),
             },
@@ -1700,14 +1763,20 @@ mod archive_verify {
             verbose: false,
             workdir: workdir.to_path_buf(),
             config: None,
+            control_plane: None,
             control_endpoint: None,
+            data_plane: None,
             data_endpoint: None,
+            spiffe_socket: None,
+            spiffe_id: None,
+            platform_anchor: None,
             host_endpoint: None,
             volume: None,
             token_file: None,
             access_key: None,
             secret_key_file: None,
-            authority_endpoint: None,
+            platform: None,
+            platform_endpoint: None,
             accept_identity: None,
             authority_tls_ca_file: None,
             authority_tls_server_name: None,
@@ -2008,6 +2077,7 @@ mod archive_verify {
         let key = Key::new("k1");
         let mut relabelled = archive(&key, scopes()[0].clone());
         relabelled.scope_binding = DecisionArchiveScope::Stream {
+            tenant: "application".to_owned(),
             pdp: "02".repeat(16),
             instance: "07".repeat(16),
         };
@@ -2020,6 +2090,7 @@ mod archive_verify {
 
         let decision = |zone: &str, ledger: &str| serde_json::json!({"kind": "decision", "store": {"zone": zone, "ledger": ledger}});
         let tenant = |zone: &str, ledger: &str| DecisionArchiveScope::Tenant {
+            tenant: "application".to_owned(),
             zone: zone.to_owned(),
             ledger: ledger.to_owned(),
         };
@@ -2051,9 +2122,11 @@ mod archive_verify {
             "00000000-0000-4000-8000-000000000002",
         );
         let signed = |zone: &str, ledger: &str| {
-            [format!("plane/data/zone/{zone}/ledger/{ledger}")]
-                .into_iter()
-                .collect::<std::collections::BTreeSet<_>>()
+            [format!(
+                "plane/data/tenant/application/profile/native/zone/{zone}/ledger/{ledger}"
+            )]
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
         };
         let other = "00000000-0000-4000-8000-000000000009";
         assert!(bound(&tenant(zone, ledger), &held, &signed(zone, ledger)).is_ok());
@@ -2216,7 +2289,7 @@ mod archive_verify {
         both.envelopes.extend(other.envelopes);
         both.inclusion.extend(other.inclusion);
         let root = written("repeated-keys", &both, &first);
-        let ring = permguard_host::keys::ring::DATA_ATTEST;
+        let ring = permguard_host::keys::ring::testing::DATA_ATTEST;
         std::fs::write(
             root.join("first.json"),
             serde_json::to_vec(&serde_json::json!({
@@ -2263,7 +2336,7 @@ mod archive_verify {
             std::fs::write(
                 root.join("keys.json"),
                 serde_json::to_vec(&serde_json::json!({
-                    "ring": permguard_host::keys::ring::DATA_ATTEST,
+                    "ring": permguard_host::keys::ring::testing::DATA_ATTEST,
                     "keys": [],
                     "retained": [{"state": "revoked", "jwk": key.jwk()}],
                     "revoked": [{

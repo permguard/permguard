@@ -56,6 +56,56 @@ use tracing::{debug, info, warn};
 
 const COMPONENT: &str = "data-plane";
 
+/// What a Data Plane's space holds, by tenant, on its volume (`req1-iam-community.md` Inventory
+/// Plane, Tenants and Usage; Tenants on the volume, the Data Plane's row): each tenant's
+/// directory `tenants/<tenant>/` of its data, the zones it mirrors there and the bytes it holds.
+struct Mirrored {
+    root: std::path::PathBuf,
+}
+
+impl permguard_host::inventory::Holdings for Mirrored {
+    fn by_tenant(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, permguard_host::inventory::TenantHeld>, String>
+    {
+        use permguard_host::spaces::tenants::{ZONES, tenant_directory, tenants_in};
+        let mut held = std::collections::BTreeMap::new();
+        for tenant in tenants_in(&self.root).map_err(|error| error.to_string())? {
+            let directory = tenant_directory(&self.root, tenant);
+            let zones = std::fs::read_dir(directory.join(ZONES))
+                .map(|read| {
+                    read.filter_map(Result::ok)
+                        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                        .filter_map(|entry| entry.file_name().into_string().ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            held.insert(
+                tenant.to_string(),
+                permguard_host::inventory::TenantHeld {
+                    zones,
+                    bytes: size_of(&directory),
+                },
+            );
+        }
+        Ok(held)
+    }
+}
+
+/// The bytes the files below `dir` hold; links are not followed.
+fn size_of(dir: &std::path::Path) -> u64 {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    read.filter_map(Result::ok)
+        .map(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() => size_of(&entry.path()),
+            Ok(kind) if kind.is_file() => entry.metadata().map_or(0, |meta| meta.len()),
+            _ => 0,
+        })
+        .sum()
+}
+
 /// The service the plane mounts. Does nothing at all when this Host has no
 /// `policy.mirror` task to follow — a PDP that is fed by other means is a
 /// legitimate deployment, not a misconfiguration.
@@ -123,7 +173,40 @@ impl PlaneTask for MirrorService {
                      Host listener and enroll it, or turn mirroring off"
                 );
             }
-            if !config.mirrors_enabled() || tasks.is_none() {
+            // The mirrors live in this Plane's space, by tenant: a Host that gives it no space on a
+            // volume gives it nowhere to keep one.
+            let root = crate::handles::data_dir(context);
+            // What the space holds, by tenant, for the Host's Inventory report: its mirrors and
+            // zone keys under `tenants/<tenant>/`, measured at most at the report's pace.
+            if let (Some(root), Some((holdings, plane_id))) =
+                (&root, crate::handles::holdings(context))
+            {
+                holdings.publish(
+                    plane_id,
+                    Arc::new(permguard_host::inventory::Measured::new(
+                        Box::new(Mirrored { root: root.clone() }),
+                        config.inventory_report_interval(),
+                    )),
+                );
+            }
+            if config.mirrors_enabled() && tasks.is_some() && root.is_none() {
+                warn!(
+                    event.name = "sync.no_space",
+                    component = COMPONENT,
+                    "mirrors are on and the Host gives this Plane no space on a volume: it mirrors \
+                     nothing"
+                );
+            }
+            // The history its Host imports is kept only for what this replica mirrors, under the
+            // fences its rounds confirmed (Filed on receipt): until it registers, none is kept.
+            if let Some(root) = &root {
+                crate::handles::receive_imports(
+                    context,
+                    Arc::new(ImportReceipt { root: root.clone() }),
+                );
+            }
+            let (Some(tasks), Some(root)) = (tasks.filter(|_| config.mirrors_enabled()), root)
+            else {
                 info!(
                     event.name = "sync.disabled",
                     component = COMPONENT,
@@ -138,7 +221,7 @@ impl PlaneTask for MirrorService {
                 );
 
                 return Ok(());
-            }
+            };
 
             // Patterns compile here, at startup, where a typo is somebody's problem to fix now
             // rather than a mirror that follows nothing.
@@ -146,11 +229,10 @@ impl PlaneTask for MirrorService {
                 config.mirror_task_selections(),
                 config.mirror_local(),
             )?;
-            if let Some(tasks) = &tasks
-                && tasks
-                    .mirror_tasks()
-                    .iter()
-                    .any(permguard_host::membership::local::is_local)
+            if tasks
+                .mirror_tasks()
+                .iter()
+                .any(permguard_host::membership::local::is_local)
             {
                 let (zones, ledgers) = selections.local_patterns();
                 info!(
@@ -163,13 +245,9 @@ impl PlaneTask for MirrorService {
                 );
             }
 
-            let root = config.mirrors_directory();
-            std::fs::create_dir_all(&root)
-                .map_err(|error| anyhow!("preparing {}: {error}", root.display()))?;
-
             let interval = self.tick.unwrap_or_else(|| config.mirrors_interval());
             let context_for_round = Arc::new(round::Context {
-                tasks,
+                tasks: Some(tasks),
                 selections,
                 root,
                 // The same decider both surfaces answer from: a ledger that
@@ -179,6 +257,13 @@ impl PlaneTask for MirrorService {
                 deadline: config.mirrors_timeout(),
                 parallelism: config.mirrors_parallelism(),
                 stale_after: config.mirrors_stale_after(),
+                expire_after: config.mirrors_expire_after(),
+                data_plane: context
+                    .identifier()
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
+                plane_id: crate::handles::plane_id(context),
+                cleanup: Some(Arc::new(Cleanup::of(context))),
                 reap_grace: config.mirrors_reap_grace(),
                 holds: crate::handles::holds(context),
                 // One pool for the life of the plane, not one per round: work
@@ -518,9 +603,175 @@ async fn audited(recorder: &dyn Records, outcome: &round::Outcome) {
     }
 }
 
+/// What this replica removes of a tenant being deleted (`req1-iam-community.md`, Tenants on the
+/// volume, step 3): once its spool holds no run of the tenant, every `tenants/<tenant>/`
+/// directory of its space, the runs it received of it under `streams/…/consumer/`, and its data
+/// and secrets under `data/` and `secrets/`.
+struct Cleanup {
+    producers: Vec<permguard_host::composition::StreamProducer>,
+    consumers: Vec<permguard_host::composition::StreamConsumer>,
+    tenant_data: Option<permguard_host::composition::TenantData>,
+}
+
+impl Cleanup {
+    fn of(context: &PlaneContext<'_>) -> Self {
+        #[allow(unused_mut)]
+        let mut cleanup = Self {
+            producers: Vec::new(),
+            consumers: Vec::new(),
+            tenant_data: crate::handles::tenant_data(context),
+        };
+        #[cfg(feature = "decision-evidence")]
+        cleanup
+            .producers
+            .extend(crate::handles::decision_producer(context));
+        #[cfg(feature = "event-evidence")]
+        {
+            cleanup
+                .producers
+                .extend(crate::handles::event_producer(context));
+            cleanup
+                .consumers
+                .extend(crate::handles::event_consumer(context));
+        }
+        let _ = context;
+        cleanup
+    }
+}
+
+impl permguard_sync::fenced::Cleanup for Cleanup {
+    fn clean(&self, tenant: permguard_core::identifier::Tenant) -> Result<bool, String> {
+        for producer in &self.producers {
+            if producer.holds_tenant(tenant)? {
+                return Ok(false);
+            }
+        }
+        for consumer in &self.consumers {
+            consumer.remove_tenant(tenant)?;
+        }
+        if let Some(tenant_data) = &self.tenant_data {
+            tenant_data.remove(tenant)?;
+        }
+        Ok(true)
+    }
+}
+
+/// Which batches of the history its Host imports over `events.import` this replica keeps
+/// (`req1-iam-community.md`, Tenants on the volume, Filed on receipt), read at every batch from
+/// its mirrors and the fences its rounds confirmed, as the Control Plane reads its catalog and its
+/// fences for what it receives:
+///
+/// | The batch's resource                                       | Answer            |
+/// | ---------------------------------------------------------- | ----------------- |
+/// | a ledger this replica mirrors, its tenant `open`           | kept              |
+/// | its tenant fenced `suspended`                              | `tenant_fenced`   |
+/// | its tenant fenced `deleting`                               | `ledger_not_held` |
+/// | a ledger it does not mirror, or not of the tenant named, deleted or never mirrored | `ledger_not_held` |
+///
+/// A refused batch is kept nowhere: a late batch never brings back a deleted zone or tenant.
+pub struct ImportReceipt {
+    /// The Plane's data in its space, where its mirrors and their fences are kept.
+    pub root: std::path::PathBuf,
+}
+
+impl ImportReceipt {
+    fn not_held(reason: String) -> permguard_host::session::Refusal {
+        permguard_host::session::Refusal {
+            code: permguard_core::codes::stream::LEDGER_NOT_HELD,
+            reason,
+        }
+    }
+}
+
+impl permguard_host::composition::RunReceipt for ImportReceipt {
+    fn receives(
+        &self,
+        resource: &permguard_core::authz::Resource,
+    ) -> Result<(), permguard_host::session::Refusal> {
+        let permguard_core::authz::Resource::Ledger {
+            tenant,
+            zone_id,
+            ledger_id,
+            ..
+        } = resource
+        else {
+            return Err(Self::not_held(format!(
+                "`{resource}` names no ledger this Data Plane mirrors"
+            )));
+        };
+        let mirror = layout::Mirror {
+            tenant: *tenant,
+            zone_id: zone_id.clone(),
+            ledger_id: ledger_id.clone(),
+        };
+        // Held: mirrored under the tenant the resource names, its identity written by a round.
+        let Some(identity) = permguard_mirror::held::identity_of(&mirror.path(&self.root))
+            .filter(|identity| identity.tenant == *tenant)
+        else {
+            return Err(Self::not_held(format!(
+                "this Data Plane mirrors no ledger `{resource}`"
+            )));
+        };
+        let fence = identity
+            .authority
+            .as_deref()
+            .and_then(|authority| permguard_mirror::fences::read(&self.root, authority))
+            .and_then(|held| {
+                held.fences
+                    .into_iter()
+                    .find(|fence| fence.tenant == *tenant)
+            });
+        match fence.map(|fence| fence.state) {
+            Some(permguard_core::fence::FenceState::Deleting) => Err(Self::not_held(format!(
+                "the tenant {tenant} is being deleted: none of its history is kept"
+            ))),
+            Some(permguard_core::fence::FenceState::Suspended) => {
+                Err(permguard_host::session::Refusal {
+                    code: permguard_core::codes::iam::TENANT_FENCED,
+                    reason: format!("the tenant {tenant} is suspended: imported again later"),
+                })
+            }
+            Some(permguard_core::fence::FenceState::Open) | None => Ok(()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Inventory Plane, Tenants and Usage: a Data Plane's space holds, of each tenant, the zones
+    /// it mirrors under `tenants/<tenant>/zones/` and the bytes its `tenants/<tenant>/` holds,
+    /// zone keys included; a tenant with only its zone keys is held with no zone.
+    #[test]
+    fn a_data_planes_holdings_are_its_tenants_directories() {
+        use permguard_host::inventory::Holdings as _;
+        let root = std::env::temp_dir().join(format!("pg-mirrored-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let zone = "0198f2aa-0000-7000-8000-000000000010";
+        let ledger = root
+            .join("tenants/application/zones")
+            .join(zone)
+            .join("ledgers/l1");
+        std::fs::create_dir_all(&ledger).expect("a mirror");
+        std::fs::write(ledger.join("object"), [0u8; 40]).expect("an object");
+        std::fs::write(root.join("tenants/application/ZONE_KEYS"), [0u8; 2]).expect("keys");
+        let other = "0198f2aa-0000-7000-8000-0000000000b1";
+        std::fs::create_dir_all(root.join("tenants").join(other)).expect("a tenant");
+        std::fs::write(root.join("tenants").join(other).join("ZONE_KEYS"), [0u8; 3]).expect("keys");
+
+        let held = Mirrored { root: root.clone() }
+            .by_tenant()
+            .expect("measured");
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            held["application"].zones,
+            std::collections::BTreeSet::from([zone.to_owned()])
+        );
+        assert_eq!(held["application"].bytes, 42);
+        assert!(held[other].zones.is_empty());
+        assert_eq!(held[other].bytes, 3);
+    }
 
     /// BUG-0434, BUG-0435: a round a coordinator refused puts the loop in backoff, and the
     /// reason says the refusal apart from the coordinators that did not answer.
@@ -554,6 +805,94 @@ mod tests {
                 "1 coordinator(s) did not answer, 1 coordinator(s) refused the round (rate_limited); retrying at the configured interval"
             )
         );
+    }
+
+    /// SEC-024, Tenants on the volume (Filed on receipt): the history imported over
+    /// `events.import` is kept only for a ledger this replica mirrors, under the tenant the
+    /// resource names; `ledger_not_held` for one it does not mirror or under `deleting`,
+    /// `tenant_fenced` under `suspended`.
+    #[test]
+    fn sec_024_the_imported_history_is_kept_only_for_a_mirrored_ledger() {
+        use permguard_core::authz::Resource;
+        use permguard_core::fence::FenceState;
+        use permguard_core::identifier::Tenant;
+        use permguard_host::composition::RunReceipt as _;
+
+        let root = std::env::temp_dir().join(format!(
+            "permguard-import-receipt-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let tenant = Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant");
+        let (zone, ledger) = (
+            "0198f2aa-0000-7000-8000-000000000010",
+            "0198f2aa-0000-7000-8000-000000000020",
+        );
+        let authority = "0123456789abcdef0123456789abcdef";
+        let mirror = layout::Mirror {
+            tenant,
+            zone_id: zone.to_owned(),
+            ledger_id: ledger.to_owned(),
+        };
+        std::fs::create_dir_all(mirror.path(&root)).expect("the mirror");
+        permguard_mirror::held::record(
+            &mirror.path(&root),
+            &permguard_mirror::held::Identity {
+                zone_id: zone.to_owned(),
+                zone_name: "payroll".to_owned(),
+                ledger_id: ledger.to_owned(),
+                ledger_name: "main".to_owned(),
+                server: "local".to_owned(),
+                authority: Some(authority.to_owned()),
+                task: None,
+                tenant,
+            },
+        )
+        .expect("its identity");
+        let receipt = ImportReceipt { root: root.clone() };
+        let code = |resource: &Resource| receipt.receives(resource).map_err(|refused| refused.code);
+        let held = Resource::ledger("data", tenant, zone, ledger);
+        assert_eq!(code(&held), Ok(()));
+        // Another ledger, another tenant naming the same ids, a zone alone: none mirrored.
+        for other in [
+            Resource::ledger("data", tenant, zone, "0198f2aa-0000-7000-8000-000000000021"),
+            Resource::ledger("data", Tenant::Application, zone, ledger),
+            Resource::zone("data", tenant, zone),
+        ] {
+            assert_eq!(
+                code(&other),
+                Err(permguard_core::codes::stream::LEDGER_NOT_HELD),
+                "{other}"
+            );
+        }
+        for (state, refused) in [
+            (
+                FenceState::Suspended,
+                Err(permguard_core::codes::iam::TENANT_FENCED),
+            ),
+            (
+                FenceState::Deleting,
+                Err(permguard_core::codes::stream::LEDGER_NOT_HELD),
+            ),
+            (FenceState::Open, Ok(())),
+        ] {
+            permguard_mirror::fences::write(
+                &root,
+                authority,
+                &permguard_mirror::fences::Held::confirmed(
+                    vec![permguard_mirror::fences::HeldFence {
+                        tenant,
+                        state,
+                        generation: 1,
+                    }],
+                    1,
+                ),
+            )
+            .expect("the fences");
+            assert_eq!(code(&held), refused, "{state:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -707,6 +1046,155 @@ mod tests {
                 ("mirror.reaped", "a/z/l3"),
             ]
         );
+    }
+
+    /// SEC-039, step 3 of deleting a tenant (Tenants on the volume): once its spool holds no run of
+    /// the tenant, a replica's cleanup removes every `tenants/<tenant>/` directory of its space,
+    /// under `data/` (its mirrors and `ZONE_KEYS`), `streams/…/consumer/` (the runs it received)
+    /// and `secrets/`, through the Host's stream engine and the space's data on the volume; another
+    /// tenant's directories stay.
+    #[cfg(feature = "event-evidence")]
+    #[test]
+    fn sec_039_a_replica_removes_every_directory_of_a_deleted_tenant_and_keeps_anothers() {
+        use permguard_core::identifier::Tenant;
+        use permguard_host::keys::ring::{HOST_OPERATIONS, Policy, Ring};
+        use permguard_sync::fenced::Cleanup as _;
+
+        let root = std::env::temp_dir().join(format!(
+            "permguard-data-plane-cleanup-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the volume's root");
+        let volume = permguard_host::storage::volume::Volume::claim(
+            &root,
+            permguard_core::assurance::AssuranceProfile::Development,
+        )
+        .expect("claimed");
+        let time = Arc::new(permguard_host::time::TimeGuard::system(
+            Duration::from_secs(30),
+        ));
+        let identity = Arc::new(
+            permguard_host::identity::Identity::provision(
+                &volume,
+                Arc::new(permguard_host::keys::FileKeyProvider::new(
+                    permguard_host::identity::directories(&volume)
+                        .expect("the identity directory")
+                        .1,
+                )),
+                permguard_host::identity::Suite::Ed25519Sha256V1,
+                permguard_core::time::unix_now(),
+                permguard_core::time::unix_now() * 1000,
+            )
+            .expect("provisioned"),
+        );
+        let operations = Arc::new(
+            Ring::open(
+                &volume,
+                HOST_OPERATIONS,
+                permguard_host::identity::Suite::Ed25519Sha256V1,
+                Policy {
+                    publish_ahead: Duration::from_secs(600),
+                    rotate_every: Duration::from_secs(3600),
+                    retain: Duration::from_secs(7200),
+                },
+                Arc::clone(&time),
+            )
+            .expect("the ring opens")
+            .with_binder(identity.clone()),
+        );
+        permguard_core::KeyManager::maintain(operations.as_ref()).expect("maintained");
+        let space = permguard_host::spaces::Space::new(
+            permguard_host::spaces::PlaneId::from_bytes([2; 16]),
+            permguard_core::identifier::Identifier::parse(
+                "permguard://localhost/global/local/data-plane/dp-01",
+            )
+            .expect("an identifier"),
+        )
+        .expect("a space");
+        // The runs the replica's event consumer received, filed by tenant.
+        let consumer =
+            permguard_stream::engine::Streams::open(&volume, &identity, operations, time)
+                .expect("the engine opens")
+                .register_consumer(
+                    space.plane_id(),
+                    permguard_events::stream::descriptor(),
+                    permguard_events::stream::Codec,
+                )
+                .expect("registered");
+        let cleanup = Cleanup {
+            producers: Vec::new(),
+            consumers: vec![permguard_host::composition::StreamConsumer::over(Arc::new(
+                consumer,
+            ))],
+            tenant_data: Some(permguard_host::composition::TenantData::new(
+                root.clone(),
+                space.clone(),
+            )),
+        };
+
+        let deleted = Tenant::parse("0198f2aa-0000-7000-8000-000000000077").expect("a tenant");
+        let space_dir = root.join(space.directory());
+        let held_by = |tenant: Tenant| {
+            let data = space_dir.join(format!("data/tenants/{tenant}"));
+            [
+                data.join("zones/z1/ledgers/l1"),
+                data.join("ZONE_KEYS"),
+                space_dir.join(format!("streams/events/1/consumer/tenants/{tenant}/run")),
+                space_dir.join(format!("secrets/tenants/{tenant}/zone-use")),
+            ]
+        };
+        // The zone keys its Control Plane delivered to the replica, each in its tenant's secrets.
+        let keys = permguard_host::secrets::ZoneKeys::open(&volume, space.plane_id())
+            .expect("the replica's keys");
+        let coordinator = permguard_host::secrets::Coordinator::of_root(
+            permguard_host::secrets::Root::from_material(
+                &[9; 32],
+                permguard_host::secrets::KeyVersion::new(1).expect("v1"),
+            )
+            .expect("a root"),
+            [9; 16],
+        );
+        for tenant in [deleted, Tenant::Application] {
+            coordinator
+                .deliver(
+                    &keys,
+                    tenant,
+                    permguard_host::secrets::ZonePurpose::AuditPseudonym,
+                    &[3; 16],
+                    &[3; 16],
+                )
+                .expect("delivered");
+            for held in held_by(tenant) {
+                if held.ends_with("zone-use") {
+                    continue;
+                }
+                if held.ends_with("l1") || held.ends_with("run") {
+                    std::fs::create_dir_all(&held).expect("a directory");
+                } else {
+                    std::fs::create_dir_all(held.parent().expect("a parent")).expect("made");
+                    std::fs::write(&held, b"held").expect("a file");
+                }
+            }
+        }
+
+        assert_eq!(
+            cleanup.clean(deleted),
+            Ok(true),
+            "nothing of it in the spool"
+        );
+        for gone in [
+            space_dir.join(format!("data/tenants/{deleted}")),
+            space_dir.join(format!("streams/events/1/consumer/tenants/{deleted}")),
+            space_dir.join(format!("secrets/tenants/{deleted}")),
+        ] {
+            assert!(!gone.exists(), "{} removed whole", gone.display());
+        }
+        for kept in held_by(Tenant::Application) {
+            assert!(kept.exists(), "another tenant's {} stays", kept.display());
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// The skipped ticks are the ones a round outlasted: none within the interval, one per whole

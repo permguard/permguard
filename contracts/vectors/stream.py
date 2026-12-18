@@ -16,7 +16,7 @@ BUG-0116 adds an ordinary rollover's successor naming how far its predecessor wa
 
 WP-5.2 adds two sealed batches of the genesis run, chained, each a flattened JWS over the RFC 8785
 canonical JSON envelope under a `data.attest` key (the RFC 8032 section 7.1 test 1 key), the
-signer spans naming that key, and a cutover pending at the next sequence.
+signer spans naming that key.
 """
 import base64, datetime, hashlib, json, struct, sys
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -61,7 +61,7 @@ PRODUCER = bytes.fromhex("01a3185c50007111a111111111111111")
 BOOT = bytes.fromhex("01a3185c50007222b222222222222222")
 RUN_ID = bytes([0x31] * 16)
 SUCCESSOR_ID = bytes([0x32] * 16)
-RESOURCE = "plane/data/zone/zone-a/ledger/ledger-1"
+RESOURCE = "plane/data/tenant/application/profile/native/zone/zone-a/ledger/ledger-1"
 MEMBERSHIP = bytes.fromhex("01a3185c50007333c333333333333333")
 
 def sha(domain, data): return hashlib.sha256(domain + data).digest()
@@ -144,9 +144,6 @@ batch_records = records + [b'{"n":3}']
 first_envelope, first_file, first_head = seal(1, batch_records[:2], GENESIS_HEAD)
 second_envelope, second_file, _ = seal(3, batch_records[2:], first_head)
 signers = cbor({1: [{1: RUN_ID, 2: [{1: 1, 2: ATTEST_KID, 3: jcs(ATTEST_JWK).decode()}]}]})
-STREAM = f"data/decisions/{hashlib.sha256(RESOURCE.encode()).hexdigest()}/{RUN_ID.hex()}"
-cutover = cbor({1: STREAM, 2: MEMBERSHIP, 3: "data.attest", 4: "data.attest:next", 5: 4,
-                6: False})
 
 # WP-5.3: the ingest.
 STATEMENT = bytes.fromhex("a0")
@@ -160,8 +157,6 @@ ingest = {"ship": cbor({1: first_file, 2: STATEMENT}).hex(),
 # WP-5.4: fan-out.
 fanout = {"subscription_active": cbor({1: MEMBERSHIP, 2: "decisions", 3: True,
                                        4: [{1: RUN_ID, 2: 2}], 5: 0}).hex(),
-          "subscription_paused": cbor({1: MEMBERSHIP, 2: "decisions", 3: False, 4: [], 5: 1,
-                                       6: 4}).hex(),
           "subscription_stopped": cbor({1: MEMBERSHIP, 2: "decisions", 3: True, 4: [], 5: 2,
                                         7: "fork"}).hex(),
           "pruned_mark": cbor({1: 2}).hex()}
@@ -185,7 +180,7 @@ out = {"comment": "Stream engine records (WP-5.1 to WP-5.4); see README.md and s
        "batches": {"attest_jwk": ATTEST_JWK, "records": [r.decode() for r in batch_records],
                    "first": {"envelope": first_envelope, "file": first_file.decode()},
                    "second": {"envelope": second_envelope, "file": second_file.decode()},
-                   "signers": signers.hex(), "cutover": cutover.hex(), "stream": STREAM},
+                   "signers": signers.hex()},
        "ingest": ingest, "fanout": fanout}
 
 json.dump(out, sys.stdout, indent=2, ensure_ascii=False)

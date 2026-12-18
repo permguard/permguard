@@ -14,24 +14,24 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use permguard_host::keys::ring::{DATA_ATTEST, Policy};
-use permguard_host::membership::record::{RingPin, Role};
+use permguard_host::keys::ring::Policy;
+
 use permguard_host::time::{ManualClock, ManualMonotonic, TimeGuard};
 use permguard_stream::engine::ingest::{Answer, Outcome, Ship, Shipping};
 use permguard_stream::engine::{Consumer, Fence, Sealing, Streams};
 
-use support::{Host, Text, descriptor, ledger, scratch};
+use support::{Host, SPACE, Text, descriptor, ledger, scratch};
 
-fn pin_of(host: &Host) -> RingPin {
-    let statement = host.attest.statement().expect("a statement");
-    RingPin {
-        owner: Role::Member,
-        ring: DATA_ATTEST.to_owned(),
-        epoch: statement.epoch,
-        key_set_digest: statement.key_set_digest,
-        binding: statement.binding.expect("a binding"),
-        retiring: false,
-    }
+/// The keys of `host`'s `data.attest` set, as its registration at the coordinator registers them.
+fn keys_of(host: &Host) -> Vec<Vec<u8>> {
+    permguard_host::membership::statement_of(&host.attest)
+        .expect("a statement")
+        .keys
+        .iter()
+        .filter_map(|text| serde_json::from_str::<permguard_core::keys::Jwk>(text).ok())
+        .filter_map(|jwk| permguard_host::keys::bundle::public_of(&jwk))
+        .map(|(_, public)| public)
+        .collect()
 }
 
 fn ship(host: &Host, consumer: &Consumer<Text>, membership: [u8; 16], batch: &[u8]) -> Answer {
@@ -44,8 +44,8 @@ fn ship(host: &Host, consumer: &Consumer<Text>, membership: [u8; 16], batch: &[u
     }
     .encode()
     .expect("encodes");
-    let pins = vec![pin_of(host)];
-    let pinned = move |_: &str, _: u64| pins.clone();
+    let keys = keys_of(host);
+    let registered = move |public: &[u8]| keys.iter().any(|key| key.as_slice() == public);
     let resource = ledger(1).to_string();
     let (answer, forked) = consumer
         .ingest(
@@ -54,7 +54,7 @@ fn ship(host: &Host, consumer: &Consumer<Text>, membership: [u8; 16], batch: &[u
                 epoch: 1,
                 member: host.identity.host_id(),
                 resource: &resource,
-                pins: &pinned,
+                registered: &registered,
             },
             &body,
         )
@@ -100,7 +100,7 @@ fn two_producers_interleave_for_an_hour_and_no_record_disappears() {
         Arc::clone(&coordinator.time),
     )
     .expect("the engine opens")
-    .register_consumer(descriptor(), Text)
+    .register_consumer(SPACE, descriptor(), Text)
     .expect("registered");
     let handles: Vec<_> = producers
         .iter()

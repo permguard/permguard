@@ -334,10 +334,10 @@ fn an_interrupted_rotation_is_completed_at_open_and_a_stray_key_replaced_by_the_
 }
 
 #[test]
-fn the_identity_key_signs_proofs_and_bindings_and_nothing_else() {
+fn the_identity_key_signs_bindings_and_enrollments_and_nothing_else() {
     let root = scratch("sign");
     let (_volume, identity) = provisioned(&root);
-    for allowed in [protected::HOST_PROOF, protected::HOST_RING_BINDING] {
+    for allowed in [protected::HOST_RING_BINDING, protected::HOST_ENROLLMENT] {
         let envelope = identity.sign(allowed, b"x".to_vec()).expect("signs");
         Sign1::decode(&envelope)
             .expect("decodes")
@@ -355,6 +355,37 @@ fn the_identity_key_signs_proofs_and_bindings_and_nothing_else() {
             Err(IdentityError::Refused(_))
         ));
     }
+    // A key registration, beside the keys it registers; never a COSE_Sign of another type, and
+    // never a key registration as a COSE_Sign1.
+    let mut registration =
+        permguard_objects::cose::Sign::new(protected::HOST_KEY_REGISTRATION, b"x".to_vec())
+            .expect("an envelope");
+    let epoch = identity
+        .countersign(&mut registration, b"host/identity")
+        .expect("countersigns");
+    assert_eq!(epoch, identity.epoch());
+    registration
+        .verify(
+            protected::HOST_KEY_REGISTRATION,
+            b"host/identity",
+            |alg, bytes, signature| {
+                alg == Suite::Ed25519Sha256V1.cose_alg()
+                    && Suite::Ed25519Sha256V1
+                        .verify(identity.first_public_key(), bytes, signature)
+                        .is_ok()
+            },
+        )
+        .expect("verifies");
+    let mut other = permguard_objects::cose::Sign::new(protected::HOST_ENROLLMENT, b"x".to_vec())
+        .expect("an envelope");
+    assert!(matches!(
+        identity.countersign(&mut other, b"host/identity"),
+        Err(IdentityError::Refused(_))
+    ));
+    assert!(matches!(
+        identity.sign(protected::HOST_KEY_REGISTRATION, b"x".to_vec()),
+        Err(IdentityError::Refused(_))
+    ));
     let _ = std::fs::remove_dir_all(root);
 }
 

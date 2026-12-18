@@ -1,0 +1,31 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "permguard-inventory-plane"
+description = "The Permguard inventory plane: what every Host of a partition reports it runs, kept by Host and read by administrators, advisory only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Not a library: this workspace is one product, released as binaries and images from one tag.
+publish = false
+
+[dependencies]
+permguard-core.workspace = true
+# The Inventory Plane's space, its attestation, the token check, the platform record and the
+# `inventory.report` codec the Host sends with.
+permguard-host.workspace = true
+# The second backend of the store: its PostgreSQL implementation is beside the file one.
+permguard-postgres.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+permguard-host = { workspace = true, features = ["test-support"] }
+permguard-postgres = { workspace = true, features = ["test-support"] }
+base64.workspace = true
+serde_norway.workspace = true

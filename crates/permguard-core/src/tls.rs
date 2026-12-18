@@ -14,11 +14,17 @@
 //! whose whole subject is continuity of authority should not ship a default whose weakest allowed
 //! configuration is a decade old — so 1.2 is available and has to be asked for by name.
 //!
-//! # Why revocation and reloading live on the material
+//! # Why reloading lives on the material
 //!
-//! Both are properties of *this* material rather than of the process: which authority may revoke
-//! these clients, and how often these files are re-read. Carrying them here means a listener needs no
-//! extra arguments to honour them, and a build that assembles its own settings cannot forget to.
+//! It is a property of *this* material rather than of the process: how often these files are
+//! re-read. Carrying it here means a listener needs no extra argument to honour it, and a build that
+//! assembles its own settings cannot forget to.
+//!
+//! # What a client certificate is for
+//!
+//! Only to prove a key (`req1-iam-community.md` Transport): a listener with `client_auth:
+//! attestation` checks that the client signs with the certificate's key and that the certificate is
+//! within its dates, and names no authority. Who the client is, and what it may do, is in its token.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -26,8 +32,6 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-
-use crate::peer::AllowedPeer;
 
 /// The lowest protocol version a listener will accept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -75,48 +79,40 @@ impl fmt::Display for TlsVersion {
 
 /// Everything a listener needs to serve over TLS.
 ///
-/// The presence of `client_ca` is what turns TLS into mTLS: with it, a client that presents no
-/// certificate — or one no branch of that CA signed — never reaches the application at all. The
-/// presence of `crl` is what makes that revocable before the certificate expires on its own.
+/// `client_auth` is what turns TLS into mTLS (`req1-iam-community.md` Configure a listener):
+/// `attestation` demands a client certificate and checks that the client holds its key and that
+/// it is within its dates, with no authority. Who the caller is and what it may do is in its token,
+/// whose chain the Authority Plane checked at `/token`: a listener names no client authority, no
+/// list of who it answers and no revocation list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TlsSettings {
     certificate: PathBuf,
     key: PathBuf,
-    client_ca: Option<PathBuf>,
-    crl: Option<PathBuf>,
-    /// Who, of everybody the authority signed, this surface actually answers.
-    ///
-    /// This is the difference between authentication and authorisation, and it lives here because it
-    /// travels with the rest of the posture: `client_ca` says which certificates are *genuine*, and
-    /// an authority signs every client it was ever asked to — the SDK in another team's service, the
-    /// batch job from last year. This list says which of them this surface is *for*. Empty means the
-    /// handshake is the whole decision, which is the correct reading for a data plane that answers
-    /// any workload the mesh signed — and the wrong one for anything administrative, which is why
-    /// validation refuses an admin surface without it.
-    allow: Vec<AllowedPeer>,
-    /// Whether a client certificate is demanded of every connection or verified when presented.
+    /// Whether a client certificate is demanded of every connection.
     client_auth: ClientAuth,
     min_version: TlsVersion,
     reload: Option<Duration>,
 }
 
-/// How a listener with a client authority treats a connection without a certificate (WP-8.1).
+/// How a listener treats a client's certificate (`req1-iam-community.md` Configure a listener,
+/// Token profiles).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ClientAuth {
-    /// Refused at the handshake: the default.
+    /// TLS: no client certificate is asked; a key is proved by a DPoP proof. The default.
     #[default]
-    Required,
-    /// Admitted, its requests authenticated by a bearer token or refused; a certificate presented
-    /// is verified as under `Required`.
-    Optional,
+    None,
+    /// mTLS: a client certificate is required, its handshake signature and dates checked with no
+    /// authority; no session is resumed and no early data taken, so every connection proves the
+    /// key in a full handshake.
+    Attestation,
 }
 
 impl ClientAuth {
     /// The word a configuration spells.
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Required => "required",
-            Self::Optional => "optional",
+            Self::None => "none",
+            Self::Attestation => "attestation",
         }
     }
 }
@@ -126,10 +122,78 @@ impl std::str::FromStr for ClientAuth {
 
     fn from_str(value: &str) -> anyhow::Result<Self> {
         match value.trim() {
-            "required" => Ok(Self::Required),
-            "optional" => Ok(Self::Optional),
-            other => anyhow::bail!("`{other}` is not a client_auth: required or optional"),
+            "none" => Ok(Self::None),
+            "attestation" => Ok(Self::Attestation),
+            // Today's words are no alias of the target's: each is refused with what replaces it.
+            retired @ ("required" | "optional") => anyhow::bail!(
+                "`{retired}` is not a client_auth: `none` (TLS, the default) or `attestation` \
+                 (mTLS: a client certificate required, its key proved, no authority); who a \
+                 caller is and what it may do is in its token"
+            ),
+            other => anyhow::bail!(
+                "`{other}` is not a client_auth: `none` (TLS, the default) or `attestation` (mTLS)"
+            ),
         }
+    }
+}
+
+/// What the Authority Plane's own listener verifies a presented client certificate against
+/// (`req1-iam-community.md` Who can use mTLS, Trust the CA at the Authority Plane): every `x509`
+/// authority it registered, the set rebuilt and swapped on each change, so the listener follows
+/// without dropping a connection. An optimisation: `/token` decides, with the authorities read in
+/// its own transaction.
+pub trait ClientTrust: Send + Sync {
+    /// Whether `chain`, the end entity first, as DER, chains to an authority held now, at `now`,
+    /// seconds since the epoch; why not, otherwise, for a log and never for the client.
+    fn verify(&self, chain: &[Vec<u8>], now: u64) -> Result<(), String>;
+}
+
+/// What a listener that asks a client certificate without requiring one checks of a certificate
+/// shown when it names no authority: its key proved in the handshake and its dates, checked
+/// before this. Who the certificate names is decided by the token bound to it, or by the one
+/// route that pins it by its fingerprint: the Operations API's recovery principal, the Audit
+/// Plane's for a restored Authority Plane's export.
+pub struct ShownCertificate;
+
+impl ClientTrust for ShownCertificate {
+    fn verify(&self, chain: &[Vec<u8>], _now: u64) -> Result<(), String> {
+        if chain.is_empty() {
+            return Err("no certificate was shown".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// Who a server must prove it is (`req1-iam-community.md` Who the server is): a Host reaches the
+/// Platform Plane and the Planes it names only when each shows the attestation of the identifier
+/// expected, chained to `platform.anchor`, and a peer only when it shows the identifier expected
+/// under an authority the Authority Plane publishes for it. The name the caller dialled says
+/// where, never who.
+pub trait ServerTrust: Send + Sync {
+    /// Whether `chain`, the server's end entity first, as DER, proves the identifier expected at
+    /// `now`, seconds since the epoch; why not, otherwise, for a log and the caller's refusal.
+    fn verify(&self, chain: &[Vec<u8>], now: u64) -> Result<(), String>;
+}
+
+/// What replaces a listener setting the target removed, `client_ca`, `allow` or `crl`
+/// (`req1-iam-community.md` Configure a listener, What goes away): the configuration file and the
+/// environment refuse each at start with these words, never read it as anything else.
+pub fn retired_listener_setting(member: &str) -> Option<&'static str> {
+    match member {
+        "client_ca" => Some(
+            "a listener names no client authority: `client_auth: attestation` proves the \
+             caller's key on the connection, and the Authority Plane checked the certificate's \
+             chain at `/token`",
+        ),
+        "allow" => Some(
+            "a listener lists no certificate it answers: what a caller may do is only in its \
+             token, `authorization_details`",
+        ),
+        "crl" => Some(
+            "a listener holds no revocation list: each authority's CRL is kept at the Authority \
+             Plane (`permguard authority attestations`)",
+        ),
+        _ => None,
     }
 }
 
@@ -139,54 +203,22 @@ impl TlsSettings {
         Self {
             certificate: certificate.into(),
             key: key.into(),
-            client_ca: None,
-            crl: None,
-            allow: Vec::new(),
-            client_auth: ClientAuth::Required,
+            client_auth: ClientAuth::None,
             min_version: TlsVersion::default(),
             reload: None,
         }
     }
 
-    /// Demands a client certificate signed by the authority in `client_ca`.
-    pub fn with_client_ca(mut self, client_ca: impl Into<PathBuf>) -> Self {
-        self.client_ca = Some(client_ca.into());
-
-        self
-    }
-
-    /// Refuses client certificates the authority has published as revoked.
-    ///
-    /// Without this, the only thing that ends a compromised client certificate's usefulness is its
-    /// own expiry — which is exactly the window an attacker was hoping for.
-    pub fn with_crl(mut self, crl: impl Into<PathBuf>) -> Self {
-        self.crl = Some(crl.into());
-
-        self
-    }
-
-    /// Answers only the peers this list names, of everybody the client authority signed.
-    pub fn with_allow(mut self, allow: Vec<AllowedPeer>) -> Self {
-        self.allow = allow;
-
-        self
-    }
-
-    /// Verifies a client certificate when one is presented, and admits a connection without one.
+    /// Demands a client certificate, or not.
     pub fn with_client_auth(mut self, client_auth: ClientAuth) -> Self {
         self.client_auth = client_auth;
 
         self
     }
 
-    /// Whether a connection without a client certificate is admitted.
+    /// Whether a client certificate is demanded.
     pub fn client_auth(&self) -> ClientAuth {
         self.client_auth
-    }
-
-    /// Returns who this surface answers, empty meaning everybody the handshake admits.
-    pub fn allow(&self) -> &[AllowedPeer] {
-        &self.allow
     }
 
     /// Lowers the accepted protocol floor from the default.
@@ -220,14 +252,13 @@ impl TlsSettings {
         &self.key
     }
 
-    /// Returns the authority client certificates must be signed by, when this is mTLS.
-    pub fn client_ca(&self) -> Option<&Path> {
-        self.client_ca.as_deref()
-    }
-
-    /// Returns the revocation list client certificates are checked against, when there is one.
-    pub fn crl(&self) -> Option<&Path> {
-        self.crl.as_deref()
+    /// The reference of a key the Host's custody holds, `pkcs11:<label>` or `kms:<name>`, when the
+    /// key is one rather than a file: a listener serving the attestation of its Plane, whose key
+    /// is held (D-961), signs its handshakes through the custody.
+    pub fn held_key(&self) -> Option<&str> {
+        self.key
+            .to_str()
+            .filter(|text| crate::attestation::is_held_reference(text))
     }
 
     /// Returns the lowest protocol version accepted.
@@ -240,21 +271,16 @@ impl TlsSettings {
         self.reload
     }
 
-    /// Returns every file this material is made of, which is what a watcher watches.
+    /// Returns every file this material is made of, which is what a watcher watches: the key too,
+    /// unless the Host's custody holds it.
     pub fn files(&self) -> impl Iterator<Item = &Path> {
-        [
-            Some(self.certificate.as_path()),
-            Some(self.key.as_path()),
-            self.client_ca.as_deref(),
-            self.crl.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
+        let key = self.held_key().is_none().then_some(self.key.as_path());
+        std::iter::once(self.certificate.as_path()).chain(key)
     }
 
-    /// Reports whether a client certificate is demanded.
+    /// Reports whether a client certificate is demanded: `client_auth: attestation`.
     pub fn is_mutual(&self) -> bool {
-        self.client_ca.is_some()
+        self.client_auth == ClientAuth::Attestation
     }
 
     /// Checks the settings name files that exist, before a listener tries to bind.
@@ -281,10 +307,12 @@ impl TlsSettings {
 
         Self {
             certificate: resolve(&self.certificate),
-            key: resolve(&self.key),
-            client_ca: self.client_ca.as_deref().map(resolve),
-            crl: self.crl.as_deref().map(resolve),
-            allow: self.allow.clone(),
+            // A key the Host's custody holds is named by its reference, never a path.
+            key: if self.held_key().is_some() {
+                self.key.clone()
+            } else {
+                resolve(&self.key)
+            },
             client_auth: self.client_auth,
             min_version: self.min_version,
             reload: self.reload,
@@ -293,35 +321,16 @@ impl TlsSettings {
 
     /// Checks the settings name files that exist, resolving relative paths against `working_dir`.
     pub fn validate_in(&self, working_dir: &Path) -> Result<()> {
-        let resolve = |path: &Path| -> PathBuf {
-            if path.is_absolute() {
+        for (what, path) in std::iter::once(("certificate", self.certificate.as_path())).chain(
+            self.held_key()
+                .is_none()
+                .then_some(("private key", self.key.as_path())),
+        ) {
+            let resolved = if path.is_absolute() {
                 path.to_path_buf()
             } else {
                 working_dir.join(path)
-            }
-        };
-
-        // A revocation list with nothing to revoke against is a configuration that reads as stricter
-        // than it is: the file is named, nobody is checked against it, and the deployment believes
-        // otherwise. Refused rather than ignored.
-        if self.crl.is_some() && self.client_ca.is_none() {
-            bail!(
-                "a revocation list is configured but no client authority is: there is nothing to \
-                 check against it, so no client would ever be refused by it"
-            );
-        }
-
-        for (what, path) in [
-            ("certificate", Some(self.certificate.as_path())),
-            ("private key", Some(self.key.as_path())),
-            ("client CA", self.client_ca.as_deref()),
-            ("revocation list", self.crl.as_deref()),
-        ] {
-            let Some(path) = path else {
-                continue;
             };
-
-            let resolved = resolve(path);
 
             if !resolved.is_file() {
                 bail!(
@@ -375,14 +384,59 @@ mod tests {
         assert!(format!("{error}").contains("1.2, 1.3"));
     }
 
+    /// Each removed listener setting names what replaces it; anything else is not one.
     #[test]
-    fn test_a_client_authority_is_what_makes_it_mutual() {
-        let plain = TlsSettings::new("c", "k");
-        let mutual = TlsSettings::new("c", "k").with_client_ca("ca");
+    fn test_every_retired_listener_setting_names_what_replaces_it() {
+        assert!(
+            retired_listener_setting("client_ca")
+                .expect("retired")
+                .contains("client_auth: attestation")
+        );
+        assert!(
+            retired_listener_setting("allow")
+                .expect("retired")
+                .contains("authorization_details")
+        );
+        assert!(
+            retired_listener_setting("crl")
+                .expect("retired")
+                .contains("permguard authority attestations")
+        );
+        assert_eq!(retired_listener_setting("cert"), None);
+    }
 
+    #[test]
+    fn test_attestation_is_what_makes_it_mutual() {
+        let plain = TlsSettings::new("c", "k");
+        let mutual = TlsSettings::new("c", "k").with_client_auth(ClientAuth::Attestation);
+
+        assert_eq!(plain.client_auth(), ClientAuth::None);
         assert!(!plain.is_mutual());
         assert!(mutual.is_mutual());
-        assert_eq!(mutual.client_ca(), Some(Path::new("ca")));
+    }
+
+    /// `req1-iam-community.md` Configure a listener: `none` or `attestation`, and today's
+    /// `required` and `optional` refused naming them, never read as one of them.
+    #[test]
+    fn test_client_auth_is_none_or_attestation_and_the_retired_words_are_refused() {
+        assert_eq!(
+            "none".parse::<ClientAuth>().expect("none"),
+            ClientAuth::None
+        );
+        assert_eq!(
+            "attestation".parse::<ClientAuth>().expect("attestation"),
+            ClientAuth::Attestation
+        );
+        for retired in ["required", "optional"] {
+            let refused = retired
+                .parse::<ClientAuth>()
+                .expect_err("a retired word")
+                .to_string();
+            assert!(
+                refused.contains("`none`") && refused.contains("`attestation`"),
+                "{refused}"
+            );
+        }
     }
 
     #[test]
@@ -395,39 +449,19 @@ mod tests {
     }
 
     #[test]
-    fn test_a_revocation_list_without_an_authority_is_refused_rather_than_ignored() {
-        let error = TlsSettings::new("c", "k")
-            .with_crl("crl.pem")
-            .validate()
-            .expect_err("there is nothing to revoke against");
-
-        assert!(format!("{error}").contains("no client authority"));
-    }
-
-    #[test]
     fn test_every_file_the_material_is_made_of_is_offered_to_a_watcher() {
-        let settings = TlsSettings::new("server.pem", "server.key")
-            .with_client_ca("ca.pem")
-            .with_crl("ca.crl");
+        let settings =
+            TlsSettings::new("server.pem", "server.key").with_client_auth(ClientAuth::Attestation);
 
         let watched: Vec<_> = settings.files().collect();
 
-        assert_eq!(
-            watched,
-            [
-                Path::new("server.pem"),
-                Path::new("server.key"),
-                Path::new("ca.pem"),
-                Path::new("ca.crl")
-            ]
-        );
+        assert_eq!(watched, [Path::new("server.pem"), Path::new("server.key")]);
     }
 
     #[test]
     fn test_resolving_moves_every_path_into_the_volume_and_keeps_the_policy() {
         let resolved = TlsSettings::new("server.pem", "server.key")
-            .with_client_ca("ca.pem")
-            .with_crl("ca.crl")
+            .with_client_auth(ClientAuth::Attestation)
             .with_reload(Duration::from_secs(30))
             .resolved_in(Path::new("/var/lib/permguard"));
 
@@ -435,7 +469,8 @@ mod tests {
             resolved.certificate(),
             Path::new("/var/lib/permguard/server.pem")
         );
-        assert_eq!(resolved.crl(), Some(Path::new("/var/lib/permguard/ca.crl")));
+        assert_eq!(resolved.key(), Path::new("/var/lib/permguard/server.key"));
+        assert_eq!(resolved.client_auth(), ClientAuth::Attestation);
         assert_eq!(resolved.reload(), Some(Duration::from_secs(30)));
     }
 

@@ -10,7 +10,7 @@
 //!            negotiate_pull, key_ring, fetch      over a URL, its reads carried on the session
 //! ```
 //!
-//! The session is authenticated by the membership: the coordinator its pin verified, the lease
+//! The session is authenticated by the membership: the coordinator its proof proved, the lease
 //! bound to the connection. Nothing here names a URL, a TLS root or a statement key.
 
 use std::sync::Arc;
@@ -73,6 +73,7 @@ pub async fn list(
     session: &Shared,
     task: &MirrorTask,
     held: &[LedgerIds],
+    round: &permguard_notp::Round,
 ) -> Result<ListLedgersAnswer, Unlisted> {
     let ask = |body: Vec<u8>| async move {
         let message = MirrorRequest {
@@ -100,17 +101,20 @@ pub async fn list(
         ledgers: Vec::new(),
         complete: false,
         deleted: (!held.is_empty()).then(Vec::new),
+        fences: None,
     };
     let mut after: Option<LedgerIds> = None;
+    let mut first = true;
     loop {
         let part = parts.next();
         let paging = after.is_some();
-        let page = if part.is_none() && !paging {
-            ask(Vec::new()).await?
-        } else {
+        // The round's first listing carries what the replica reports (Tenants).
+        let reporting = std::mem::take(&mut first);
+        let page = {
             let body = ListLedgersRequest {
                 held: part.clone().unwrap_or_default(),
                 after: after.clone(),
+                round: reporting.then(|| round.clone()),
             }
             .encode()
             .map_err(|error| Unlisted::from(format!("encoding the listing: {error}")))?;
@@ -143,6 +147,9 @@ pub async fn list(
                 }
             }
         };
+        if reporting {
+            whole.fences.clone_from(&page.fences);
+        }
         match (&mut whole.deleted, page.deleted) {
             (Some(deleted), Some(found)) => deleted.extend(found),
             (deleted, None) if part.is_some() => *deleted = None,
@@ -218,20 +225,20 @@ fn held_parts(held: &[LedgerIds], max_body_bytes: u64) -> Vec<Vec<LedgerIds>> {
 pub use super::state::RING_BINDING;
 
 /// Pulls one ledger over its task session (WP-7.2b), the shared pull bound to the membership: the ring never goes back nor forks at one epoch, checked before anything is
-/// fetched; the statement verifies under the pinned `control.attest` keys only, names the task's
-/// coordinator as its authority and the pin's epoch and key-set digest. The switch, the binding
+/// fetched; the statement verifies under the coordinator's `control.attest` keys only, names the
+/// task's coordinator as its authority and that set's epoch and key-set digest. The switch, the binding
 /// with it, is the caller's, through the mirror's journal (WP-7.2c).
 ///
 /// `reanchor` when the membership was re-anchored since the mirror was last verified: the
 /// coordinator was restored from a snapshot, and its head is taken in place of the checkpoint,
 /// which names a history the coordinator lost (BUG-0445). Also when the checkpoint does not parse
 /// and no journal holds a state: the mirror is pulled as one never verified, still bound to the
-/// coordinator and the pinned set (BUG-0431).
+/// coordinator and its set (BUG-0431).
 pub fn verified_pull(
     store: &dyn permguard_mirror::store::Store,
     tracked: &permguard_mirror::pull::TrackedRef,
     remote: &TaskRemote,
-    ring: &permguard_host::composition::PinnedRing,
+    ring: &permguard_host::composition::VerifiedRing,
     coordinator: [u8; 16],
     reanchor: bool,
 ) -> Result<permguard_mirror::pull::VerifiedHead, String> {
@@ -263,7 +270,7 @@ pub struct TaskRemote {
     ledger_id: String,
     /// The signed task's bound on a message: a read larger than it is never sent.
     max_body_bytes: u64,
-    /// The JWKS document of the membership's pinned `control.attest` set (WP-7.2b).
+    /// The JWKS document of the coordinator's `control.attest` set (WP-7.2b).
     keys: Vec<u8>,
 }
 
@@ -278,9 +285,9 @@ impl TaskRemote {
         zone_id: &str,
         ledger_id: &str,
         max_body_bytes: u64,
-        ring: &permguard_host::composition::PinnedRing,
+        ring: &permguard_host::composition::VerifiedRing,
     ) -> Self {
-        // The pinned keys as the JWKS document the statement verification reads; a key that is not
+        // The set's keys as the JWKS document the statement verification reads; a key that is not
         // JSON is left out, and what it signed does not verify.
         let keys: Vec<serde_json::Value> = ring
             .keys
@@ -348,8 +355,8 @@ impl Remote for TaskRemote {
         }
     }
 
-    /// The membership's pinned `control.attest` keys (WP-7.2b): never a ring the coordinator
-    /// hands over the session, which could name any key it likes.
+    /// The coordinator's `control.attest` keys the session verified (WP-7.2b): never a ring the
+    /// coordinator hands over the session, which could name any key it likes.
     fn keyring(&self) -> Result<Vec<u8>, String> {
         Ok(self.keys.clone())
     }
@@ -417,7 +424,7 @@ mod tests {
     use std::sync::Mutex;
 
     use base64::Engine as _;
-    use permguard_host::composition::{MirrorRefusal, PinnedRing};
+    use permguard_host::composition::{MirrorRefusal, VerifiedRing};
     use permguard_mirror::pull::TrackedRef;
     use permguard_mirror::store::Store as _;
     use permguard_objects::digest::Digest;
@@ -443,7 +450,7 @@ mod tests {
             Box::pin(std::future::ready(Ok(())))
         }
 
-        fn ring(&self) -> Option<PinnedRing> {
+        fn ring(&self) -> Option<VerifiedRing> {
             None
         }
 
@@ -474,7 +481,7 @@ mod tests {
     /// The `kid` `key` is published under in the `control.attest` ring.
     fn kid_of(key: &Ed25519KeyPair) -> String {
         permguard_objects::crypto::thumbprint::kid(
-            "control.attest",
+            "0198f2aa-0000-7000-8000-000000000001.control.attest",
             &permguard_objects::crypto::thumbprint::jwk_thumbprint(
                 permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
                 key.public_key().as_ref(),
@@ -484,10 +491,10 @@ mod tests {
     }
 
     /// The membership's pin: `key` at epoch 2, the set it digests to.
-    fn pinned(key: &Ed25519KeyPair) -> PinnedRing {
+    fn pinned(key: &Ed25519KeyPair) -> VerifiedRing {
         let published = jwk(&kid_of(key), key);
         let set = format!(r#"{{"keys":[{published}]}}"#);
-        PinnedRing {
+        VerifiedRing {
             epoch: 2,
             key_set_digest: *permguard_mirror::verify::key_set_digest_of(set.as_bytes(), 2)
                 .expect("the pinned set digests")
@@ -620,6 +627,7 @@ mod tests {
             .encode(),
             MirrorOperation::KeyRing => panic!("a task mirror never asks the session for keys"),
             MirrorOperation::ListLedgers => ListLedgersAnswer {
+                fences: None,
                 ledgers: Vec::new(),
                 complete: true,
                 deleted: None,
@@ -631,7 +639,7 @@ mod tests {
 
     fn remote_with(
         max_body_bytes: u64,
-        ring: &PinnedRing,
+        ring: &VerifiedRing,
         answer: Answer,
     ) -> (TaskRemote, Arc<Mutex<Vec<MirrorRequest>>>) {
         let carried = Arc::new(Mutex::new(Vec::new()));
@@ -976,7 +984,7 @@ mod tests {
     /// The member side of one `policy.mirror` task whose session lists `ledger-id` and serves
     /// `answer`, under `ring`.
     struct OneTask {
-        ring: PinnedRing,
+        ring: VerifiedRing,
         answer: std::sync::Arc<Mutex<Answer>>,
         reported: Reported,
         /// The epoch of the membership's manifest in force: the task's revision.
@@ -984,7 +992,7 @@ mod tests {
     }
 
     struct Answering {
-        ring: PinnedRing,
+        ring: VerifiedRing,
         answer: std::sync::Arc<Mutex<Answer>>,
         reported: Reported,
     }
@@ -1002,7 +1010,7 @@ mod tests {
             Box::pin(std::future::ready(Ok(())))
         }
 
-        fn ring(&self) -> Option<PinnedRing> {
+        fn ring(&self) -> Option<VerifiedRing> {
             Some(self.ring.clone())
         }
 
@@ -1013,7 +1021,9 @@ mod tests {
             let request = MirrorRequest::decode(&body).expect("a mirror message");
             let answered = if request.operation == MirrorOperation::ListLedgers {
                 Ok(ListLedgersAnswer {
+                    fences: None,
                     ledgers: vec![permguard_notp::ListedLedger {
+                        tenant: permguard_core::identifier::Tenant::Application,
                         zone_id: "zone-id".into(),
                         zone_name: "acme".into(),
                         ledger_id: "ledger-id".into(),
@@ -1101,6 +1111,10 @@ mod tests {
         let root = scratch("round-journal");
         let reported: Reported = Default::default();
         let context = std::sync::Arc::new(super::super::round::Context {
+            cleanup: None,
+            expire_after: None,
+            data_plane: String::new(),
+            plane_id: String::new(),
             tasks: Some(std::sync::Arc::new(OneTask {
                 ring: ring.clone(),
                 answer: std::sync::Arc::clone(&answer),
@@ -1121,10 +1135,7 @@ mod tests {
 
         let outcome = super::super::round::run(std::sync::Arc::clone(&context)).await;
         assert_eq!((outcome.failed, outcome.unreachable), (0, 0), "{outcome:?}");
-        let mirror = root
-            .join(super::super::layout::authority_name(&COORDINATOR))
-            .join("zone-id")
-            .join("ledger-id");
+        let mirror = task_mirror(&root).0;
         let state = super::super::state::recover(&mirror)
             .expect("reads")
             .expect("switched");
@@ -1134,7 +1145,9 @@ mod tests {
         assert_eq!(
             *reported.lock().expect("the log"),
             vec![vec![permguard_host::membership::record::ProgressResource {
-                resource: "plane/control/zone/zone-id/ledger/ledger-id".to_owned(),
+                resource:
+                    "plane/control/tenant/application/profile/native/zone/zone-id/ledger/ledger-id"
+                        .to_owned(),
                 state: super::super::progress::VERIFIED.to_owned(),
                 frontier: Some(state.counter.to_string()),
                 checkpoint_digest: Some(head.clone()),
@@ -1212,6 +1225,10 @@ mod tests {
         let reported: Reported = Default::default();
         let revision = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(5));
         let context = std::sync::Arc::new(super::super::round::Context {
+            cleanup: None,
+            expire_after: None,
+            data_plane: String::new(),
+            plane_id: String::new(),
             tasks: Some(std::sync::Arc::new(OneTask {
                 ring: ring.clone(),
                 answer: std::sync::Arc::clone(&answer),
@@ -1229,10 +1246,7 @@ mod tests {
             permits: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
             metrics: permguard_core::Metrics::none(),
         });
-        let mirror = root
-            .join(super::super::layout::authority_name(&COORDINATOR))
-            .join("zone-id")
-            .join("ledger-id");
+        let mirror = task_mirror(&root).0;
         let held = |mirror: &std::path::Path| {
             let state = super::super::state::recover(mirror)
                 .expect("reads")
@@ -1320,10 +1334,14 @@ mod tests {
     /// A round's context over the one task `answer` serves, warmed by [`Reading`].
     fn reading_context(
         root: &std::path::Path,
-        ring: &PinnedRing,
+        ring: &VerifiedRing,
         answer: &std::sync::Arc<Mutex<Answer>>,
     ) -> std::sync::Arc<super::super::round::Context> {
         std::sync::Arc::new(super::super::round::Context {
+            cleanup: None,
+            expire_after: None,
+            data_plane: String::new(),
+            plane_id: String::new(),
             tasks: Some(std::sync::Arc::new(OneTask {
                 ring: ring.clone(),
                 answer: std::sync::Arc::clone(answer),
@@ -1346,7 +1364,7 @@ mod tests {
     /// The task's mirror under `root`, and how a round's outcome names it.
     fn task_mirror(root: &std::path::Path) -> (std::path::PathBuf, String) {
         let mirror = super::super::layout::Mirror {
-            authority: Some(super::super::layout::authority_name(&COORDINATOR)),
+            tenant: permguard_core::identifier::Tenant::Application,
             zone_id: "zone-id".into(),
             ledger_id: "ledger-id".into(),
         };
@@ -1478,7 +1496,7 @@ mod tests {
 
     /// BUG-0431: a checkpoint that does not parse beside no journal state names nothing to continue
     /// from: the mirror is pulled as one never verified, still bound to the authority and the set
-    /// the membership pins. Until a round switches it, it is reported damaged, never served, and
+    /// the session presented. Until a round switches it, it is reported damaged, never served, and
     /// the damaged file is left as it is; the switch replaces it.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_checkpoint_that_does_not_parse_with_no_journal_is_pulled_bound_to_the_pin() {
@@ -1560,7 +1578,7 @@ mod tests {
     /// [`reading_context`], its pulls abandoned after `deadline`.
     fn reading_context_within(
         root: &std::path::Path,
-        ring: &PinnedRing,
+        ring: &VerifiedRing,
         answer: &std::sync::Arc<Mutex<Answer>>,
         deadline: std::time::Duration,
     ) -> std::sync::Arc<super::super::round::Context> {
@@ -1688,6 +1706,7 @@ mod tests {
             let answer: Answer = Box::new(move |request: &MirrorRequest| {
                 if request.body.is_empty() {
                     return Ok(ListLedgersAnswer {
+                        fences: None,
                         ledgers: Vec::new(),
                         complete: true,
                         deleted: None,
@@ -1703,6 +1722,7 @@ mod tests {
                 }
                 let asked = ListLedgersRequest::decode(&request.body).expect("a listing body");
                 Ok(ListLedgersAnswer {
+                    fences: None,
                     ledgers: Vec::new(),
                     complete: true,
                     deleted: Some(asked.held.into_iter().take(1).collect()),
@@ -1715,7 +1735,12 @@ mod tests {
                 answer,
             })));
             let listing = runtime
-                .block_on(list(&session, &task, &held))
+                .block_on(list(
+                    &session,
+                    &task,
+                    &held,
+                    &permguard_notp::Round::default(),
+                ))
                 .expect("listed");
             let carried = carried.lock().expect("the log");
             let first = ListLedgersRequest::decode(&carried[0].body).expect("asked with a body");
@@ -1755,6 +1780,7 @@ mod tests {
             ledger_id: format!("{at:04}"),
         };
         let listed = |at: usize| permguard_notp::ListedLedger {
+            tenant: permguard_core::identifier::Tenant::Application,
             zone_id: "z".into(),
             zone_name: "acme".into(),
             ledger_id: format!("{at:04}"),
@@ -1792,6 +1818,7 @@ mod tests {
                 });
                 let page: Vec<_> = (from..7).take(3).map(listed).collect();
                 Ok(ListLedgersAnswer {
+                    fences: None,
                     complete: from + page.len() >= 7,
                     ledgers: page,
                     deleted: Some(
@@ -1810,7 +1837,12 @@ mod tests {
                 answer,
             })));
             let listing = runtime
-                .block_on(list(&session, &task, &held))
+                .block_on(list(
+                    &session,
+                    &task,
+                    &held,
+                    &permguard_notp::Round::default(),
+                ))
                 .expect("listed");
             let carried = carried.lock().expect("the log");
             for request in carried.iter() {

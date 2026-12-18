@@ -38,6 +38,12 @@ const CONTRACTS: &[(&str, &[&str], bool)] = &[
         &["permguard/authority/v1/authority.proto"],
         true,
     ),
+    ("AUDIT", &["permguard/audit/v1/audit_plane.proto"], false),
+    (
+        "INVENTORY",
+        &["permguard/inventory/v1/inventory_plane.proto"],
+        false,
+    ),
     ("HEALTH", &["grpc/health/v1/health.proto"], false),
 ];
 

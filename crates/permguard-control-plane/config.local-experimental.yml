@@ -38,15 +38,23 @@ host:
 
 # The Authority Plane beside the control plane (`2-security/8`): the cluster's service accounts and
 # the token endpoint, uncommented to issue the tokens every Plane verifies. Its first start makes
-# `admin`, its access key and secret key in planes/authority/admin.key on the volume.
+# `admin`, its access key and secret key in spaces/<plane_id>/data/admin.key on the volume.
 # runtime:
 #   planes: [authority, control]
-# authority:
-#   url: "https://localhost:8443"
 # authorityPlane:
 #   public:
 #     http: { addr: 0.0.0.0:8443, tls: { cert: tls/server.pem, key: tls/server.key } }
 #     grpc: { addr: 0.0.0.0:8443, tls: { cert: tls/server.pem, key: tls/server.key } }
+
+# The partition's Platform Plane (`req1-iam-community.md` Platform Plane): where this Host reads which
+# Authority, Audit and Inventory Plane the partition uses, for every space it runs, never from this
+# file. Whoever answers at `url` must prove `identifier` by its attestation under `anchor`; a Host
+# that has never read its document is not ready, and one that holds it keeps working while the
+# Platform Plane is unreachable. Read again every `refresh`, 5 minutes unless stated.
+platform:
+  url: "https://localhost:11443"
+  identifier: "permguard://localhost/global/local/platform-plane"
+  anchor: tls/ca.pem
 
 controlPlane:
   public:
@@ -60,12 +68,6 @@ controlPlane:
   # ── The event store ──────────────────────────────────────────────────────────────────────────
   events:
     enabled: "true"
-    directory: data/event-store
-    # How long a tenant's events are kept before sealed segments are dropped. Whole segments only:
-    # a row removed from the middle would leave a chain with a hole in it, while a segment that has
-    # left is a gap a reader is told about. Envelopes and the archived verification keys that prove
-    # retained records are never dropped with them.
-    retention: "90d"
     # Events arrive over the Host's `events.ship`: no producer key file is configured (WP-6.2b).
 
   # Reclaiming what nothing references. A laptop cadence, so the loop is watchable; `grace` is at
@@ -76,13 +78,11 @@ controlPlane:
       interval: "5m"
       grace: "15m"
 
-  # Where the decisions its data planes answer are kept. Records arrive signed and chained, are
-  # stored verbatim so they stay verifiable exactly as they were signed, and are indexed into a
-  # physical partition per zone and ledger — a tenant reads a directory that contains only its own.
+  # The decisions its data planes answer. Records arrive signed and chained, kept verbatim and
+  # once in the runs the Host received, filed by tenant, so they stay verifiable exactly as they
+  # were signed and a tenant's read opens only that tenant's directory.
   decisions:
     enabled: "true"
-    directory: "data/decisions/store"
-    retention: "7d"
     # Records arrive over the Host's `decisions.ship`, from the members of this Host, verified
     # under their memberships' pinned rings: no key file is read.
 
@@ -95,7 +95,6 @@ operations:
   secrets:
     provider: directory
   audit:
-    sink: file
     retention: 7d
     pseudonym:
       enabled: true

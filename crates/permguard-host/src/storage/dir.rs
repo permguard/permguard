@@ -215,6 +215,36 @@ impl Dir {
             .map_err(durability(format!("flushing {}", path.display())))
     }
 
+    /// Removes the subdirectory `name` and everything below it, then flushes this directory;
+    /// `false` when it was already gone. Refused for a name that is not a directory, a link
+    /// included, so a removal never leaves the tree it was given (`req1-iam-community.md`,
+    /// Tenants on the volume: deleting a tenant removes its `tenants/<tenant>/`).
+    pub fn remove_tree(&self, name: &str) -> Result<bool> {
+        let path = self.child_path(component(name)?);
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => {
+                return Err(StorageError::Io {
+                    what: format!("reading {}", path.display()),
+                    source: error,
+                });
+            }
+            Ok(metadata) if !metadata.is_dir() => {
+                return Err(StorageError::Corruption(format!(
+                    "{} is not a directory: refusing to remove it",
+                    path.display()
+                )));
+            }
+            Ok(_) => {}
+        }
+        std::fs::remove_dir_all(&path).map_err(|error| StorageError::Io {
+            what: format!("removing {}", path.display()),
+            source: error,
+        })?;
+        self.sync()?;
+        Ok(true)
+    }
+
     /// Flushes this directory: what was created, renamed or unlinked in it is durable once this
     /// returns.
     pub fn sync(&self) -> Result<()> {

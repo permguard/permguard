@@ -2,13 +2,15 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Authority Plane (`2-security/8`): who may call Permguard is decided here. It keeps the
-//! service accounts, their scopes and access keys, issues the access tokens, publishes the keys
-//! that verify them and the lists that revoke them. Every other Plane, and every Host API,
-//! verifies a token by itself, with no call to this plane on the request path.
+//! The Authority Plane (`req1-iam-community.md` Authority Plane): it turns a credential into a
+//! token, and is the only one that signs tokens. It keeps the trusted authorities that attest
+//! identifiers, the rights table that says what each identifier may do toward each destination,
+//! the service accounts of each tenant and their access keys; it issues the access tokens,
+//! publishes the keys that verify them and the lists that revoke them. Every other Plane, and
+//! every Host API, verifies a token by itself, with no call to this plane on the request path.
 //!
-//! The community edition serves service accounts and their tokens, nothing else; an enterprise
-//! Authority Plane adds ways to obtain a token, never another kind of token.
+//! Enterprise composes it with its own tenant directory, role policy and admission, never
+//! another kind of token.
 //!
 //! This package is the Plane's domain: it serves nothing and listens nowhere. Its routes over HTTP
 //! and gRPC, its module for the composition and its binary are `permguard-authority-plane-server`'s
@@ -17,16 +19,31 @@
 pub mod access_keys;
 pub mod accounts;
 pub mod admin;
+pub mod authorities;
 pub mod authority;
 #[cfg(test)]
 mod bench;
+pub mod bootstrap;
 pub mod cbor;
 pub mod completion;
+pub mod deletion;
+pub mod development;
+pub mod fetcher;
 mod handles;
 #[cfg(test)]
 mod instances;
+pub mod issuing;
+pub mod key;
+pub mod listener;
 pub mod marks;
 pub mod plane;
+pub mod replay;
+pub mod revocations;
+pub mod rights;
+pub mod security;
+pub mod state;
+pub mod successions;
+pub mod tenants;
 pub mod tokens;
 
 pub use plane::{Composition, issuer_of};

@@ -3,6 +3,16 @@
 
 //! Serving a page of records, and the proof that goes with it.
 //!
+//! # One copy, read where it was received
+//!
+//! The records are the runs the Host's consumer received of each ledger, under
+//! `streams/<type>/<version>/consumer/tenants/<tenant>/`, the only copy of their bytes
+//! (`req1-iam-community.md`, Tenants on the volume): a read names positions in those runs, a run
+//! and a sequence in it, and copies nothing. Every scope names its tenant, `application` when the
+//! call names none, and reads that tenant's runs alone (Tenants on the volume, At rest, by
+//! directory): a tenant scope every run of its ledger, by producer and opening order; a stream
+//! scope the one run it names.
+//!
 //! # Falling off retention is answered, not discovered
 //!
 //! An offset older than what the scope still holds is refused explicitly, with
@@ -19,13 +29,13 @@
 //! gap — it proves *this record was in a batch signed by that producer, and
 //! has not been altered* without handing over anything of anybody else's.
 
-use anyhow::Result;
 use permguard_core::encoding::hex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use permguard_core::authz::Resource;
-use permguard_decisions::{merkle, record};
+use permguard_core::identifier::Tenant;
+use permguard_decisions::merkle;
 use permguard_host::composition::{ConsumedRun, StreamConsumer};
 use permguard_stream::cursor::{
     Cursor, CursorError, Position, filter_digest, open_watermark, seal_watermark,
@@ -35,7 +45,54 @@ use permguard_stream::engine::batch::{SealedBatch, digest_string};
 use crate::decisions::cursorkey::CursorKeys;
 use permguard_stream::{Block, Coverage, Frontier, Window};
 
-use super::store::{DecisionStore, Scope, read_segment};
+/// Which records a reader is asking for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scope {
+    /// One run the Host's consumer holds of `tenant`'s, by its producer's `host_id` and the run's
+    /// id, in hex: the privileged read of one producer's chain.
+    Stream {
+        /// The tenant whose runs alone are looked in.
+        tenant: Tenant,
+        /// The producer's `host_id`.
+        pdp_id: String,
+        /// The run.
+        instance: String,
+    },
+    /// One ledger's records, from every run of it.
+    Tenant {
+        /// The tenant the zone belongs to.
+        tenant: Tenant,
+        /// The zone that owns them.
+        zone: String,
+        /// The ledger they were decided from.
+        ledger: String,
+    },
+}
+
+impl Scope {
+    /// A stable name for this scope, which an offset is bound to.
+    pub fn key(&self) -> String {
+        match self {
+            Self::Stream {
+                tenant,
+                pdp_id,
+                instance,
+            } => format!("stream:{tenant}:{pdp_id}:{instance}"),
+            Self::Tenant {
+                tenant,
+                zone,
+                ledger,
+            } => format!("tenant:{tenant}:{zone}:{ledger}"),
+        }
+    }
+
+    /// The tenant the scope names, whose data alone it reads.
+    pub fn tenant(&self) -> Tenant {
+        match self {
+            Self::Stream { tenant, .. } | Self::Tenant { tenant, .. } => *tenant,
+        }
+    }
+}
 
 /// The API family a decision-log offset belongs to.
 ///
@@ -97,8 +154,8 @@ pub enum ReadError {
     Unavailable(String),
     /// A tenant scope no ledger answers to: `not_found`, never an empty complete page (WP-6.3a).
     Unknown(String),
-    /// A producer stream neither the legacy store nor the Host's consumer ever held: `not_found`,
-    /// never an empty complete page (WP-6.3c, after the review).
+    /// A run the Host's consumer does not hold: `not_found`, never an empty complete page (WP-6.3c,
+    /// after the review).
     NotHeld(String),
 }
 
@@ -154,14 +211,13 @@ pub fn refusal(error: &ReadError) -> (permguard_core::ErrorClass, &'static str) 
     }
 }
 
-/// Where a read finds its records: the legacy store, and the Host's consumer of the decision
-/// stream when one is composed (WP-6.1b).
+/// Where a read finds its records: the Host's consumer of the decision stream, when one is
+/// composed (WP-6.1b), and the catalog its tenant scopes are resolved through, in the scope's
+/// tenant alone.
 #[derive(Clone, Copy)]
 pub struct Sources<'a> {
-    /// The legacy store; `None` on a backend with no volume, which keeps none (decision X125).
-    pub store: Option<&'a DecisionStore>,
     pub host: Option<&'a StreamConsumer>,
-    /// What turns a tenant route's names into the ids the consumer's streams are keyed by.
+    /// What turns a tenant route's names into the ids the consumer's runs are filed by.
     pub catalog: Option<&'a std::sync::Arc<dyn permguard_core::catalog::Catalog>>,
 }
 
@@ -209,101 +265,118 @@ pub(crate) fn host_key(run: &ConsumedRun) -> String {
     format!("host:{}:{}", hex(&run.producer), hex(&run.run))
 }
 
-/// Whether `scope` reads the legacy store, and the consumer runs it covers: a stream scope
-/// naming a run the consumer holds reads that run alone, any other the legacy store's stream; a
-/// tenant scope, already by concrete ids, reads every run of its ledger by producer and opening
-/// order (owner decision of 2026-10-18), and never the legacy store, whose tenant views were keyed
-/// by names (owner decision of 2026-10-20).
-fn sources_of(sources: &Sources<'_>, scope: &Scope) -> Result<(bool, Vec<HostRun>), ReadError> {
+/// The resource the records of the ledger `zone`/`ledger` of `tenant` are filed under: the Data
+/// Plane's ledger (`req1-iam-community.md`, Tenants on the volume, By resource).
+pub(crate) fn ledger_resource(tenant: Tenant, zone: &str, ledger: &str) -> Resource {
+    Resource::ledger("data", tenant, zone, ledger)
+}
+
+/// The consumer runs `scope` covers, of its tenant alone: a stream scope the one run it names,
+/// when the consumer holds it; a tenant scope, already by concrete ids, every run of its ledger
+/// by producer and opening order (owner decision of 2026-10-18), read from its tenant's directory
+/// alone.
+fn runs_of(sources: &Sources<'_>, scope: &Scope) -> Result<Vec<HostRun>, ReadError> {
     let unavailable = |error: String| ReadError::Unavailable(error);
     let Some(host) = sources.host else {
-        return Ok((matches!(scope, Scope::Stream { .. }), Vec::new()));
+        return Ok(Vec::new());
     };
-    match scope {
-        Scope::Stream { pdp_id, instance } => {
+    let (resource, only) = match scope {
+        Scope::Stream {
+            tenant,
+            pdp_id,
+            instance,
+        } => {
             let (Some(producer), Some(run)) = (unhex16(pdp_id), unhex16(instance)) else {
-                return Ok((true, Vec::new()));
+                return Ok(Vec::new());
             };
-            let Some(resource) = host.locate(&producer, &run).map_err(unavailable)? else {
-                return Ok((true, Vec::new()));
+            let Some(resource) = host.locate(*tenant, &producer, &run).map_err(unavailable)? else {
+                return Ok(Vec::new());
             };
-            let runs = host
-                .runs(&resource)
-                .map_err(unavailable)?
-                .into_iter()
-                .filter(|held| held.producer == producer && held.run == run)
-                .map(|held| HostRun {
-                    key: host_key(&held),
-                    resource: resource.clone(),
-                    run: held,
-                })
-                .collect();
-            Ok((false, runs))
+            (resource, Some((producer, run)))
         }
-        Scope::Tenant { zone, ledger } => {
-            let resource = Resource::ledger("data", zone, ledger);
-            let runs = host
-                .runs(&resource)
-                .map_err(unavailable)?
-                .into_iter()
-                .map(|held| HostRun {
-                    key: host_key(&held),
-                    resource: resource.clone(),
-                    run: held,
-                })
-                .collect();
-            Ok((false, runs))
-        }
-    }
+        Scope::Tenant {
+            tenant,
+            zone,
+            ledger,
+        } => (ledger_resource(*tenant, zone, ledger), None),
+    };
+    Ok(host
+        .runs(&resource)
+        .map_err(unavailable)?
+        .into_iter()
+        .filter(|held| {
+            only.is_none_or(|(producer, run)| held.producer == producer && held.run == run)
+        })
+        .map(|held| HostRun {
+            key: host_key(&held),
+            resource: resource.clone(),
+            run: held,
+        })
+        .collect())
 }
 
 /// The tenant scope by the ledger's concrete ids (WP-6.3a, owner decision of 2026-10-20), what a
-/// read is keyed and bound by: names resolved through the catalog; ids taken as they are when the
-/// catalog holds the ledger or the consumer holds runs of it, so a deleted ledger's evidence stays
-/// readable by its ids; anything else `not_found`. A stream scope, and any scope with no catalog
+/// read is keyed and bound by: names resolved through the catalog, in the scope's tenant alone;
+/// ids taken as they are when the catalog holds the ledger in that tenant or the consumer holds
+/// runs of it there, so a deleted ledger's evidence stays readable by its ids; anything else, a
+/// zone of another tenant included, `not_found`. A stream scope, and any scope with no catalog
 /// composed, is returned as it is.
 pub fn canonical(sources: &Sources<'_>, scope: Scope) -> Result<Scope, ReadError> {
     use permguard_core::catalog::{CatalogError, Selector};
 
-    let Scope::Tenant { zone, ledger } = scope else {
+    let Scope::Tenant {
+        tenant,
+        zone,
+        ledger,
+    } = scope
+    else {
         return Ok(scope);
     };
     let Some(catalog) = sources.catalog else {
-        return Ok(Scope::Tenant { zone, ledger });
+        return Ok(Scope::Tenant {
+            tenant,
+            zone,
+            ledger,
+        });
     };
     let unknown = || {
         ReadError::Unknown(format!(
-            "`{zone}/{ledger}` is not a ledger this store holds: a name the catalog does not \
-             hold, or ids neither the catalog nor the Host's stream holds"
+            "`{zone}/{ledger}` is not a ledger this store holds in the tenant `{tenant}`: a name \
+             the catalog does not hold there, or ids neither the catalog nor the Host's stream \
+             holds there"
         ))
     };
-    let found = catalog.get_zone(&Selector::parse(&zone)).and_then(|found| {
-        let held =
-            catalog.get_ledger(&Selector::Id(found.id.clone()), &Selector::parse(&ledger))?;
-        Ok((found.id, held.id))
-    });
+    let found = catalog
+        .get_zone(tenant, &Selector::parse(&zone))
+        .and_then(|found| {
+            let held = catalog.get_ledger(
+                tenant,
+                &Selector::Id(found.id.clone()),
+                &Selector::parse(&ledger),
+            )?;
+            Ok((found.id, held.id))
+        });
     match found {
-        Ok((zone, ledger)) => Ok(Scope::Tenant { zone, ledger }),
+        Ok((zone, ledger)) => Ok(Scope::Tenant {
+            tenant,
+            zone,
+            ledger,
+        }),
         Err(CatalogError::NotFound { .. }) => {
             let (Selector::Id(zone_id), Selector::Id(ledger_id)) =
                 (Selector::parse(&zone), Selector::parse(&ledger))
             else {
                 return Err(unknown());
             };
-            let held = match sources.host {
-                Some(host) => !host
-                    .runs(&Resource::ledger("data", &zone_id, &ledger_id))
-                    .map_err(ReadError::Unavailable)?
-                    .is_empty(),
-                None => false,
+            let scope = Scope::Tenant {
+                tenant,
+                zone: zone_id,
+                ledger: ledger_id,
             };
-            if held {
-                Ok(Scope::Tenant {
-                    zone: zone_id,
-                    ledger: ledger_id,
-                })
-            } else {
+            if runs_of(sources, &scope)?.is_empty() {
                 Err(unknown())
+            } else {
+                Ok(scope)
             }
         }
         Err(error) => Err(ReadError::Unavailable(format!(
@@ -323,26 +396,8 @@ pub fn unhex16(text: &str) -> Option<[u8; 16]> {
     Some(bytes)
 }
 
-/// Reads one bounded block of `scope` from the legacy store alone.
-pub fn read(
-    store: &DecisionStore,
-    scope: &Scope,
-    keys: &CursorKeys,
-    window: &Window,
-) -> Result<Page, ReadError> {
-    read_with(
-        &Sources {
-            store: Some(store),
-            host: None,
-            catalog: None,
-        },
-        scope,
-        keys,
-        window,
-    )
-}
-
-/// Reads one bounded block of `scope` from `sources`.
+/// Reads one bounded block of `scope` from `sources`: each consumer run, from the position the
+/// cursor keeps for it.
 ///
 /// # What changed, and why it had to
 ///
@@ -351,55 +406,25 @@ pub fn read(
 /// and an unauthenticated offset is a position a consumer can move itself to — including one
 /// issued for another tenant. Both are now the shared contract's, so the decision log and the
 /// event log cannot answer them differently.
-///
-/// Since WP-6.1b the records come from the legacy store and from the Host's consumer: the legacy
-/// store first, then each consumer run, each from the position the cursor keeps for it.
 pub fn read_with(
     sources: &Sources<'_>,
     scope: &Scope,
     keys: &CursorKeys,
     window: &Window,
 ) -> Result<Page, ReadError> {
-    let store = sources.store;
     // Keyed and bound by the ledger's concrete ids, never by the names it was asked by (WP-6.3a).
     let scope = &canonical(sources, scope.clone())?;
-    let (legacy, host_runs) = sources_of(sources, scope)?;
-    // A stream nobody held is not an empty one (WP-6.3c, after the review).
-    if let Scope::Stream { pdp_id, instance } = scope
-        && legacy
-        && !match store {
-            Some(store) => store
-                .stream_exists(pdp_id, instance)
-                .map_err(|error| ReadError::Unavailable(error.to_string()))?,
-            None => false,
-        }
+    let host_runs = runs_of(sources, scope)?;
+    // A run nobody holds is not an empty one (WP-6.3c, after the review).
+    if let Scope::Stream {
+        pdp_id, instance, ..
+    } = scope
+        && host_runs.is_empty()
     {
         return Err(ReadError::NotHeld(format!(
-            "this store holds no stream for `{pdp_id}/{instance}`"
+            "the Host's stream holds no run `{pdp_id}/{instance}`"
         )));
     }
-    // Without a legacy store there is nothing legacy to read: only the consumer's runs.
-    let store = store.filter(|_| legacy);
-    let segments = if let Some(store) = store {
-        store
-            .segments(scope)
-            .map_err(|error| ReadError::Unavailable(error.to_string()))?
-    } else {
-        Vec::new()
-    };
-    // A legacy stream holds records above its acknowledged point as scratch, which the next batch
-    // rolls back: none is ever read, so a tail never shows a record that later disappears
-    // (WP-6.3a).
-    let acked = match scope {
-        Scope::Stream { pdp_id, instance } if let Some(store) = store => {
-            store
-                .stream_state(pdp_id, instance)
-                .map_err(|error| ReadError::Unavailable(error.to_string()))?
-                .acked
-        }
-        _ => 0,
-    };
-    let oldest_segment = segments.first().map(|(first, _)| *first).unwrap_or(0);
     let stream = scope.key();
     // The resource's own key (WP-3.3): an offset of one resource never opens under another's.
     let key = &keys
@@ -415,36 +440,14 @@ pub fn read_with(
         .transpose()
         .map_err(ReadError::Offset)?;
 
-    let oldest_available = {
-        let mut beginning = Cursor::beginning(API, &stream, &filters, until.clone());
-        beginning.advance(
-            &stream,
-            Position {
-                segment: oldest_segment,
-                offset: 0,
-            },
-        );
-
-        beginning
-            .seal_v2(key, keys.now(), keys.lifetime())
-            .map_err(ReadError::Offset)?
-    };
+    let oldest_available = Cursor::beginning(API, &stream, &filters, until.clone())
+        .seal_v2(key, keys.now(), keys.lifetime())
+        .map_err(ReadError::Offset)?;
 
     let mut cursor = match &window.from {
         Some(token) => Cursor::open_any(token, key, API, &stream, &filters, keys.now())
             .map_err(ReadError::Offset)?,
-        None => {
-            let mut beginning = Cursor::beginning(API, &stream, &filters, until.clone());
-            beginning.advance(
-                &stream,
-                Position {
-                    segment: oldest_segment,
-                    offset: 0,
-                },
-            );
-
-            beginning
-        }
+        None => Cursor::beginning(API, &stream, &filters, until.clone()),
     };
     // The export bound travels *inside* the offset, so a caller cannot drop it on a later page and
     // turn a finite export into an endless one.
@@ -465,97 +468,13 @@ pub fn read_with(
     let limit = window.records();
     let byte_budget = window.bytes();
     let mut records: Vec<Value> = Vec::new();
-    // Where each record came from: `None` the legacy store, else the consumer run it was read of.
-    let mut origins: Vec<Option<usize>> = Vec::new();
+    // The consumer run each record was read of.
+    let mut origins: Vec<usize> = Vec::new();
     let mut bytes = 0u64;
     let mut examined = 0usize;
     let mut bound_by_bytes = false;
     let mut end = Frontier::empty();
 
-    if let Some(store) = store {
-        let mut position = cursor.position(&stream);
-        if position.segment == 0 {
-            position.segment = oldest_segment;
-        }
-        // A position naming a segment that has left on the retention schedule. Answered, never
-        // silently restarted at the beginning: a consumer that lost records must learn so.
-        if position.segment < oldest_segment {
-            return Err(ReadError::Expired {
-                oldest: oldest_available,
-                oldest_sequence: oldest_segment,
-                requested_sequence: position.segment,
-            });
-        }
-
-        for (first, path) in &segments {
-            if *first < position.segment {
-                continue;
-            }
-            if *first > position.segment {
-                position.segment = *first;
-                position.offset = 0;
-            }
-            let (found, next_offset) =
-                read_segment(path, position.offset, limit - records.len())
-                    .map_err(|error| ReadError::Unavailable(error.to_string()))?;
-            // The byte bound is applied record by record, so a block never exceeds it — and a
-            // single record larger than the whole budget is still returned, because refusing it
-            // would stall the consumer forever at that position.
-            let mut consumed = 0u64;
-            let mut unacknowledged = false;
-            for record in found {
-                if record
-                    .get("seq")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(u64::MAX)
-                    > acked
-                {
-                    unacknowledged = true;
-                    break;
-                }
-                let size = serde_json::to_vec(&record)
-                    .map(|held| held.len() as u64)
-                    .unwrap_or(0);
-                if !records.is_empty() && bytes + size > byte_budget {
-                    bound_by_bytes = true;
-                    break;
-                }
-                bytes += size;
-                consumed += 1;
-                examined += 1;
-                records.push(record);
-                origins.push(None);
-            }
-            position.offset = if bound_by_bytes || unacknowledged {
-                position.offset + consumed
-            } else {
-                next_offset
-            };
-            if records.len() >= limit || bound_by_bytes || unacknowledged {
-                break;
-            }
-        }
-        cursor.advance(&stream, position);
-
-        // The exclusive end this read observed: the sequence after the last record it returned,
-        // or wherever it already stood when it returned none.
-        let observed = records
-            .last()
-            .and_then(|record| record.get("seq").and_then(Value::as_u64))
-            .map(|seq| seq + 1);
-        if let Some(observed) = observed {
-            cursor.frontier.cover(&stream, observed);
-        }
-        let held_through = cursor.frontier.covered_through(&stream);
-        // Nothing acknowledged has no end beyond where the reader stands: scratch alone is no
-        // `more` a reader would wait on forever (after the review).
-        let end_at = end_of(store, scope)?
-            .filter(|_| acked > 0)
-            .map(|end| end.min(acked + 1));
-        end.cover(&stream, end_at.unwrap_or(held_through));
-    }
-
-    // Then each consumer run, from where the cursor stands in it.
     for (index, held) in host_runs.iter().enumerate() {
         let run = &held.run;
         end.cover(&held.key, run.acked + 1);
@@ -612,7 +531,7 @@ pub fn read_with(
             bytes += size;
             examined += 1;
             records.push(value);
-            origins.push(Some(index));
+            origins.push(index);
             next = seq + 1;
         }
         cursor.advance(
@@ -631,22 +550,13 @@ pub fn read_with(
     let more = permguard_stream::more(until.as_ref(), &observed_frontier, &end);
 
     let (proof, inclusion) = if window.proof {
-        // One source a page: a legacy stream's or the consumer's runs (WP-6.3a), so paths never
-        // pair across the two.
-        let (mut proof, mut inclusion) = match store {
-            Some(store) => legacy_proof(store, &records, &origins)?,
-            None => (Vec::new(), Vec::new()),
-        };
-        let (host_proof, host_inclusion) = host_proof(
+        host_proof(
             sources.host,
             &host_runs,
             &records,
             &origins,
             permguard_core::domains::digest::DECISION_RECORD,
-        )?;
-        proof.extend(host_proof);
-        inclusion.extend(host_inclusion);
-        (proof, inclusion)
+        )?
     } else {
         (Vec::new(), Vec::new())
     };
@@ -666,9 +576,9 @@ pub fn read_with(
         proof,
         inclusion,
         coverage: Coverage {
-            // A producer stream is a contiguous run and its chain verifies across the block. A
-            // tenant view is a subsequence — the records in between belong to other tenants and
-            // are not disclosed — so the chain does not, and the inclusion paths are what there is.
+            // A run is contiguous and its chain verifies across the block. A tenant view is a
+            // subsequence — the records in between belong to other tenants and are not
+            // disclosed — so the chain does not, and the inclusion paths are what there is.
             contiguous: matches!(scope, Scope::Stream { .. }),
             examined,
             // Nothing filters here yet, so the scan bound is never what stopped a block. The field
@@ -679,69 +589,6 @@ pub fn read_with(
     })
 }
 
-/// The legacy envelopes of the streams the legacy records came from, each naming its format,
-/// and the records' inclusion paths.
-fn legacy_proof(
-    store: &DecisionStore,
-    records: &[Value],
-    origins: &[Option<usize>],
-) -> Result<(Vec<Value>, Vec<Value>), ReadError> {
-    let legacy: Vec<Value> = records
-        .iter()
-        .zip(origins)
-        .filter(|(_, origin)| origin.is_none())
-        .map(|(record, _)| record.clone())
-        .collect();
-    // The envelopes of whichever streams these records came from. Read from the record itself
-    // rather than from the request, so a tenant asking for a proof cannot name a stream it has no
-    // records of.
-    let mut streams: Vec<(String, String)> = legacy
-        .iter()
-        .filter_map(|record| {
-            let stream = record.get("stream")?;
-            Some((
-                stream.get("id")?.as_str()?.to_owned(),
-                stream.get("instance")?.as_str()?.to_owned(),
-            ))
-        })
-        .collect();
-    streams.sort();
-    streams.dedup();
-    // A proof that is quietly short is worse than no proof: the caller asked for evidence, got
-    // a successful answer, and has fewer envelopes than records without being told which are
-    // missing or why. A store it could not read is a refusal.
-    let mut held = Vec::new();
-    for (pdp_id, instance) in streams {
-        held.extend(store.envelopes(&pdp_id, &instance).map_err(|error| {
-            ReadError::Unavailable(format!(
-                "the evidence for `{pdp_id}/{instance}` could not be read, and a proof missing \
-                 part of itself must not be returned as one: {error}"
-            ))
-        })?);
-    }
-    if held.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
-    }
-    // Same rule for the paths themselves: one that will not render is one the caller cannot
-    // check, and dropping it silently leaves a page whose proof covers fewer records than it
-    // appears to.
-    let mut rendered = Vec::with_capacity(legacy.len());
-    for path in inclusion_paths(store, &legacy, &held) {
-        rendered.push(serde_json::to_value(path).map_err(|error| {
-            ReadError::Unavailable(format!("an inclusion path could not be rendered: {error}"))
-        })?);
-    }
-    // Each entry names its format (owner decision of 2026-10-18): the JWS members unchanged.
-    for envelope in &mut held {
-        if let Some(object) = envelope.as_object_mut() {
-            object.insert("format".to_owned(), Value::from(LEGACY_FORMAT));
-        }
-    }
-    Ok((held, rendered))
-}
-
-/// The format of a legacy `proof[]` entry: the store's batch JWS.
-pub const LEGACY_FORMAT: &str = "legacy-jws-v1";
 /// The format of a `proof[]` entry the Host's engine sealed: its batch's JWS.
 pub const HOST_FORMAT: &str = "host-batch-v1";
 
@@ -754,15 +601,12 @@ pub fn host_proof(
     host: Option<&StreamConsumer>,
     runs: &[HostRun],
     records: &[Value],
-    origins: &[Option<usize>],
+    origins: &[usize],
     domain: &str,
 ) -> Result<(Vec<Value>, Vec<Value>), ReadError> {
     // The sequence of each record a run proves, by run.
     let mut seqs: Vec<(usize, u64)> = Vec::new();
-    for (record, origin) in records.iter().zip(origins) {
-        let Some(index) = origin else {
-            continue;
-        };
+    for (record, index) in records.iter().zip(origins) {
         let seq = record
             .get("seq")
             .and_then(Value::as_u64)
@@ -872,153 +716,17 @@ impl HostBatch {
     }
 }
 
-/// The exclusive end of a scope right now: one past its highest sequence.
-///
-/// `Ok(None)` is a scope with no segments — a legitimate answer, and the only one that may be read
-/// as "there is nothing beyond here". A store that could not be read is an error, because the
-/// caller turns this into `more`: a failure reported as absence tells a consumer it is caught up
-/// when the truth is that nobody looked, and a consumer that believes it is caught up stops.
-fn end_of(store: &DecisionStore, scope: &Scope) -> Result<Option<u64>, ReadError> {
-    let segments = store.segments(scope).map_err(|error| {
-        ReadError::Unavailable(format!(
-            "the segments of this scope could not be listed: {error}"
-        ))
-    })?;
-    let Some((_, last)) = segments.last() else {
-        return Ok(None);
-    };
-    let (records, _) = read_segment(last, 0, usize::MAX).map_err(|error| {
-        ReadError::Unavailable(format!(
-            "the last segment of this scope could not be read: {error}"
-        ))
-    })?;
-
-    Ok(records
-        .last()
-        .and_then(|record| record.get("seq").and_then(Value::as_u64))
-        .map(|seq| seq + 1))
-}
-
-/// Builds the inclusion path of every record, against the batch that carried it.
-///
-/// The leaves of a batch include records of every tenant it touched, so the
-/// tree is rebuilt from the **producer stream**, not from the page. That is the
-/// point: the tenant never sees those records, and still gets a path that
-/// reaches the root its signed envelope attests.
-fn inclusion_paths(store: &DecisionStore, records: &[Value], proof: &[Value]) -> Vec<Inclusion> {
-    let mut built = Vec::new();
-    for record in records {
-        let Some(seq) = record.get("seq").and_then(Value::as_u64) else {
-            continue;
-        };
-        let Some(stream) = record.get("stream") else {
-            continue;
-        };
-        let (Some(pdp_id), Some(instance)) = (
-            stream.get("id").and_then(Value::as_str),
-            stream.get("instance").and_then(Value::as_str),
-        ) else {
-            continue;
-        };
-
-        // Which batch carried it, and what that batch attested.
-        let Some((first_seq, last_seq, root)) = covering(proof, seq, pdp_id, instance) else {
-            continue;
-        };
-        let leaves = leaves_of(store, pdp_id, instance, first_seq, last_seq);
-        let Some(index) = leaves.iter().position(|(leaf_seq, _)| *leaf_seq == seq) else {
-            continue;
-        };
-        let digests: Vec<String> = leaves.into_iter().map(|(_, digest)| digest).collect();
-        let Some(path) = merkle::path(&digests, index) else {
-            continue;
-        };
-
-        built.push(Inclusion {
-            seq,
-            leaf: digests[index].clone(),
-            root,
-            path,
-        });
-    }
-
-    built
-}
-
-/// The batch that covers `seq`, as its envelope attests it.
-fn covering(proof: &[Value], seq: u64, pdp_id: &str, instance: &str) -> Option<(u64, u64, String)> {
-    use base64::Engine as _;
-
-    for signed in proof {
-        let payload = signed.get("payload").and_then(Value::as_str)?;
-        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(payload)
-            .ok()?;
-        let envelope: Value = serde_json::from_slice(&bytes).ok()?;
-        let stream = envelope.get("stream")?;
-        if stream.get("id").and_then(Value::as_str) != Some(pdp_id)
-            || stream.get("instance").and_then(Value::as_str) != Some(instance)
-        {
-            continue;
-        }
-        let first = envelope.get("first_seq").and_then(Value::as_u64)?;
-        let last = envelope.get("last_seq").and_then(Value::as_u64)?;
-        if (first..=last).contains(&seq) {
-            let root = envelope
-                .get("merkle_root")
-                .and_then(Value::as_str)?
-                .to_owned();
-
-            return Some((first, last, root));
-        }
-    }
-
-    None
-}
-
-/// The digests of one batch's records, in the order they were hashed.
-fn leaves_of(
-    store: &DecisionStore,
-    pdp_id: &str,
-    instance: &str,
-    first_seq: u64,
-    last_seq: u64,
-) -> Vec<(u64, String)> {
-    let scope = Scope::Stream {
-        pdp_id: pdp_id.to_owned(),
-        instance: instance.to_owned(),
-    };
-    let mut leaves = Vec::new();
-    for (_, path) in store.segments(&scope).unwrap_or_default() {
-        let Ok((records, _)) = read_segment(&path, 0, usize::MAX) else {
-            continue;
-        };
-        for value in records {
-            let Some(seq) = value.get("seq").and_then(Value::as_u64) else {
-                continue;
-            };
-            if (first_seq..=last_seq).contains(&seq)
-                && let Ok(digest) = record::digest_of(&value)
-            {
-                leaves.push((seq, digest));
-            }
-        }
-    }
-    leaves.sort_by_key(|(seq, _)| *seq);
-
-    leaves
-}
-
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod host_reads {
-    //! WP-6.1b: the public reads over the legacy store and the Host's consumer.
+    //! WP-6.1b: the public reads over the Host's consumer.
 
     use std::sync::{Arc, Mutex};
 
     use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
     use permguard_core::catalog::{Catalog, Selector};
+    use permguard_decisions::record;
     use permguard_host::composition::{ConsumedPage, StreamConsumerReads};
     use permguard_std::catalog::FileCatalog;
     use permguard_stream::engine::batch::{Envelope, Jws, KeyView};
@@ -1118,13 +826,22 @@ mod host_reads {
                 .collect())
         }
 
-        fn locate(&self, producer: &[u8; 16], run: &[u8; 16]) -> Result<Option<Resource>, String> {
+        fn locate(
+            &self,
+            tenant: permguard_core::identifier::Tenant,
+            producer: &[u8; 16],
+            run: &[u8; 16],
+        ) -> Result<Option<Resource>, String> {
             Ok(self
                 .runs
                 .lock()
                 .unwrap()
                 .iter()
-                .find(|held| held.run.producer == *producer && held.run.run == *run)
+                .find(|held| {
+                    held.resource.tenant() == Some(tenant)
+                        && held.run.producer == *producer
+                        && held.run.run == *run
+                })
                 .map(|held| held.resource.clone()))
         }
 
@@ -1235,7 +952,6 @@ mod host_reads {
     }
 
     struct Fixture {
-        store: DecisionStore,
         catalog: Arc<dyn Catalog>,
         consumer: StreamConsumer,
         held: Arc<Held>,
@@ -1244,48 +960,48 @@ mod host_reads {
     }
 
     impl Fixture {
-        /// Two legacy records of `acme/governance`; two producers holding runs of its ledger.
+        /// Two producers holding runs of the ledger `acme/governance`.
         fn new(tag: &str) -> Self {
             let root = scratch(tag);
-            let store = DecisionStore::open(root.join("store")).expect("a store");
-            for seq in 1..=2 {
-                store
-                    .append(
-                        "plane-a",
-                        "i-1",
-                        &json!({
-                            "v": 1,
-                            "kind": "decision",
-                            "seq": seq,
-                            "stream": {"id": "plane-a", "instance": "i-1"},
-                            "store": {"zone": "acme", "ledger": "governance"},
-                        }),
-                    )
-                    .expect("appended");
-            }
             let catalog = FileCatalog::new(root.join("catalog"));
-            let zone = catalog.create_zone("acme").expect("a zone");
+            let zone = catalog
+                .create_zone("acme", permguard_core::identifier::Tenant::Application)
+                .expect("a zone");
             let ledger = catalog
-                .create_ledger(&Selector::Id(zone.id.clone()), "governance")
+                .create_ledger(
+                    permguard_core::identifier::Tenant::Application,
+                    &Selector::Id(zone.id.clone()),
+                    "governance",
+                )
                 .expect("a ledger");
-            let resource = Resource::ledger("data", zone.id, ledger.id);
+            let resource = Resource::ledger(
+                "data",
+                permguard_core::identifier::Tenant::Application,
+                zone.id,
+                ledger.id,
+            );
             let held = Arc::new(Held {
                 runs: Mutex::new(vec![
                     run(&resource, 0xa1, 0x01, 3),
                     run(&resource, 0xb2, 0x02, 2),
                     // Another ledger's run, which no read of this one sees.
-                    run(&Resource::ledger("data", "z", "l"), 0xc3, 0x03, 4),
+                    run(
+                        &Resource::ledger(
+                            "data",
+                            permguard_core::identifier::Tenant::Application,
+                            "z",
+                            "l",
+                        ),
+                        0xc3,
+                        0x03,
+                        4,
+                    ),
                 ]),
                 past_acked: std::sync::atomic::AtomicBool::new(false),
                 batch_lookups: std::sync::atomic::AtomicUsize::new(0),
                 batches_lookups: std::sync::atomic::AtomicUsize::new(0),
             });
-            // Shipped whole: what a legacy stream read reads.
-            store
-                .acknowledge("plane-a", "i-1", 2, "sha256:held")
-                .expect("acknowledged");
             Self {
-                store,
                 catalog: Arc::new(catalog),
                 consumer: StreamConsumer::over(Arc::clone(&held) as Arc<dyn StreamConsumerReads>),
                 held,
@@ -1297,7 +1013,6 @@ mod host_reads {
         fn read(&self, scope: &Scope, window: &Window) -> Result<Page, ReadError> {
             read_with(
                 &Sources {
-                    store: Some(&self.store),
                     host: Some(&self.consumer),
                     catalog: Some(&self.catalog),
                 },
@@ -1310,6 +1025,7 @@ mod host_reads {
 
     fn tenant() -> Scope {
         Scope::Tenant {
+            tenant: permguard_core::identifier::Tenant::Application,
             zone: "acme".to_owned(),
             ledger: "governance".to_owned(),
         }
@@ -1332,10 +1048,9 @@ mod host_reads {
 
     /// WP-6.1b and WP-6.3a, owner decisions of 2026-10-18 and 2026-10-20: the tenant view reads
     /// each producer's runs of the ledger by its concrete ids, from the position the cursor keeps
-    /// for each, and never the legacy store, whose views were keyed by names; every record names
-    /// its `host_id` and run.
+    /// for each; every record names its `host_id` and run.
     #[test]
-    fn the_tenant_view_reads_the_host_runs_by_id_and_never_the_legacy_views() {
+    fn the_tenant_view_reads_the_host_runs_by_id() {
         let fixture = Fixture::new("tenant");
         let (a, b) = (hex(&[0xa1; 16]), hex(&[0xb2; 16]));
         let first = fixture
@@ -1355,7 +1070,6 @@ mod host_reads {
                 (a.clone(), 3),
                 (b.clone(), 1)
             ],
-            "no legacy record of `acme/governance`, which carries the names"
         );
         assert!(first.more, "the rest is held");
         assert!(!first.coverage.contiguous);
@@ -1449,6 +1163,7 @@ mod host_reads {
 
         // A read of the copy's run alone returns all of it.
         let stream = Scope::Stream {
+            tenant: permguard_core::identifier::Tenant::Application,
             pdp_id: hex(&[0xa1; 16]),
             instance: carried.clone(),
         };
@@ -1529,8 +1244,12 @@ mod host_reads {
     fn by_id(resource: &Resource) -> Scope {
         match resource {
             Resource::Ledger {
-                zone_id, ledger_id, ..
+                tenant,
+                zone_id,
+                ledger_id,
+                ..
             } => Scope::Tenant {
+                tenant: *tenant,
                 zone: zone_id.clone(),
                 ledger: ledger_id.clone(),
             },
@@ -1545,15 +1264,18 @@ mod host_reads {
         let fixture = Fixture::new("unknown");
         for scope in [
             Scope::Tenant {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone: "acme".to_owned(),
                 ledger: "nowhere".to_owned(),
             },
             Scope::Tenant {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone: "elsewhere".to_owned(),
                 ledger: "governance".to_owned(),
             },
             by_id(&Resource::ledger(
                 "data",
+                permguard_core::identifier::Tenant::Application,
                 "00000000-0000-4000-8000-000000000001",
                 "00000000-0000-4000-8000-000000000002",
             )),
@@ -1572,15 +1294,112 @@ mod host_reads {
         }
         // Deleted from the catalog, its evidence stays with its ids.
         let held = by_id(&fixture.resource);
-        let Scope::Tenant { zone, ledger } = &held else {
+        let Scope::Tenant { zone, ledger, .. } = &held else {
             unreachable!("a tenant")
         };
         fixture
             .catalog
-            .delete_ledger(&Selector::Id(zone.clone()), &Selector::Id(ledger.clone()))
+            .delete_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(zone.clone()),
+                &Selector::Id(ledger.clone()),
+            )
             .expect("deleted");
         let page = fixture.read(&held, &Window::default()).expect("a page");
         assert_eq!(named(&page).len(), 5);
+    }
+
+    /// SEC-023 (Tenants on the volume, By resource): a tenant scope reads the runs filed under the
+    /// tenant it names, a UUID tenant's included, and no run of the same ids filed under another
+    /// tenant; the zone named under another tenant is one nothing holds; a zone deleted, its
+    /// evidence is read by its ids under its tenant.
+    #[test]
+    fn sec_023_a_tenant_read_takes_the_runs_of_its_zones_tenant_alone() {
+        let fixture = Fixture::new("sec-023");
+        let theirs =
+            permguard_core::identifier::Tenant::parse("0198f2aa-0000-7000-8000-000000000009")
+                .expect("a tenant");
+        let zone = fixture
+            .catalog
+            .create_zone("theirs", theirs)
+            .expect("a zone of a UUID tenant");
+        let ledger = fixture
+            .catalog
+            .create_ledger(theirs, &Selector::Id(zone.id.clone()), "governance")
+            .expect("a ledger");
+        let filed = Resource::ledger("data", theirs, &zone.id, &ledger.id);
+        {
+            let mut runs = fixture.held.runs.lock().unwrap();
+            runs.push(run(&filed, 0xd4, 0x05, 2));
+            // The same ids under another tenant: never theirs.
+            runs.push(run(
+                &Resource::ledger(
+                    "data",
+                    permguard_core::identifier::Tenant::Application,
+                    &zone.id,
+                    &ledger.id,
+                ),
+                0xe5,
+                0x06,
+                3,
+            ));
+        }
+        let by_name = Scope::Tenant {
+            tenant: theirs,
+            zone: "theirs".to_owned(),
+            ledger: "governance".to_owned(),
+        };
+        let page = fixture.read(&by_name, &Window::default()).expect("a page");
+        assert_eq!(
+            named(&page),
+            vec![(hex(&[0xd4; 16]), 1), (hex(&[0xd4; 16]), 2)],
+            "the runs of the zone's tenant, and no other's"
+        );
+        // Named under another tenant, by its name or its ids, the zone is one nothing holds
+        // there; the runs filed under that tenant with the same ids are that tenant's alone.
+        let elsewhere = Scope::Tenant {
+            tenant: permguard_core::identifier::Tenant::Application,
+            zone: "theirs".to_owned(),
+            ledger: "governance".to_owned(),
+        };
+        assert!(matches!(
+            fixture.read(&elsewhere, &Window::default()),
+            Err(ReadError::Unknown(_))
+        ));
+        let mirrored = Scope::Tenant {
+            tenant: permguard_core::identifier::Tenant::Application,
+            zone: zone.id.clone(),
+            ledger: ledger.id.clone(),
+        };
+        assert_eq!(
+            named(&fixture.read(&mirrored, &Window::default()).expect("a page")),
+            vec![
+                (hex(&[0xe5; 16]), 1),
+                (hex(&[0xe5; 16]), 2),
+                (hex(&[0xe5; 16]), 3)
+            ],
+            "the same ids under another tenant read that tenant's runs alone"
+        );
+        fixture
+            .catalog
+            .delete_ledger(
+                theirs,
+                &Selector::Id(zone.id.clone()),
+                &Selector::Id(ledger.id.clone()),
+            )
+            .expect("the ledger is deleted");
+        fixture
+            .catalog
+            .delete_zone(theirs, &Selector::Id(zone.id.clone()))
+            .expect("the zone is deleted");
+        let page = fixture
+            .read(&by_id(&filed), &Window::default())
+            .expect("a page");
+        assert_eq!(
+            named(&page),
+            vec![(hex(&[0xd4; 16]), 1), (hex(&[0xd4; 16]), 2)],
+            "read by its ids under its tenant, once the zone is deleted"
+        );
     }
 
     /// WP-6.3a, F-05: a ledger recreated under the name of a deleted one reads none of the old
@@ -1603,22 +1422,35 @@ mod host_reads {
 
         fixture
             .catalog
-            .delete_ledger(&Selector::Id(zone.clone()), &Selector::Id(ledger.clone()))
+            .delete_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(zone.clone()),
+                &Selector::Id(ledger.clone()),
+            )
             .expect("deleted");
         assert!(
             fixture
                 .catalog
-                .ledger_tombstone(&zone, &ledger)
+                .ledger_tombstone(
+                    permguard_core::identifier::Tenant::Application,
+                    &zone,
+                    &ledger
+                )
                 .expect("reads")
                 .is_some()
         );
         let recreated = fixture
             .catalog
-            .create_ledger(&Selector::Id(zone.clone()), "governance")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(zone.clone()),
+                "governance",
+            )
             .expect("recreated under the old name");
         assert_ne!(recreated.id, ledger, "an id is never reused");
 
         let by_ids = Scope::Tenant {
+            tenant: permguard_core::identifier::Tenant::Application,
             zone: zone.clone(),
             ledger: ledger.clone(),
         };
@@ -1651,12 +1483,14 @@ mod host_reads {
         fixture
             .catalog
             .rename_ledger(
+                permguard_core::identifier::Tenant::Application,
                 &Selector::Id(zone.clone()),
                 &Selector::parse("governance"),
                 "audit",
             )
             .expect("renamed");
         let renamed = Scope::Tenant {
+            tenant: permguard_core::identifier::Tenant::Application,
             zone: "acme".to_owned(),
             ledger: "audit".to_owned(),
         };
@@ -1673,7 +1507,11 @@ mod host_reads {
 
         fixture
             .catalog
-            .create_ledger(&Selector::Id(zone), "governance")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(zone),
+                "governance",
+            )
             .expect("recreated under the old name");
         let fresh = fixture.read(&tenant(), &Window::default()).expect("a page");
         assert!(
@@ -1692,94 +1530,6 @@ mod host_reads {
         assert!(matches!(refused, ReadError::Offset(_)), "{refused:?}");
     }
 
-    /// WP-6.3a: a legacy stream holds records above its acknowledged point as scratch the next
-    /// batch rolls back; a tail reads none of them, so it never shows one that later disappears.
-    #[test]
-    fn a_tail_never_shows_a_record_above_the_acknowledged_point() {
-        let fixture = Fixture::new("scratch");
-        let stream = Scope::Stream {
-            pdp_id: "plane-a".to_owned(),
-            instance: "i-1".to_owned(),
-        };
-        let scratch = |seq: u64, kind: &str| {
-            json!({
-                "v": 1,
-                "kind": kind,
-                "seq": seq,
-                "stream": {"id": "plane-a", "instance": "i-1"},
-            })
-        };
-        fixture
-            .store
-            .append("plane-a", "i-1", &scratch(3, "decision"))
-            .expect("written, never acknowledged");
-        // And a later segment of scratch, as a rotation leaves it.
-        std::fs::write(
-            fixture
-                .store
-                .root()
-                .join("streams/plane-a/i-1/seg-00000000000000000004.jsonl"),
-            format!("{}\n", scratch(4, "decision")),
-        )
-        .expect("a later segment");
-        let tail = fixture.read(&stream, &Window::default()).expect("a page");
-        assert_eq!(
-            named(&tail),
-            vec![("plane-a".to_owned(), 1), ("plane-a".to_owned(), 2)]
-        );
-        assert!(!tail.more, "nothing acknowledged is left");
-        // The producer resends another record at 3, which replaces the scratch.
-        fixture
-            .store
-            .rollback_unacked("plane-a", "i-1", 2)
-            .expect("rolled back");
-        fixture
-            .store
-            .append("plane-a", "i-1", &scratch(3, "discontinuity"))
-            .expect("appended");
-        fixture
-            .store
-            .acknowledge("plane-a", "i-1", 3, "sha256:after")
-            .expect("acknowledged");
-        let next = fixture
-            .read(
-                &stream,
-                &Window {
-                    from: Some(tail.next),
-                    ..Window::default()
-                },
-            )
-            .expect("a page");
-        assert_eq!(named(&next), vec![("plane-a".to_owned(), 3)]);
-        assert_eq!(next.records[0]["kind"], json!("discontinuity"));
-    }
-
-    /// WP-6.3a, after the review: a legacy stream holding scratch and nothing acknowledged is
-    /// empty and not `more`, so a reader does not wait on it forever.
-    #[test]
-    fn a_stream_holding_only_scratch_is_empty_and_not_more() {
-        let fixture = Fixture::new("only-scratch");
-        fixture
-            .store
-            .append(
-                "plane-b",
-                "i-1",
-                &json!({"v": 1, "kind": "decision", "seq": 1, "stream": {"id": "plane-b", "instance": "i-1"}}),
-            )
-            .expect("written, never acknowledged");
-        let page = fixture
-            .read(
-                &Scope::Stream {
-                    pdp_id: "plane-b".to_owned(),
-                    instance: "i-1".to_owned(),
-                },
-                &Window::default(),
-            )
-            .expect("a page");
-        assert!(page.records.is_empty());
-        assert!(!page.more);
-    }
-
     /// WP-6.3a: a consumer run is read no further than its acknowledgement, whatever the
     /// consumer's reads answer.
     #[test]
@@ -1796,6 +1546,7 @@ mod host_reads {
         let page = fixture
             .read(
                 &Scope::Stream {
+                    tenant: permguard_core::identifier::Tenant::Application,
                     pdp_id: hex(&[0xa1; 16]),
                     instance: hex(&[0x01; 16]),
                 },
@@ -1816,12 +1567,11 @@ mod host_reads {
     }
 
     /// WP-6.1b: `pdp` and `instance` naming a run the consumer holds read that run alone; any
-    /// other pair reads the legacy store as before.
+    /// other pair is a run nobody holds, `not_found`.
     #[test]
     fn a_stream_read_names_a_host_run() {
         let fixture = Fixture::new("stream");
-        // Another run of the same producer, and a legacy stream under the run's very name: the
-        // read takes neither.
+        // Another run of the same producer, which the read does not take.
         let resource = fixture.resource.clone();
         fixture
             .held
@@ -1829,17 +1579,10 @@ mod host_reads {
             .lock()
             .unwrap()
             .push(run(&resource, 0xb2, 0x04, 1));
-        fixture
-            .store
-            .append(
-                &hex(&[0xb2; 16]),
-                &hex(&[0x02; 16]),
-                &json!({"v": 1, "kind": "decision", "seq": 9, "stream": {"id": "x", "instance": "y"}}),
-            )
-            .expect("appended");
         let page = fixture
             .read(
                 &Scope::Stream {
+                    tenant: permguard_core::identifier::Tenant::Application,
                     pdp_id: hex(&[0xb2; 16]),
                     instance: hex(&[0x02; 16]),
                 },
@@ -1851,36 +1594,29 @@ mod host_reads {
             vec![(hex(&[0xb2; 16]), 1), (hex(&[0xb2; 16]), 2)]
         );
         assert!(page.coverage.contiguous);
-        let legacy = fixture
-            .read(
-                &Scope::Stream {
-                    pdp_id: "plane-a".to_owned(),
-                    instance: "i-1".to_owned(),
-                },
-                &Window::default(),
-            )
-            .expect("a page");
-        assert_eq!(
-            named(&legacy),
-            vec![("plane-a".to_owned(), 1), ("plane-a".to_owned(), 2)]
-        );
-        let neither = fixture
-            .read(
-                &Scope::Stream {
-                    pdp_id: hex(&[0xb2; 16]),
-                    instance: hex(&[0x09; 16]),
-                },
-                &Window::default(),
-            )
-            .expect_err("no such run, and no such legacy stream");
-        assert!(matches!(neither, ReadError::NotHeld(_)), "{neither:?}");
-        assert_eq!(
-            refusal(&neither),
-            (
-                permguard_core::ErrorClass::NotFound,
-                permguard_core::codes::stream::STREAM_UNKNOWN
-            )
-        );
+        for (pdp_id, instance) in [
+            ("plane-a".to_owned(), "i-1".to_owned()),
+            (hex(&[0xb2; 16]), hex(&[0x09; 16])),
+        ] {
+            let neither = fixture
+                .read(
+                    &Scope::Stream {
+                        tenant: permguard_core::identifier::Tenant::Application,
+                        pdp_id,
+                        instance,
+                    },
+                    &Window::default(),
+                )
+                .expect_err("no such run");
+            assert!(matches!(neither, ReadError::NotHeld(_)), "{neither:?}");
+            assert_eq!(
+                refusal(&neither),
+                (
+                    permguard_core::ErrorClass::NotFound,
+                    permguard_core::codes::stream::STREAM_UNKNOWN
+                )
+            );
+        }
     }
 
     /// WP-6.1b, owner decision: a Host record's proof is its sealed batch's JWS, named
@@ -1891,6 +1627,7 @@ mod host_reads {
         let page = fixture
             .read(
                 &Scope::Stream {
+                    tenant: permguard_core::identifier::Tenant::Application,
                     pdp_id: hex(&[0xa1; 16]),
                     instance: hex(&[0x01; 16]),
                 },
@@ -1945,72 +1682,6 @@ mod host_reads {
                 .iter()
                 .all(|path| roots.contains(&path["root"].as_str().unwrap_or_default().to_owned())),
             "each path reaches a root a batch in the proof signs"
-        );
-    }
-
-    /// WP-6.1b, owner decision: a legacy entry of a proof keeps its JWS members and names its
-    /// format beside them; the stored envelope is not changed.
-    #[test]
-    fn a_legacy_proof_entry_names_its_format() {
-        let fixture = Fixture::new("legacy-proof");
-        // The envelope of the two legacy records: their stream, range and Merkle root.
-        let leaves: Vec<String> = fixture
-            .store
-            .segments(&Scope::Stream {
-                pdp_id: "plane-a".to_owned(),
-                instance: "i-1".to_owned(),
-            })
-            .expect("segments")
-            .iter()
-            .flat_map(|(_, path)| read_segment(path, 0, usize::MAX).expect("read").0)
-            .map(|record| record::digest_of(&record).expect("a digest"))
-            .collect();
-        let envelope = json!({
-            "stream": {"id": "plane-a", "instance": "i-1"},
-            "first_seq": 1,
-            "last_seq": 2,
-            "merkle_root": merkle::root(&leaves).expect("a root"),
-        });
-        let signed = json!({
-            "protected": "e30",
-            "payload": B64.encode(serde_json::to_vec(&envelope).expect("JSON")),
-            "signature": "c2ln",
-        });
-        fixture
-            .store
-            .keep_envelope("plane-a", "i-1", 1, &signed)
-            .expect("kept");
-        let page = fixture
-            .read(
-                &Scope::Stream {
-                    pdp_id: "plane-a".to_owned(),
-                    instance: "i-1".to_owned(),
-                },
-                &Window {
-                    proof: true,
-                    ..Window::default()
-                },
-            )
-            .expect("a page");
-        let legacy: Vec<&Value> = page
-            .proof
-            .iter()
-            .filter(|entry| entry["format"] == json!(LEGACY_FORMAT))
-            .collect();
-        assert_eq!(legacy.len(), 1);
-        for member in ["protected", "payload", "signature"] {
-            assert_eq!(legacy[0][member], signed[member], "{member} unchanged");
-        }
-        assert_eq!(page.proof.len(), 1, "a legacy stream's page alone");
-        assert_eq!(
-            fixture
-                .store
-                .envelopes("plane-a", "i-1")
-                .expect("read")
-                .first()
-                .and_then(|entry| entry.get("format")),
-            None,
-            "the stored envelope is unchanged"
         );
     }
 
@@ -2142,8 +1813,9 @@ mod host_reads {
             )
             .expect("a page");
         let stream = Scope::Stream {
-            pdp_id: "plane-a".to_owned(),
-            instance: "i-1".to_owned(),
+            tenant: permguard_core::identifier::Tenant::Application,
+            pdp_id: hex(&[0xa1; 16]),
+            instance: hex(&[0x01; 16]),
         };
         let foreign = fixture
             .read(&stream, &Window::default())
@@ -2202,6 +1874,7 @@ mod host_reads {
     fn a_host_position_behind_retention_is_answered() {
         let fixture = Fixture::new("expired");
         let scope = Scope::Stream {
+            tenant: permguard_core::identifier::Tenant::Application,
             pdp_id: hex(&[0xa1; 16]),
             instance: hex(&[0x01; 16]),
         };

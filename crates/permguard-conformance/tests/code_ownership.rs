@@ -13,8 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use permguard_core::codes;
 use serde_json::Value;
 
-/// The documents that own codes, as paths under the architecture knowledge base.
-const CONTRACTS: [&str; 12] = [
+/// The documents that own codes, as paths under the architecture knowledge base, and the
+/// specification of the IAM iteration, `req1-iam-community.md` of the Permguard knowledge base.
+const CONTRACTS: [&str; 13] = [
     "1-architecture/8-architecture-storage-operations.md",
     "7-contracts/0-interfaces-model.md",
     "7-contracts/1-contract-pdp-native-v1.md",
@@ -26,6 +27,7 @@ const CONTRACTS: [&str; 12] = [
     "7-contracts/7-contract-catalog-discovery.md",
     "7-contracts/8-contract-host-api.md",
     "6-command-line/1-command-line.md",
+    "req1-iam-community.md",
     "legacy",
 ];
 
@@ -142,6 +144,14 @@ fn test_every_entry_names_a_contract_a_kind_and_the_class_it_is_answered_with() 
             );
         }
 
+        if let Some(planned) = entry.get("planned") {
+            assert_eq!(
+                kind, "unused",
+                "{name}: only a code no path produces yet says how it will travel"
+            );
+            assert_planned(&name, planned);
+        }
+
         let legacy = name.starts_with("legacy.");
         assert_eq!(
             entry.get("compatibility_only") == Some(&Value::Bool(true)),
@@ -159,6 +169,33 @@ fn test_every_entry_names_a_contract_a_kind_and_the_class_it_is_answered_with() 
                 "{name}: a compatibility-only code is never generated"
             );
         }
+    }
+}
+
+/// A `planned` answer is one a code can travel as: a refusal of a class, a denial answered `401`
+/// or `403`, or a reason that is only logged.
+fn assert_planned(name: &str, planned: &Value) {
+    let members: BTreeSet<&str> = planned
+        .as_object()
+        .unwrap_or_else(|| panic!("{name}: `planned` is an object"))
+        .keys()
+        .map(String::as_str)
+        .collect();
+    match planned["kind"].as_str() {
+        Some("refusal") => {
+            assert_eq!(members, BTreeSet::from(["kind", "class"]), "{name}");
+            let class = planned["class"].as_str().unwrap_or_default();
+            assert!(CLASSES.contains(&class), "{name}: `{class}` is not a class");
+        }
+        Some("denial") => {
+            assert_eq!(members, BTreeSet::from(["kind", "status"]), "{name}");
+            assert!(
+                matches!(planned["status"].as_u64(), Some(401 | 403)),
+                "{name}: a denial is answered 401 or 403"
+            );
+        }
+        Some("log") => assert_eq!(members, BTreeSet::from(["kind"]), "{name}"),
+        other => panic!("{name}: `{other:?}` is not a kind a planned code travels as"),
     }
 }
 

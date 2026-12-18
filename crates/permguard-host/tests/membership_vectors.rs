@@ -9,12 +9,11 @@
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::Selector;
 use permguard_core::domains::protected;
-use permguard_host::membership::record::{Capability, ContractRole, MessageKind};
 use permguard_host::membership::record::{
-    EnrollRequest, Entry, HostRef, Invitation, Kind, LeasePolicy, Limits, Manifest, Pending,
-    RingPin, RingStatement, Role, Status, Task, TaskType, chain, manifest_digest, request_digest,
+    Admits, Approval, EnrollAnswer, EnrollRequest, Entry, Grant, Joined, Kind, LeasePolicy, Limits,
+    Manifest, Pending, SpaceRef, Status, Task, TaskType, chain, manifest_digest,
 };
-use permguard_host::membership::{token_proof, token_public};
+use permguard_host::membership::record::{Capability, ContractRole, MessageKind};
 
 /// The member's one contract: the provider of `decisions.ship`, version 1 (WP-4.4).
 fn capability() -> Capability {
@@ -24,7 +23,6 @@ fn capability() -> Capability {
         role: ContractRole::Provider,
     }
 }
-use permguard_host::session::record::{Hello, Operation, Role as SessionRole, Transcript};
 use permguard_objects::cose::Sign1;
 use permguard_objects::crypto::suite::Suite;
 use permguard_objects::digest::Digest;
@@ -57,6 +55,30 @@ fn text(value: &Value) -> String {
 
 const AT: u64 = 1_800_000_000;
 
+/// The membership's parties: the Control Plane's space and the Data Plane's, each on its Host.
+fn parties(v: &Value) -> (SpaceRef, SpaceRef) {
+    let identifier = |value: &Value| {
+        permguard_core::identifier::Identifier::parse(&text(value)).expect("an identifier")
+    };
+    let p = &v["parties"];
+    (
+        SpaceRef {
+            identifier: identifier(&p["control_plane"]),
+            host_id: id(&v["coordinator"]["host_id"]),
+            plane_id: id(&p["coordinator_plane_id"]),
+            epoch: 1,
+            fingerprint: text(&v["coordinator"]["fingerprint"]),
+        },
+        SpaceRef {
+            identifier: identifier(&p["data_plane"]),
+            host_id: id(&v["member"]["host_id"]),
+            plane_id: id(&p["member_plane_id"]),
+            epoch: 1,
+            fingerprint: text(&v["member"]["fingerprint"]),
+        },
+    )
+}
+
 fn task() -> Task {
     Task {
         version: 1,
@@ -79,97 +101,62 @@ fn task() -> Task {
 #[test]
 fn the_membership_records_are_the_bytes_the_independent_generator_computed() {
     let v = vectors();
-    let coordinator = HostRef {
-        host_id: id(&v["coordinator"]["host_id"]),
-        epoch: 1,
-        fingerprint: text(&v["coordinator"]["fingerprint"]),
-    };
-    let member = HostRef {
-        host_id: id(&v["member"]["host_id"]),
-        epoch: 1,
-        fingerprint: text(&v["member"]["fingerprint"]),
-    };
-    let invite_id = id(&v["invite_id"]);
+    let (coordinator, member) = parties(&v);
+    let grant_id = id(&v["grant_id"]);
     let membership_id = id(&v["membership_id"]);
-    let token = hex(&v["token"]);
-    let token_key = token_public(&token);
-    assert_eq!(token_key.to_vec(), hex(&v["token_key"]));
 
-    let invitation = Invitation {
-        invite_id,
-        token_key,
+    let authority = "permguard://acme.com/global/eu-west-1/authority-plane";
+    let grant = Grant {
+        grant_id,
+        parent: None,
+        admits: Admits::parse("permguard://acme.com/global/eu-west-1/data-plane/")
+            .expect("a prefix"),
         selector: Selector::parse("plane/data/*").expect("a selector"),
         tasks: vec![task()],
-        expires: AT + 86_400,
-        expected_fingerprint: Some(member.fingerprint.clone()),
-        min_assurance: None,
-        max_uses: 1,
+        approval: Approval::Automatic,
+        auto_approve_limit: Some(4),
+        max_instances: None,
+        max_depth: 1,
+        expires: Some(AT + 365 * 86_400),
+        min_assurance: Some(AssuranceProfile::Production),
         created_at: AT,
-        created_by: "spiffe://acme/operators/root".to_owned(),
-        groups: None,
-        name: None,
+        created_by: format!("{authority}/tenants/administration/identity/mario"),
+        issuer: Some(authority.to_owned()),
     };
-    assert_eq!(invitation.encode().expect("encodes"), hex(&v["invitation"]));
-    assert_eq!(
-        Invitation::decode(&hex(&v["invitation"])).expect("decodes"),
-        invitation
-    );
+    assert_eq!(grant.encode().expect("encodes"), hex(&v["grant"]));
+    assert_eq!(Grant::decode(&hex(&v["grant"])).expect("decodes"), grant);
 
-    let exporter: [u8; 32] = hex(&v["exporter"]).try_into().expect("32 bytes");
-    let proof = token_proof(&token, &coordinator.host_id, &member.host_id, &exporter);
-    assert_eq!(proof.to_vec(), hex(&v["token_proof"]));
-
-    let statement = RingStatement {
-        ring: "data.attest".to_owned(),
-        epoch: 1,
-        suite: Suite::Ed25519Sha256V1,
-        keys: vec![text(&v["ring_statement"]["jwk"])],
-        binding: hex(&v["ring_statement"]["binding"]),
-    };
     let request = EnrollRequest {
         endpoints: None,
         capabilities: vec![capability()],
-        invite_id,
-        token_proof: proof,
-        selector: Selector::parse("plane/data/*").expect("a selector"),
-        tasks: vec![task()],
         member: member.clone(),
-        ring_statements: vec![statement.clone()],
-        groups: Some(vec!["eu".to_owned()]),
-        name: Some("dp-eu-1".to_owned()),
         authority: None,
     };
     let request_bytes = request.encode().expect("encodes");
     assert_eq!(request_bytes, hex(&v["request"]["bytes"]));
     assert_eq!(
-        request_digest(&request_bytes).to_string(),
-        text(&v["request"]["digest"])
-    );
-    assert_eq!(
         EnrollRequest::decode(&request_bytes).expect("decodes"),
         request
     );
 
-    // The hello and transcript of an enrollment session carry the request's digest.
-    let hello = Hello::decode(&hex(&v["hello"])).expect("the hello decodes");
-    assert_eq!(hello.operation, Operation::Enroll);
-    assert_eq!(hello.request_digest, Some(request_digest(&request_bytes)));
-    assert_eq!(hello.encode().expect("encodes"), hex(&v["hello"]));
-    let transcript =
-        Transcript::decode(&hex(&v["transcript_initiator"])).expect("the transcript decodes");
+    // The coordinator's answer names each membership under a grant that admits the space, and the
+    // party it records for itself.
+    let answer = EnrollAnswer {
+        joined: vec![Joined {
+            membership_id,
+            grant_id,
+            status: Status::Pending,
+            selector: Selector::parse("plane/data/*").expect("a selector"),
+            tasks: vec![task()],
+        }],
+        coordinator: coordinator.clone(),
+    };
+    assert_eq!(answer.encode().expect("encodes"), hex(&v["enroll_answer"]));
     assert_eq!(
-        transcript.request_digest,
-        Some(request_digest(&request_bytes))
-    );
-    assert_eq!(transcript.signer, SessionRole::Initiator);
-    assert_eq!(
-        transcript.encode().expect("encodes"),
-        hex(&v["transcript_initiator"])
+        EnrollAnswer::decode(&hex(&v["enroll_answer"])).expect("decodes"),
+        answer
     );
 
-    let ring_digest: [u8; 32] = hex(&v["ring_statement"]["digest"])
-        .try_into()
-        .expect("32 bytes");
     let manifest = |epoch: u64, status: Status, previous: Option<Digest>| Manifest {
         membership_id,
         coordinator: coordinator.clone(),
@@ -179,14 +166,6 @@ fn the_membership_records_are_the_bytes_the_independent_generator_computed() {
         member_assurance: AssuranceProfile::Production,
         min_assurance: None,
         assurance_binding: None,
-        ring_pins: vec![RingPin {
-            retiring: false,
-            owner: Role::Member,
-            ring: "data.attest".to_owned(),
-            epoch: 1,
-            key_set_digest: ring_digest,
-            binding: statement.binding.clone(),
-        }],
         epoch,
         lease_policy: LeasePolicy {
             max_session_seconds: 3600,
@@ -233,13 +212,12 @@ fn the_membership_records_are_the_bytes_the_independent_generator_computed() {
     let pending = Pending {
         capabilities: vec![capability()],
         membership_id,
-        invite_id,
+        grant_id,
         coordinator,
         member,
         selector: Selector::parse("plane/data/*").expect("a selector"),
         tasks: vec![task()],
         member_assurance: AssuranceProfile::Production,
-        ring_statements: vec![statement],
         requested_at: AT + 1,
         coordinator_address: None,
         identity: None,
@@ -256,13 +234,13 @@ fn the_membership_records_are_the_bytes_the_independent_generator_computed() {
     );
     let first = Entry {
         seq: 1,
-        kind: Kind::Invited,
-        subject: invite_id,
+        kind: Kind::Granted,
+        subject: grant_id,
         epoch: None,
         at: AT,
         operation_id: None,
         previous: genesis_chain,
-        detail: Some(hex(&v["invitation"])),
+        detail: Some(hex(&v["grant"])),
         statements: Vec::new(),
     };
     let first_bytes = first.encode().expect("encodes");
@@ -316,16 +294,7 @@ fn the_assurance_records_are_the_bytes_the_independent_generator_computed() {
 
     let v = vectors();
     let a = &v["assurance"];
-    let coordinator = HostRef {
-        host_id: id(&v["coordinator"]["host_id"]),
-        epoch: 1,
-        fingerprint: text(&v["coordinator"]["fingerprint"]),
-    };
-    let member = HostRef {
-        host_id: id(&v["member"]["host_id"]),
-        epoch: 1,
-        fingerprint: text(&v["member"]["fingerprint"]),
-    };
+    let (coordinator, member) = parties(&v);
     let membership_id = id(&v["membership_id"]);
     let operator = "spiffe://acme/operators/root";
 
@@ -353,6 +322,7 @@ fn the_assurance_records_are_the_bytes_the_independent_generator_computed() {
         reason: "dual control witnessed under change ticket 42".to_owned(),
         expires_at: AT + 7 * 86_400,
         approved_at: AT + 10,
+        issuer: None,
     };
     assert_eq!(
         approval.encode().expect("encodes"),
@@ -483,6 +453,8 @@ fn the_task_session_records_are_the_bytes_the_independent_generator_computed() {
         epoch: 1,
         coordinator: id(&v["coordinator"]["host_id"]),
         member: id(&v["member"]["host_id"]),
+        coordinator_plane_id: id(&v["parties"]["coordinator_plane_id"]),
+        member_plane_id: id(&v["parties"]["member_plane_id"]),
         coordinator_boot_id: coordinator_boot,
         member_boot_id: member_boot,
         selector: Selector::parse("plane/data/*").expect("a selector"),
@@ -611,7 +583,7 @@ fn the_task_router_records_are_the_bytes_the_independent_generator_computed() {
                 reason: Some("the last round verified".to_owned()),
             },
             ProgressResource {
-                resource: "plane/data/zone/z2".to_owned(),
+                resource: "plane/data/tenant/application/profile/native/zone/z2".to_owned(),
                 state: "stale".to_owned(),
                 frontier: None,
                 checkpoint_digest: None,
@@ -708,121 +680,6 @@ fn the_task_router_records_are_the_bytes_the_independent_generator_computed() {
     assert_eq!(
         ReplayEntry::decode(&hex(&r["replay_entry"])).expect("decodes"),
         entry
-    );
-}
-
-/// The ring re-pin's records (WP-4.5): the member's statement at its ring's next epoch as a
-/// `repin` message carries it, the manifest that pins it with the replaced set retiring, a cutover
-/// and its message, an acknowledgement and a delivery.
-#[test]
-fn the_ring_repin_records_are_the_bytes_the_independent_generator_computed() {
-    use permguard_host::membership::record::{Acknowledgement, Cutover, Delivered, TaskMessage};
-
-    let v = vectors();
-    let r = &v["repin"];
-    let membership_id = id(&v["membership_id"]);
-    let statement = RingStatement {
-        ring: "data.attest".to_owned(),
-        epoch: 2,
-        suite: Suite::Ed25519Sha256V1,
-        keys: vec![text(&v["ring_statement"]["jwk"])],
-        binding: hex(&r["binding"]),
-    };
-    let bytes = statement.encode().expect("encodes");
-    assert_eq!(bytes, hex(&r["ring_statement"]));
-    assert_eq!(RingStatement::decode(&bytes).expect("decodes"), statement);
-    let message = TaskMessage {
-        membership_id,
-        task_id: "decisions".to_owned(),
-        epoch: 1,
-        request_id: "repin-data.attest-2".to_owned(),
-        body: bytes,
-        kind: MessageKind::Repin,
-    };
-    assert_eq!(message.encode().expect("encodes"), hex(&r["repin_message"]));
-
-    // The re-pinned manifest: the new set current, the one it replaced retiring.
-    let envelope = hex(&r["manifest"]["cose_sign1"]);
-    let payload = Sign1::decode(&envelope)
-        .expect("a COSE_Sign1")
-        .verify(
-            Suite::Ed25519Sha256V1,
-            &hex(&v["operations"]["public_key"]),
-            protected::MEMBERSHIP_MANIFEST,
-        )
-        .expect("verifies under the operations key")
-        .to_vec();
-    assert_eq!(payload, hex(&r["manifest"]["payload"]));
-    let manifest = Manifest::decode(&payload).expect("decodes");
-    let genesis = hex(&v["manifest_genesis"]["cose_sign1"]);
-    assert_eq!(manifest.previous, Some(manifest_digest(&genesis)));
-    let ring_digest: [u8; 32] = hex(&r["ring_digest"]).try_into().expect("32 bytes");
-    let old_digest: [u8; 32] = hex(&v["ring_statement"]["digest"])
-        .try_into()
-        .expect("32 bytes");
-    assert_eq!(
-        manifest.ring_pins,
-        vec![
-            RingPin {
-                owner: Role::Member,
-                ring: "data.attest".to_owned(),
-                epoch: 2,
-                key_set_digest: ring_digest,
-                binding: hex(&r["binding"]),
-                retiring: false,
-            },
-            RingPin {
-                owner: Role::Member,
-                ring: "data.attest".to_owned(),
-                epoch: 1,
-                key_set_digest: old_digest,
-                binding: hex(&v["ring_statement"]["binding"]),
-                retiring: true,
-            },
-        ]
-    );
-    assert_eq!(manifest.encode().expect("encodes"), payload);
-
-    let cutover = Cutover {
-        ring: "data.attest".to_owned(),
-        epoch: 2,
-        streams: vec![
-            ("permguard.events".to_owned(), 7),
-            ("permguard.decisions".to_owned(), 41),
-        ],
-    };
-    let bytes = cutover.encode().expect("encodes");
-    assert_eq!(bytes, hex(&r["cutover"]));
-    let message = TaskMessage {
-        membership_id,
-        task_id: "decisions".to_owned(),
-        epoch: 2,
-        request_id: "cutover-data.attest-2".to_owned(),
-        body: bytes,
-        kind: MessageKind::Cutover,
-    };
-    assert_eq!(
-        message.encode().expect("encodes"),
-        hex(&r["cutover_message"])
-    );
-    let acknowledgement = Acknowledgement {
-        ring: "data.attest".to_owned(),
-        epoch: 2,
-        stream: "permguard.decisions".to_owned(),
-        through_seq: 40,
-    };
-    assert_eq!(
-        acknowledgement.encode().expect("encodes"),
-        hex(&r["acknowledgement"])
-    );
-    assert_eq!(
-        Delivered {
-            epoch: 2,
-            at: AT + 102,
-        }
-        .encode()
-        .expect("encodes"),
-        hex(&r["delivered"])
     );
 }
 

@@ -137,7 +137,7 @@ pub fn drive(
 /// membership's member is the producer and whose selector holds the resource (WP-5.6b). The
 /// memberships are bound once the server opened them; before, and with no such task, nothing.
 pub struct ShipRetention {
-    pub members: Arc<OnceLock<Arc<permguard_host::membership::Store>>>,
+    pub members: Arc<OnceLock<permguard_host::membership::Sides>>,
     pub task: TaskType,
 }
 
@@ -229,7 +229,7 @@ mod tests {
     use super::*;
     use permguard_core::assurance::AssuranceProfile;
     use permguard_core::authz::Selector;
-    use permguard_host::membership::record::{HostRef, LeasePolicy, Limits, Status, Task};
+    use permguard_host::membership::record::{LeasePolicy, Limits, SpaceRef, Status, Task};
 
     const PRODUCER: [u8; 16] = [7; 16];
 
@@ -253,21 +253,29 @@ mod tests {
     }
 
     fn manifest(member: [u8; 16], selector: &str, tasks: Vec<Task>) -> Manifest {
-        let host = |host_id| HostRef {
+        let space = |identifier: &str, host_id| SpaceRef {
+            identifier: permguard_core::identifier::Identifier::parse(identifier)
+                .expect("an identifier"),
             host_id,
+            plane_id: host_id,
             epoch: 1,
             fingerprint: "sha256:00".to_owned(),
         };
         Manifest {
             membership_id: [1; 16],
-            coordinator: host([2; 16]),
-            member: host(member),
+            coordinator: space(
+                "permguard://localhost/global/local/control-plane/local",
+                [2; 16],
+            ),
+            member: space(
+                "permguard://localhost/global/local/data-plane/local",
+                member,
+            ),
             selector: Selector::parse(selector).expect("a selector"),
             tasks,
             member_assurance: AssuranceProfile::Development,
             min_assurance: None,
             assurance_binding: None,
-            ring_pins: Vec::new(),
             epoch: 1,
             lease_policy: LeasePolicy {
                 max_session_seconds: 3600,
@@ -297,16 +305,20 @@ mod tests {
     /// the ledger's imported runs bounded by the Data Plane's floor alone.
     #[test]
     fn a_ledger_is_imported_when_a_members_import_task_covers_it() {
-        let resource = "plane/data/zone/z/ledger/l";
+        let resource = "plane/data/tenant/application/profile/native/zone/z/ledger/l";
         let importing = manifest(
             [3; 16],
             "plane/data/*",
-            vec![task(TaskType::EventsImport, "plane/data/zone/z/*", 0)],
+            vec![task(
+                TaskType::EventsImport,
+                "plane/data/tenant/application/profile/native/zone/z/*",
+                0,
+            )],
         );
         assert!(imported(std::slice::from_ref(&importing), resource));
         assert!(!imported(
             std::slice::from_ref(&importing),
-            "plane/data/zone/other/ledger/l"
+            "plane/data/tenant/application/profile/native/zone/other/ledger/l"
         ));
         let shipping = manifest(
             [3; 16],
@@ -319,7 +331,7 @@ mod tests {
         );
         let narrow = manifest(
             [3; 16],
-            "plane/data/zone/other/*",
+            "plane/data/tenant/application/profile/native/zone/other/*",
             vec![task(TaskType::EventsImport, "plane/data/*", 0)],
         );
         assert!(
@@ -340,22 +352,33 @@ mod tests {
             consumer: OnceLock::new(),
         };
         assert_eq!(
-            retention.retention_seconds("plane/data/zone/z/ledger/l", &PRODUCER),
+            retention.retention_seconds(
+                "plane/data/tenant/application/profile/native/zone/z/ledger/l",
+                &PRODUCER
+            ),
             None
         );
     }
 
     #[test]
     fn a_consumers_retention_is_the_longest_task_shipping_its_stream() {
-        let resource = "plane/data/zone/z/ledger/l";
+        let resource = "plane/data/tenant/application/profile/native/zone/z/ledger/l";
         let manifests = vec![
             manifest(
                 PRODUCER,
                 "plane/data/*",
                 vec![
                     task(TaskType::DecisionsShip, "plane/data/*", 60),
-                    task(TaskType::DecisionsShip, "plane/data/zone/z/*", 600),
-                    task(TaskType::DecisionsShip, "plane/data/zone/other/*", 6000),
+                    task(
+                        TaskType::DecisionsShip,
+                        "plane/data/tenant/application/profile/native/zone/z/*",
+                        600,
+                    ),
+                    task(
+                        TaskType::DecisionsShip,
+                        "plane/data/tenant/application/profile/native/zone/other/*",
+                        6000,
+                    ),
                     task(TaskType::EventsShip, "plane/data/*", 60_000),
                 ],
             ),

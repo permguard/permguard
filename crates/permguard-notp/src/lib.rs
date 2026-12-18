@@ -26,8 +26,8 @@ pub mod push;
 
 pub use codec::{ExpectedRef, MAX_REQUEST_ID_BYTES, TransferId, WireError, is_request_id};
 pub use mirror::{
-    LedgerIds, ListLedgersAnswer, ListLedgersRequest, ListedLedger, MAX_LISTED_LEDGERS,
-    MirrorOperation, MirrorRequest,
+    Acknowledged, LedgerIds, ListLedgersAnswer, ListLedgersRequest, ListedLedger, MAX_FENCES,
+    MAX_LISTED_LEDGERS, MirrorOperation, MirrorRequest, MirroredFence, Round,
 };
 pub use pull::{
     FetchObjectsRequest, FetchObjectsResponse, GetRefRequest, GetRefResponse, NegotiatePullRequest,

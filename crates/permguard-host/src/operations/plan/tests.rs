@@ -25,6 +25,7 @@ fn receipt() -> PlanReceipt {
         approvals_required: 1,
         host_id: [3; 16],
         created_at: 1_800_000_000,
+        issuer: Some("https://ap.acme.test:8443".to_owned()),
     }
 }
 
@@ -37,7 +38,7 @@ fn a_receipt_round_trips_and_refuses_what_it_does_not_name() {
         panic!("a map")
     };
     let mut extra = pairs.clone();
-    extra.push((Value::Int(12), Value::Int(0)));
+    extra.push((Value::Int(13), Value::Int(0)));
     assert!(PlanReceipt::decode(&cbor::encode(&Value::Map(extra)).expect("cbor")).is_err());
     pairs.retain(|(key, _)| *key != Value::Int(8));
     let refused = PlanReceipt::decode(&cbor::encode(&Value::Map(pairs)).expect("cbor"));
@@ -57,6 +58,7 @@ fn an_approval_round_trips() {
         principal: "spiffe://acme/operators/second".to_owned(),
         approved_at: 1_800_000_100,
         host_id: [3; 16],
+        issuer: Some("https://ap.acme.test:8443".to_owned()),
     };
     let bytes = approval.encode().expect("encodes");
     assert_eq!(Approval::decode(&bytes).expect("decodes"), approval);
@@ -129,6 +131,7 @@ fn a_receipt_signed_by_host_operations_verifies_with_its_published_keys() {
         principal: "spiffe://acme/operators/second".to_owned(),
         approved_at: 1_800_000_100,
         host_id: [3; 16],
+        issuer: None,
     };
     let attested = ring.sign_approval(&approval).expect("signed");
     let keys = Keys::from_document(
@@ -147,7 +150,7 @@ fn a_receipt_signed_by_host_operations_verifies_with_its_published_keys() {
     // Another ring signs neither.
     let other = Ring::open(
         &volume,
-        crate::keys::ring::DATA_ATTEST,
+        crate::keys::ring::testing::DATA_ATTEST,
         permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
         Policy {
             publish_ahead: Duration::from_secs(600),

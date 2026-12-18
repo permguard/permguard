@@ -213,10 +213,12 @@ pub fn custodian_for(
 ) -> Result<Arc<permguard_host::keys::custody::Custodian>> {
     use permguard_core::config::KeyCustody;
     use permguard_host::keys::ring::{
-        AUTHORITY_TOKENS, CONTROL_ATTEST, DATA_ATTEST, HOST_IDENTITY, HOST_OPERATIONS,
+        AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST, HOST_IDENTITY,
+        HOST_OPERATIONS,
     };
 
     // Every ring this build may open: a ring missing here would fall to the plaintext custody.
+    // `authority.trust` is kept under the custody of `authority.tokens`.
     let custodies: Vec<(&'static str, KeyCustody)> = [
         HOST_IDENTITY,
         HOST_OPERATIONS,
@@ -226,13 +228,17 @@ pub fn custodian_for(
     ]
     .into_iter()
     .map(|ring| (ring, config.keys_custody_of(ring)))
+    .chain([(AUTHORITY_TRUST, config.keys_custody_of(AUTHORITY_TOKENS))])
     .collect();
     let host_custody = config.keys_custody();
+    // A space's attestation key the custody holds needs the token or the KMS as a ring does.
+    let held = held_attestation_keys(config);
     let uses = |wanted: KeyCustody| {
-        config
-            .keys_custodies()
-            .iter()
-            .any(|(_, custody)| *custody == wanted)
+        held.contains(&wanted)
+            || config
+                .keys_custodies()
+                .iter()
+                .any(|(_, custody)| *custody == wanted)
     };
     // The KMS, when a ring or the KEK lives there: one client for both.
     let kms = if uses(KeyCustody::Kms)
@@ -263,7 +269,8 @@ pub fn custodian_for(
         move |ring| {
             custodies
                 .iter()
-                .find(|(held, _)| *held == ring)
+                // A space's set by its kind: `<plane_id>.authority.tokens` is kept as `authority.tokens` is.
+                .find(|(held, _)| permguard_host::keys::ring::of_kind(ring, held))
                 // A ring this list does not name takes the Host's custody, never plaintext.
                 .map_or(host_custody, |(_, custody)| *custody)
         },
@@ -276,6 +283,41 @@ pub fn custodian_for(
         custodian = custodian.with_hsm(hsm.remote());
     }
     Ok(Arc::new(custodian))
+}
+
+/// The custodies the attestation keys of the Host and of its spaces are held by
+/// (`req1-iam-community.md` The key is the identity): `pkcs11` or `kms`, for each attestation whose
+/// `key` names one. An attestation that does not read is the start's to refuse, by its setting.
+fn held_attestation_keys(config: &Config) -> Vec<permguard_core::config::KeyCustody> {
+    use permguard_core::attestation::{Attestation, AttestationKey, KeyCustodian};
+    use permguard_core::config::KeyCustody;
+    use permguard_core::planes::settings::{
+        AUTHORITY_ATTESTATION, CONTROL_ATTESTATION, DATA_ATTESTATION,
+    };
+
+    let planes = [AUTHORITY_ATTESTATION, CONTROL_ATTESTATION, DATA_ATTESTATION]
+        .into_iter()
+        .filter_map(|keys| {
+            Attestation::stated(keys, |key| config.setting(key))
+                .ok()
+                .flatten()
+        });
+    config
+        .attestation()
+        .cloned()
+        .into_iter()
+        .chain(planes)
+        .filter_map(|attestation| match attestation {
+            Attestation::Files {
+                key: AttestationKey::Held { custody, .. },
+                ..
+            } => Some(match custody {
+                KeyCustodian::Pkcs11 => KeyCustody::Pkcs11,
+                KeyCustodian::Kms => KeyCustody::Kms,
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The key-encryption key of the `file` custody, and the previous one.
@@ -367,6 +409,67 @@ fn keks_for(
         None => None,
     };
     Ok(Keks { current, previous })
+}
+
+/// Every ring of a Host `rings` opens, as `serve` opens them: what an offline command signs with,
+/// revokes in or retires with the identity. The Host's own ring, then the sets of every space of
+/// `spaces`, the Host's registry (`req1-iam-community.md` Keys): each set the configuration enables
+/// and each set `held` says the Host keeps, so a ring the Host signed under is opened whether or not
+/// `config` names it, `tokens` included (BUG-0401), and a reset retires the Planes' sets too
+/// (BUG-0360).
+pub fn rings(
+    config: &Config,
+    rings: &permguard_host::keys::registry::Opener<'_>,
+    spaces: &[permguard_host::spaces::Space],
+    held: &dyn Fn(&str) -> bool,
+) -> Result<Vec<Arc<permguard_host::keys::ring::Ring>>> {
+    use permguard_core::identifier::Kind;
+    use permguard_host::keys::ring::{
+        AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST, in_space,
+    };
+    // A space's set the configuration does not enable, opened as its Plane opens it.
+    let open_held = |ring: &'static str| -> Result<Option<Arc<permguard_host::keys::ring::Ring>>> {
+        if !held(ring) {
+            return Ok(None);
+        }
+        Ok(Some(rings.open(
+            ring,
+            permguard_host::identity::Suite::Ed25519Sha256V1,
+            crate::factories::ring_policy(config),
+        )?))
+    };
+    let mut opened = vec![crate::factories::key_manager_for(config, rings)?];
+    for space in spaces {
+        let plane_id = space.plane_id();
+        match space.kind() {
+            Kind::ControlPlane => opened.push(
+                match crate::factories::control_signing_keys_for(config, rings, plane_id)? {
+                    Some(ring) => Some(ring),
+                    None => open_held(in_space(plane_id, CONTROL_ATTEST))?,
+                },
+            ),
+            Kind::DataPlane => opened.push(
+                match crate::factories::data_signing_keys_for(config, rings, plane_id)? {
+                    Some(ring) => Some(ring),
+                    None => open_held(in_space(plane_id, DATA_ATTEST))?,
+                },
+            ),
+            Kind::AuthorityPlane => {
+                if held(in_space(plane_id, AUTHORITY_TOKENS)) {
+                    opened.push(Some(crate::factories::authority_tokens_keys_for(
+                        config, rings, plane_id,
+                    )?));
+                }
+                if held(in_space(plane_id, AUTHORITY_TRUST)) {
+                    opened.push(Some(crate::factories::authority_trust_keys_for(
+                        config, rings, plane_id,
+                    )?));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(opened.into_iter().flatten().collect())
 }
 
 /// A build without the `kms` feature carries no client to a KMS: a configuration that names that

@@ -50,6 +50,22 @@ fn sequence(seq: u64) -> Step<i64> {
     })
 }
 
+/// The rings `database` holds, by name: each one an entry or a record was written of, as a
+/// volume holds the rings laid out under `host/keys/`.
+pub fn held(database: &Database) -> Result<Vec<String>, DbError> {
+    database.write(|unit| {
+        Ok(unit
+            .query(
+                "SELECT ring FROM permguard_ring_entries UNION SELECT ring FROM permguard_ring_records
+                 ORDER BY ring",
+                &[],
+            )?
+            .iter()
+            .map(|row| row.get(0))
+            .collect())
+    })
+}
+
 impl PostgresRing {
     /// The records of the ring `ring` in `database`, whose schema is this build's.
     pub fn new(database: Database, ring: &str) -> Self {

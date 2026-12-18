@@ -3,1118 +3,676 @@
 
 #![allow(clippy::expect_used)]
 
-use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-use permguard_core::PinnedPeer;
+use permguard_core::authz::Actor;
 use permguard_core::time::ManualClock;
 
+use super::testing::{UnderCa, space_token};
 use super::*;
-use crate::identity::{Suite, directories};
-use crate::keys::FileKeyProvider;
-use crate::operations::mutation::Applying;
-use crate::storage::volume::Volume;
-use crate::time::ManualMonotonic;
+use crate::membership::record::{Action, MembershipRequest};
+use crate::membership::registration::control::ControlRegistrations;
+use crate::membership::registration::host::RingKey;
+use crate::membership::registration::record::Generation;
+use crate::membership::tests::protocol::{Side, active, registered};
+use crate::membership::tests::{EXPORTER, Host};
+use crate::time::{ManualMonotonic, TimeGuard};
 
-const NOW: i64 = 1_800_000_000;
-const EXPORTER: [u8; EXPORTER_BYTES] = [7; EXPORTER_BYTES];
+/// Whether the tests' one token is revoked: what the status list says of it.
+#[derive(Default)]
+struct Standing(AtomicBool);
 
-fn scratch(tag: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!(
-        "permguard-host-session-{tag}-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
-
-/// One Host: its volume, its identity and the clocks its time guard reads.
-struct Host {
-    volume: Volume,
-    identity: Arc<Identity>,
-}
-
-fn host(root: &Path) -> Host {
-    let volume = Volume::claim(root, AssuranceProfile::Development).expect("claimed");
-    let (_, keys) = directories(&volume).expect("the directories");
-    let identity = Identity::provision(
-        &volume,
-        Arc::new(FileKeyProvider::new(keys)),
-        Suite::Ed25519Sha256V1,
-        NOW as u64,
-        NOW as u64 * 1000,
-    )
-    .expect("provisioned");
-    Host {
-        volume,
-        identity: Arc::new(identity),
+impl crate::authz::access_tokens::TokenStanding for Standing {
+    fn standing(&self, _uri: &str, _index: u64, _now: u64) -> Option<bool> {
+        Some(!self.0.load(Ordering::SeqCst))
     }
 }
 
-fn pin(identity: &Identity) -> PinnedPeer {
-    format!(
-        "{} {}",
-        identity.host_id_text(),
-        identity.first_fingerprint()
-    )
-    .parse()
-    .expect("a pin")
-}
-
-struct Clocks {
+/// A clock a test moves, and the time guard over it.
+struct Clock {
     wall: Arc<ManualClock>,
     monotonic: Arc<ManualMonotonic>,
     time: Arc<TimeGuard>,
 }
 
-fn clocks() -> Clocks {
-    let wall = Arc::new(ManualClock::at(NOW));
-    let monotonic = Arc::new(ManualMonotonic::default());
-    let time = Arc::new(TimeGuard::new(
-        wall.clone(),
-        monotonic.clone(),
-        Duration::from_secs(5),
-    ));
-    Clocks {
-        wall,
-        monotonic,
-        time,
+impl Clock {
+    fn now() -> Self {
+        let wall = Arc::new(ManualClock::at(
+            i64::try_from(permguard_core::time::unix_now()).expect("a time"),
+        ));
+        let monotonic = Arc::new(ManualMonotonic::default());
+        let time = Arc::new(TimeGuard::new(
+            Arc::clone(&wall) as Arc<dyn permguard_core::time::Clock>,
+            Arc::clone(&monotonic) as Arc<dyn crate::time::Monotonic>,
+            Duration::from_secs(30),
+        ));
+        Self {
+            wall,
+            monotonic,
+            time,
+        }
+    }
+
+    fn advance(&self, by: Duration) {
+        self.wall
+            .jump(i64::try_from(by.as_secs()).expect("seconds"));
+        self.monotonic.advance(by);
     }
 }
 
-/// `host`'s context, pinning `pinned`; its seen epochs kept in its own `peers/` beside the
-/// volume.
-fn context(host: &Host, pinned: &[&Identity], time: &Arc<TimeGuard>) -> Context {
-    let pins: Vec<PinnedPeer> = pinned.iter().map(|identity| pin(identity)).collect();
-    Context {
-        identity: Arc::clone(&host.identity),
-        peers: Arc::new(Peers::new(
-            Arc::new(
-                crate::session::peers::files::FileSeen::open(&host.volume).expect("the peers"),
-            ),
-            &pins,
+fn now() -> u64 {
+    permguard_core::time::unix_now()
+}
+
+/// The coordinator `c`'s responder for a session opened with `actor` on a connection proving
+/// `key`.
+fn responder(c: &Side, actor: Actor, key: AttestationKey) -> Responder {
+    Responder::new(
+        c.context.clone(),
+        c.coordinating().clone(),
+        Arc::new(Registry::new(
+            Some(Arc::clone(&c.host.identity)),
+            c.host.rings.clone(),
         )),
-        time: Arc::clone(time),
-        declared_assurance: AssuranceProfile::Development,
-        audit: None,
-        metrics: permguard_core::Metrics::none(),
-        service: None,
-    }
-}
-
-struct Pair {
-    a: Host,
-    b: Host,
-    clocks: Clocks,
-}
-
-fn pair(tag: &str) -> Pair {
-    let root = scratch(tag);
-    Pair {
-        a: host(&root.join("a")),
-        b: host(&root.join("b")),
-        clocks: clocks(),
-    }
-}
-
-impl Pair {
-    fn initiator(&self) -> Initiator {
-        self.initiator_on(EXPORTER)
-    }
-
-    fn initiator_on(&self, exporter: [u8; EXPORTER_BYTES]) -> Initiator {
-        Initiator::new(
-            context(&self.a, &[&self.b.identity], &self.clocks.time),
-            exporter,
-            Request {
-                peer: self.b.identity.host_id(),
-                operation: Operation::Task,
-                // A task session names its one membership and task (WP-4.3).
-                membership_id: Some("m-1".to_owned()),
-                task: Some("decisions".to_owned()),
-                request_digest: None,
-                pin: None,
-            },
-        )
-    }
-
-    fn responder(&self) -> Responder {
-        self.responder_on(EXPORTER)
-    }
-
-    fn responder_on(&self, exporter: [u8; EXPORTER_BYTES]) -> Responder {
-        Responder::new(
-            context(&self.b, &[&self.a.identity], &self.clocks.time),
-            exporter,
-        )
-    }
-}
-
-/// Every frame the initiator sends, in order, with the responder's answers fed back.
-fn run(initiator: &mut Initiator, responder: &mut Responder) -> Result<Vec<Frame>, Refusal> {
-    let mut sent = Vec::new();
-    let mut outbound = initiator.start()?;
-    while !outbound.is_empty() {
-        let mut inbound = Vec::new();
-        for frame in outbound {
-            sent.push(frame.clone());
-            inbound.extend(responder.receive(frame)?);
-        }
-        outbound = Vec::new();
-        for frame in inbound {
-            outbound.extend(initiator.receive(frame)?);
-        }
-    }
-    Ok(sent)
-}
-
-fn proof_of(frames: &[Frame]) -> Vec<u8> {
-    frames
-        .iter()
-        .find_map(|frame| match frame {
-            Frame::Proof(bytes) => Some(bytes.clone()),
-            _ => None,
-        })
-        .expect("a proof was sent")
-}
-
-#[test]
-fn a_session_is_established_on_both_sides_and_the_peer_epoch_is_seen() {
-    let pair = pair("established");
-    let (mut initiator, mut responder) = (pair.initiator(), pair.responder());
-    run(&mut initiator, &mut responder).expect("established");
-    let (a, b) = (
-        initiator.session().expect("the initiator's session"),
-        responder.session().expect("the responder's session"),
-    );
-    assert_eq!(a.role, Role::Initiator);
-    assert_eq!(b.role, Role::Responder);
-    assert_eq!(a.peer, pair.b.identity.host_id());
-    assert_eq!(b.peer, pair.a.identity.host_id());
-    assert_eq!((a.peer_epoch, b.peer_epoch), (1, 1));
-    assert_eq!(b.operation, Operation::Task);
-    assert_eq!(b.peer_declared_assurance, AssuranceProfile::Development);
-    let seen = responder
-        .context
-        .peers
-        .seen(&pair.a.identity.host_id())
-        .expect("readable")
-        .expect("the initiator's epoch is seen");
-    assert_eq!(
-        (seen.epoch, seen.fingerprint.as_str()),
-        (1, pair.a.identity.fingerprint().as_str())
-    );
-    assert!(
-        initiator
-            .context
-            .peers
-            .seen(&pair.b.identity.host_id())
-            .expect("readable")
-            .is_some()
-    );
-}
-
-struct Established(std::sync::atomic::AtomicUsize);
-
-impl Service for Established {
-    fn established(&self, _session: &Session) -> Result<(), Refusal> {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Ok(())
-    }
-
-    fn serve(
-        &self,
-        _session: &Session,
-        _peer: &Verified,
-        _presentation: &[u8],
-        _exporter: &[u8; EXPORTER_BYTES],
-        _request: &[u8],
-    ) -> Result<Vec<u8>, Refusal> {
-        unreachable!("this task handshake carries no one-shot request")
-    }
-}
-
-#[test]
-fn the_service_observes_a_session_only_after_both_identity_proofs_verify() {
-    let pair = pair("established-hook");
-    let observed = Arc::new(Established(std::sync::atomic::AtomicUsize::new(0)));
-    let mut responder_context = context(&pair.b, &[&pair.a.identity], &pair.clocks.time);
-    responder_context.service = Some(observed.clone());
-    let mut responder = Responder::new(responder_context, EXPORTER);
-    let mut initiator = pair.initiator();
-
-    run(&mut initiator, &mut responder).expect("the proofs establish the session");
-    assert_eq!(observed.0.load(std::sync::atomic::Ordering::Relaxed), 1);
-}
-
-#[test]
-fn a_replayed_proof_fails_against_a_fresh_challenge() {
-    let pair = pair("replay");
-    let (mut initiator, mut responder) = (pair.initiator(), pair.responder());
-    let sent = run(&mut initiator, &mut responder).expect("established");
-    // The attacker replays everything the initiator sent, on a new channel: the responder
-    // issues another nonce, and the recorded proof signs the old one.
-    let mut replayed = pair.responder();
-    let mut refused = None;
-    for frame in sent {
-        if let Err(refusal) = replayed.receive(frame) {
-            refused = Some(refusal);
-            break;
-        }
-    }
-    let refused = refused.expect("the replay is refused");
-    assert_eq!(refused.code, codes::host::SESSION_REFUSED);
-    assert!(refused.reason.contains("another transcript"), "{refused}");
-    assert!(replayed.session().is_none());
-}
-
-#[test]
-fn a_relayed_session_fails_because_each_connection_has_its_exporter() {
-    let pair = pair("relay");
-    // The relay terminates the initiator's TLS and opens its own to the responder: the two
-    // connections export different values.
-    let mut initiator = pair.initiator_on([1; EXPORTER_BYTES]);
-    let mut responder = pair.responder_on([2; EXPORTER_BYTES]);
-    let refused = run(&mut initiator, &mut responder).expect_err("the relay is refused");
-    assert_eq!(refused.code, codes::host::SESSION_REFUSED);
-    assert!(refused.reason.contains("another transcript"), "{refused}");
-    assert!(responder.session().is_none() && initiator.session().is_none());
-}
-
-#[test]
-fn a_reflected_proof_is_refused_by_the_side_that_signed_it() {
-    // B answers with a proof over the initiator's transcript: B's own key, the right session,
-    // the initiator's role. Only the signed role tells it from B's real proof.
-    let pair = pair("reflection");
-    let (mut initiator, _responder, inbound) = challenged(&pair);
-    let mut proof_a = None;
-    for frame in inbound {
-        for reply in initiator.receive(frame).expect("answered") {
-            if let Frame::Proof(bytes) = reply {
-                proof_a = Some(bytes);
-            }
-        }
-    }
-    let proof_a = Sign1::decode(&proof_a.expect("the initiator's proof")).expect("decoded");
-    let transcript = Transcript::decode(proof_a.payload_unverified()).expect("a transcript");
-    assert_eq!(transcript.signer, Role::Initiator);
-    let reflected = context(&pair.b, &[&pair.a.identity], &pair.clocks.time)
-        .prove(&transcript, transcript.initiator_epoch)
-        .expect("B signs the initiator's transcript");
-    let refused = initiator
-        .receive(Frame::Proof(reflected))
-        .expect_err("a reflected proof is refused");
-    assert_eq!(refused.code, codes::host::SESSION_REFUSED);
-    assert!(refused.reason.contains("another transcript"), "{refused}");
-    assert!(initiator.session().is_none());
-}
-
-#[test]
-fn a_proof_for_the_same_transcript_with_the_other_role_is_refused() {
-    // The roles are signed: the transcript the responder signs differs from the initiator's
-    // in `signer` alone, and neither verifies as the other.
-    let pair = pair("roles");
-    let transcript = Transcript {
-        initiator_host: pair.a.identity.host_id(),
-        responder_host: pair.b.identity.host_id(),
-        initiator_epoch: 1,
-        responder_epoch: 1,
-        nonce_a: [1; NONCE_BYTES],
-        nonce_b: [2; NONCE_BYTES],
-        membership_id: None,
-        task: None,
-        operation: Operation::Task,
-        expires_at: NOW as u64 + 60,
-        tls_exporter: EXPORTER,
-        hello_digest: hello_digest(b"h"),
-        challenge_digest: challenge_digest(b"c"),
-        signer: Role::Initiator,
-        request_digest: None,
-    };
-    let context = context(&pair.a, &[&pair.b.identity], &pair.clocks.time);
-    let proof = context
-        .prove(&transcript, transcript.initiator_epoch)
-        .expect("signed");
-    let verified = crate::identity::verify_published(
-        &pair.a.identity.document(),
-        &pair.a.identity.successions(),
-        pair.a.identity.first_public_key(),
+        actor,
+        key,
+        EXPORTER,
     )
-    .expect("verified");
-    verify_proof(&verified, &proof, &transcript.encode().expect("encoded")).expect("verifies");
-    let responder_side = Transcript {
-        signer: Role::Responder,
-        ..transcript
-    };
-    assert!(
-        verify_proof(
-            &verified,
-            &proof,
-            &responder_side.encode().expect("encoded")
-        )
-        .is_err()
-    );
 }
 
-#[test]
-fn an_unknown_key_share_fails_when_the_challenge_names_the_attacker() {
-    // C is pinned by A and by B. A means to reach C; C passes A's opening on to B and B's
-    // challenge back, rewritten to name C: A's proof then names C as responder, and B, which
-    // builds the transcript naming itself, refuses it.
-    let root = scratch("uks");
-    let a = host(&root.join("a"));
-    let b = host(&root.join("b"));
-    let c = host(&root.join("c"));
-    let clocks = clocks();
-    let mut initiator = Initiator::new(
-        context(&a, &[&b.identity, &c.identity], &clocks.time),
-        EXPORTER,
-        Request {
-            peer: c.identity.host_id(),
-            operation: Operation::Task,
-            // A task session names its one membership and task (WP-4.3).
-            membership_id: Some("m-1".to_owned()),
-            task: Some("decisions".to_owned()),
-            request_digest: None,
-            pin: None,
-        },
-    );
-    let mut responder = Responder::new(context(&b, &[&a.identity], &clocks.time), EXPORTER);
-    let c_context = context(&c, &[&a.identity], &clocks.time);
-    let mut to_initiator = Vec::new();
-    for frame in initiator.start().expect("started") {
-        to_initiator.extend(responder.receive(frame).expect("B answers"));
+/// `m`'s Data Plane space's token toward `c`'s Control Plane, until `expires_at`.
+fn token_of(c: &Side, m: &Side, expires_at: u64) -> Actor {
+    space_token(
+        m.host.data_space().identifier(),
+        &c.coordinating().identifier,
+        expires_at,
+    )
+}
+
+/// Opens a session of `operation` on `responder`: the `proved` frame and the challenge it
+/// answers, or the refusal.
+fn open(
+    responder: &mut Responder,
+    operation: Operation,
+    membership_id: Option<String>,
+    task: Option<String>,
+) -> Result<(String, Vec<u8>), Refusal> {
+    let (challenge, frame) =
+        open_frame(operation, membership_id, task, AssuranceProfile::Production)?;
+    match responder.receive(frame)?.pop() {
+        Some(Frame::Proved(proved)) => Ok((challenge, proved)),
+        other => panic!("a proved frame, not {other:?}"),
     }
-    let mut proof = None;
-    for frame in to_initiator {
-        let frame = match frame {
-            Frame::Identity(_) => {
-                Frame::Identity(c_context.presentation().expect("C's identity").0)
-            }
-            Frame::Challenge(bytes) => {
-                let mut challenge = Challenge::decode(&bytes).expect("decoded");
-                challenge.host = c.identity.host_id();
-                Frame::Challenge(challenge.encode().expect("encoded"))
-            }
-            other => other,
-        };
-        for reply in initiator.receive(frame).expect("A answers") {
-            if let Frame::Proof(bytes) = reply {
-                proof = Some(bytes);
-            }
+}
+
+/// What a member of `c`'s Control Plane trusts its Peer API under.
+fn trust(c: &Side) -> UnderCa {
+    UnderCa {
+        anchor: c.host.ca.clone(),
+        expected: c.coordinating().identifier.clone(),
+    }
+}
+
+/// Memberships, Who the server is: a `prove` session is answered by the Control Plane's proof,
+/// which the member checks as the one its configuration names, bound to the Host identity it
+/// presents; a session of any other operation acts for the space the token's `sub` and the
+/// connection's attestation key name, its registration here.
+#[test]
+fn a_session_proves_the_control_plane_and_acts_for_the_registration_of_its_token() {
+    let (c, m) = (
+        Side::new("session-open-c", true),
+        Side::new("session-open-m", false),
+    );
+    registered(&m, &c);
+    let (_, key) = m.host.attestation("data");
+
+    let mut proving = responder(&c, token_of(&c, &m, now() + 600), key.clone());
+    let (challenge, proved) = open(&mut proving, Operation::Prove, None, None).expect("proved");
+    let (peer, rings) = check_proved(
+        &proved,
+        &challenge,
+        &c.coordinating().identifier,
+        &c.host.server_certificate(),
+        &trust(&c),
+        now(),
+    )
+    .expect("the member checks the proof");
+    assert_eq!(peer.host_id, c.host.identity.host_id());
+    assert_eq!(
+        peer.first_fingerprint(),
+        c.host.identity.first_fingerprint()
+    );
+    // The coordinator's key sets, each bound to the Host identity the proof proved: its
+    // operations set, and its Control Plane space's `control.attest`.
+    assert_eq!(
+        rings.operations,
+        c.host.statement(crate::keys::ring::HOST_OPERATIONS)
+    );
+    assert_eq!(
+        rings.attest,
+        c.host.statement(crate::keys::ring::in_space(
+            c.coordinating().plane_id,
+            crate::keys::ring::CONTROL_ATTEST
+        ))
+    );
+    let session = proving.session().expect("served");
+    assert_eq!(
+        session.registration, None,
+        "a `prove` holds no registration"
+    );
+    // A `prove` serves nothing after its answer.
+    assert!(proving.receive(Frame::Task(b"anything".to_vec())).is_err());
+
+    let mut reading = responder(&c, token_of(&c, &m, now() + 600), key);
+    open(
+        &mut reading,
+        Operation::Membership,
+        Some(uuid_text(&[0x44; 16])),
+        None,
+    )
+    .expect("admitted");
+    let session = reading.session().expect("established");
+    assert_eq!(session.registration, Some(m.host.member()));
+    assert_eq!(
+        session.principal,
+        permguard_core::authz::Principal::Identifier {
+            issuer: testing::ISSUER.to_owned(),
+            identifier: m.host.data_space().identifier().clone(),
         }
-    }
-    let refused = responder
-        .receive(Frame::Proof(proof.expect("A proved to C")))
-        .expect_err("B refuses a proof made for C");
-    assert_eq!(refused.code, codes::host::SESSION_REFUSED);
-    assert!(responder.session().is_none());
-}
-
-#[test]
-fn the_initiator_refuses_a_responder_other_than_the_one_it_asked_for() {
-    let root = scratch("other-responder");
-    let a = host(&root.join("a"));
-    let b = host(&root.join("b"));
-    let c = host(&root.join("c"));
-    let clocks = clocks();
-    // A asks for C, and B answers.
-    let mut initiator = Initiator::new(
-        context(&a, &[&b.identity, &c.identity], &clocks.time),
-        EXPORTER,
-        Request {
-            peer: c.identity.host_id(),
-            operation: Operation::Task,
-            // A task session names its one membership and task (WP-4.3).
-            membership_id: Some("m-1".to_owned()),
-            task: Some("decisions".to_owned()),
-            request_digest: None,
-            pin: None,
-        },
     );
-    let mut responder = Responder::new(context(&b, &[&a.identity], &clocks.time), EXPORTER);
-    let refused = run(&mut initiator, &mut responder).expect_err("refused");
-    assert!(refused.reason.contains("another Host"), "{refused}");
+    // One exchange per connection: a second `open` ends the channel.
+    let (_, again) =
+        open_frame(Operation::Prove, None, None, AssuranceProfile::Production).expect("a frame");
+    assert!(reading.receive(again).is_err());
 }
 
+/// SEC-002, Key registration: a space that holds no registration here, or none under the key its
+/// connection proves, opens no session but `prove`: refused `forbidden`, the space registering
+/// first; a token without `members.join` is refused the same way, before anything is read of it.
 #[test]
-fn an_unpinned_peer_is_refused_unless_it_enrolls() {
-    let root = scratch("unpinned");
-    let a = host(&root.join("a"));
-    let b = host(&root.join("b"));
-    let c = host(&root.join("c"));
-    let clocks = clocks();
-    let mut initiator = Initiator::new(
-        context(&a, &[&b.identity], &clocks.time),
-        EXPORTER,
-        Request {
-            peer: b.identity.host_id(),
-            operation: Operation::Task,
-            // A task session names its one membership and task (WP-4.3).
-            membership_id: Some("m-1".to_owned()),
-            task: Some("decisions".to_owned()),
-            request_digest: None,
-            pin: None,
-        },
+fn sec_002_a_space_without_a_registration_here_opens_no_session_but_prove() {
+    let (c, m) = (
+        Side::new("session-unregistered-c", true),
+        Side::new("session-unregistered-m", false),
     );
-    // B pins C, not A.
-    let mut responder = Responder::new(context(&b, &[&c.identity], &clocks.time), EXPORTER);
-    let opening = initiator.start().expect("started");
-    // The identity is held until the hello names the operation: only an enrollment is taken
-    // from an unpinned Host (WP-4.1); any other is refused before its chain is walked.
-    responder
-        .receive(opening[0].clone())
-        .expect("held until the hello");
-    let refused = responder
-        .receive(opening[1].clone())
-        .expect_err("an unpinned identity is refused");
-    assert_eq!(refused.code, codes::host::SESSION_REFUSED);
-    assert!(refused.reason.contains("no pin"), "{refused}");
-    // And an initiator asked for a Host it does not pin sends nothing.
-    let mut unpinned = Initiator::new(
-        context(&a, &[&b.identity], &clocks.time),
-        EXPORTER,
-        Request {
-            peer: c.identity.host_id(),
-            operation: Operation::Task,
-            // A task session names its one membership and task (WP-4.3).
-            membership_id: Some("m-1".to_owned()),
-            task: Some("decisions".to_owned()),
-            request_digest: None,
-            pin: None,
-        },
+    let (_, key) = m.host.attestation("data");
+    let mut unregistered = responder(&c, token_of(&c, &m, now() + 600), key.clone());
+    let refused = open(
+        &mut unregistered,
+        Operation::Membership,
+        Some(uuid_text(&[0x44; 16])),
+        None,
+    )
+    .expect_err("no registration");
+    assert_eq!(refused.code, codes::common::FORBIDDEN);
+    assert!(refused.reason.contains("registers first"), "{refused}");
+    let mut proving = responder(&c, token_of(&c, &m, now() + 600), key);
+    open(&mut proving, Operation::Prove, None, None).expect("a `prove` needs no registration");
+
+    // Registered, but the connection proves another key than the registration names.
+    registered(&m, &c);
+    let other = Host::new("session-unregistered-other");
+    let (_, other_key) = other.attestation("data");
+    let mut another_key = responder(&c, token_of(&c, &m, now() + 600), other_key);
+    let refused = open(&mut another_key, Operation::Enroll, None, None).expect_err("another key");
+    assert_eq!(refused.code, codes::common::FORBIDDEN);
+
+    // A token holding no `members.join`.
+    let (_, key) = m.host.attestation("data");
+    let without = testing::token(
+        m.host.data_space().identifier(),
+        &c.coordinating().identifier,
+        &["catalog.read"],
+        testing::ZONE,
+        now() + 600,
     );
-    assert!(unpinned.start().is_err());
+    let refused = open(
+        &mut responder(&c, without, key),
+        Operation::Enroll,
+        None,
+        None,
+    )
+    .expect_err("no members.join");
+    assert_eq!(refused.code, codes::common::FORBIDDEN);
 }
 
+/// SEC-047, Who the server is: the member refuses a proof of another identifier than the
+/// Control Plane its configuration names, one for another challenge than its own, one whose
+/// attestation does not chain to the authority of that identifier, one signed under another
+/// attestation than the server's, and one binding another key ring than the statement presented.
 #[test]
-fn a_proof_after_sixty_seconds_is_refused_and_the_nonce_is_spent() {
-    let pair = pair("expiry");
-    let mut initiator = pair.initiator();
-    let mut responder = pair.responder();
-    let mut inbound = Vec::new();
-    for frame in initiator.start().expect("started") {
-        inbound.extend(responder.receive(frame).expect("answered"));
-    }
-    let mut proof = Vec::new();
-    for frame in inbound {
-        proof.extend(initiator.receive(frame).expect("answered"));
-    }
-    pair.clocks.monotonic.advance(Duration::from_secs(61));
-    pair.clocks.wall.jump(61);
-    let refused = responder
-        .receive(proof[0].clone())
-        .expect_err("an expired challenge is refused");
-    assert!(refused.reason.contains("expired"), "{refused}");
-    // The channel is closed: the same proof again is out of order, never a second try.
-    let again = responder.receive(proof[0].clone()).expect_err("closed");
-    assert!(again.reason.contains("out of order"), "{again}");
-}
-
-#[test]
-fn a_proof_within_sixty_seconds_is_accepted() {
-    let pair = pair("in-time");
-    let mut initiator = pair.initiator();
-    let mut responder = pair.responder();
-    let mut inbound = Vec::new();
-    for frame in initiator.start().expect("started") {
-        inbound.extend(responder.receive(frame).expect("answered"));
-    }
-    let mut proof = Vec::new();
-    for frame in inbound {
-        proof.extend(initiator.receive(frame).expect("answered"));
-    }
-    pair.clocks.monotonic.advance(Duration::from_secs(59));
-    pair.clocks.wall.jump(59);
-    responder
-        .receive(proof[0].clone())
-        .expect("a proof inside the window is accepted");
-    assert!(responder.session().is_some());
-}
-
-#[test]
-fn no_challenge_is_issued_while_the_clock_is_in_anomaly() {
-    let pair = pair("anomaly");
-    let mut initiator = pair.initiator();
-    let mut responder = pair.responder();
-    pair.clocks.wall.jump(-3600);
-    let opening = initiator.start().expect("started");
-    responder.receive(opening[0].clone()).expect("the identity");
-    let refused = responder
-        .receive(opening[1].clone())
-        .expect_err("no challenge in anomaly");
-    assert_eq!(refused.code, codes::common::UNAVAILABLE);
-}
-
-#[test]
-fn a_hello_naming_another_epoch_than_the_identity_is_refused() {
-    let pair = pair("epoch-mismatch");
-    let mut initiator = pair.initiator();
-    let mut responder = pair.responder();
-    let opening = initiator.start().expect("started");
-    responder.receive(opening[0].clone()).expect("the identity");
-    let Frame::Hello(bytes) = &opening[1] else {
-        panic!("a hello")
+fn sec_047_a_member_refuses_a_coordinator_that_proves_another_identifier() {
+    let (c, m) = (
+        Side::new("session-proof-c", true),
+        Side::new("session-proof-m", false),
+    );
+    let (_, key) = m.host.attestation("data");
+    let mut proving = responder(&c, token_of(&c, &m, now() + 600), key);
+    let (challenge, proved) = open(&mut proving, Operation::Prove, None, None).expect("proved");
+    let expected = &c.coordinating().identifier;
+    let server = c.host.server_certificate();
+    let other = permguard_core::identifier::Identifier::parse(
+        "permguard://localhost/global/local/control-plane/payments",
+    )
+    .expect("an identifier");
+    let checked = |proved: &[u8],
+                   challenge: &str,
+                   expected: &permguard_core::identifier::Identifier,
+                   server: &[u8],
+                   trust: &dyn ServerTrust| {
+        check_proved(proved, challenge, expected, server, trust, now())
     };
-    let mut hello = Hello::decode(bytes).expect("decoded");
-    hello.epoch = 2;
-    let refused = responder
-        .receive(Frame::Hello(hello.encode().expect("encoded")))
-        .expect_err("refused");
+
+    let refused = checked(
+        &proved,
+        &challenge,
+        &other,
+        &server,
+        &UnderCa {
+            anchor: c.host.ca.clone(),
+            expected: other.clone(),
+        },
+    )
+    .expect_err("another identifier");
+    assert_eq!(refused.code, codes::host::SESSION_REFUSED);
     assert!(
-        refused.reason.contains("another Host or epoch"),
+        refused.reason.contains("another Control Plane"),
         "{refused}"
     );
+
+    let (replayed, _) = open_frame(Operation::Prove, None, None, AssuranceProfile::Production)
+        .expect("another challenge");
+    let refused =
+        checked(&proved, &replayed, expected, &server, &trust(&c)).expect_err("another challenge");
+    assert!(refused.reason.contains("another challenge"), "{refused}");
+
+    let stranger = Host::new("session-proof-stranger");
+    let refused = checked(
+        &proved,
+        &challenge,
+        expected,
+        &server,
+        &UnderCa {
+            anchor: stranger.ca.clone(),
+            expected: expected.clone(),
+        },
+    )
+    .expect_err("an attestation of another authority");
+    assert!(refused.reason.contains("does not prove"), "{refused}");
+
+    let refused = checked(
+        &proved,
+        &challenge,
+        expected,
+        &stranger.server_certificate(),
+        &trust(&c),
+    )
+    .expect_err("another server");
+    assert!(refused.reason.contains("another attestation"), "{refused}");
+
+    let mut forged = record::Proved::decode(&proved).expect("decodes");
+    forged.statement.push(0);
+    let refused = checked(
+        &forged.encode().expect("encodes"),
+        &challenge,
+        expected,
+        &server,
+        &trust(&c),
+    )
+    .expect_err("another key ring");
+    assert!(refused.reason.contains("another key ring"), "{refused}");
+
+    checked(&proved, &challenge, expected, &server, &trust(&c)).expect("the proof itself");
 }
 
-#[test]
-fn an_established_channel_carries_one_exchange_and_a_host_serving_no_tasks_refuses_a_lease() {
-    let pair = pair("one-exchange");
-    // A Host serving no task sessions refuses the lease request, and the session ends (WP-4.3).
-    let (mut initiator, mut responder) = (pair.initiator(), pair.responder());
-    run(&mut initiator, &mut responder).expect("established");
-    let refused = responder
-        .receive(Frame::Task(b"anything".to_vec()))
-        .expect_err("no task sessions");
-    assert_eq!(refused.code, codes::host::NOT_SERVED_YET);
-    assert!(responder.session().is_none());
-    // One exchange per connection: a second hello on an established session is refused.
-    let (mut initiator, mut responder) = (pair.initiator(), pair.responder());
-    let sent = run(&mut initiator, &mut responder).expect("established");
-    let hello = sent
-        .iter()
-        .find(|frame| matches!(frame, Frame::Hello(_)))
-        .expect("a hello")
-        .clone();
-    let refused = responder.receive(hello).expect_err("a second exchange");
-    assert!(refused.reason.contains("one exchange"), "{refused}");
-    assert!(responder.session().is_none());
+/// SEC-008, Revocation: a session opened under a token that is revoked or expired, or past
+/// `revocation.max_staleness` without a read of the Authority Plane's revocations, is refused at
+/// `open`, and a session already open is ended at its next frame, its watch at its next poll.
+#[tokio::test]
+async fn sec_008_a_revoked_expired_or_stale_token_is_refused_at_open_and_at_the_next_frame() {
+    let clock = Clock::now();
+    let standing = Arc::new(Standing::default());
+    let authorization = Arc::new(crate::authz::Authorization::closed().with_standing(
+        Arc::clone(&standing) as Arc<dyn crate::authz::access_tokens::TokenStanding>,
+        Arc::clone(&clock.time),
+    ));
+    let c = Side::authorized(
+        Host::timed("session-standing-c", Arc::clone(&clock.time)),
+        Arc::clone(&clock.time),
+        authorization,
+        Duration::from_secs(300),
+    );
+    let m = Side::timed(
+        Host::timed("session-standing-m", Arc::clone(&clock.time)),
+        false,
+        Arc::clone(&clock.time),
+    );
+    let id = active(&c, &m, None).await;
+    let (_, key) = m.host.attestation("data");
+    let start = clock.time.now_secs();
+    let reading = |responder: &mut Responder| {
+        let request = MembershipRequest {
+            action: Action::Fetch,
+            membership_id: id,
+            held_epoch: None,
+            authority: None,
+            endpoints: None,
+        }
+        .encode()
+        .expect("encodes");
+        responder.receive(Frame::Task(request))
+    };
+
+    // Revoked: refused at `open`, and an open session ends at its next frame.
+    let mut open_before = responder(&c, token_of(&c, &m, start + 600), key.clone());
+    open(
+        &mut open_before,
+        Operation::Membership,
+        Some(uuid_text(&id)),
+        None,
+    )
+    .expect("admitted while the token stands");
+    standing.0.store(true, Ordering::SeqCst);
+    let refused = reading(&mut open_before).expect_err("revoked meanwhile");
+    assert_eq!(refused.code, codes::common::UNAUTHENTICATED);
+    let refused = open(
+        &mut responder(&c, token_of(&c, &m, start + 600), key.clone()),
+        Operation::Membership,
+        Some(uuid_text(&id)),
+        None,
+    )
+    .expect_err("revoked");
+    assert_eq!(refused.code, codes::common::UNAUTHENTICATED);
+    standing.0.store(false, Ordering::SeqCst);
+
+    // Expired: past its `exp` and the clock tolerance a token keeps.
+    let mut open_before = responder(&c, token_of(&c, &m, start + 100), key.clone());
+    open(
+        &mut open_before,
+        Operation::Membership,
+        Some(uuid_text(&id)),
+        None,
+    )
+    .expect("admitted while the token stands");
+    clock.advance(Duration::from_secs(200));
+    let refused = reading(&mut open_before).expect_err("expired meanwhile");
+    assert_eq!(refused.code, codes::common::UNAUTHENTICATED);
+    let refused = open(
+        &mut responder(&c, token_of(&c, &m, start + 100), key.clone()),
+        Operation::Membership,
+        Some(uuid_text(&id)),
+        None,
+    )
+    .expect_err("expired");
+    assert_eq!(refused.code, codes::common::UNAUTHENTICATED);
+
+    // The Authority Plane's revocations unread for longer than `revocation.max_staleness`: no
+    // session opens, whatever the token, until a read.
+    clock.advance(Duration::from_secs(150));
+    let refused = open(
+        &mut responder(&c, token_of(&c, &m, start + 3600), key.clone()),
+        Operation::Membership,
+        Some(uuid_text(&id)),
+        None,
+    )
+    .expect_err("stale revocations");
+    assert_eq!(refused.code, codes::common::UNAVAILABLE);
+    c.registrations()
+        .learn(
+            &crate::membership::registration::revocations::Revoked {
+                hosts: Vec::new(),
+                keys: Vec::new(),
+            },
+            &permguard_core::authz::Principal::Identifier {
+                issuer: testing::ISSUER.to_owned(),
+                identifier: c.coordinating().identifier.clone(),
+            },
+        )
+        .expect("read");
+    let mut fresh = responder(&c, token_of(&c, &m, start + 3600), key);
+    open(
+        &mut fresh,
+        Operation::Membership,
+        Some(uuid_text(&id)),
+        None,
+    )
+    .expect("admitted once the revocations were read");
+    reading(&mut fresh).expect("answered");
 }
 
-#[test]
-fn frames_out_of_order_and_a_peer_refusal_end_the_channel() {
-    let pair = pair("order");
-    let mut initiator = pair.initiator();
-    let opening = initiator.start().expect("started");
-    let mut responder = pair.responder();
-    // A hello before the identity.
-    let refused = responder
-        .receive(opening[1].clone())
-        .expect_err("out of order");
-    assert!(refused.reason.contains("out of order"), "{refused}");
-    // A proof before any challenge.
-    let mut responder = pair.responder();
-    responder.receive(opening[0].clone()).expect("the identity");
-    assert!(responder.receive(Frame::Proof(vec![0x80])).is_err());
-    // The peer's refusal ends the initiator's side.
-    let refused = initiator
-        .receive(Frame::Refusal {
-            code: codes::host::SESSION_REFUSED.to_owned(),
+/// SEC-025 (member half) and SEC-047, Roles (Tasks are operations): a task session opens only
+/// under a token toward this Control Plane that holds the task's operation on the task's
+/// selector. A token toward another Control Plane is refused at `open`, before any proof, even
+/// holding every task's operation; one toward this Control Plane holding `members.join` but not
+/// the task's operation is admitted, and its lease request refused, the channel ended.
+#[tokio::test]
+async fn sec_025_sec_047_a_task_session_opens_only_under_a_token_holding_its_operation_here() {
+    let (c, m) = (
+        Side::new("session-task-c", true),
+        Side::new("session-task-m", false),
+    );
+    let id = active(&c, &m, None).await;
+    let (_, key) = m.host.attestation("data");
+    let space = m.host.data_space().identifier().clone();
+    let task = || (Some(uuid_text(&id)), Some("decisions".to_owned()));
+    let lease = || {
+        crate::membership::record::LeaseRequest {
+            membership_id: id,
+            task_id: "decisions".to_owned(),
+            epoch: 1,
+            resource: "plane/data/tenant/application/profile/native/zone/z1".to_owned(),
+            member_boot_id: m.host.identity.boot_id(),
+            evidence: Vec::new(),
+        }
+        .encode()
+        .expect("encodes")
+    };
+
+    let elsewhere = Identifier::parse("permguard://localhost/global/local/control-plane/payments")
+        .expect("an identifier");
+    let toward_another = testing::token_of(
+        &space,
+        &elsewhere,
+        &[(testing::member_operations(), "plane/data/*")],
+        now() + 600,
+    );
+    let (membership, named) = task();
+    let refused = open(
+        &mut responder(&c, toward_another, key.clone()),
+        Operation::Task,
+        membership,
+        named,
+    )
+    .expect_err("a token toward another Control Plane");
+    assert_eq!(refused.code, codes::common::FORBIDDEN);
+
+    let without = testing::token_of(
+        &space,
+        &c.coordinating().identifier,
+        &[(
+            &[crate::membership::registration::control::JOIN],
+            "plane/control/*",
+        )],
+        now() + 600,
+    );
+    let mut admitted = responder(&c, without, key.clone());
+    let (membership, named) = task();
+    open(&mut admitted, Operation::Task, membership, named).expect("`members.join` admits");
+    let refused = admitted
+        .receive(Frame::Task(lease()))
+        .expect_err("no `decisions.ship`");
+    assert_eq!(refused.code, codes::common::FORBIDDEN);
+    assert!(c.tasks.live.of(&id).is_empty(), "no session opened");
+
+    let mut holding = responder(&c, token_of(&c, &m, now() + 600), key);
+    let (membership, named) = task();
+    open(&mut holding, Operation::Task, membership, named).expect("admitted");
+    match holding.receive(Frame::Task(lease())).expect("leased").pop() {
+        Some(Frame::Task(_)) => {}
+        other => panic!("a lease, not {other:?}"),
+    }
+}
+
+/// SEC-018 and SEC-025 (member half): the spaces of one Host each open their own session, each
+/// resolved to its own registration by its token's `sub` and its connection's key, never the
+/// other's; and a session reaches only memberships whose member is its own space, another space's
+/// refused `forbidden`, even of the same Host.
+#[tokio::test]
+async fn sec_018_sec_025_each_space_of_a_host_opens_its_own_session_and_reaches_its_own_memberships()
+ {
+    let (c, m) = (
+        Side::new("session-spaces-c", true),
+        Side::new("session-spaces-m", false),
+    );
+    let id = active(&c, &m, None).await;
+    // A second Data Plane on the member's Host: its own identifier, plane id and attestation.
+    let second = crate::spaces::Space::new(
+        crate::spaces::PlaneId::from_bytes([0x26; 16]),
+        permguard_core::identifier::Identifier::parse(
+            "permguard://localhost/global/local/data-plane/second",
+        )
+        .expect("an identifier"),
+    )
+    .expect("a space");
+    let ca = crate::x509::testing::Ca::new("second-ca", None);
+    let (der, private) = ca.attest(&second.identifier().to_string());
+    let root = std::env::temp_dir().join(format!(
+        "permguard-host-session-second-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir_all(&root).expect("a directory");
+    std::fs::write(
+        root.join("second.pem"),
+        crate::membership::registration::testing::pem(&der),
+    )
+    .expect("written");
+    std::fs::write(root.join("second.key"), private.serialize_pem()).expect("written");
+    let attesting =
+        crate::first_contact::Attesting::at(root.join("second.pem"), root.join("second.key"));
+    let second_key = AttestationKey::of_certificate(&der).expect("its key");
+    let data = RingKey(
+        m.host
+            .rings
+            .iter()
+            .find(|ring| ring.id() == crate::keys::ring::testing::DATA_ATTEST)
+            .cloned()
+            .expect("the data ring"),
+        crate::composition::DATA_ATTEST.as_str(),
+    );
+    let registrations: Arc<ControlRegistrations> = c.registrations();
+    testing::register(
+        &registrations,
+        &m.host.identity,
+        &second,
+        &attesting,
+        &second_key,
+        &[&data],
+        Generation::Claim(0),
+        None,
+        now(),
+    )
+    .expect("the second space registers");
+
+    let (_, first_key) = m.host.attestation("data");
+    let second_token = || {
+        space_token(
+            second.identifier(),
+            &c.coordinating().identifier,
+            now() + 600,
+        )
+    };
+    let mut first = responder(&c, token_of(&c, &m, now() + 600), first_key.clone());
+    open(
+        &mut first,
+        Operation::Membership,
+        Some(uuid_text(&id)),
+        None,
+    )
+    .expect("the first");
+    let mut other = responder(&c, second_token(), second_key.clone());
+    open(
+        &mut other,
+        Operation::Membership,
+        Some(uuid_text(&id)),
+        None,
+    )
+    .expect("the second");
+    let (first, other) = (
+        first.session().expect("open").registration.clone(),
+        other.session().expect("open").registration.clone(),
+    );
+    assert_eq!(first, Some(m.host.member()));
+    assert_eq!(
+        other,
+        Some(Member {
+            identifier: second.identifier().clone(),
+            host_id: m.host.identity.host_id(),
+            plane_id: *second.plane_id().as_bytes(),
+            boot_id: m.host.identity.boot_id(),
         })
-        .expect_err("ended");
-    assert!(refused.reason.contains("the peer refused"), "{refused}");
-    assert!(initiator.start().is_err(), "a channel starts once");
-}
+    );
+    // One space's token on a connection proving the other's key resolves to neither.
+    let refused = open(
+        &mut responder(&c, second_token(), first_key),
+        Operation::Membership,
+        Some(uuid_text(&id)),
+        None,
+    )
+    .expect_err("another space's key");
+    assert_eq!(refused.code, codes::common::FORBIDDEN);
 
-#[test]
-fn a_rotated_peer_is_accepted_through_its_succession_and_its_old_epoch_is_rollback() {
-    let pair = pair("rotated");
-    let old = Context::presentation(&context(&pair.a, &[&pair.b.identity], &pair.clocks.time))
-        .expect("A at epoch 1")
-        .0;
-    pair.a
-        .identity
-        .rotate(&Applying::for_tests(1), Some(1), NOW as u64 + 1)
-        .expect("rotated");
-    let (mut initiator, mut responder) = (pair.initiator(), pair.responder());
-    run(&mut initiator, &mut responder).expect("established at epoch 2");
-    assert_eq!(responder.session().expect("a session").peer_epoch, 2);
-    // A presentation of epoch 1 now is rollback: refused once the hello names the operation.
-    let mut responder = pair.responder();
-    responder
-        .receive(Frame::Identity(old))
-        .expect("held until the hello");
-    let hello = record::Hello {
-        version: record::VERSION,
-        host: pair.a.identity.host_id(),
-        epoch: 1,
-        declared_assurance: AssuranceProfile::Development,
-        nonce: [7; record::NONCE_BYTES],
-        operation: Operation::Task,
-        // A task session names its one membership and task (WP-4.3).
-        membership_id: Some("m-1".to_owned()),
-        task: Some("decisions".to_owned()),
-        request_digest: None,
+    // The second space asks for the first space's membership: another space's, refused.
+    let mut reaching = responder(&c, second_token(), second_key);
+    open(
+        &mut reaching,
+        Operation::Membership,
+        Some(uuid_text(&id)),
+        None,
+    )
+    .expect("admitted");
+    let request = MembershipRequest {
+        action: Action::Fetch,
+        membership_id: id,
+        held_epoch: None,
+        authority: None,
+        endpoints: None,
     }
     .encode()
     .expect("encodes");
-    let refused = responder
-        .receive(Frame::Hello(hello))
-        .expect_err("rollback");
-    assert!(refused.reason.contains("rollback"), "{refused}");
+    let refused = reaching
+        .receive(Frame::Task(request))
+        .expect_err("another space's membership");
+    assert_eq!(refused.code, codes::common::FORBIDDEN);
+
+    let _ = std::fs::remove_dir_all(root);
 }
 
+/// Frames out of their order, a frame beyond its bound and a peer's refusal end the channel.
 #[test]
-fn the_proof_signs_the_connections_exporter_and_never_one_read_from_a_frame() {
-    // Nothing a peer sends carries an exporter: every frame the initiator sends is checked for
-    // the bytes of its own, and the transcript's comes from the side's connection alone.
-    let pair = pair("no-forwarded-exporter");
-    let (mut initiator, mut responder) = (pair.initiator(), pair.responder());
-    let sent = run(&mut initiator, &mut responder).expect("established");
-    for frame in &sent {
-        if let Frame::Identity(bytes) | Frame::Hello(bytes) = frame {
-            assert!(
-                !bytes
-                    .windows(EXPORTER_BYTES)
-                    .any(|window| window == EXPORTER),
-                "a {} frame carries the exporter",
-                frame.name()
-            );
-        }
-    }
-    let proof = Sign1::decode(&proof_of(&sent)).expect("a COSE_Sign1");
-    let transcript = Transcript::decode(proof.payload_unverified()).expect("a transcript");
-    assert_eq!(transcript.tls_exporter, EXPORTER);
-    assert_eq!(transcript.signer, Role::Initiator);
-}
-
-#[test]
-fn every_established_and_refused_session_is_recorded_in_the_security_trail() {
-    use crate::audit::{Class, Engine, HOST, Stamp, trail};
-
-    let pair = pair("audited");
-    let engine = Arc::new(
-        Engine::open(
-            &pair.b.volume,
-            Stamp {
-                host_id: pair.b.identity.host_id(),
-                boot_id: pair.b.identity.boot_id(),
-                build: "test".to_owned(),
-                config_revision: permguard_objects::digest::Digest::compute(b"settings"),
-            },
-            Arc::clone(&pair.clocks.time),
-            None,
-        )
-        .expect("the engine opens"),
+fn a_frame_out_of_order_or_beyond_its_bound_ends_the_channel() {
+    let (c, m) = (
+        Side::new("session-order-c", true),
+        Side::new("session-order-m", false),
     );
-    let counted = Arc::new(Counted::default());
-    let audited = |exporter| {
-        let mut context = context(&pair.b, &[&pair.a.identity], &pair.clocks.time);
-        context.audit = Some(Arc::clone(&engine));
-        context.metrics = permguard_core::Metrics::new(
-            Arc::clone(&counted) as Arc<dyn permguard_core::metrics::Recorder>
-        );
-        Responder::new(context, exporter)
-    };
-    let mut responder = audited(EXPORTER);
-    run(&mut pair.initiator(), &mut responder).expect("established");
-    let mut relayed = audited([9; EXPORTER_BYTES]);
-    run(&mut pair.initiator(), &mut relayed).expect_err("refused");
-
-    let dir = engine.trail_dir(Class::Security, HOST).expect("the trail");
-    let records: Vec<_> = trail::days(&dir)
-        .expect("listed")
-        .iter()
-        .flat_map(|day| trail::read_day(&dir, day).expect("read"))
-        .filter(|record| record.action.starts_with("host.session."))
-        .collect();
-    let actions: Vec<&str> = records
-        .iter()
-        .map(|record| record.action.as_str())
-        .collect();
-    assert_eq!(actions, vec![AUDIT_ESTABLISHED, AUDIT_REFUSED]);
-    let peer = pair.a.identity.host_id_text();
-    assert!(
-        records
-            .iter()
-            .all(|record| record.target.as_deref() == Some(peer.as_str())),
-        "{records:?}"
-    );
-    assert_eq!(
-        (records[0].outcome.as_str(), records[1].outcome.as_str()),
-        ("ok", "refused")
-    );
-    assert!(records[0].facts.contains_key("declared_assurance"));
-    assert!(records[1].facts.contains_key("reason"));
-    // The refusal names what was known of the peer by then: its epoch and the operation asked.
-    assert!(
-        records[1].facts.contains_key("epoch") && records[1].facts.contains_key("operation"),
-        "{:?}",
-        records[1].facts
-    );
-    assert_eq!(
-        *counted.0.lock().expect("the counts"),
-        vec![
-            vec![("outcome".to_owned(), "ok".to_owned())],
-            vec![
-                ("outcome".to_owned(), "refused".to_owned()),
-                ("reason".to_owned(), codes::host::SESSION_REFUSED.to_owned())
-            ],
-        ],
-        "each session counted once, by outcome"
-    );
-}
-
-/// The labels of every [`SESSIONS`] recording, in order.
-#[derive(Debug, Default)]
-struct Counted(std::sync::Mutex<Vec<Vec<(String, String)>>>);
-
-impl permguard_core::metrics::Recorder for Counted {
-    fn record(
-        &self,
-        metric: &permguard_core::Metric,
-        labels: &[permguard_core::Label<'_>],
-        _value: f64,
-    ) {
-        if metric.name() == SESSIONS.name() {
-            self.0.lock().expect("the counts").push(
-                labels
-                    .iter()
-                    .map(|(name, value)| (name.as_str().to_owned(), (*value).to_owned()))
-                    .collect(),
-            );
-        }
-    }
-
-    fn snapshot(&self) -> Vec<permguard_core::Sample> {
-        Vec::new()
-    }
-}
-
-/// The opening and the initiator's proof, delivered up to the responder's challenge.
-fn challenged(pair: &Pair) -> (Initiator, Responder, Vec<Frame>) {
-    let mut initiator = pair.initiator();
-    let mut responder = pair.responder();
-    let mut inbound = Vec::new();
-    for frame in initiator.start().expect("started") {
-        inbound.extend(responder.receive(frame).expect("answered"));
-    }
-    (initiator, responder, inbound)
-}
-
-#[test]
-fn the_nonce_expires_by_monotonic_time_and_by_the_wall_clock_alike() {
-    // Only the monotonic clock moves: the challenge is older than 60 seconds.
-    let monotonic = pair("expiry-monotonic");
-    let (mut initiator, mut responder, inbound) = challenged(&monotonic);
-    let mut proof = Vec::new();
-    for frame in inbound {
-        proof.extend(initiator.receive(frame).expect("answered"));
-    }
-    monotonic.clocks.monotonic.advance(Duration::from_secs(61));
-    let refused = responder.receive(proof[0].clone()).expect_err("expired");
-    assert!(refused.reason.contains("expired"), "{refused}");
-
-    // Only the wall clock moves forward: past the challenge's `expires`.
-    let pair = pair("expiry-wall");
-    let (mut initiator, mut responder, inbound) = challenged(&pair);
-    let mut proof = Vec::new();
-    for frame in inbound {
-        proof.extend(initiator.receive(frame).expect("answered"));
-    }
-    pair.clocks.wall.jump(61);
-    let refused = responder.receive(proof[0].clone()).expect_err("expired");
-    assert!(refused.reason.contains("expired"), "{refused}");
-}
-
-#[test]
-fn a_challenge_naming_another_host_or_epoch_than_the_identity_presented_is_refused() {
-    let pair = pair("challenge-mismatch");
-    for rewrite in [
-        |challenge: &mut Challenge| challenge.epoch = 2,
-        |challenge: &mut Challenge| challenge.host[15] ^= 1,
-    ] {
-        let (mut initiator, _responder, inbound) = challenged(&pair);
-        let mut refused = None;
-        for frame in inbound {
-            let frame = match frame {
-                Frame::Challenge(bytes) => {
-                    let mut challenge = Challenge::decode(&bytes).expect("decoded");
-                    rewrite(&mut challenge);
-                    Frame::Challenge(challenge.encode().expect("encoded"))
-                }
-                other => other,
-            };
-            if let Err(refusal) = initiator.receive(frame) {
-                refused = Some(refusal);
-            }
-        }
-        let refused = refused.expect("refused");
-        assert!(
-            refused.reason.contains("another Host or epoch"),
-            "{refused}"
-        );
-    }
-}
-
-#[test]
-fn a_proof_whose_kid_names_another_epoch_than_the_one_presented_is_refused() {
-    // Signed by the right key over the right transcript, the envelope claiming epoch 2.
-    let pair = pair("kid");
-    let (mut initiator, mut responder, inbound) = challenged(&pair);
-    let mut proof = Vec::new();
-    for frame in inbound {
-        proof.extend(initiator.receive(frame).expect("answered"));
-    }
-    let Frame::Proof(bytes) = &proof[0] else {
-        panic!("a proof")
-    };
-    let honest = Sign1::decode(bytes).expect("decoded");
-    let (_, keys) = directories(&pair.a.volume).expect("the keys");
-    let provider = FileKeyProvider::new(keys);
-    let relabelled = Sign1::sign_with(
-        Suite::Ed25519Sha256V1,
-        protected::HOST_PROOF,
-        b"2",
-        honest.payload_unverified().to_vec(),
-        |to_sign| {
-            crate::keys::KeyProvider::sign(&provider, "1", Suite::Ed25519Sha256V1, to_sign)
-                .map_err(|error| error.to_string())
-        },
-    )
-    .expect("signed")
-    .encode()
-    .expect("encoded");
-    let refused = responder
-        .receive(Frame::Proof(relabelled))
-        .expect_err("another epoch's kid");
-    assert!(refused.reason.contains("another epoch"), "{refused}");
-}
-
-#[test]
-fn a_frame_beyond_its_bound_is_refused_and_a_peers_text_is_never_repeated() {
-    let pair = pair("bounds");
-    let mut responder = pair.responder();
-    let refused = responder
-        .receive(Frame::Identity(vec![0; record::MAX_FRAME_BYTES + 1]))
+    let (_, key) = m.host.attestation("data");
+    let refused = responder(&c, token_of(&c, &m, now() + 600), key.clone())
+        .receive(Frame::Task(b"before open".to_vec()))
+        .expect_err("a task before the open");
+    assert_eq!(refused.code, codes::host::SESSION_REFUSED);
+    let refused = responder(&c, token_of(&c, &m, now() + 600), key.clone())
+        .receive(Frame::Open(vec![0; record::MAX_FRAME_BYTES + 1]))
         .expect_err("beyond the bound");
-    assert!(refused.reason.contains("frame bound"), "{refused}");
-
-    let mut initiator = pair.initiator();
-    initiator.start().expect("started");
-    let refused = initiator
+    assert_eq!(refused.code, codes::host::SESSION_REFUSED);
+    let refused = responder(&c, token_of(&c, &m, now() + 600), key.clone())
+        .receive(Frame::Proved(Vec::new()))
+        .expect_err("a coordinator's frame from the member");
+    assert_eq!(refused.code, codes::host::SESSION_REFUSED);
+    let refused = responder(&c, token_of(&c, &m, now() + 600), key)
         .receive(Frame::Refusal {
-            code: "<script>".to_owned(),
+            code: "Made Up!".to_owned(),
         })
-        .expect_err("ended");
-    assert!(!refused.reason.contains("<script>"), "{refused}");
+        .expect_err("the peer refused");
     assert!(refused.reason.contains("an unregistered code"), "{refused}");
-
-    let mut initiator = pair.initiator();
-    initiator.start().expect("started");
-    let refused = initiator
-        .receive(Frame::Refusal {
-            code: codes::host::SESSION_REFUSED.to_owned(),
-        })
-        .expect_err("ended");
-    assert!(
-        refused.reason.contains(codes::host::SESSION_REFUSED),
-        "a registered code is quoted: {refused}"
-    );
-}
-
-/// A's initiator for `operation`, carrying `digest` and naming `membership_id`, pinning B by the
-/// join's own pin.
-fn scoped(
-    pair: &Pair,
-    operation: Operation,
-    membership_id: Option<&str>,
-    digest: Option<permguard_objects::digest::Digest>,
-) -> Initiator {
-    Initiator::new(
-        context(&pair.a, &[], &pair.clocks.time),
-        EXPORTER,
-        Request {
-            peer: pair.b.identity.host_id(),
-            operation,
-            membership_id: membership_id.map(str::to_owned),
-            task: None,
-            request_digest: digest,
-            pin: Some((
-                pair.b.identity.host_id(),
-                pair.b.identity.first_fingerprint().to_owned(),
-            )),
-        },
-    )
-}
-
-#[test]
-fn an_enrollment_moves_no_seen_epoch_of_the_host_it_claims() {
-    let pair = pair("enroll-seen");
-    let digest = membership_request_digest(b"request");
-    let mut initiator = scoped(&pair, Operation::Enroll, None, Some(digest));
-    // B pins nobody: A enrolls from its own chain.
-    let mut responder = Responder::new(context(&pair.b, &[], &pair.clocks.time), EXPORTER);
-    run(&mut initiator, &mut responder).expect("established");
-    assert!(responder.session().is_some());
-    assert!(
-        responder
-            .context
-            .peers
-            .seen(&pair.a.identity.host_id())
-            .expect("readable")
-            .is_none(),
-        "an enrollment's chain pins nothing and moves no seen epoch"
-    );
-}
-
-#[test]
-fn copied_public_identity_documents_cannot_complete_a_live_proof_without_the_key() {
-    let pair = pair("copied-public-identity");
-    let thief = host(&scratch("copied-public-identity-thief"));
-    let mut initiator = scoped(
-        &pair,
-        Operation::Enroll,
-        None,
-        Some(membership_request_digest(b"")),
-    );
-    let mut responder = Responder::new(context(&thief, &[], &pair.clocks.time), EXPORTER);
-    let opening = initiator.start().expect("the proof starts");
-    responder
-        .receive(opening[0].clone())
-        .expect("the enrolling identity is held");
-    let answers = responder
-        .receive(opening[1].clone())
-        .expect("the attacker answers with its own challenge");
-    let copied = context(&pair.b, &[], &pair.clocks.time)
-        .presentation()
-        .expect("the copied public document")
-        .0;
-    initiator
-        .receive(Frame::Identity(copied))
-        .expect("the pinned public chain itself is valid");
-    let challenge = answers
-        .into_iter()
-        .find(|frame| matches!(frame, Frame::Challenge(_)))
-        .expect("a challenge");
-    let refused = initiator
-        .receive(challenge)
-        .expect_err("the copied chain's Host cannot sign the live transcript");
-    assert_eq!(refused.code, codes::host::SESSION_REFUSED);
-    assert!(initiator.session().is_none());
-}
-
-#[test]
-fn enrollment_proof_refuses_a_wrong_fingerprint_pin() {
-    let pair = pair("identity-proof-wrong-fingerprint");
-    let mut initiator = Initiator::new(
-        context(&pair.a, &[], &pair.clocks.time),
-        EXPORTER,
-        Request {
-            peer: pair.b.identity.host_id(),
-            operation: Operation::Enroll,
-            membership_id: None,
-            task: None,
-            request_digest: Some(membership_request_digest(b"")),
-            pin: Some((
-                pair.b.identity.host_id(),
-                "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-                    .to_owned(),
-            )),
-        },
-    );
-    let mut responder = Responder::new(context(&pair.b, &[], &pair.clocks.time), EXPORTER);
-    let refused = run(&mut initiator, &mut responder).expect_err("the pin differs");
-    assert_eq!(refused.code, codes::host::SESSION_REFUSED);
-    assert!(initiator.session().is_none());
-}
-
-#[test]
-fn a_hello_naming_what_its_operation_does_not_take_is_refused() {
-    let pair = pair("hello-scope");
-    let digest = || Some(membership_request_digest(b"request"));
-    for (operation, membership_id, digest) in [
-        // An enrollment names no membership yet.
-        (Operation::Enroll, Some("m-1"), digest()),
-        // An enrollment names its request's digest.
-        (Operation::Enroll, None, None),
-        // A membership session names the membership it reads.
-        (Operation::Membership, None, digest()),
-        // A task session carries no request digest.
-        (Operation::Task, None, digest()),
-    ] {
-        let mut initiator = scoped(&pair, operation, membership_id, digest.clone());
-        let mut responder = pair.responder();
-        let refused = run(&mut initiator, &mut responder).expect_err("refused at the hello");
-        assert_eq!(
-            refused.code,
-            codes::host::SESSION_REFUSED,
-            "{operation:?} {membership_id:?}"
-        );
-        assert!(responder.session().is_none());
-    }
-}
-
-/// WP-4.3: a task session names the one membership and the one task it serves; without either
-/// the hello is refused, with both the session is established.
-#[test]
-fn a_task_hello_names_one_membership_and_one_task() {
-    let pair = pair("task-scope");
-    let task_hello = |membership_id: Option<&str>, task: Option<&str>| {
-        Initiator::new(
-            context(&pair.a, &[], &pair.clocks.time),
-            EXPORTER,
-            Request {
-                peer: pair.b.identity.host_id(),
-                operation: Operation::Task,
-                membership_id: membership_id.map(str::to_owned),
-                task: task.map(str::to_owned),
-                request_digest: None,
-                pin: Some((
-                    pair.b.identity.host_id(),
-                    pair.b.identity.first_fingerprint().to_owned(),
-                )),
-            },
-        )
-    };
-    for (membership_id, task) in [(None, Some("decisions")), (Some("m-1"), None), (None, None)] {
-        let mut initiator = task_hello(membership_id, task);
-        let mut responder = pair.responder();
-        let refused = run(&mut initiator, &mut responder).expect_err("refused at the hello");
-        assert_eq!(
-            refused.code,
-            codes::host::SESSION_REFUSED,
-            "{membership_id:?} {task:?}"
-        );
-        assert!(responder.session().is_none());
-    }
-    let mut initiator = task_hello(Some("m-1"), Some("decisions"));
-    let mut responder = pair.responder();
-    run(&mut initiator, &mut responder).expect("established");
-    let session = responder.session().expect("a session");
-    assert_eq!(session.task.as_deref(), Some("decisions"));
-}
-
-#[test]
-fn a_session_serves_one_request_and_none_before_it_is_established() {
-    let pair = pair("one-request");
-    let bytes = b"the request".to_vec();
-    let digest = membership_request_digest(&bytes);
-    let mut initiator = scoped(&pair, Operation::Membership, Some("m-1"), Some(digest));
-    let mut responder = pair.responder();
-    // Before the proof, a request is refused.
-    let opening = initiator.start().expect("started");
-    for frame in opening {
-        responder.receive(frame).expect("the handshake goes on");
-    }
-    let mut early = pair.responder();
-    assert!(early.receive(Frame::Task(bytes.clone())).is_err());
-    // Established, the one request is answered (no service here: `not_served_yet`).
-    let mut initiator = scoped(
-        &pair,
-        Operation::Membership,
-        Some("m-1"),
-        Some(membership_request_digest(&bytes)),
-    );
-    let mut responder = pair.responder();
-    run(&mut initiator, &mut responder).expect("established");
-    let answer = responder
-        .receive(Frame::Task(bytes.clone()))
-        .expect("answered");
-    assert!(matches!(
-        answer.as_slice(),
-        [Frame::Refusal { code }] if code == codes::host::NOT_SERVED_YET
-    ));
-    // A second request on the same session is refused.
-    assert!(responder.receive(Frame::Task(bytes)).is_err());
 }

@@ -158,7 +158,44 @@ import { withBase } from 'vitepress'
 <!--@include: ./snippets/sdk-check.md-->
 
 </div>
-    <p class="pgx-anatomy__note">The same check in every SDK language. The whole round, from an empty folder to this answer, is in <a :href="withBase('/how-it-works/getting-started')">Getting Started</a>.</p>
+    <p class="pgx-anatomy__note">The same check in every SDK language, against the development all-in-one, whose Data Plane answers in the clear and lets anyone ask. The whole round, from an empty folder to this answer, is in <a :href="withBase('/how-it-works/getting-started')">Getting Started</a>.</p>
+  </section>
+
+  <section class="pgx-section" id="credentials">
+    <div class="pgx-section-head"><div><div class="pgx-kicker">With a credential</div><h2>Name the Data Plane, and its tenant.</h2></div><p>In production a Data Plane answers only a token issued for it. The SDK reads its credential from the environment, gets that token itself and renews it.</p></div>
+    <div class="pgx-discovery pgx-discovery--decision" role="img" aria-label="The application names the Data Plane by its identifier and takes its credential from the environment. The SDK gets a token for that Data Plane from the Authority Plane the Platform Plane names, bound to its key. The application asks, naming the tenant beside the zone, and the Data Plane checks the token before it decides.">
+      <article><small>APPLICATION · NAME</small><strong>The Data Plane, by identifier</strong><span>its <code>resource</code>, never taken from the server</span></article><i>→</i>
+      <article class="pgx-discovery__accent"><small>SDK · TOKEN</small><strong>Got and renewed for it</strong><span>from a certificate, an SVID or a key file</span></article><i>→</i>
+      <article><small>DATA PLANE · DECIDE</small><strong>In the tenant's zone</strong><span><code>tenant</code> beside <code>zone</code></span></article>
+    </div>
+    <div class="vp-doc pgx-sdk-ask">
+
+<!--@include: ./snippets/sdk-credentials.md-->
+
+</div>
+    <p class="pgx-anatomy__note">The environment names one credential: <code>PERMGUARD_TLS_CERT_FILE</code> and <code>PERMGUARD_TLS_KEY_FILE</code>, <code>SPIFFE_ENDPOINT_SOCKET</code>, or <code>PERMGUARD_SECRET_KEY_FILE</code>, with <code>PERMGUARD_PLATFORM_ENDPOINT</code> beside it. <code>tenant</code> is <code>application</code> when left out. Every option, and every refusal, is on the <a :href="withBase('/data-plane/sdks')">SDKs</a> page.</p>
+  </section>
+
+  <section class="pgx-section pgx-section--tint" id="control-plane">
+    <div class="pgx-section-head"><div><div class="pgx-kicker">Its Control Plane</div><h2>One cluster, joined at start.</h2></div><p>A Data Plane follows one Control Plane, the one its configuration names, of its own org and partition, in any region. That is its cluster.</p></div>
+    <div class="vp-doc pgx-anatomy">
+      <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>Name it twice</b><span>The URL says where to connect; the identifier says who must answer there, proved by its attestation.</span></div>
+
+```yaml
+dataPlane:
+  control:
+    url: "https://cp.billing.acme.internal:5445"
+    identifier: "permguard://acme.com/global/eu-west-1/control-plane/billing"
+```
+
+</div>
+    </div>
+    <div class="pgx-principles">
+      <article><span>Join</span><h3>At start, with its own token.</h3><p>Its Host joins the Control Plane inside a grant made there for its identifier prefix, with a token the Authority Plane gives it toward that Control Plane only. Nothing is run on the Data Plane's side.</p></article>
+      <article><span>Work</span><h3>Tasks are operations.</h3><p>It pulls policies with <code>policy.mirror</code> and ships its decision logs with <code>decisions.ship</code>: a task runs only when its token holds that operation on the task's selector.</p></article>
+      <article><span>Bound</span><h3>Old mirrors are refused.</h3><p>Past <code>dataPlane.mirrors.expire_after</code> without a mirror round, it refuses every call on the zone, <code>ledger_expired</code>, until a round succeeds again. <code>regulated</code> requires the bound.</p></article>
+    </div>
+    <p class="pgx-anatomy__note">A tenant fenced on its Control Plane reaches the Data Plane with the mirrors, and is acknowledged replica by replica; a Data Plane back from an absence serves none of a tenant's zones until it holds the fence. Moving a Data Plane to another cluster keeps its identifier: its rights, its memberships and its mirrors move, in the order the <a :href="withBase('/control-plane#moving')">Control Plane</a> gives.</p>
   </section>
 
   <section class="pgx-section">
@@ -187,6 +224,8 @@ import { withBase } from 'vitepress'
       <details><summary>Can it decide with a policy nobody signed?</summary><p>No. A version whose signature does not verify is never used.</p></details>
       <details><summary>Is every decision recorded?</summary><p>In the shipped configurations an answer leaves only once its record is durable: signed and chained to the one before. The Data Plane ships the records, and the events it receives, back to the Control Plane as they are made, usually within a second. See <a :href="withBase('/how-it-works/evidence')">Verifiable Evidence</a>.</p></details>
       <details><summary>What can be an enforcement point?</summary><p>Anything that must allow or refuse an action: an application, an AI agent, an API gateway or proxy, an infrastructure component, a tool. It asks over HTTP or gRPC, or through an SDK, and obeys the answer.</p></details>
+      <details><summary>Which Control Plane does it follow?</summary><p>The one its configuration names, by URL and identifier, and only with a token the Authority Plane gives it toward that Control Plane. A Data Plane of one cluster never joins another's.</p></details>
+      <details><summary>What if its policies grow old?</summary><p>With <code>dataPlane.mirrors.expire_after</code> set, a zone whose mirror is older than the bound is refused, <code>ledger_expired</code>, rather than decided from a stale policy. Without it, the Data Plane keeps deciding from what it holds.</p></details>
       <details><summary>Does it decide with what happened before?</summary><p>It can: events you send build a history the policy reads, for rules like "only after a login". See <a :href="withBase('/how-it-works/temporal-authorization')">Temporal Authorization</a>.</p></details>
     </div>
   </section>
@@ -196,7 +235,7 @@ import { withBase } from 'vitepress'
     <div class="pgx-cards pgx-cards--2">
       <a class="pgx-card" :href="withBase('/how-it-works/decision-lifecycle')"><span>Concept</span><h3>Decision Path</h3><p>A question, from your code to the answer.</p><b aria-hidden="true">→</b></a>
       <a class="pgx-card" :href="withBase('/how-it-works/evidence')"><span>Concept</span><h3>Verifiable Evidence</h3><p>Why a record cannot be altered unnoticed.</p><b aria-hidden="true">→</b></a>
-      <a class="pgx-card" :href="withBase('/how-it-works/temporal-authorization')"><span>Concept</span><h3>Temporal Authorization</h3><p>Decisions that depend on what happened before.</p><b aria-hidden="true">→</b></a>
+      <a class="pgx-card" :href="withBase('/data-plane/sdks')"><span>Reference</span><h3>SDKs</h3><p>Credentials, tokens and the tenant, in six languages.</p><b aria-hidden="true">→</b></a>
       <a class="pgx-card pgx-card--accent" :href="withBase('/control-plane')"><span>Plane</span><h3>Control Plane</h3><p>Where the version it decides with is published.</p><b aria-hidden="true">→</b></a>
     </div>
   </section>

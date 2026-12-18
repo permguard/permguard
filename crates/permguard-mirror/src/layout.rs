@@ -4,132 +4,122 @@
 //! Where the mirrors live on the volume, and what is there that should not be.
 //!
 //! ```text
-//! <volume>/data/mirrors/<zone-id>/<ledger-id>/{FORMAT, objects/, refs/<ref>, LEDGER}
-//! <volume>/data/mirrors/<authority-host>/<zone-id>/<ledger-id>/...      (WP-7.2a)
+//! <volume>/spaces/<plane_id>/data/                                the Data Plane's space: the root
+//! └── tenants/<tenant>/zones/<zone-id>/ledgers/<ledger-id>/{FORMAT, objects/, refs/<ref>, LEDGER}
 //! ```
 //!
-//! A ledger mirrored over a `policy.mirror` membership task lives under its authority, the
-//! coordinator Host that serves it: its identity is `(authority_host_id, zone_id, ledger_id)`, and
-//! two coordinators claiming one pair of ids land in two directories rather than one. An authority
-//! is the 32 lowercase hex digits of a Host id, a zone a UUID with its dashes (the catalog mints
-//! them so), so the two depths never read as each other; a server minting 32-hex zone ids would
-//! be misread, and none of this product does. A ledger a release up to v0.1.6 mirrored from a
-//! configured URL sits in the first shape: listed here so the round can remove it, and never
-//! served (WP-7.7).
+//! A mirror lives in its Data Plane's space, under the tenant its coordinator listed the zone of
+//! (`req1-iam-community.md` Files on the volume, Tenants on the volume): a read for a tenant opens
+//! only that tenant's directory, and deleting the tenant removes it whole. Its identity is
+//! `(tenant, zone_id, ledger_id)`; the coordinator that serves it is no part of the path, a Data
+//! Plane mirroring the one Control Plane it follows, and is kept in its `LEDGER` file, which the
+//! round reads before it writes into a mirror another coordinator left.
 //!
-//! The same shape the control plane keeps its own ledgers in, on purpose: an
-//! operator who has seen one directory has seen both. Identities, not names,
-//! name the directories — a zone renamed on the server must not orphan a
-//! mirror, and two zones may not collide because somebody reused a name.
+//! The same shape the Control Plane keeps its own ledgers in, on purpose: an operator who has seen
+//! one directory has seen both. Identities, not names, name the directories — a zone renamed on the
+//! server must not orphan a mirror, and two zones may not collide because somebody reused a name.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use permguard_core::identifier::Tenant;
 
-/// One mirror this plane keeps: which ledger it is, and where it lives.
+/// The directory below the root each tenant's mirrors live under, `tenants/<tenant>/`.
+pub const TENANTS: &str = "tenants";
+/// The directory below a tenant its zones live under, `zones/<zone-id>/`.
+pub const ZONES: &str = "zones";
+/// The directory below a zone its ledgers live under, `ledgers/<ledger-id>/`.
+pub const LEDGERS: &str = "ledgers";
+
+/// One mirror this plane keeps: which ledger it is, of which tenant, and where it lives.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Mirror {
-    /// The coordinator Host that serves it, as 32 lowercase hex digits: `None` for a mirror of a
-    /// configured URL.
-    pub authority: Option<String>,
+    /// The tenant the zone belongs to, as its coordinator listed it.
+    pub tenant: Tenant,
     pub zone_id: String,
     pub ledger_id: String,
 }
 
 impl Mirror {
-    /// Where this mirror lives under the mirrors root.
+    /// Where this mirror lives under the root, `tenants/<tenant>/zones/<zone>/ledgers/<ledger>`.
     pub fn path(&self, root: &Path) -> PathBuf {
-        match &self.authority {
-            Some(authority) => root.join(authority),
-            None => root.to_path_buf(),
-        }
-        .join(&self.zone_id)
-        .join(&self.ledger_id)
+        tenant_path(root, self.tenant)
+            .join(ZONES)
+            .join(&self.zone_id)
+            .join(LEDGERS)
+            .join(&self.ledger_id)
     }
 
-    /// How it reads in a log line or an audit record.
+    /// How it reads in a log line or an audit record: `<tenant>/<zone>/<ledger>`, ids only.
     pub fn label(&self) -> String {
-        match &self.authority {
-            Some(authority) => format!("{authority}/{}/{}", self.zone_id, self.ledger_id),
-            None => format!("{}/{}", self.zone_id, self.ledger_id),
-        }
+        format!("{}/{}/{}", self.tenant, self.zone_id, self.ledger_id)
     }
 }
 
-/// Whether a directory name is an authority's: a Host id, 32 lowercase hex digits.
-pub fn is_authority(name: &str) -> bool {
-    name.len() == 32
-        && name
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+/// A tenant's directory under the root, `tenants/<tenant>`.
+pub fn tenant_path(root: &Path, tenant: Tenant) -> PathBuf {
+    root.join(TENANTS).join(tenant.to_string())
 }
 
-/// A Host id as the directory of its mirrors.
+/// A Host id as the coordinator a mirror's identity and its fences name.
 pub fn authority_name(host_id: &[u8; 16]) -> String {
     host_id.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Every mirror currently on disk, whether or not it is still wanted.
 ///
-/// Tolerant by design: a directory that does not look like a mirror is
-/// ignored rather than reported, because the volume belongs to the operator
+/// Tolerant by design: a directory that does not look like a mirror, or a tenant's directory whose
+/// name is no tenant, is ignored rather than reported, because the volume belongs to the operator
 /// and this plane is a guest in it.
 pub fn on_disk(root: &Path) -> Result<Vec<Mirror>> {
     let mut found = Vec::new();
-    let zones = match std::fs::read_dir(root) {
+    let tenants = root.join(TENANTS);
+    let entries = match std::fs::read_dir(&tenants) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(found),
-        Err(error) => return Err(error).context(format!("listing {}", root.display())),
+        Err(error) => return Err(error).context(format!("listing {}", tenants.display())),
     };
 
-    for zone in zones {
-        let zone = zone.with_context(|| format!("listing {}", root.display()))?;
-        if !zone.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+    for tenant in entries {
+        let tenant = tenant.with_context(|| format!("listing {}", tenants.display()))?;
+        let Some(held) = Tenant::parse(&tenant.file_name().to_string_lossy()) else {
             continue;
-        }
-        let name = zone.file_name().to_string_lossy().into_owned();
-        if is_authority(&name) {
-            let Ok(zones) = std::fs::read_dir(zone.path()) else {
-                continue;
-            };
-            for held in zones.flatten() {
-                if held.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
-                    ledgers_in(
-                        &held.path(),
-                        Some(&name),
-                        &held.file_name().to_string_lossy(),
-                        &mut found,
-                    );
-                }
-            }
-        } else {
-            ledgers_in(&zone.path(), None, &name, &mut found);
-        }
+        };
+        found.extend(on_disk_of(root, held));
     }
 
     found.sort();
     Ok(found)
 }
 
-/// The mirrors of one zone directory.
-fn ledgers_in(zone: &Path, authority: Option<&str>, zone_id: &str, found: &mut Vec<Mirror>) {
-    let Ok(ledgers) = std::fs::read_dir(zone) else {
-        return;
-    };
-    for ledger in ledgers.flatten() {
-        if !ledger
-            .file_type()
-            .map(|kind| kind.is_dir())
-            .unwrap_or(false)
-        {
-            continue;
+/// Every mirror of `tenant` on disk, reading that tenant's directory alone, never another's
+/// (`req1-iam-community.md` Tenants on the volume, At rest, by directory).
+pub fn on_disk_of(root: &Path, tenant: Tenant) -> Vec<Mirror> {
+    let zones = tenant_path(root, tenant).join(ZONES);
+    let mut found = Vec::new();
+    for zone in subdirectories(&zones) {
+        for ledger in subdirectories(&zones.join(&zone).join(LEDGERS)) {
+            found.push(Mirror {
+                tenant,
+                zone_id: zone.clone(),
+                ledger_id: ledger,
+            });
         }
-        found.push(Mirror {
-            authority: authority.map(ToOwned::to_owned),
-            zone_id: zone_id.to_owned(),
-            ledger_id: ledger.file_name().to_string_lossy().into_owned(),
-        });
     }
+    found.sort();
+    found
+}
+
+/// The names of the directories below `path`; none when it cannot be read.
+fn subdirectories(path: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect()
 }
 
 /// Removes a mirror the configuration no longer follows — or whose ledger the
@@ -182,14 +172,12 @@ pub fn remove(root: &Path, mirror: &Mirror) -> Result<()> {
     std::fs::remove_dir_all(&resolved)
         .with_context(|| format!("removing {}", resolved.display()))?;
 
-    // A zone directory left empty is noise on the volume, and so is an authority's; removing them
-    // is best-effort and never an error — another mirror may have just landed.
-    if let Some(zone) = resolved.parent() {
-        let _ = std::fs::remove_dir(zone);
-        if mirror.authority.is_some()
-            && let Some(authority) = zone.parent()
-        {
-            let _ = std::fs::remove_dir(authority);
+    // The directories a removal leaves empty, up to the tenant's, are noise on the volume; removing
+    // them is best-effort and never an error — another mirror may have just landed, and a tenant's
+    // directory that holds anything else stays.
+    for empty in resolved.ancestors().skip(1).take(4) {
+        if std::fs::remove_dir(empty).is_err() {
+            break;
         }
     }
 
@@ -247,8 +235,12 @@ mod tests {
     }
 
     fn plant(root: &Path, zone: &str, ledger: &str) -> Mirror {
+        plant_of(root, Tenant::Application, zone, ledger)
+    }
+
+    fn plant_of(root: &Path, tenant: Tenant, zone: &str, ledger: &str) -> Mirror {
         let mirror = Mirror {
-            authority: None,
+            tenant,
             zone_id: zone.to_owned(),
             ledger_id: ledger.to_owned(),
         };
@@ -271,12 +263,27 @@ mod tests {
         plant(&root, "z-1", "l-1");
         plant(&root, "z-1", "l-2");
         plant(&root, "z-2", "l-3");
+        let tenant = Tenant::parse("0198f2aa-0000-7000-8000-000000000077").expect("a tenant");
+        plant_of(&root, tenant, "z-1", "l-1");
         std::fs::write(root.join("stray-file"), b"not a mirror").expect("writes");
+        std::fs::create_dir_all(root.join("tenants/not-a-tenant/zones/z/ledgers/l"))
+            .expect("a stray directory");
+        std::fs::create_dir_all(root.join("fences")).expect("the fences beside the tenants");
 
         let found = on_disk(&root).expect("the listing works");
         assert_eq!(
             found.iter().map(Mirror::label).collect::<Vec<_>>(),
-            vec!["z-1/l-1", "z-1/l-2", "z-2/l-3"]
+            vec![
+                "application/z-1/l-1",
+                "application/z-1/l-2",
+                "application/z-2/l-3",
+                "0198f2aa-0000-7000-8000-000000000077/z-1/l-1",
+            ]
+        );
+        assert_eq!(
+            plant(&root, "z-9", "l-9").path(&root),
+            root.join("tenants/application/zones/z-9/ledgers/l-9"),
+            "a mirror lives under its tenant, its zone and its ledger"
         );
     }
 
@@ -285,11 +292,18 @@ mod tests {
         let root = scratch("remove");
         let mirror = plant(&root, "z-1", "l-1");
 
+        std::fs::write(root.join("tenants/application/ZONE_KEYS"), b"v1\t-\n")
+            .expect("the tenant's zone keys");
+
         remove(&root, &mirror).expect("the mirror is removed");
         assert!(!mirror.path(&root).exists());
         assert!(
-            !root.join("z-1").exists(),
+            !root.join("tenants/application/zones").exists(),
             "an empty zone directory is noise"
+        );
+        assert!(
+            root.join("tenants/application/ZONE_KEYS").exists(),
+            "what else the tenant's directory holds stays"
         );
     }
 
@@ -307,7 +321,7 @@ mod tests {
     fn what_does_not_look_like_a_mirror_is_never_removed() {
         let root = scratch("refuse");
         let stranger = Mirror {
-            authority: None,
+            tenant: Tenant::Application,
             zone_id: "z-1".to_owned(),
             ledger_id: "somebody-elses-data".to_owned(),
         };
@@ -328,7 +342,7 @@ mod tests {
         // and nothing in it.
         let root = scratch("empty");
         let mirror = Mirror {
-            authority: None,
+            tenant: Tenant::Application,
             zone_id: "z-1".to_owned(),
             ledger_id: "l-1".to_owned(),
         };
@@ -358,7 +372,7 @@ mod tests {
         let mirrors: Vec<Mirror> = ["one", "two"]
             .into_iter()
             .map(|ledger| Mirror {
-                authority: Some("a".repeat(32)),
+                tenant: Tenant::Application,
                 zone_id: "zone".to_owned(),
                 ledger_id: ledger.to_owned(),
             })

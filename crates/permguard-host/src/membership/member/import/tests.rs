@@ -13,7 +13,8 @@ use permguard_core::authz::Resource;
 
 use super::*;
 use crate::composition::Payload as _;
-use crate::keys::ring::{CONTROL_ATTEST, Ring};
+use crate::keys::ring::Ring;
+use crate::keys::ring::testing::CONTROL_ATTEST;
 use crate::membership::import::{Checkpoint, CheckpointOrigin, CheckpointRun, Origin, revision};
 use crate::membership::record::Task;
 use crate::membership::task::{TaskContext, TaskHandler, TaskHandlers};
@@ -22,11 +23,11 @@ use crate::membership::tests::{Host, decisions};
 use crate::session::Refusal;
 use crate::time::TimeGuard;
 
-const LEDGER: &str = "plane/data/zone/z1/ledger/l1";
+const LEDGER: &str = "plane/data/tenant/application/profile/native/zone/z1/ledger/l1";
 const RUN: [u8; 16] = [7; 16];
 
 fn who() -> Initiator {
-    Initiator::Principal("spiffe://acme/operators/member".to_owned())
+    Initiator::named("spiffe://acme/operators/member".to_owned())
 }
 
 fn task(task_type: TaskType, task_id: &str) -> Task {
@@ -53,8 +54,8 @@ struct Served {
     asked: Vec<u64>,
     /// How many `origins` requests were answered.
     checkpoints: usize,
-    /// The origin's `data.attest` pins the checkpoint names.
-    pins: Vec<crate::membership::record::RingPin>,
+    /// The origin's `data.attest` keys the checkpoint names.
+    keys: Vec<Vec<u8>>,
     /// Another coordinator or ledger the checkpoint names, when set.
     coordinator: Option<[u8; 16]>,
     resource: Option<String>,
@@ -98,7 +99,7 @@ impl TaskHandler for Provider {
                         .map(|origin| CheckpointOrigin {
                             host_id: origin.host_id,
                             runs: served.runs.clone(),
-                            pins: served.pins.clone(),
+                            keys: served.keys.clone(),
                         })
                         .collect(),
                     issued_at: permguard_core::time::unix_now(),
@@ -150,7 +151,7 @@ struct Engine {
     held: Mutex<u64>,
     /// The answer to a body, by sequence; admitted through it by default.
     answers: Mutex<Vec<(u64, Imported)>>,
-    /// What was ingested: the origin's membership, epoch, host and pins, and the body.
+    /// What was ingested: the origin's membership, epoch, host and keys, and the body.
     ingested: Mutex<Vec<Ingested>>,
     state: Mutex<Option<State>>,
     /// The checkpoint the kept state held as each body was ingested.
@@ -179,7 +180,7 @@ impl StreamImport for Engine {
             origin.membership_id,
             origin.epoch,
             origin.host_id,
-            origin.pins.len(),
+            origin.keys.len(),
             body.to_vec(),
         ));
         let seq: u64 = String::from_utf8_lossy(body)
@@ -262,7 +263,7 @@ async fn world_of(tag: &str) -> World {
     let o = Side::new(&format!("{tag}-o"), false);
     let import_id = active_with(&c, &m, task(TaskType::EventsImport, "import"), &[], &[]).await;
     let ship_id = active_with(&c, &o, task(TaskType::EventsShip, "events"), &[], &[]).await;
-    let (shipping, envelope, _) = c
+    let (_, envelope, _) = c
         .host
         .store
         .membership(&ship_id)
@@ -276,11 +277,14 @@ async fn world_of(tag: &str) -> World {
             membership_id: ship_id,
             manifest: envelope,
         }];
-        served.pins = shipping
-            .ring_pins
+        // The keys the origin's space registered at the coordinator: its `data.attest` set's.
+        served.keys = o
+            .host
+            .statement(crate::keys::ring::DATA_ATTEST)
+            .keys
             .iter()
-            .filter(|pin| pin.owner == Role::Member)
-            .cloned()
+            .filter_map(|text| crate::membership::public_of(text))
+            .map(|(_, _, public)| public)
             .collect();
         served.runs = vec![CheckpointRun {
             run: RUN,
@@ -299,8 +303,29 @@ async fn world_of(tag: &str) -> World {
     }
 }
 
+/// The Data Plane's receipt of what is imported: everything kept, or every batch refused with
+/// `code`.
+struct Receipt(Option<&'static str>);
+
+impl crate::composition::RunReceipt for Receipt {
+    fn receives(&self, resource: &Resource) -> Result<(), crate::session::Refusal> {
+        match self.0 {
+            None => Ok(()),
+            Some(code) => Err(crate::session::Refusal {
+                code,
+                reason: format!("`{resource}` is not kept"),
+            }),
+        }
+    }
+}
+
 impl World {
     async fn pass(&self, engine: &Arc<Engine>) -> usize {
+        self.pass_kept(engine, None).await
+    }
+
+    /// A pass whose Data Plane refuses every batch with `refused`, or keeps them.
+    async fn pass_kept(&self, engine: &Arc<Engine>, refused: Option<&'static str>) -> usize {
         let connector = Loopback {
             member: &self.m,
             coordinator: &self.c,
@@ -312,10 +337,38 @@ impl World {
                 &Importing {
                     engine: Arc::clone(engine) as Arc<dyn StreamImport>,
                     ledgers: vec![Resource::parse(LEDGER).expect("a ledger")],
+                    receipt: Arc::new(Receipt(refused)),
                 },
             )
             .await
     }
+}
+
+/// SEC-024, Tenants on the volume (Filed on receipt): a Data Plane keeps the history it imports
+/// over `events.import` only for a zone and a ledger it holds, under a fence that takes it: a
+/// ledger it does not hold, deleted or never created, or of a tenant fenced `deleting`, is refused
+/// `ledger_not_held`, one of a tenant fenced `suspended` `tenant_fenced`, and nothing of either is
+/// kept; once kept again, the next pass imports what it skipped.
+#[tokio::test]
+async fn sec_024_a_ledger_the_data_plane_does_not_hold_is_imported_nowhere() {
+    let world = world_of("import-receipt").await;
+    let engine = Arc::new(Engine::default());
+    for refused in [
+        permguard_core::codes::stream::LEDGER_NOT_HELD,
+        permguard_core::codes::iam::TENANT_FENCED,
+    ] {
+        assert_eq!(
+            world.pass_kept(&engine, Some(refused)).await,
+            0,
+            "{refused}"
+        );
+        assert!(
+            engine.ingested.lock().expect("lock").is_empty(),
+            "{refused}: nothing kept"
+        );
+    }
+    assert_eq!(world.pass_kept(&engine, None).await, 3);
+    assert_eq!(engine.ingested.lock().expect("lock").len(), 3);
 }
 
 #[tokio::test]
@@ -337,11 +390,11 @@ async fn a_pass_verifies_the_checkpoint_and_imports_each_batch_past_what_is_held
     assert!(
         ingested
             .iter()
-            .all(|(membership_id, epoch, host, pins, _)| {
+            .all(|(membership_id, epoch, host, keys, _)| {
                 *membership_id == origin.membership_id
                     && *epoch == 1
                     && *host == world.o.host.identity.host_id()
-                    && *pins == 1
+                    && *keys == 1
             }),
         "under the origin's membership, epoch and data.attest pin"
     );
@@ -527,16 +580,15 @@ async fn a_checkpoint_for_another_session_or_an_unverifiable_origin_imports_noth
 }
 
 #[tokio::test]
-async fn the_checkpoints_pins_verify_the_batches_not_the_manifests_alone() {
-    // A set the origin rotated away from, signed into the checkpoint beside the current one.
+async fn the_checkpoints_keys_verify_the_batches_not_the_manifests_alone() {
+    // A key the origin rotated away from, signed into the checkpoint beside the current one.
     let world = world_of("import-retired").await;
-    let retired = crate::membership::record::RingPin {
-        epoch: 0,
-        key_set_digest: [0xAA; 32],
-        binding: vec![0xAA; 8],
-        ..world.served.lock().expect("lock").pins[0].clone()
-    };
-    world.served.lock().expect("lock").pins.insert(0, retired);
+    world
+        .served
+        .lock()
+        .expect("lock")
+        .keys
+        .insert(0, vec![0xAA; 32]);
     let engine = Arc::new(Engine::default());
     assert_eq!(world.pass(&engine).await, 3);
     assert!(
@@ -546,7 +598,7 @@ async fn the_checkpoints_pins_verify_the_batches_not_the_manifests_alone() {
             .expect("lock")
             .iter()
             .all(|held| held.3 == 2),
-        "every set the checkpoint names"
+        "every key the checkpoint names"
     );
 }
 
@@ -563,7 +615,11 @@ async fn an_answer_the_checkpoint_does_not_sign_is_refused_whole() {
         ),
         (
             "ledger",
-            Box::new(|served| served.resource = Some("plane/data/zone/z1/ledger/l2".to_owned())),
+            Box::new(|served| {
+                served.resource = Some(
+                    "plane/data/tenant/application/profile/native/zone/z1/ledger/l2".to_owned(),
+                )
+            }),
         ),
         (
             "unsigned",

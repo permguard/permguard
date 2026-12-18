@@ -17,6 +17,7 @@
 //! | `a_file_is_published_once`         | the same again is the first; others are refused         |
 //! | `runs_are_listed`                  | by resource, producer and run                           |
 //! | `opens_together_append_one_journal`| one holder at a time: no index given twice              |
+//! | `a_run_is_located_in_its_tenant`   | among that tenant's runs alone, never another tenant's  |
 
 #![allow(clippy::expect_used, clippy::panic)]
 
@@ -25,13 +26,15 @@ use std::sync::{Arc, Barrier};
 use super::super::StreamError;
 use super::store::Runs;
 
-const COMPONENT: &str = "c0ffee";
+const COMPONENT: &str = "tenants/application/c0ffee";
+/// A resource of another tenant.
+const OTHER_TENANT: &str = "tenants/0198f2aa-0000-7000-8000-000000000099/beef";
 const PRODUCER: &str = "0102030405060708090a0b0c0d0e0f10";
 const RUN: &str = "a1a2a3a4a5a6a7a8a9aaabacadaeafb0";
 const OTHER_RUN: &str = "b1b2b3b4b5b6b7b8b9babbbcbdbebfc0";
 
 /// Runs every case, each on the runs `make` has just made empty.
-pub fn run<R: Runs + ?Sized>(make: &dyn Fn() -> Arc<R>) {
+pub fn run<R: Runs + 'static>(make: &dyn Fn() -> Arc<R>) {
     nothing_is_held(&*make());
     a_journal_keeps_its_frames(&*make());
     a_prefix_goes(&*make());
@@ -39,6 +42,7 @@ pub fn run<R: Runs + ?Sized>(make: &dyn Fn() -> Arc<R>) {
     a_file_is_published_once(&*make());
     runs_are_listed(&*make());
     opens_together_append_one_journal(&make());
+    a_run_is_located_in_its_tenant(make());
 }
 
 fn nothing_is_held<R: Runs + ?Sized>(runs: &R) {
@@ -228,7 +232,11 @@ fn a_file_is_published_once<R: Runs + ?Sized>(runs: &R) {
 }
 
 fn runs_are_listed<R: Runs + ?Sized>(runs: &R) {
-    for (component, run) in [(COMPONENT, RUN), (COMPONENT, OTHER_RUN), ("beef", RUN)] {
+    for (component, run) in [
+        (COMPONENT, RUN),
+        (COMPONENT, OTHER_RUN),
+        (OTHER_TENANT, RUN),
+    ] {
         drop(
             runs.open(component, PRODUCER, run, true)
                 .expect("opened")
@@ -237,7 +245,7 @@ fn runs_are_listed<R: Runs + ?Sized>(runs: &R) {
     }
     let mut components = runs.components().expect("listed");
     components.sort();
-    assert_eq!(components, ["beef", COMPONENT]);
+    assert_eq!(components, [OTHER_TENANT, COMPONENT]);
     assert_eq!(runs.producers(COMPONENT).expect("listed"), [PRODUCER]);
     let mut held = runs.runs(COMPONENT, PRODUCER).expect("listed");
     held.sort();
@@ -245,6 +253,23 @@ fn runs_are_listed<R: Runs + ?Sized>(runs: &R) {
     assert!(runs.runs("absent", PRODUCER).expect("listed").is_empty());
     runs.release_reserve(COMPONENT, PRODUCER).expect("released");
     runs.keep_reserve(COMPONENT, PRODUCER);
+    // Deleting a tenant removes its runs whole, and no other tenant's (Tenants on the volume).
+    assert!(
+        runs.remove_tenant("0198f2aa-0000-7000-8000-000000000099")
+            .expect("removed")
+    );
+    assert_eq!(runs.components().expect("listed"), [COMPONENT]);
+    assert!(
+        runs.peek(OTHER_TENANT, PRODUCER, RUN)
+            .expect("answered")
+            .is_none()
+    );
+    assert!(
+        !runs
+            .remove_tenant("0198f2aa-0000-7000-8000-000000000099")
+            .expect("answered"),
+        "nothing left to remove"
+    );
 }
 
 fn opens_together_append_one_journal<R: Runs + ?Sized>(runs: &Arc<R>) {
@@ -288,5 +313,121 @@ fn opens_together_append_one_journal<R: Runs + ?Sized>(runs: &Arc<R>) {
             .enumerate()
             .all(|(n, frame)| frame.index == n as u64),
         "every frame its own index, none twice, none skipped"
+    );
+}
+
+/// A record of the case's consumer: its bytes.
+struct Bytes;
+
+impl super::super::RecordCodec for Bytes {
+    type Record = Vec<u8>;
+
+    fn encode(&self, record: &Vec<u8>) -> Result<Vec<u8>, String> {
+        Ok(record.clone())
+    }
+
+    fn decode(&self, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        Ok(bytes.to_vec())
+    }
+}
+
+/// SEC-023, SEC-042, CL CLI (`decisions … --pdp`: only that tenant's data is read): a stream
+/// read locates a producer's run among the runs of the tenant it names alone, listing that
+/// tenant's components only; the same producer and run under another tenant is, to it, no run.
+fn a_run_is_located_in_its_tenant(runs: Arc<dyn Runs>) {
+    use permguard_core::identifier::Tenant;
+    use permguard_host::composition::StreamConsumerReads as _;
+
+    use super::super::anchor::{ANCHOR, Anchor};
+    use super::super::{Consumer, Descriptor, ResourceShape, Retention};
+
+    let descriptor = Descriptor {
+        plane: "data".to_owned(),
+        stream_type: "decisions".to_owned(),
+        version: 1,
+        batch_typ: permguard_core::domains::protected::DECISION_BATCH,
+        record_domain: permguard_core::domains::digest::DECISION_RECORD,
+        codec_version: 1,
+        event_types: Vec::new(),
+        resource_shape: ResourceShape::Ledger,
+        max_record_bytes: 4096,
+        max_batch_records: 100,
+        retention: Retention::Evidence,
+        subscription_required: true,
+        ring: permguard_host::keys::ring::DATA_ATTEST,
+        task: None,
+    };
+    let consumer = Consumer::new(
+        Arc::clone(&runs),
+        descriptor.clone(),
+        Bytes,
+        Arc::new(permguard_host::time::TimeGuard::system(
+            std::time::Duration::from_secs(5),
+        )),
+    );
+    let other = Tenant::parse("0198f2aa-0000-7000-8000-000000000099").expect("a tenant");
+    let producer = [0x01; 16];
+    let (ours, theirs) = ([0xa1; 16], [0xb1; 16]);
+    let digest = |fill: &str| format!("sha256:{}", fill.repeat(64));
+    let held = |tenant: Tenant, run: [u8; 16]| {
+        let resource =
+            permguard_core::authz::Resource::ledger("data", tenant, "zone-a", "ledger-a");
+        let component = descriptor
+            .key(&resource, producer)
+            .expect("a key")
+            .consumer_component();
+        let opened = runs
+            .open(
+                &component,
+                &permguard_core::encoding::hex(&producer),
+                &permguard_core::encoding::hex(&run),
+                true,
+            )
+            .expect("opened")
+            .expect("made");
+        let anchor = Anchor {
+            resource: resource.to_string(),
+            run,
+            low_watermark: 2,
+            through: 1,
+            terminal_head: digest("a"),
+            covering: vec![digest("b")],
+            signers: vec![super::super::producer::Span {
+                from_seq: 1,
+                kid: "kid".to_owned(),
+                jwk: "{}".to_owned(),
+            }],
+            checkpoint: Vec::new(),
+        };
+        opened
+            .replace_view(ANCHOR, &anchor.encode().expect("an anchor"))
+            .expect("kept");
+        resource
+    };
+    let application = held(Tenant::Application, ours);
+    let another = held(other, theirs);
+    assert_eq!(
+        consumer
+            .locate(Tenant::Application, &producer, &ours)
+            .expect("located"),
+        Some(application)
+    );
+    assert_eq!(
+        consumer.locate(other, &producer, &theirs).expect("located"),
+        Some(another)
+    );
+    assert_eq!(
+        consumer
+            .locate(Tenant::Application, &producer, &theirs)
+            .expect("read"),
+        None,
+        "the run of another tenant"
+    );
+    assert_eq!(
+        consumer
+            .locate(Tenant::Administration, &producer, &ours)
+            .expect("read"),
+        None,
+        "a tenant that holds no run"
     );
 }

@@ -37,7 +37,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use sha2::{Digest as _, Sha256};
 
 use permguard_core::authz::Resource;
-use permguard_host::membership::record::{RingPin, RingStatement};
+use permguard_host::membership::record::RingStatement;
 use permguard_objects::cbor::Value;
 
 use super::batch::{GENESIS_HEAD, KeyView, SealedBatch, digest_string};
@@ -342,7 +342,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The name a cutover and an incident give a stream: its plane, type, resource digest and run.
+/// The name an incident gives a stream: its plane, type, resource digest and run.
 fn stream_name(key: &StreamKey, run: &[u8; 16]) -> String {
     format!(
         "{}/{}/{}/{}",
@@ -455,7 +455,7 @@ impl<C: RecordCodec> Consumer<C> {
     /// Where `key`'s runs are kept: its resource's component and its producer, as the store
     /// names them.
     fn place_of(key: &StreamKey) -> (String, String) {
-        (key.resource_component(), hex(&key.producer_host_id))
+        (key.consumer_component(), hex(&key.producer_host_id))
     }
 
     /// `key`'s run `run_id`, read without opening its journal; `None` when absent.
@@ -581,7 +581,7 @@ impl<C: RecordCodec> Consumer<C> {
             };
             return work(&mut held).map(Some);
         }
-        let at = (key.resource_component(), key.producer_host_id, run_id);
+        let at = (key.consumer_component(), key.producer_host_id, run_id);
         if !all.contains_key(&at) {
             let Some(opened) = self.open(key, run_id, create)? else {
                 return Ok(None);
@@ -596,6 +596,19 @@ impl<C: RecordCodec> Consumer<C> {
             all.remove(&at);
         }
         done.map(Some)
+    }
+
+    /// Removes every run of `tenant`'s resources, `tenants/<tenant>/` whole: the runs held open
+    /// of it are let go first, so nothing writes into what is removed (Tenants on the volume,
+    /// deleting a tenant). Answers whether any was held.
+    pub fn forget_tenant(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+    ) -> Result<bool, StreamError> {
+        let mut all = lock(&self.held);
+        let prefix = format!("{}/{tenant}/", store::TENANTS);
+        all.retain(|(component, _, _), _| !component.starts_with(&prefix));
+        self.runs.remove_tenant(&tenant.to_string())
     }
 
     /// The consumer of `descriptor` over `runs`, on whatever backend keeps them: how a process
@@ -750,7 +763,8 @@ impl<C: RecordCodec> Consumer<C> {
         ) else {
             return unverifiable();
         };
-        // The ring pin, then the key in the pinned set.
+        // The key the batch names, of the member's set of the descriptor's kind, and one its
+        // space registered here (Key registration, step 3).
         let (Ok(kid), Ok(claimed)) = (batch.kid(), batch.envelope_unverified()) else {
             return unverifiable();
         };
@@ -758,11 +772,7 @@ impl<C: RecordCodec> Consumer<C> {
             return unverifiable();
         };
         let stream = stream_name(&key, &run);
-        let pins: Vec<RingPin> = (shipping.pins)(&stream, claimed.first_seq);
-        if !pins.iter().any(|pin| {
-            pin.ring == self.descriptor.ring
-                && permguard_host::membership::statement_matches(&statement, pin).is_ok()
-        }) {
+        if !permguard_host::keys::ring::of_kind(&statement.ring, self.descriptor.ring) {
             return unverifiable();
         }
         let Some(jwk) = statement
@@ -773,6 +783,11 @@ impl<C: RecordCodec> Consumer<C> {
         else {
             return unverifiable();
         };
+        let registered = permguard_host::keys::bundle::public_of(&jwk)
+            .is_some_and(|(_, public)| (shipping.registered)(&public));
+        if !registered {
+            return unverifiable();
+        }
         // The signature, the batch's commitments, then the task the batch names.
         let Ok((envelope, records)) = batch.verify(
             std::slice::from_ref(&jwk),
@@ -796,7 +811,7 @@ impl<C: RecordCodec> Consumer<C> {
             if envelope.membership_id.as_deref() != Some(membership.as_str()) {
                 return unverifiable();
             }
-            // The run's fence epoch is the one it was opened under: a re-pin moves the lease's
+            // The run's fence epoch is the one it was opened under: a revision moves the lease's
             // on while the run goes on, so an earlier epoch of the same membership is the run's
             // own; a later one no lease has issued (after the review). A restored volume is
             // fenced by the lease's epoch and boot id before its batches arrive (WP-4.3).
@@ -952,7 +967,7 @@ impl<C: RecordCodec> Consumer<C> {
             }
         };
         // Durable before the answer: the statement, the batch file, the span, the records, STATE.
-        // The statement is kept by its digest, so a batch delivered again under a re-pinned set
+        // The statement is kept by its digest, so a batch delivered again under a set bound again
         // adds the new one beside the first (WP-6.2c1).
         let name = format!("{}.cbor", hex(&Sha256::digest(statement)));
         held.store.publish(STATEMENTS, &name, statement)?;
@@ -1305,6 +1320,10 @@ impl Runs for Reopened {
         self.0.components()
     }
 
+    fn components_of(&self, tenant: &str) -> Result<Vec<String>, StreamError> {
+        self.0.components_of(tenant)
+    }
+
     fn producers(&self, component: &str) -> Result<Vec<String>, StreamError> {
         self.0.producers(component)
     }
@@ -1319,5 +1338,9 @@ impl Runs for Reopened {
 
     fn keep_reserve(&self, component: &str, producer: &str) {
         self.0.keep_reserve(component, producer);
+    }
+
+    fn remove_tenant(&self, tenant: &str) -> Result<bool, StreamError> {
+        self.0.remove_tenant(tenant)
     }
 }

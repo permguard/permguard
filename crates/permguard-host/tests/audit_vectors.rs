@@ -53,9 +53,11 @@ fn the_checkpoint_is_the_bytes_the_independent_generator_computed() {
         phase: None,
         host_id,
         boot_id: hex(&v["boot_id"]).try_into().expect("16 bytes"),
+        plane_id: None,
         component: "control-plane".to_owned(),
         action: "zone.created".to_owned(),
         principal: "catalog".to_owned(),
+        issuer: None,
         resource: "plane/control".to_owned(),
         target: None,
         outcome: "ok".to_owned(),
@@ -65,6 +67,8 @@ fn the_checkpoint_is_the_bytes_the_independent_generator_computed() {
         at: AT,
         monotonic_offset: 1500,
         previous: genesis(),
+        audit_plane: None,
+        key: None,
     };
     assert_eq!(
         record.encode().expect("encodes"),

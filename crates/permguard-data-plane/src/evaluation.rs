@@ -204,11 +204,17 @@ pub async fn evaluate(
             if wire.request_id.is_none() {
                 wire.request_id = request_id;
             }
+            // The tenant the request names, `application` when it names none: read, not looked
+            // up, so a malformed one is the caller's to fix before anything is authorized.
+            let tenant = permguard_core::identifier::Tenant::named(wire.tenant.as_deref())
+                .map_err(Refused::Failed)?;
             // Authorization before evaluation, and before the mirror is looked up (WP-2.4, P8).
             let authorized = crate::authz::gate::evaluation(
                 services.authorization,
                 actor,
                 services.decider.root(),
+                services.decider.fence_timeout(),
+                tenant,
                 wire.zone.as_deref(),
                 wire.ledger.as_deref(),
             )
@@ -235,11 +241,35 @@ pub async fn evaluate(
             }
             #[cfg(feature = "event-evidence")]
             {
+                // The tenant the submission names beside its zone, `application` when it names
+                // none, read before anything is authorized, as a decision request's is.
+                let tenant = permguard_core::identifier::Tenant::named(
+                    wire.store
+                        .as_ref()
+                        .and_then(|store| store.tenant.as_deref()),
+                )
+                .map_err(Refused::Failed)?;
                 // Authorization before anything is read or written, and the source the occurrence
                 // is recorded under: the principal the gate authorized (WP-6.2a).
-                let (source, authorized) =
-                    crate::temporal::gate(services.authorization, actor, submitter.root(), &wire)
-                        .map_err(Refused::Denied)?;
+                let (source, authorized) = crate::temporal::gate(
+                    services.authorization,
+                    actor,
+                    submitter.decider(),
+                    tenant,
+                    &wire,
+                )
+                .map_err(Refused::Denied)?;
+                // Past `expire_after` every call on the zone is refused, a submission, which reads
+                // the zone's keys, as a decision is (Revocation bounds).
+                if let Some(ids) = &authorized {
+                    crate::authz::gate::unexpired(
+                        submitter.root(),
+                        tenant,
+                        ids,
+                        submitter.decider().expire_after(),
+                    )
+                    .map_err(Refused::Failed)?;
+                }
                 let token_status = actor.token_status();
                 submitter
                     .submit(&wire, &source, token_status.as_ref(), authorized.as_ref())

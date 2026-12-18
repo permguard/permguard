@@ -131,7 +131,7 @@
           "category": "decisions",
           "credential": "access token",
           "operation": "decision.evaluate",
-          "target": "plane/data/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/data/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -259,7 +259,7 @@
           "category": "decisions",
           "credential": "access token",
           "operation": "decision.evaluate",
-          "target": "plane/data/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/data/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -294,6 +294,14 @@
         "type": "object",
         "description": "A decision request. Closed to members it does not declare.",
         "properties": {
+          "tenant": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tenant the zone belongs to: `administration`, `application` or a UUID in lower case; `application` when absent. The zone and the ledger are looked for among that tenant's alone.",
+            "x-grpc-field": "tenant"
+          },
           "zone": {
             "type": [
               "string",

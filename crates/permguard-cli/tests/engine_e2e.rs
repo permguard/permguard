@@ -51,6 +51,7 @@ impl EngineRemote {
             key: Ed25519KeyPair::from_pkcs8(doc.as_ref()).unwrap(),
             enabled: permguard_languages::registry::Enabled::everything(),
             identity: LedgerIdentity {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone_id: "zone-guid".into(),
                 ledger_id: ledger_id.into(),
             },
@@ -113,7 +114,7 @@ impl EngineRemote {
 fn kid_of(key: &Ed25519KeyPair) -> String {
     use permguard_objects::crypto::{suite::Suite, thumbprint};
     thumbprint::kid(
-        "control.attest",
+        permguard_host::keys::ring::testing::CONTROL_ATTEST,
         &thumbprint::jwk_thumbprint(Suite::Ed25519Sha256V1, key.public_key().as_ref())
             .expect("a thumbprint"),
     )
@@ -253,7 +254,8 @@ fn the_whole_developer_flow() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            url: "test://".into(),
+            identifier: "permguard://localhost/global/local/control-plane/local".into(),
+            url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
         },
@@ -262,7 +264,14 @@ fn the_whole_developer_flow() {
 
     // Checkout binds the ledger (resolving names to GUIDs) — the ref does not exist yet, so the
     // ledger is bound empty and there is nothing to pull.
-    let checkout = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    let checkout = ws_a.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    );
     assert_eq!(checkout.expect("an empty ledger is bound").counter, 0);
 
     // Plan: two creates, one per language.
@@ -292,7 +301,14 @@ fn the_whole_developer_flow() {
     // A clone materializes the manifest and every policy file.
     std::fs::remove_file(dir_b.join("manifest.yml")).unwrap();
     let pulled = ws_b
-        .checkout(&remote, "origin", "delivery", "main-ledger", "main")
+        .checkout(
+            &remote,
+            "origin",
+            "application",
+            "delivery",
+            "main-ledger",
+            "main",
+        )
         .unwrap();
     assert_eq!(pulled.counter, 1);
     assert!(
@@ -391,7 +407,8 @@ fn checking_out_another_ledger_does_not_keep_the_previous_ledgers_checkpoint() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            url: "test://".into(),
+            identifier: "permguard://localhost/global/local/control-plane/local".into(),
+            url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
         },
@@ -399,7 +416,7 @@ fn checking_out_another_ledger_does_not_keep_the_previous_ledgers_checkpoint() {
     ws.save_config(&config).unwrap();
 
     // Bound to the first ledger and applied: counter 1, and a checkpoint that says so.
-    let _ = ws.checkout(&source, "origin", "acme", "source", "main");
+    let _ = ws.checkout(&source, "origin", "application", "acme", "source", "main");
     assert_eq!(
         ws.apply(&source, "alice@acme.com", "first")
             .unwrap()
@@ -413,7 +430,7 @@ fn checking_out_another_ledger_does_not_keep_the_previous_ledgers_checkpoint() {
     // published under the wrong name, and `init` gives the workspace a shape again without
     // touching the binding.
     let switched = ws
-        .checkout(&empty, "origin", "acme", "empty", "main")
+        .checkout(&empty, "origin", "application", "acme", "empty", "main")
         .unwrap();
     assert!(
         switched
@@ -489,13 +506,14 @@ fn a_checkout_refuses_to_carry_unapplied_work_into_another_ledger() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            url: "test://".into(),
+            identifier: "permguard://localhost/global/local/control-plane/local".into(),
+            url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
         },
     );
     ws.save_config(&config).unwrap();
-    let _ = ws.checkout(&source, "origin", "acme", "source", "main");
+    let _ = ws.checkout(&source, "origin", "application", "acme", "source", "main");
     ws.apply(&source, "alice@acme.com", "first").unwrap();
 
     // One more policy, not applied.
@@ -507,7 +525,7 @@ fn a_checkout_refuses_to_carry_unapplied_work_into_another_ledger() {
         )
         .unwrap();
     let refused = ws
-        .checkout(&other, "origin", "acme", "other", "main")
+        .checkout(&other, "origin", "application", "acme", "other", "main")
         .expect_err("unapplied work does not travel");
     assert!(
         refused.message.contains("not applied") && refused.message.contains("1 to create"),
@@ -515,7 +533,9 @@ fn a_checkout_refuses_to_carry_unapplied_work_into_another_ledger() {
         refused.message
     );
     assert!(
-        refused.message.contains("origin/acme/source"),
+        refused
+            .message
+            .contains("origin/tenants/application/profile/native/zones/acme/ledgers/source"),
         "the refusal names what the tree still tracks: {}",
         refused.message
     );
@@ -560,13 +580,14 @@ fn a_clean_checkout_replaces_the_tree_with_the_other_ledgers() {
     config_b.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            url: "test://".into(),
+            identifier: "permguard://localhost/global/local/control-plane/local".into(),
+            url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
         },
     );
     ws_b.save_config(&config_b).unwrap();
-    let _ = ws_b.checkout(&other, "origin", "acme", "other", "main");
+    let _ = ws_b.checkout(&other, "origin", "application", "acme", "other", "main");
     assert_eq!(
         ws_b.apply(&other, "bob@acme.com", "first").unwrap().counter,
         1
@@ -592,17 +613,18 @@ fn a_clean_checkout_replaces_the_tree_with_the_other_ledgers() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            url: "test://".into(),
+            identifier: "permguard://localhost/global/local/control-plane/local".into(),
+            url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
         },
     );
     ws.save_config(&config).unwrap();
-    let _ = ws.checkout(&source, "origin", "acme", "source", "main");
+    let _ = ws.checkout(&source, "origin", "application", "acme", "source", "main");
     ws.apply(&source, "alice@acme.com", "first").unwrap();
 
     let switched = ws
-        .checkout(&other, "origin", "acme", "other", "main")
+        .checkout(&other, "origin", "application", "acme", "other", "main")
         .unwrap();
     assert_eq!(switched.counter, 1, "the other ledger's head: {switched:?}");
     assert!(
@@ -664,7 +686,14 @@ fn a_pull_does_not_advance_over_a_conflict() {
         .write("cedar/billing.cedar", CEDAR.as_bytes())
         .unwrap();
     store_a.write("rego/routes.rego", REGO.as_bytes()).unwrap();
-    let _ = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    let _ = ws_a.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    );
     assert_eq!(
         ws_a.apply(&remote, "a@acme.com", "base").unwrap().counter,
         1
@@ -674,8 +703,15 @@ fn a_pull_does_not_advance_over_a_conflict() {
     let store_b = FsStore::new(scratch("conflict-b"));
     let ws_b = bind(&store_b);
     std::fs::remove_file(store_b.root().join("manifest.yml")).unwrap();
-    ws_b.checkout(&remote, "origin", "delivery", "main-ledger", "main")
-        .unwrap();
+    ws_b.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    )
+    .unwrap();
 
     // Both edit the same policy, differently. Author one gets there first.
     store_a
@@ -755,7 +791,14 @@ fn an_unaliased_policy_changed_on_both_sides_is_a_conflict() {
     store_a
         .write("cedar/alice.cedar", UNALIASED.as_bytes())
         .unwrap();
-    let _ = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    let _ = ws_a.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    );
     assert_eq!(
         ws_a.apply(&remote, "a@acme.com", "base").unwrap().counter,
         1
@@ -764,8 +807,15 @@ fn an_unaliased_policy_changed_on_both_sides_is_a_conflict() {
     let store_b = FsStore::new(scratch("unaliased-b"));
     let ws_b = bind(&store_b);
     std::fs::remove_file(store_b.root().join("manifest.yml")).unwrap();
-    ws_b.checkout(&remote, "origin", "delivery", "main-ledger", "main")
-        .unwrap();
+    ws_b.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    )
+    .unwrap();
     let files = cedar_files(&store_b);
     assert_eq!(files.len(), 1, "{files:?}");
     let held = format!("cedar/{}", files[0]);
@@ -820,8 +870,15 @@ fn an_unaliased_policy_changed_on_both_sides_is_a_conflict() {
     let store_c = FsStore::new(scratch("unaliased-c"));
     let ws_c = bind(&store_c);
     std::fs::remove_file(store_c.root().join("manifest.yml")).unwrap();
-    ws_c.checkout(&remote, "origin", "delivery", "main-ledger", "main")
-        .unwrap();
+    ws_c.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    )
+    .unwrap();
     assert_eq!(cedar_files(&store_c).len(), 1, "one policy for alice");
 
     // A remote edit of a policy this workspace left alone lands without a conflict.
@@ -889,7 +946,14 @@ fn an_unaliased_policy_deleted_here_and_edited_there_is_a_conflict() {
         .write("cedar/carol.cedar", carol.as_bytes())
         .unwrap();
     store_a.write("cedar/bob.cedar", bob.as_bytes()).unwrap();
-    let _ = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    let _ = ws_a.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    );
     assert_eq!(
         ws_a.apply(&remote, "a@acme.com", "base").unwrap().counter,
         1
@@ -898,8 +962,15 @@ fn an_unaliased_policy_deleted_here_and_edited_there_is_a_conflict() {
     let store_b = FsStore::new(scratch("unaliased-deleted-b"));
     let ws_b = bind(&store_b);
     std::fs::remove_file(store_b.root().join("manifest.yml")).unwrap();
-    ws_b.checkout(&remote, "origin", "delivery", "main-ledger", "main")
-        .unwrap();
+    ws_b.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    )
+    .unwrap();
     let alice = cedar_file_holding(&store_b, "alice").unwrap();
 
     // Author one narrows alice; author two revokes it.
@@ -945,8 +1016,15 @@ fn an_unaliased_policy_deleted_here_and_edited_there_is_a_conflict() {
     let store_c = FsStore::new(scratch("unaliased-deleted-c"));
     let ws_c = bind(&store_c);
     std::fs::remove_file(store_c.root().join("manifest.yml")).unwrap();
-    ws_c.checkout(&remote, "origin", "delivery", "main-ledger", "main")
-        .unwrap();
+    ws_c.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    )
+    .unwrap();
     assert_eq!(
         cedar_file_holding(&store_c, "alice"),
         None,
@@ -998,7 +1076,14 @@ fn a_pull_refuses_a_policy_the_workspace_ignore_file_hides() {
     store_a
         .write("cedar/alice.cedar", alice.as_bytes())
         .unwrap();
-    let _ = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    let _ = ws_a.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    );
     assert_eq!(
         ws_a.apply(&remote, "a@acme.com", "base").unwrap().counter,
         1
@@ -1007,8 +1092,15 @@ fn a_pull_refuses_a_policy_the_workspace_ignore_file_hides() {
     let store_b = FsStore::new(scratch("ignored-draft-b"));
     let ws_b = bind(&store_b);
     std::fs::remove_file(store_b.root().join("manifest.yml")).unwrap();
-    ws_b.checkout(&remote, "origin", "delivery", "main-ledger", "main")
-        .unwrap();
+    ws_b.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    )
+    .unwrap();
     let ignores = String::from_utf8(store_b.read(".permguardignore").unwrap().unwrap()).unwrap();
     store_b
         .write(
@@ -1077,7 +1169,8 @@ fn bind(store: &FsStore) -> Workspace<'_> {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            url: "test://".into(),
+            identifier: "permguard://localhost/global/local/control-plane/local".into(),
+            url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
         },
@@ -1106,7 +1199,14 @@ fn a_pull_advances_one_policy_of_a_file_and_keeps_the_rest() {
         .write("cedar/documents.cedar", DOCUMENTS.as_bytes())
         .unwrap();
     store_a.write("rego/routes.rego", REGO.as_bytes()).unwrap();
-    let _ = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    let _ = ws_a.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    );
     assert_eq!(
         ws_a.apply(&remote, "a@acme.com", "base").unwrap().counter,
         1
@@ -1117,7 +1217,14 @@ fn a_pull_advances_one_policy_of_a_file_and_keeps_the_rest() {
     let ws_b = bind(&store_b);
     std::fs::remove_file(store_b.root().join("manifest.yml")).unwrap();
     let cloned = ws_b
-        .checkout(&remote, "origin", "delivery", "main-ledger", "main")
+        .checkout(
+            &remote,
+            "origin",
+            "application",
+            "delivery",
+            "main-ledger",
+            "main",
+        )
         .unwrap();
     for file in [
         "cedar/document-readers.cedar",
@@ -1235,7 +1342,14 @@ fn a_pull_lands_a_remote_edit_in_a_crlf_workspace() {
         .write("cedar/model.cedarschema", crlf(SCHEMA).as_bytes())
         .unwrap();
     store_a.write("rego/routes.rego", REGO.as_bytes()).unwrap();
-    let _ = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    let _ = ws_a.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    );
     assert_eq!(
         ws_a.apply(&remote, "a@acme.com", "base").unwrap().counter,
         1
@@ -1245,8 +1359,15 @@ fn a_pull_lands_a_remote_edit_in_a_crlf_workspace() {
     let store_b = FsStore::new(scratch("crlf-pull-b"));
     let ws_b = bind(&store_b);
     std::fs::remove_file(store_b.root().join("manifest.yml")).unwrap();
-    ws_b.checkout(&remote, "origin", "delivery", "main-ledger", "main")
-        .unwrap();
+    ws_b.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    )
+    .unwrap();
     let readers = text(&store_b, "cedar/document-readers.cedar");
     store_b
         .write(
@@ -1336,14 +1457,28 @@ fn a_comment_travels_with_its_policy_through_apply_and_clone() {
         .unwrap();
     store_a.write("cedar/pair.cedar", PAIR.as_bytes()).unwrap();
     store_a.write("rego/routes.rego", REGO.as_bytes()).unwrap();
-    let _ = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    let _ = ws_a.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    );
     ws_a.apply(&remote, "a@acme.com", "base").unwrap();
 
     let store_b = FsStore::new(scratch("comments-b"));
     let ws_b = bind(&store_b);
     std::fs::remove_file(store_b.root().join("manifest.yml")).unwrap();
-    ws_b.checkout(&remote, "origin", "delivery", "main-ledger", "main")
-        .unwrap();
+    ws_b.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    )
+    .unwrap();
     assert_eq!(
         text(&store_b, "cedar/refunds.cedar"),
         REFUNDS,
@@ -1408,7 +1543,14 @@ fn a_pull_refuses_a_tree_it_cannot_read() {
         .write("cedar/billing.cedar", CEDAR.as_bytes())
         .unwrap();
     store_a.write("rego/routes.rego", REGO.as_bytes()).unwrap();
-    let _ = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    let _ = ws_a.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    );
     assert_eq!(
         ws_a.apply(&remote, "a@acme.com", "base").unwrap().counter,
         1
@@ -1417,8 +1559,15 @@ fn a_pull_refuses_a_tree_it_cannot_read() {
     let store_b = FsStore::new(scratch("unbuildable-b"));
     let ws_b = bind(&store_b);
     std::fs::remove_file(store_b.root().join("manifest.yml")).unwrap();
-    ws_b.checkout(&remote, "origin", "delivery", "main-ledger", "main")
-        .unwrap();
+    ws_b.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    )
+    .unwrap();
     store_b
         .write(
             "cedar/billing-ro.cedar",
@@ -1510,7 +1659,14 @@ fn a_pull_that_cannot_finish_leaves_the_tree_as_it_was() {
         .write("cedar/billing.cedar", CEDAR.as_bytes())
         .unwrap();
     store_a.write("rego/routes.rego", REGO.as_bytes()).unwrap();
-    let _ = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    let _ = ws_a.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    );
     assert_eq!(
         ws_a.apply(&remote, "a@acme.com", "base").unwrap().counter,
         1
@@ -1519,8 +1675,15 @@ fn a_pull_that_cannot_finish_leaves_the_tree_as_it_was() {
     let store_b = FsStore::new(scratch("pull-rollback-b"));
     let ws_b = bind(&store_b);
     std::fs::remove_file(store_b.root().join("manifest.yml")).unwrap();
-    ws_b.checkout(&remote, "origin", "delivery", "main-ledger", "main")
-        .unwrap();
+    ws_b.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    )
+    .unwrap();
 
     // The remote adds two policies and changes one: the pull writes three files.
     for (path, alias) in [
@@ -1588,7 +1751,14 @@ fn a_pull_does_not_advance_over_a_name_it_cannot_write() {
         .write("cedar/billing.cedar", CEDAR.as_bytes())
         .unwrap();
     store_a.write("rego/routes.rego", REGO.as_bytes()).unwrap();
-    let _ = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    let _ = ws_a.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    );
     assert_eq!(
         ws_a.apply(&remote, "a@acme.com", "base").unwrap().counter,
         1
@@ -1598,8 +1768,15 @@ fn a_pull_does_not_advance_over_a_name_it_cannot_write() {
     let store_b = FsStore::new(scratch("name-taken-b"));
     let ws_b = bind(&store_b);
     std::fs::remove_file(store_b.root().join("manifest.yml")).unwrap();
-    ws_b.checkout(&remote, "origin", "delivery", "main-ledger", "main")
-        .unwrap();
+    ws_b.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    )
+    .unwrap();
     store_b
         .write(
             "cedar/audit.cedar",
@@ -1782,13 +1959,14 @@ fn nested_folders_and_schemas() {
     );
 
     // An empty ref is fine at bind: the ledger is bound, with nothing to pull.
-    ws.checkout(&remote, "origin", "z", "l", "main")
+    ws.checkout(&remote, "origin", "application", "z", "l", "main")
         .expect("an empty ledger is bound");
     let mut config = ws.config().unwrap();
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            url: "test://".into(),
+            identifier: "permguard://localhost/global/local/control-plane/local".into(),
+            url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
         },
@@ -1854,13 +2032,16 @@ fn nested_folders_and_schemas() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            url: "test://".into(),
+            identifier: "permguard://localhost/global/local/control-plane/local".into(),
+            url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
         },
     );
     ws_b.save_config(&config).unwrap();
-    let pulled = ws_b.checkout(&remote, "origin", "z", "l", "main").unwrap();
+    let pulled = ws_b
+        .checkout(&remote, "origin", "application", "z", "l", "main")
+        .unwrap();
     assert!(
         pulled
             .materialized
@@ -1928,13 +2109,21 @@ fn a_dogwood_bundle_the_cli_builds_is_accepted_by_the_control_plane() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            url: "test://".into(),
+            identifier: "permguard://localhost/global/local/control-plane/local".into(),
+            url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
         },
     );
     workspace.save_config(&config).unwrap();
-    let checkout = workspace.checkout(&remote, "origin", "delivery", "session-ledger", "main");
+    let checkout = workspace.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "session-ledger",
+        "main",
+    );
     assert_eq!(checkout.expect("an empty ledger is bound").counter, 0);
 
     // The CLI validates the bundle locally...
@@ -1991,13 +2180,21 @@ fn a_plane_that_has_not_enabled_dogwood_refuses_the_push() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            url: "test://".into(),
+            identifier: "permguard://localhost/global/local/control-plane/local".into(),
+            url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
         },
     );
     workspace.save_config(&config).unwrap();
-    let _ = workspace.checkout(&remote, "origin", "delivery", "session-ledger", "main");
+    let _ = workspace.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "session-ledger",
+        "main",
+    );
 
     // The CLI still validates it: the build carries the language either way. What differs is
     // whether *this deployment* will serve it.
@@ -2032,13 +2229,21 @@ fn a_clone_is_a_workspace_bound_to_its_ledger_and_pulled() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            url: "test://".into(),
+            identifier: "permguard://localhost/global/local/control-plane/local".into(),
+            url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
         },
     );
     ws_a.save_config(&config).unwrap();
-    let _ = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    let _ = ws_a.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    );
     assert_eq!(
         ws_a.apply(&remote, "alice@acme.com", "first")
             .unwrap()
@@ -2052,9 +2257,16 @@ fn a_clone_is_a_workspace_bound_to_its_ledger_and_pulled() {
     std::fs::create_dir_all(stopped.join(".permguard")).unwrap();
     std::fs::write(stopped.join(CLONING), b"").unwrap();
     std::fs::write(stopped.join(".permguardignore"), b"").unwrap();
-    let refused = clone(&stopped, "test://", "delivery", "main-ledger", &remote)
-        .unwrap_err()
-        .to_string();
+    let refused = clone(
+        &stopped,
+        test_origin(),
+        "application",
+        "delivery",
+        "main-ledger",
+        &remote,
+    )
+    .unwrap_err()
+    .to_string();
     assert!(
         refused.contains("stopped before it finished") && refused.contains("remove the folder"),
         "{refused}"
@@ -2065,14 +2277,29 @@ fn a_clone_is_a_workspace_bound_to_its_ledger_and_pulled() {
     );
     std::fs::remove_dir_all(&stopped).unwrap();
     assert_eq!(
-        clone(&stopped, "test://", "delivery", "main-ledger", &remote)
-            .unwrap()
-            .counter,
+        clone(
+            &stopped,
+            test_origin(),
+            "application",
+            "delivery",
+            "main-ledger",
+            &remote
+        )
+        .unwrap()
+        .counter,
         1
     );
 
     let target = scratch("clone-target").join("main-ledger");
-    let pulled = clone(&target, "test://", "delivery", "main-ledger", &remote).unwrap();
+    let pulled = clone(
+        &target,
+        test_origin(),
+        "application",
+        "delivery",
+        "main-ledger",
+        &remote,
+    )
+    .unwrap();
     assert_eq!(pulled.counter, 1);
     assert!(
         !target.join(CLONING).exists(),
@@ -2095,11 +2322,22 @@ fn a_clone_is_a_workspace_bound_to_its_ledger_and_pulled() {
     let store_b = FsStore::new(&target);
     let tracked = Workspace::open(&store_b).tracked().unwrap();
     assert_eq!(tracked.remote, ORIGIN);
-    assert_eq!(tracked.url.as_deref(), Some("test://"));
+    assert_eq!(
+        tracked.origin.and_then(|origin| origin.url).as_deref(),
+        Some("test://")
+    );
     assert!(!tracked.zone_id.is_empty() && !tracked.ledger_id.is_empty());
 
     // A second clone into the same folder is refused, and the first is left as it was.
-    let refused = clone(&target, "test://", "delivery", "main-ledger", &remote).unwrap_err();
+    let refused = clone(
+        &target,
+        test_origin(),
+        "application",
+        "delivery",
+        "main-ledger",
+        &remote,
+    )
+    .unwrap_err();
     assert!(refused.to_string().contains("is not empty"), "{refused}");
     assert!(target.join("manifest.yml").is_file());
 }
@@ -2149,13 +2387,29 @@ fn a_failed_clone_leaves_its_destination_as_it_found_it() {
     // A folder the clone would create is not left behind.
     let root = scratch("clone-failed");
     let target = root.join("main-ledger");
-    clone(&target, "test://", "delivery", "main-ledger", &Unreachable).unwrap_err();
+    clone(
+        &target,
+        test_origin(),
+        "application",
+        "delivery",
+        "main-ledger",
+        &Unreachable,
+    )
+    .unwrap_err();
     assert!(!target.exists(), "the folder it created is removed");
 
     // A nested destination creates its parents, and a failure removes them all; a parent that
     // was there stays.
     let nested = root.join("n1").join("a").join("b");
-    clone(&nested, "test://", "delivery", "main-ledger", &Unreachable).unwrap_err();
+    clone(
+        &nested,
+        test_origin(),
+        "application",
+        "delivery",
+        "main-ledger",
+        &Unreachable,
+    )
+    .unwrap_err();
     assert!(
         !root.join("n1").exists(),
         "every folder it created is removed"
@@ -2164,7 +2418,8 @@ fn a_failed_clone_leaves_its_destination_as_it_found_it() {
     std::fs::create_dir_all(root.join("n2")).unwrap();
     clone(
         &root.join("n2").join("a").join("b"),
-        "test://",
+        test_origin(),
+        "application",
         "delivery",
         "main-ledger",
         &Unreachable,
@@ -2178,7 +2433,15 @@ fn a_failed_clone_leaves_its_destination_as_it_found_it() {
 
     // An empty folder that was there stays, empty.
     std::fs::create_dir_all(&target).unwrap();
-    clone(&target, "test://", "delivery", "main-ledger", &Unreachable).unwrap_err();
+    clone(
+        &target,
+        test_origin(),
+        "application",
+        "delivery",
+        "main-ledger",
+        &Unreachable,
+    )
+    .unwrap_err();
     assert!(target.is_dir());
     assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0, "left empty");
 
@@ -2186,7 +2449,15 @@ fn a_failed_clone_leaves_its_destination_as_it_found_it() {
     let held = root.join("held");
     std::fs::create_dir_all(&held).unwrap();
     std::fs::write(held.join("notes.txt"), "mine").unwrap();
-    let refused = clone(&held, "test://", "delivery", "main-ledger", &Unreachable).unwrap_err();
+    let refused = clone(
+        &held,
+        test_origin(),
+        "application",
+        "delivery",
+        "main-ledger",
+        &Unreachable,
+    )
+    .unwrap_err();
     assert!(refused.to_string().contains("is not empty"), "{refused}");
     assert_eq!(
         std::fs::read_to_string(held.join("notes.txt")).unwrap(),
@@ -2195,7 +2466,15 @@ fn a_failed_clone_leaves_its_destination_as_it_found_it() {
 
     // Once the remote answers, the same clone succeeds into the same folder.
     let remote = EngineRemote::new("clone-retry");
-    let pulled = clone(&target, "test://", "delivery", "main-ledger", &remote).unwrap();
+    let pulled = clone(
+        &target,
+        test_origin(),
+        "application",
+        "delivery",
+        "main-ledger",
+        &remote,
+    )
+    .unwrap();
     assert_eq!(pulled.counter, 0);
 }
 
@@ -2207,7 +2486,15 @@ fn a_clone_of_an_empty_ledger_applies_its_first_policy() {
 
     let remote = EngineRemote::new("clone-empty");
     let target = scratch("clone-empty").join("main-ledger");
-    let pulled = clone(&target, "test://", "delivery", "main-ledger", &remote).unwrap();
+    let pulled = clone(
+        &target,
+        test_origin(),
+        "application",
+        "delivery",
+        "main-ledger",
+        &remote,
+    )
+    .unwrap();
     assert_eq!(pulled.counter, 0);
     assert!(
         target.join("manifest.yml").is_file(),
@@ -2249,7 +2536,14 @@ fn a_pull_keeps_a_local_deletion_and_refuses_one_the_remote_changed() {
         .write("cedar/billing.cedar", CEDAR.as_bytes())
         .unwrap();
     store_a.write("rego/routes.rego", REGO.as_bytes()).unwrap();
-    let _ = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    let _ = ws_a.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    );
     assert_eq!(
         ws_a.apply(&remote, "a@acme.com", "base").unwrap().counter,
         1
@@ -2258,8 +2552,15 @@ fn a_pull_keeps_a_local_deletion_and_refuses_one_the_remote_changed() {
     let store_b = FsStore::new(scratch("local-delete-b"));
     let ws_b = bind(&store_b);
     std::fs::remove_file(store_b.root().join("manifest.yml")).unwrap();
-    ws_b.checkout(&remote, "origin", "delivery", "main-ledger", "main")
-        .unwrap();
+    ws_b.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    )
+    .unwrap();
     let deleted = files_of(&store_b, "cedar");
     assert_eq!(deleted.len(), 1, "{deleted:?}");
     store_b.remove(&deleted[0]).unwrap();
@@ -2320,7 +2621,14 @@ fn a_pull_lands_a_remote_manifest_change_and_refuses_one_changed_on_both_sides()
         .write("cedar/billing.cedar", CEDAR.as_bytes())
         .unwrap();
     store_a.write("rego/routes.rego", REGO.as_bytes()).unwrap();
-    let _ = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    let _ = ws_a.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    );
     assert_eq!(
         ws_a.apply(&remote, "a@acme.com", "base").unwrap().counter,
         1
@@ -2329,8 +2637,15 @@ fn a_pull_lands_a_remote_manifest_change_and_refuses_one_changed_on_both_sides()
     let store_b = FsStore::new(scratch("manifest-merge-b"));
     let ws_b = bind(&store_b);
     std::fs::remove_file(store_b.root().join("manifest.yml")).unwrap();
-    ws_b.checkout(&remote, "origin", "delivery", "main-ledger", "main")
-        .unwrap();
+    ws_b.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    )
+    .unwrap();
 
     let add_profile = |store: &FsStore, name: &str| {
         let manifest = text(store, "manifest.yml");
@@ -2394,7 +2709,14 @@ fn the_manifest_is_pending_before_the_first_head_and_an_empty_folder_is_nothing(
         "an empty folder is nothing"
     );
 
-    let _ = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    let _ = ws_a.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    );
     assert_eq!(
         ws_a.apply(&remote, "a@acme.com", "base").unwrap().counter,
         1
@@ -2404,8 +2726,15 @@ fn the_manifest_is_pending_before_the_first_head_and_an_empty_folder_is_nothing(
     let store_b = FsStore::new(scratch("empty-folder-b"));
     let ws_b = bind(&store_b);
     std::fs::remove_file(store_b.root().join("manifest.yml")).unwrap();
-    ws_b.checkout(&remote, "origin", "delivery", "main-ledger", "main")
-        .unwrap();
+    ws_b.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    )
+    .unwrap();
     assert!(ws_b.plan().unwrap().1.is_empty(), "a clone plans nothing");
 }
 
@@ -2420,14 +2749,28 @@ fn a_new_ref_is_not_an_empty_ledger_and_apply_reports_the_ref_it_moved() {
         .write("cedar/billing.cedar", CEDAR.as_bytes())
         .unwrap();
     store_a.write("rego/routes.rego", REGO.as_bytes()).unwrap();
-    let _ = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    let _ = ws_a.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    );
     let applied = ws_a.apply(&remote, "a@acme.com", "base").unwrap();
     assert_eq!((applied.r#ref.as_str(), applied.counter), ("main", 1));
 
     let store_b = FsStore::new(scratch("new-ref-b"));
     let ws_b = bind(&store_b);
     let bound = ws_b
-        .checkout(&remote, "origin", "delivery", "main-ledger", "dev")
+        .checkout(
+            &remote,
+            "origin",
+            "application",
+            "delivery",
+            "main-ledger",
+            "dev",
+        )
         .unwrap();
     assert_eq!(bound.counter, 0);
     assert_eq!(bound.missing_ref.as_deref(), Some("dev"));
@@ -2449,7 +2792,14 @@ fn verify_tells_a_ledger_that_is_gone_from_a_missing_ref() {
     store
         .write("cedar/billing.cedar", CEDAR.as_bytes())
         .unwrap();
-    let _ = ws.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    let _ = ws.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    );
     assert_eq!(ws.apply(&remote, "a@acme.com", "base").unwrap().counter, 1);
     ws.verify(&remote).unwrap();
 
@@ -2477,7 +2827,14 @@ fn verify_walks_the_local_head_of_a_workspace_one_commit_behind() {
     store_a
         .write("cedar/billing.cedar", CEDAR.as_bytes())
         .unwrap();
-    let _ = ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    let _ = ws_a.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    );
     assert_eq!(
         ws_a.apply(&remote, "a@acme.com", "base").unwrap().counter,
         1
@@ -2486,8 +2843,15 @@ fn verify_walks_the_local_head_of_a_workspace_one_commit_behind() {
     let store_b = FsStore::new(scratch("verify-behind-b"));
     let ws_b = bind(&store_b);
     std::fs::remove_file(store_b.root().join("manifest.yml")).unwrap();
-    ws_b.checkout(&remote, "origin", "delivery", "main-ledger", "main")
-        .unwrap();
+    ws_b.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    )
+    .unwrap();
     let local_head = ws_b.status().unwrap().checkpoint.unwrap().head;
 
     store_a
@@ -2572,7 +2936,14 @@ fn a_retried_apply_after_a_lost_answer_is_the_same_request() {
     store
         .write("cedar/billing.cedar", CEDAR.as_bytes())
         .unwrap();
-    let _ = ws.checkout(&remote, "origin", "delivery", "main-ledger", "main");
+    let _ = ws.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    );
 
     let lost = ws
         .apply(&remote, "a@acme.com", "base")
@@ -2610,8 +2981,15 @@ fn a_refused_checkout_saves_no_binding() {
         .write("cedar/billing.cedar", CEDAR.as_bytes())
         .unwrap();
     store_a.write("rego/routes.rego", REGO.as_bytes()).unwrap();
-    ws_a.checkout(&remote, "origin", "delivery", "main-ledger", "main")
-        .expect("an empty ledger is bound");
+    ws_a.checkout(
+        &remote,
+        "origin",
+        "application",
+        "delivery",
+        "main-ledger",
+        "main",
+    )
+    .expect("an empty ledger is bound");
     ws_a.apply(&remote, "a", "both languages").unwrap();
 
     // A Cedar-only workspace cannot take it: refused, and nothing of the binding is kept.
@@ -2622,7 +3000,14 @@ fn a_refused_checkout_saves_no_binding() {
     let config_before = std::fs::read(dir_b.join(".permguard/config")).unwrap();
     let head_before = std::fs::read(dir_b.join(".permguard/HEAD")).ok();
     let refused = ws_b
-        .checkout(&remote, "okr", "delivery", "main-ledger", "main")
+        .checkout(
+            &remote,
+            "okr",
+            "application",
+            "delivery",
+            "main-ledger",
+            "main",
+        )
         .unwrap_err()
         .to_string();
     assert!(refused.contains("`rego`"), "{refused}");
@@ -2657,13 +3042,14 @@ fn a_rehomed_ledger_is_checked_out_at_its_imported_head_and_continued() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            url: "test://".into(),
+            identifier: "permguard://localhost/global/local/control-plane/local".into(),
+            url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
         },
     );
     ws.save_config(&config).unwrap();
-    let _ = ws.checkout(&source, "origin", "acme", "source", "main");
+    let _ = ws.checkout(&source, "origin", "application", "acme", "source", "main");
     ws.apply(&source, "alice@acme.com", "first").unwrap();
     store
         .write(
@@ -2703,14 +3089,15 @@ fn a_rehomed_ledger_is_checked_out_at_its_imported_head_and_continued() {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            url: "test://".into(),
+            identifier: "permguard://localhost/global/local/control-plane/local".into(),
+            url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
         },
     );
     target_ws.save_config(&config).unwrap();
     let pulled = target_ws
-        .checkout(&rehomed, "origin", "acme", "rehomed", "main")
+        .checkout(&rehomed, "origin", "application", "acme", "rehomed", "main")
         .unwrap();
     assert_eq!(
         pulled.head, imported,
@@ -2875,14 +3262,22 @@ fn a_ledger_holding_an_alias_windows_reads_as_a_device_is_refused_on_windows_alo
         config.remotes.insert(
             "origin".into(),
             permguard_cli::engine::workspace::config::RemoteConfig {
-                url: "test://".into(),
+                identifier: "permguard://localhost/global/local/control-plane/local".into(),
+                url: Some("test://".into()),
                 tls_ca_file: None,
                 identity: None,
             },
         );
         ws.save_config(&config).unwrap();
-        ws.checkout(&remote, "origin", "delivery", "main-ledger", "main")
-            .unwrap()
+        ws.checkout(
+            &remote,
+            "origin",
+            "application",
+            "delivery",
+            "main-ledger",
+            "main",
+        )
+        .unwrap()
     };
     bind(&author_ws);
     assert_eq!(
@@ -2963,7 +3358,8 @@ fn a_ledger_holding_an_alias_windows_reads_as_a_device_is_refused_on_windows_alo
     let cloned = clone_parent.join("main-ledger");
     let refused = permguard_cli::engine::workspace::clone::clone_on(
         &cloned,
-        "test://",
+        test_origin(),
+        "application",
         "delivery",
         "main-ledger",
         &remote,
@@ -2980,7 +3376,8 @@ fn a_ledger_holding_an_alias_windows_reads_as_a_device_is_refused_on_windows_alo
         assert!(native.join("cedar").join("lpt9.cedar").exists());
         let pulled = permguard_cli::engine::workspace::clone::clone(
             &cloned,
-            "test://",
+            test_origin(),
+            "application",
             "delivery",
             "main-ledger",
             &remote,
@@ -2991,5 +3388,15 @@ fn a_ledger_holding_an_alias_windows_reads_as_a_device_is_refused_on_windows_alo
             std::fs::read_to_string(cloned.join("cedar").join("lpt9.cedar")).unwrap(),
             DEVICE
         );
+    }
+}
+
+/// The remote a clone records as `origin`: the development Control Plane, at the test's remote.
+fn test_origin() -> permguard_cli::engine::workspace::config::RemoteConfig {
+    permguard_cli::engine::workspace::config::RemoteConfig {
+        identifier: "permguard://localhost/global/local/control-plane/local".into(),
+        url: Some("test://".into()),
+        tls_ca_file: None,
+        identity: None,
     }
 }

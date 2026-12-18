@@ -27,6 +27,11 @@ const INTERFACES: &[&str] = &[
     "control-plane",
     "data-plane",
     "server-host",
+    // The shared Planes of a partition (`req1-iam-community.md`, Platform Plane, Audit reads,
+    // Inventory reads).
+    "platform",
+    "audit",
+    "inventory",
 ];
 
 /// Paths outside the rule, each with its reason in `7-contracts/0` Path layout.
@@ -287,7 +292,16 @@ fn every_mounted_route_is_on_the_layout() {
 
 /// The CSV the contracts imply: one row per operation, in a fixed order.
 fn endpoints_csv() -> String {
-    const PLANES: &[&str] = &["data", "control", "authority", "host", "every surface"];
+    const PLANES: &[&str] = &[
+        "data",
+        "control",
+        "authority",
+        "audit",
+        "inventory",
+        "platform",
+        "host",
+        "every surface",
+    ];
     let mut rows: Vec<(usize, String, String, usize, String)> = Vec::new();
     let mut missing = Vec::new();
     for (name, document) in documents() {

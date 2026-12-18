@@ -35,36 +35,7 @@ pub fn bootstrap_principal(fingerprint: &str) -> Result<Principal, AuthzError> {
              prefixed `sha256:`"
         )));
     }
-    Principal::new(format!("cert:sha256:{hex}"))
-        .map_err(|error| AuthzError::Invalid(error.to_string()))
-}
-
-/// The fingerprint a bootstrap commits for the first certificate of `pem`: the SHA-256 of its
-/// DER, `sha256:<hex>`, what `openssl x509 -fingerprint -sha256` prints and the mapper compares.
-pub fn certificate_fingerprint(pem: &[u8]) -> Result<String, AuthzError> {
-    use base64::Engine as _;
-    use sha2::Digest as _;
-
-    let text = std::str::from_utf8(pem)
-        .map_err(|_| AuthzError::Invalid("the certificate file is not PEM text".to_owned()))?;
-    let body = text
-        .split("-----BEGIN CERTIFICATE-----")
-        .nth(1)
-        .and_then(|rest| rest.split("-----END CERTIFICATE-----").next())
-        .ok_or_else(|| AuthzError::Invalid("the file holds no PEM certificate".to_owned()))?;
-    let compact: String = body.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    let der = base64::engine::general_purpose::STANDARD
-        .decode(compact)
-        .map_err(|_| AuthzError::Invalid("the PEM certificate is not base64".to_owned()))?;
-    if der.is_empty() {
-        return Err(AuthzError::Invalid(
-            "the PEM certificate is empty".to_owned(),
-        ));
-    }
-    Ok(format!(
-        "sha256:{}",
-        permguard_core::encoding::hex(&sha2::Sha256::digest(&der))
-    ))
+    Principal::bootstrap(hex).map_err(|error| AuthzError::Invalid(error.to_string()))
 }
 
 /// What the store refuses, beyond what the volume does.
@@ -100,10 +71,7 @@ pub struct Bootstrap {
 impl Bootstrap {
     pub(crate) fn encode(&self) -> Result<Vec<u8>, AuthzError> {
         cbor::encode(&Value::Map(vec![
-            (
-                Value::Int(1),
-                Value::Text(self.principal.as_str().to_owned()),
-            ),
+            (Value::Int(1), Value::Text(self.principal.to_string())),
             (Value::Int(2), Value::Text(self.fingerprint.clone())),
             (
                 Value::Int(3),
@@ -117,20 +85,24 @@ impl Bootstrap {
         let Value::Map(pairs) = cbor::decode_canonical(bytes).ok()? else {
             return None;
         };
-        let mut principal = None;
+        let mut principal: Option<String> = None;
         let mut fingerprint = None;
         let mut created_at = None;
         for (key, value) in pairs {
             match (key, value) {
-                (Value::Int(1), Value::Text(text)) => principal = Principal::new(text).ok(),
+                (Value::Int(1), Value::Text(text)) => principal = Some(text),
                 (Value::Int(2), Value::Text(text)) => fingerprint = Some(text),
                 (Value::Int(3), Value::Int(at)) if at >= 0 => created_at = Some(at as u64),
                 _ => return None,
             }
         }
+        // The principal is the fingerprint's: one written for another is no commitment.
+        let fingerprint: String = fingerprint?;
+        let committed = bootstrap_principal(&fingerprint).ok()?;
+        (principal? == committed.to_string()).then_some(())?;
         Some(Self {
-            principal: principal?,
-            fingerprint: fingerprint?,
+            principal: committed,
+            fingerprint,
             created_at: created_at?,
         })
     }

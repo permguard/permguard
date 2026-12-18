@@ -8,6 +8,7 @@
 //! | ---------------------------------- | ------------------------------------------------------------- |
 //! | `checkpoints/YYYY-MM-DD.cose`      | the day's seal: a COSE_Sign1 `permguard.audit.checkpoint.v1`  |
 //! | `checkpoints/YYYY-MM-DD.<seq>.cose`| an on-demand checkpoint of the day, up to the record `<seq>`   |
+//! | `checkpoints/YYYY-MM-DD.<seq>.<at>.cose` | a silent checkpoint: nothing recorded since the one before, sealed at `<at>` |
 //! | `checkpoints/<name>.witness.cose`  | a registered witness's co-signature over `<name>.cose`        |
 //! | `ANCHOR.cbor`                      | what retention deleted: the first sequence kept and its seal  |
 //!
@@ -18,6 +19,12 @@
 //! `host.operations` with its key's kid, and its `key_set_epoch` is the epoch of the ring whose
 //! key signs. Checkpoints are never deleted; the anchor binds the deleted prefix to the seal of
 //! its last day.
+//!
+//! A Host seals a checkpoint of every trail at a fixed interval, `audit.checkpoint_interval`, even
+//! with nothing to record (`req1-iam-community.md` Audit Plane, Never silent): a trail with no
+//! record since its newest checkpoint gets a silent one, of the day it is sealed in, repeating the
+//! head the one before it sealed (`first_seq` and `last_seq` that record's sequence), so a
+//! suppressed tail shows as a checkpoint missing.
 
 use permguard_core::encoding::hex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -198,6 +205,12 @@ pub fn file_name(period: &str, on_demand: Option<u64>) -> String {
     }
 }
 
+/// The file name of a silent checkpoint of `period`, repeating the record `last_seq`, sealed at
+/// `at`, seconds since the epoch.
+pub fn silent_name(period: &str, last_seq: u64, at: u64) -> String {
+    format!("{period}.{last_seq}.{at}{CHECKPOINT_SUFFIX}")
+}
+
 /// The co-signature file of the checkpoint `name`.
 pub fn witness_name(name: &str) -> String {
     format!(
@@ -206,30 +219,49 @@ pub fn witness_name(name: &str) -> String {
     )
 }
 
-/// The period and, for an on-demand checkpoint, the last sequence a checkpoint file name says;
-/// `None` for anything else, a co-signature included.
-pub fn parse_name(name: &str) -> Option<(String, Option<u64>)> {
+/// A checkpoint file name, read: its day, the last sequence of an on-demand or silent checkpoint,
+/// and when a silent one was sealed.
+fn parts(name: &str) -> Option<(String, Option<u64>, Option<u64>)> {
     if name.ends_with(WITNESS_SUFFIX) {
         return None;
     }
     let stem = name.strip_suffix(CHECKPOINT_SUFFIX)?;
-    let (period, seq) = match stem.split_once('.') {
-        None => (stem, None),
-        Some((period, seq)) => {
-            if seq.is_empty() || !seq.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            (period, Some(seq.parse().ok()?))
+    let number = |text: &str| -> Option<u64> {
+        if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
         }
+        text.parse().ok()
+    };
+    let mut split = stem.splitn(3, '.');
+    let period = split.next()?;
+    let seq = split.next().map(number);
+    let at = split.next().map(number);
+    let (seq, at) = match (seq, at) {
+        (None, None) => (None, None),
+        (Some(seq), None) => (Some(seq?), None),
+        (Some(seq), Some(at)) => (Some(seq?), Some(at?)),
+        (None, Some(_)) => return None,
     };
     permguard_core::time::Date::from_iso(period)?;
-    Some((period.to_owned(), seq))
+    Some((period.to_owned(), seq, at))
+}
+
+/// The period and, for an on-demand or a silent checkpoint, the last sequence a checkpoint file
+/// name says; `None` for anything else, a co-signature included.
+pub fn parse_name(name: &str) -> Option<(String, Option<u64>)> {
+    parts(name).map(|(period, seq, _)| (period, seq))
+}
+
+/// When the silent checkpoint `name` was sealed; `None` for any other name.
+pub fn silent_at(name: &str) -> Option<u64> {
+    parts(name).and_then(|(_, _, at)| at)
 }
 
 /// The checkpoint files among `names`, in the order they were sealed: by day, and within a day
-/// the on-demand ones by sequence before the day's seal, which closes the day.
+/// the on-demand and silent ones by sequence, then by when they were sealed, before the day's
+/// seal, which closes the day.
 pub fn ordered(names: impl IntoIterator<Item = String>) -> Vec<String> {
-    let mut found: Vec<((String, u64), String)> = names
+    let mut found: Vec<((String, u64, u64), String)> = names
         .into_iter()
         .filter_map(|name| order_of(&name).map(|key| (key, name)))
         .collect();
@@ -237,10 +269,11 @@ pub fn ordered(names: impl IntoIterator<Item = String>) -> Vec<String> {
     found.into_iter().map(|(_, name)| name).collect()
 }
 
-/// Where the checkpoint file `name` stands in its trail's order: its day, then its sequence, the
-/// day's seal last; `None` for a name that is not a checkpoint's.
-pub fn order_of(name: &str) -> Option<(String, u64)> {
-    parse_name(name).map(|(period, seq)| (period, seq.unwrap_or(u64::MAX)))
+/// Where the checkpoint file `name` stands in its trail's order: its day, then its sequence, then
+/// when a silent one was sealed, the day's seal last; `None` for a name that is not a
+/// checkpoint's.
+pub fn order_of(name: &str) -> Option<(String, u64, u64)> {
+    parts(name).map(|(period, seq, at)| (period, seq.unwrap_or(u64::MAX), at.unwrap_or(0)))
 }
 
 /// What signs a checkpoint: the server's `host.operations` ring.
@@ -248,6 +281,10 @@ pub trait CheckpointSigner: Send + Sync {
     /// Sets `checkpoint`'s `key_set_epoch` to the epoch of the key set whose key signs, and
     /// answers the COSE_Sign1 `permguard.audit.checkpoint.v1` over it under that key's kid.
     fn seal(&self, checkpoint: &mut Checkpoint) -> std::result::Result<Vec<u8>, String>;
+
+    /// The epoch of the key set whose key signs now: what each record names beside the key's
+    /// purpose when it is written (`req1-iam-community.md` Audit Plane, Bound).
+    fn key_set_epoch(&self) -> u64;
 }
 
 impl CheckpointSigner for Ring {
@@ -278,6 +315,10 @@ impl CheckpointSigner for Ring {
         )
         .map_err(|error| error.to_string())?;
         envelope.encode().map_err(|error| error.to_string())
+    }
+
+    fn key_set_epoch(&self) -> u64 {
+        self.epoch()
     }
 }
 
@@ -381,6 +422,96 @@ impl Keys {
         Ok(keys)
     }
 
+    /// Reads a key document kept apart from the volume (`host keys export`, read by
+    /// `restore reconcile --keys`), counting only the keys the Host's identity attests: its
+    /// published set, whose digest one of its `bindings` binds, signed by one of `identity`, the
+    /// keys the Host `host_id`'s identity has held, each key's kid the thumbprint of its own bytes.
+    /// A key the document lists outside that set, its retained ones, counts for nothing; its
+    /// revocations are kept, since a revocation only takes trust away. A document no binding of
+    /// the Host's identity attests is refused (`req1-iam-community.md` Restore and clone: "each
+    /// verified by its seals with the Host's keys").
+    pub fn from_attested_document(
+        text: &str,
+        host_id: &[u8; 16],
+        identity: &[(Suite, Vec<u8>)],
+    ) -> std::result::Result<Self, String> {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+
+        let read = Self::from_document(text)?;
+        let document: serde_json::Value =
+            serde_json::from_str(text).map_err(|error| format!("not a key document: {error}"))?;
+        let epoch = document
+            .get("epoch")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| "the key document names no epoch".to_owned())?;
+        let mut attested = Self {
+            revoked: read.revoked,
+            ..Self::default()
+        };
+        let mut thumbprints = Vec::new();
+        let mut suite = None;
+        for jwk in document
+            .get("keys")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let jwk: Jwk = serde_json::from_value(jwk.clone())
+                .map_err(|error| format!("a key of the document does not read: {error}"))?;
+            attested.add(&jwk)?;
+            let (key_suite, bytes) = &attested.keys[&jwk.kid];
+            let thumbprint = crate::keys::thumbprint_of(&crate::keys::PublicKey {
+                suite: *key_suite,
+                bytes: bytes.clone(),
+            })
+            .map_err(|error| error.to_string())?;
+            if permguard_objects::crypto::thumbprint::split_kid(&jwk.kid)
+                .is_none_or(|(_, named)| named != thumbprint)
+            {
+                return Err(format!(
+                    "the key `{}` is not the key its kid names",
+                    jwk.kid
+                ));
+            }
+            if suite.is_some_and(|held| held != *key_suite) {
+                return Err("the key document's published set mixes suites".to_owned());
+            }
+            suite = Some(*key_suite);
+            thumbprints.push(thumbprint);
+        }
+        let suite = suite.ok_or_else(|| "the key document publishes no key".to_owned())?;
+        let refs: Vec<&str> = thumbprints.iter().map(String::as_str).collect();
+        let digest = crate::keys::ring::key_set_digest(HOST_OPERATIONS, epoch, suite, &refs)?;
+        let bound = document
+            .get("bindings")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .filter_map(|text| B64.decode(text).ok())
+            .any(|envelope| {
+                identity.iter().any(|(identity_suite, public)| {
+                    crate::keys::ring::attested_binding(
+                        &envelope,
+                        *identity_suite,
+                        public,
+                        host_id,
+                        HOST_OPERATIONS,
+                    )
+                    .is_ok_and(|binding| binding.epoch == epoch && binding.key_set_digest == digest)
+                })
+            });
+        if !bound {
+            return Err(
+                "no binding the Host's identity signed attests the key document's published set: \
+                 its keys are not the Host's"
+                    .to_owned(),
+            );
+        }
+        Ok(attested)
+    }
+
     fn add(&mut self, jwk: &Jwk) -> std::result::Result<(), String> {
         use base64::Engine as _;
         use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
@@ -458,40 +589,6 @@ impl Keys {
             .verify(*suite, public_key, content_type)
             .map_err(|error| error.to_string())?;
         Ok((payload.to_vec(), kid, revoked))
-    }
-}
-
-impl Keys {
-    /// Verifies `signature` over `message` by the `host.operations` key whose thumbprint is
-    /// `thumbprint` and whose algorithm is `algorithm` (`EdDSA` or `ES256`): how a seal of the
-    /// legacy JSON-lines trail names its key, a bare thumbprint (WP-3.8). Answers the key's kid and
-    /// whether it was revoked since.
-    pub fn verify_by_thumbprint(
-        &self,
-        thumbprint: &str,
-        algorithm: &str,
-        message: &[u8],
-        signature: &[u8],
-    ) -> std::result::Result<(String, bool), String> {
-        let kid = format!("{HOST_OPERATIONS}:{thumbprint}");
-        let (suite, public_key) = self
-            .keys
-            .get(&kid)
-            .ok_or_else(|| format!("signed by `{thumbprint}`, a key the set lacks"))?;
-        let expected = match suite {
-            Suite::Ed25519Sha256V1 => "EdDSA",
-            Suite::P256Sha256V1 => "ES256",
-        };
-        if algorithm != expected {
-            return Err(format!(
-                "signed with `{algorithm}`, and the key `{kid}` is an `{expected}` key"
-            ));
-        }
-        suite
-            .verify(public_key, message, signature)
-            .map_err(|error| format!("the signature does not verify: {error:?}"))?;
-        let revoked = self.revoked.contains(&kid);
-        Ok((kid, revoked))
     }
 }
 
@@ -603,5 +700,42 @@ mod tests {
             "2026-10-11.3.witness.cose"
         );
         assert_eq!(file_name("2026-10-11", Some(4)), "2026-10-11.4.cose");
+    }
+
+    #[test]
+    fn a_silent_checkpoint_is_named_by_its_day_sequence_and_time_and_ordered_before_the_seal() {
+        let silent = silent_name("2026-10-11", 3, 1_800_000_000);
+        assert_eq!(silent, "2026-10-11.3.1800000000.cose");
+        assert_eq!(
+            parse_name(&silent),
+            Some(("2026-10-11".to_owned(), Some(3)))
+        );
+        assert_eq!(silent_at(&silent), Some(1_800_000_000));
+        assert_eq!(silent_at("2026-10-11.3.cose"), None);
+        let names = [
+            "2026-10-11.cose",
+            "2026-10-11.4.cose",
+            "2026-10-11.3.1800003600.cose",
+            "2026-10-11.3.1800000000.cose",
+            "2026-10-11.3.cose",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            ordered(names),
+            [
+                "2026-10-11.3.cose",
+                "2026-10-11.3.1800000000.cose",
+                "2026-10-11.3.1800003600.cose",
+                "2026-10-11.4.cose",
+                "2026-10-11.cose"
+            ]
+        );
+        for refused in [
+            "2026-10-11.3..cose",
+            "2026-10-11.3.x.cose",
+            "2026-10-11.3.4.5.cose",
+        ] {
+            assert_eq!(parse_name(refused), None, "{refused}");
+        }
     }
 }

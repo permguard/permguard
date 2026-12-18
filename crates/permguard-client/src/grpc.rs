@@ -30,8 +30,7 @@ use permguard_notp::{
 use permguard_objects::digest::Digest;
 #[cfg(feature = "notp")]
 use permguard_objects::{compress, limits};
-use tonic::metadata::{AsciiMetadataValue, MetadataValue};
-use tonic::service::interceptor::InterceptedService;
+use tonic::metadata::AsciiMetadataValue;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
 
 #[cfg(feature = "catalog")]
@@ -126,8 +125,8 @@ fn from_the_connection(status: &tonic::Status) -> bool {
 }
 
 /// A connection that failed for a reason that is the world's, `unavailable` under `code`, as the
-/// HTTP client reports it (BUG-0449, BUG-0493).
-#[cfg(feature = "http")]
+/// HTTP client reports it (BUG-0449, BUG-0493): the listener's handshake and, with `http`, the
+/// diagnosis of a failed call.
 fn connection_failed(code: &str, message: String) -> tonic::Status {
     let mut metadata = tonic::metadata::MetadataMap::new();
     if let (Ok(class), Ok(code)) = (
@@ -150,27 +149,189 @@ pub fn reason_of(status: &tonic::Status) -> &'static str {
     }
 }
 
-/// Adds the operator's bearer token to every call on a channel (TC-1): one interceptor, so no
-/// client generated from a contract can forget it.
+/// The channel every call of every client generated from a contract goes through (TC-1): one
+/// service, so no client can forget the credential.
+///
+/// With a token given, every call carries it. With the client's own credential
+/// (`credentials.rs`), every call carries what the credential gives for the connection's listener:
+/// the bearer bound to the certificate the connection shows, toward mTLS, or the `DPoP` token and
+/// its proof, toward TLS; the proof carries the nonce the connection was last given, and a call
+/// refused `use_dpop_nonce` is signed again with the new one and sent once more on the same
+/// connection, never more. A channel stays on one connection, so it pays that round trip once.
 #[derive(Clone)]
-pub struct Authorize(Option<AsciiMetadataValue>);
+pub struct AuthChannel(std::sync::Arc<Calls>);
 
-impl tonic::service::Interceptor for Authorize {
-    fn call(
-        &mut self,
-        mut request: tonic::Request<()>,
-    ) -> Result<tonic::Request<()>, tonic::Status> {
-        if let Some(value) = &self.0 {
-            request
-                .metadata_mut()
-                .insert("authorization", value.clone());
-        }
-        Ok(request)
-    }
+/// What every call of a channel shares.
+struct Calls {
+    /// The connection of a channel without a credential of its own.
+    fixed: Option<Channel>,
+    /// The token given, as its `authorization` value.
+    bearer: Option<http::HeaderValue>,
+    authorizer: Option<std::sync::Arc<dyn crate::credentials::Authorizer>>,
+    /// The endpoint's `host:port`, which a proof's URL names.
+    authority: String,
+    /// The connection showing the client's attestation now, with what it learnt.
+    session: std::sync::Mutex<Option<Session>>,
 }
 
-/// A channel every call on which carries the operator's token, when there is one.
-pub type AuthChannel = InterceptedService<Channel, Authorize>;
+/// One connection of a channel with the client's credential.
+struct Session {
+    channel: Channel,
+    listener: crate::credentials::Listener,
+    attested: Option<std::sync::Arc<crate::credentials::Attested>>,
+    /// The nonce this connection's replica gave last.
+    nonce: Option<String>,
+}
+
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// A refusal of the client's own, as a call's status: what [`failure_of`] reads back.
+fn status_of_failure(failure: &crate::failure::Failure) -> tonic::Status {
+    let mut metadata = tonic::metadata::MetadataMap::new();
+    if let (Ok(class), Ok(code)) = (
+        AsciiMetadataValue::try_from(failure.class.as_str()),
+        AsciiMetadataValue::try_from(failure.reason.as_str()),
+    ) {
+        metadata.insert(GRPC_ERROR_CLASS, class);
+        metadata.insert(GRPC_ERROR_CODE, code);
+    }
+    let code = if failure.usage {
+        tonic::Code::FailedPrecondition
+    } else {
+        tonic::Code::Unauthenticated
+    };
+    tonic::Status::with_metadata(code, failure.detail.clone(), metadata)
+}
+
+impl tower::Service<http::Request<tonic::body::Body>> for AuthChannel {
+    type Response = http::Response<tonic::body::Body>;
+    type Error = BoxError;
+    type Future = std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>,
+    >;
+
+    fn poll_ready(
+        &mut self,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        // Each call readies the connection it goes on.
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: http::Request<tonic::body::Body>) -> Self::Future {
+        let calls = std::sync::Arc::clone(&self.0);
+        Box::pin(async move {
+            use tower::ServiceExt as _;
+            let Some(authorizer) = calls.authorizer.clone() else {
+                let mut request = request;
+                if let Some(bearer) = &calls.bearer {
+                    request
+                        .headers_mut()
+                        .insert(http::header::AUTHORIZATION, bearer.clone());
+                }
+                let channel = calls
+                    .fixed
+                    .clone()
+                    .ok_or_else(|| BoxError::from(tonic::Status::internal("no connection")))?;
+                return channel.oneshot(request).await.map_err(BoxError::from);
+            };
+            let (channel, listener, attested, mut nonce) = {
+                let session = calls
+                    .session
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let session = session.as_ref().ok_or_else(|| {
+                    BoxError::from(tonic::Status::internal("the connection was not prepared"))
+                })?;
+                (
+                    session.channel.clone(),
+                    session.listener,
+                    session.attested.clone(),
+                    session.nonce.clone(),
+                )
+            };
+            // A call is sent again only after a nonce refusal: its body is kept for that.
+            let (parts, body) = request.into_parts();
+            let bytes = http_body_util::BodyExt::collect(body).await?.to_bytes();
+            let url = crate::dpop::grpc_url(&calls.authority, parts.uri.path());
+            let mut sent = 0;
+            // A call whose token the server refused, revoked by a rights change or expired, was
+            // served nothing: the token is dropped and the call sent once more with a new one.
+            let mut token_renewed = false;
+            loop {
+                sent += 1;
+                let headers = authorizer
+                    .headers(listener, attested.as_ref(), "POST", &url, nonce.as_deref())
+                    .map_err(|failure| BoxError::from(status_of_failure(&failure)))?;
+                let mut request = http::Request::builder()
+                    .method(parts.method.clone())
+                    .uri(parts.uri.clone())
+                    .version(parts.version)
+                    .body(tonic::body::Body::new(http_body_util::Full::new(
+                        bytes.clone(),
+                    )))?;
+                *request.headers_mut() = parts.headers.clone();
+                let mut proving = false;
+                let mut carried_token = false;
+                for (name, value) in headers {
+                    proving |= name.eq_ignore_ascii_case("dpop");
+                    carried_token |= name.eq_ignore_ascii_case("authorization")
+                        && (value.starts_with("Bearer ") || value.starts_with("DPoP "));
+                    let name = http::HeaderName::from_bytes(name.to_ascii_lowercase().as_bytes())?;
+                    request
+                        .headers_mut()
+                        .insert(name, http::HeaderValue::from_str(&value)?);
+                }
+                let response = channel.clone().oneshot(request).await?;
+                let given = response
+                    .headers()
+                    .get(permguard_core::api::DPOP_NONCE_HEADER)
+                    .and_then(|value| value.to_str().ok())
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned);
+                if let Some(given) = &given
+                    && let Some(session) = calls
+                        .session
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .as_mut()
+                        .filter(|session| match (&session.attested, &attested) {
+                            (Some(held), Some(sent)) => held.same_as(sent),
+                            (None, None) => true,
+                            _ => false,
+                        })
+                {
+                    session.nonce = Some(given.clone());
+                }
+                let code = response
+                    .headers()
+                    .get(GRPC_ERROR_CODE)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default();
+                if proving && sent == 1 && crate::dpop::asks_nonce(code) && given.is_some() {
+                    nonce = given;
+                    continue;
+                }
+                if response
+                    .headers()
+                    .get("grpc-status")
+                    .and_then(|value| value.to_str().ok())
+                    == Some("16")
+                {
+                    authorizer.refused();
+                    if carried_token && !token_renewed && !crate::dpop::asks_nonce(code) {
+                        token_renewed = true;
+                        if given.is_some() {
+                            nonce = given;
+                        }
+                        continue;
+                    }
+                }
+                return Ok(response);
+            }
+        })
+    }
+}
 
 /// How long a gRPC endpoint waits: to connect, for one call, and for a peer to answer a ping.
 ///
@@ -206,10 +367,117 @@ pub struct GrpcChannel {
     runtime: tokio::runtime::Runtime,
     channel: AuthChannel,
     narrator: Box<dyn Narrator>,
-    /// The endpoint as written, and the TLS material without its token: what a transport failure
-    /// is diagnosed with (BUG-0050, BUG-0180, BUG-0253).
+    /// The endpoint as written, and the TLS material without its token or credential: what a
+    /// transport failure is diagnosed with (BUG-0050, BUG-0180, BUG-0253).
     endpoint: crate::Endpoint,
     tls: TlsOptions,
+    /// How a connection is made: one at first, and a new one whenever the client's attestation
+    /// changed.
+    dial: Box<Dial>,
+}
+
+/// What every connection of an endpoint is made with.
+struct Dial {
+    endpoint: tonic::transport::Endpoint,
+    /// `host:port`, what a connection whose TLS this client makes itself is opened to.
+    authority: String,
+    secure: bool,
+    /// The authority the server's certificate is checked against; the platform store when none.
+    ca: Option<Vec<u8>>,
+    server_name: Option<String>,
+    limits: Limits,
+}
+
+impl Dial {
+    /// A connection showing `identity`, a certificate chain and its key in PEM, when given; lazy:
+    /// the first call dials, through a connector bounded whole by `connect`.
+    fn channel(
+        &self,
+        runtime: &tokio::runtime::Runtime,
+        identity: Option<(Vec<u8>, Vec<u8>)>,
+    ) -> Result<Channel, String> {
+        let mut endpoint = self.endpoint.clone();
+        if self.secure {
+            // The same trust rule as the HTTP client: a named authority
+            // replaces the platform store, it never widens it.
+            let mut config = match &self.ca {
+                Some(pem) => ClientTlsConfig::new().ca_certificate(Certificate::from_pem(pem)),
+                None => ClientTlsConfig::new().with_native_roots(),
+            };
+            if let Some((cert, key)) = identity {
+                config = config.identity(Identity::from_pem(cert, key));
+            }
+            if let Some(name) = &self.server_name {
+                config = config.domain_name(name.clone());
+            }
+            endpoint = endpoint
+                .tls_config(config)
+                .map_err(|error| error.to_string())?;
+        }
+        // The connection is made through a connector tonic bounds whole by `connect`, the TLS
+        // handshake included: `connect_lazy` bounds the TCP connect alone, and a listener that
+        // accepted the connection and never answered its handshake, a frozen plane, held the call
+        // for good (BUG-0444).
+        let _entered = runtime.enter();
+        Ok(endpoint.connect_with_connector_lazy(self.tcp()))
+    }
+
+    /// A connection showing an attestation, its TLS made here with `config`, which shows it and
+    /// verifies the server as `name`: the attestation's key signs the handshake wherever it is
+    /// held, a file or the Host's custody (`req1-iam-community.md` The key is the identity). Lazy,
+    /// as [`Self::channel`], every new connection through the same handshake.
+    fn attested_channel(
+        &self,
+        runtime: &tokio::runtime::Runtime,
+        config: std::sync::Arc<rustls::ClientConfig>,
+        name: rustls::pki_types::ServerName<'static>,
+    ) -> Result<Channel, String> {
+        let mut config = (*config).clone();
+        config.alpn_protocols = vec![b"h2".to_vec()];
+        let tls = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config));
+        let endpoint = limited(
+            Channel::from_shared(format!("http://{}", self.authority))
+                .map_err(|error| error.to_string())?,
+            self.limits,
+        );
+        let tcp = self.tcp();
+        let connector = tower::service_fn(move |uri: tonic::codegen::http::Uri| {
+            let (tls, name, mut tcp) = (tls.clone(), name.clone(), tcp.clone());
+            async move {
+                use tower::Service as _;
+                let stream = tcp
+                    .call(uri)
+                    .await
+                    .map_err(|error| std::io::Error::other(error.to_string()))?
+                    .into_inner();
+                let stream = tls.connect(name, stream).await?;
+                Ok::<_, std::io::Error>(hyper_util::rt::TokioIo::new(stream))
+            }
+        });
+        let _entered = runtime.enter();
+        Ok(endpoint.connect_with_connector_lazy(connector))
+    }
+
+    /// The TCP connector every connection is made through, bounded by `connect`.
+    fn tcp(&self) -> hyper_util::client::legacy::connect::HttpConnector {
+        let mut connector = hyper_util::client::legacy::connect::HttpConnector::new();
+        connector.enforce_http(false);
+        connector.set_nodelay(true);
+        connector.set_keepalive(Some(self.limits.ping_every));
+        connector.set_connect_timeout(Some(self.limits.connect));
+        connector
+    }
+}
+
+/// `endpoint` with the bounds of `limits`: a call, its connection and its pings.
+fn limited(endpoint: tonic::transport::Endpoint, limits: Limits) -> tonic::transport::Endpoint {
+    endpoint
+        .connect_timeout(limits.connect)
+        .timeout(limits.call)
+        .tcp_keepalive(Some(limits.ping_every))
+        .http2_keep_alive_interval(limits.ping_every)
+        .keep_alive_timeout(limits.ping_within)
+        .keep_alive_while_idle(true)
 }
 
 impl GrpcChannel {
@@ -259,76 +527,80 @@ impl GrpcChannel {
         }
 
         let uri = format!("{}://{rest}", if secure { "https" } else { "http" });
-        let mut endpoint = Channel::from_shared(uri)
-            .map_err(|error| error.to_string())?
-            .connect_timeout(limits.connect)
-            .timeout(limits.call)
-            .tcp_keepalive(Some(limits.ping_every))
-            .http2_keep_alive_interval(limits.ping_every)
-            .keep_alive_timeout(limits.ping_within)
-            .keep_alive_while_idle(true);
-
-        if secure {
-            // The same trust rule as the HTTP client: a named authority
-            // replaces the platform store, it never widens it.
-            let mut config = match &tls.ca_file {
-                Some(ca) => {
-                    let pem = std::fs::read(ca)
-                        .map_err(|error| format!("reading {}: {error}", ca.display()))?;
-                    ClientTlsConfig::new().ca_certificate(Certificate::from_pem(pem))
-                }
-                None => ClientTlsConfig::new().with_native_roots(),
-            };
-            // The identity is read and checked as the HTTP client reads it (BUG-0450): a file
-            // holding no certificate or no key, or a certificate and a key that do not belong
-            // together, is named here, rather than reported by tonic as a bare `transport error`.
-            if tls.is_mutual() {
-                tls.client_config().map_err(|error| error.to_string())?;
-            }
-            match (&tls.cert_file, tls.key_pem_bytes()?) {
-                (Some(cert), Some(key)) => {
-                    let cert = std::fs::read(cert)
-                        .map_err(|error| format!("reading {}: {error}", cert.display()))?;
-                    config = config.identity(Identity::from_pem(cert, key));
-                }
-                (None, None) => {}
-                // Half an identity is a typo, as over HTTP.
-                (Some(_), None) => return Err("a client certificate needs its key".to_owned()),
-                (None, Some(_)) => return Err("a client key needs its certificate".to_owned()),
-            }
-            if let Some(name) = &tls.server_name {
-                config = config.domain_name(name.clone());
-            }
-            endpoint = endpoint
-                .tls_config(config)
-                .map_err(|error| error.to_string())?;
-        }
+        let endpoint = limited(
+            Channel::from_shared(uri).map_err(|error| error.to_string())?,
+            limits,
+        );
+        let ca = tls
+            .ca_file
+            .as_ref()
+            .map(|ca| {
+                std::fs::read(ca).map_err(|error| format!("reading {}: {error}", ca.display()))
+            })
+            .transpose()?;
+        let dial = Box::new(Dial {
+            endpoint,
+            authority: rest,
+            secure,
+            ca,
+            server_name: tls.server_name.clone(),
+            limits,
+        });
 
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|error| format!("starting the gRPC runtime: {error}"))?;
-        // Building the channel captures the runtime handle; every call runs
-        // on this same runtime, so enter it here too.
-        let authorize = Authorize(
-            tls.bearer()?
-                .map(|value| MetadataValue::try_from(value.as_str()))
-                .transpose()
-                .map_err(|_| "the token cannot travel as gRPC metadata".to_owned())?,
-        );
-        // The connection is made through a connector tonic bounds whole by `connect`, the TLS
-        // handshake included: `connect_lazy` bounds the TCP connect alone, and a listener that
-        // accepted the connection and never answered its handshake, a frozen plane, held the call
-        // for good (BUG-0444).
-        let mut connector = hyper_util::client::legacy::connect::HttpConnector::new();
-        connector.enforce_http(false);
-        connector.set_nodelay(true);
-        connector.set_keepalive(Some(limits.ping_every));
-        connector.set_connect_timeout(Some(limits.connect));
-        let channel = {
-            let _entered = runtime.enter();
-            InterceptedService::new(endpoint.connect_with_connector_lazy(connector), authorize)
+        let bearer = tls
+            .bearer()?
+            .map(|value| http::HeaderValue::try_from(value.as_str()))
+            .transpose()
+            .map_err(|_| "the token cannot travel as gRPC metadata".to_owned())?;
+        // Without a credential of the client's own, one connection, showing the configured client
+        // certificate; with one, a connection per attestation, made when a call needs it.
+        let fixed = if tls.authorizer.is_none() {
+            let identity = if secure {
+                // The identity is read and checked as the HTTP client reads it (BUG-0450): a file
+                // holding no certificate or no key, or a certificate and a key that do not belong
+                // together, is named here, rather than reported by tonic as a bare `transport
+                // error`.
+                if tls.is_mutual() {
+                    tls.client_config().map_err(|error| error.to_string())?;
+                }
+                match (&tls.cert_file, tls.key_pem_bytes()?) {
+                    (Some(cert), Some(key)) => Some((
+                        std::fs::read(cert)
+                            .map_err(|error| format!("reading {}: {error}", cert.display()))?,
+                        key,
+                    )),
+                    (None, None) => None,
+                    // Half an identity is a typo, as over HTTP.
+                    (Some(_), None) => return Err("a client certificate needs its key".to_owned()),
+                    (None, Some(_)) => return Err("a client key needs its certificate".to_owned()),
+                }
+            } else {
+                None
+            };
+            // A server proved by its identifier or its attestation is verified by this client's
+            // own TLS, as over HTTP: tonic's checks the DNS name alone.
+            if secure && (tls.expect_identifier.is_some() || tls.server_trust.is_some()) {
+                let name = crate::tls::server_name(tls.name_for(parsed.host()))
+                    .map_err(|error| error.to_string())?;
+                let config = tls.client_config().map_err(|error| error.to_string())?;
+                Some(dial.attested_channel(&runtime, config, name)?)
+            } else {
+                Some(dial.channel(&runtime, identity)?)
+            }
+        } else {
+            None
         };
+        let channel = AuthChannel(std::sync::Arc::new(Calls {
+            fixed,
+            bearer,
+            authorizer: tls.authorizer.clone(),
+            authority: parsed.authority(),
+            session: std::sync::Mutex::new(None),
+        }));
 
         Ok(Self {
             runtime,
@@ -337,8 +609,10 @@ impl GrpcChannel {
             endpoint: parsed,
             tls: TlsOptions {
                 token: None,
+                authorizer: None,
                 ..tls.clone()
             },
+            dial,
         })
     }
 
@@ -348,6 +622,118 @@ impl GrpcChannel {
     /// service on the same endpoint costs nothing extra.
     pub fn channel(&self) -> AuthChannel {
         self.channel.clone()
+    }
+
+    /// With the client's own credential, before a call and outside the runtime: the attestation
+    /// read again, a new connection when it changed, showing it, with the listener its handshake
+    /// tells, and the token that connection's calls carry. A certificate, its token and the
+    /// connection that shows them rotate together (SEC-020).
+    fn prepare(&self) -> Result<(), tonic::Status> {
+        let Some(authorizer) = &self.channel.0.authorizer else {
+            return Ok(());
+        };
+        let attested = authorizer
+            .attested()
+            .map_err(|failure| status_of_failure(&failure))?;
+        let mut session = self
+            .channel
+            .0
+            .session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current =
+            session
+                .as_ref()
+                .is_some_and(|session| match (&session.attested, &attested) {
+                    (Some(held), Some(read)) => held.same_as(read),
+                    (None, None) => true,
+                    _ => false,
+                });
+        if !current {
+            let unavailable = |detail: String| tonic::Status::unavailable(detail);
+            let own_tls = attested.is_some()
+                || self.tls.expect_identifier.is_some()
+                || self.tls.server_trust.is_some();
+            let channel = match &attested {
+                // Over TLS this client makes itself, so the attestation's key signs the handshake
+                // wherever it is held, and a server proved by its identifier is checked as over
+                // HTTP.
+                shown if self.dial.secure && own_tls => {
+                    let base = self
+                        .tls
+                        .client_config()
+                        .map_err(|error| unavailable(error.to_string()))?;
+                    let (config, _) =
+                        crate::credentials::showing(&base, shown.as_ref()).map_err(unavailable)?;
+                    let name = crate::tls::server_name(self.tls.name_for(self.endpoint.host()))
+                        .map_err(|error| unavailable(error.to_string()))?;
+                    self.dial.attested_channel(&self.runtime, config, name)
+                }
+                _ => self.dial.channel(&self.runtime, None),
+            }
+            .map_err(unavailable)?;
+            let listener = self.listener(attested.as_ref())?;
+            *session = Some(Session {
+                channel,
+                listener,
+                attested,
+                nonce: None,
+            });
+        }
+        let (listener, attested) = session
+            .as_ref()
+            .map(|session| (session.listener, session.attested.clone()))
+            .unwrap_or((crate::credentials::Listener::Tls, None));
+        drop(session);
+        authorizer
+            .prepare(listener, attested.as_ref())
+            .map_err(|failure| {
+                status_of_failure(&crate::credentials::at_address(
+                    failure,
+                    &self.endpoint.authority(),
+                ))
+            })
+    }
+
+    /// The listener's profile, told by a handshake that shows `attested`: whether the server asks
+    /// for a client certificate.
+    fn listener(
+        &self,
+        attested: Option<&std::sync::Arc<crate::credentials::Attested>>,
+    ) -> Result<crate::credentials::Listener, tonic::Status> {
+        use std::net::ToSocketAddrs as _;
+        if !self.endpoint.is_tls() {
+            return Ok(crate::credentials::Listener::Tls);
+        }
+        let failed = |detail: String| {
+            connection_failed(
+                permguard_core::codes::client::CONNECT_FAILED,
+                format!("`{}`: {detail}", self.endpoint),
+            )
+        };
+        let base = self
+            .tls
+            .client_config()
+            .map_err(|error| failed(error.to_string()))?;
+        let (config, showing) = crate::credentials::showing(&base, attested).map_err(failed)?;
+        let name = crate::tls::server_name(self.tls.name_for(self.endpoint.host()))
+            .map_err(|error| failed(error.to_string()))?;
+        let address = self.endpoint.authority();
+        let mut tcp = address
+            .to_socket_addrs()
+            .map_err(|error| failed(error.to_string()))?
+            .find_map(|resolved| {
+                std::net::TcpStream::connect_timeout(&resolved, self.dial.limits.connect).ok()
+            })
+            .ok_or_else(|| failed("no address it resolves to accepted a connection".to_owned()))?;
+        let _ = tcp.set_read_timeout(Some(self.dial.limits.connect));
+        let _ = tcp.set_write_timeout(Some(self.dial.limits.connect));
+        let mut connection = rustls::ClientConnection::new(config, name)
+            .map_err(|error| failed(error.to_string()))?;
+        // A listener that requires a certificate this client cannot show ends the handshake: the
+        // call that follows names the refusal.
+        let _ = connection.complete_io(&mut tcp);
+        Ok(showing.listener())
     }
 
     /// Runs one RPC on this endpoint's runtime, narrating it.
@@ -379,6 +765,10 @@ impl GrpcChannel {
         {
             self.narrate(rpc, "refused on the decision path");
             return Err(tonic::Status::unavailable(refused.to_string()));
+        }
+        if let Err(status) = self.prepare() {
+            self.narrate(rpc, &format!("{:?}", status.code()));
+            return Err(status);
         }
         match self.runtime.block_on(future) {
             Ok(response) => {
@@ -654,17 +1044,111 @@ fn classify(code: tonic::Code) -> (&'static str, &'static str) {
 // ---- the catalog, over gRPC --------------------------------------------------------------------
 
 #[cfg(feature = "catalog")]
+/// A fence as gRPC answers it.
+fn fence_of(fence: Option<proto::Fence>) -> Result<crate::catalog::Fence, CatalogFailure> {
+    let fence = fence.ok_or_else(|| CatalogFailure {
+        class: "internal".to_owned(),
+        reason: permguard_core::codes::client::DECODE_FAILED.to_owned(),
+        detail: "the answer carries no fence".to_owned(),
+        usage: false,
+    })?;
+    Ok(crate::catalog::Fence {
+        tenant: fence.tenant,
+        state: fence.state,
+        generation: fence.generation,
+        in_force: fence.in_force,
+        deletion: fence.deletion,
+        participants: fence
+            .participants
+            .into_iter()
+            .map(|participant| crate::catalog::FenceParticipant {
+                data_plane: participant.data_plane,
+                host_id: participant.host_id,
+                plane_id: participant.plane_id,
+                acknowledged_generation: participant.acknowledged_generation,
+                cleanup: participant.cleanup,
+                exclusion: participant
+                    .exclusion
+                    .map(|exclusion| crate::catalog::FenceExclusion {
+                        barrier: exclusion.barrier,
+                        stated_by: exclusion.stated_by,
+                        at: exclusion.at,
+                        approval: exclusion.approval.map(|approval| {
+                            crate::catalog::FenceExclusionApproval {
+                                plan_id: approval.plan_id,
+                                planned_by: approval.planned_by,
+                                approved_by: approval.approved_by,
+                                approved_at: approval.approved_at,
+                            }
+                        }),
+                    }),
+            })
+            .collect(),
+        plans: fence
+            .plans
+            .into_iter()
+            .map(|plan| crate::catalog::FencePlan {
+                plan_id: plan.plan_id,
+                data_plane: plan.data_plane,
+                host_id: plan.host_id,
+                barrier: plan.barrier,
+                planned_by: plan.planned_by,
+                expires: plan.expires,
+                approvals_required: plan.approvals_required,
+                approvals: plan
+                    .approvals
+                    .into_iter()
+                    .map(|approval| crate::catalog::FencePlanApproval {
+                        principal: approval.principal,
+                        approved_at: approval.approved_at,
+                    })
+                    .collect(),
+            })
+            .collect(),
+    })
+}
+
+#[cfg(feature = "catalog")]
+/// A fence change as gRPC answers it.
+fn fence_answer_of(
+    answer: proto::FenceResponse,
+) -> Result<crate::catalog::FenceAnswer, CatalogFailure> {
+    let management = answer.answer.ok_or_else(|| CatalogFailure {
+        class: "internal".to_owned(),
+        reason: permguard_core::codes::client::DECODE_FAILED.to_owned(),
+        detail: "the answer carries no management answer".to_owned(),
+        usage: false,
+    })?;
+    Ok(crate::catalog::FenceAnswer {
+        answer: crate::catalog::ManagementAnswer {
+            operation_id: management.operation_id,
+            state: management.state,
+            revision: management.revision,
+            tokens_revoked: management.tokens_revoked,
+            propagation: management.propagation,
+            bounded_at: management.bounded_at,
+            witnessed: management.witnessed,
+        },
+        fence: fence_of(answer.fence)?,
+    })
+}
+
+#[cfg(feature = "catalog")]
 /// Zones and ledgers over gRPC: the same verbs `zones.rs` speaks over HTTP.
-pub struct GrpcAdmin(pub GrpcChannel);
+///
+/// The second field is the tenant every call names, empty for `application`: the call's
+/// resource is built from it on the Control Plane, and a zone of another tenant answers as one
+/// that does not exist.
+pub struct GrpcAdmin(pub GrpcChannel, pub String);
 
 #[cfg(feature = "catalog")]
 impl crate::catalog::Catalog for GrpcAdmin {
     fn list_zones(
         &self,
-        page: Option<u32>,
-        size: Option<u32>,
-    ) -> Result<Vec<Zone>, CatalogFailure> {
-        GrpcAdmin::list_zones(self, page, size)
+        page_size: Option<u32>,
+        page_token: Option<&str>,
+    ) -> Result<crate::catalog::ZonePage, CatalogFailure> {
+        GrpcAdmin::list_zones(self, page_size, page_token)
     }
 
     fn get_zone(&self, zone: &str) -> Result<Zone, CatalogFailure> {
@@ -753,12 +1237,92 @@ impl crate::catalog::Catalog for GrpcAdmin {
             .call(
                 "ExportLedger",
                 client.export_ledger(proto::ExportLedgerRequest {
+                    tenant: self.1.clone(),
                     zone: zone.to_owned(),
                     ledger: ledger.to_owned(),
                 }),
             )
             .map_err(Self::failure)?;
         Ok(Self::export(answer))
+    }
+
+    fn get_fence(&self, tenant: &str) -> Result<crate::catalog::Fence, CatalogFailure> {
+        let mut client = self.fences();
+        let answer = self
+            .0
+            .call(
+                "GetFence",
+                client.get_fence(proto::GetFenceRequest {
+                    tenant: tenant.to_owned(),
+                }),
+            )
+            .map_err(Self::failure)?;
+        fence_of(answer.fence)
+    }
+
+    fn set_fence(
+        &self,
+        tenant: &str,
+        state: &str,
+        expected_revision: Option<u64>,
+    ) -> Result<crate::catalog::FenceAnswer, CatalogFailure> {
+        let mut client = self.fences();
+        let answer = self
+            .0
+            .call(
+                "SetFence",
+                client.set_fence(proto::SetFenceRequest {
+                    tenant: tenant.to_owned(),
+                    state: state.to_owned(),
+                    expected_revision,
+                    idempotency_key: crate::catalog::idempotency_key()?,
+                }),
+            )
+            .map_err(Self::failure)?;
+        fence_answer_of(answer)
+    }
+
+    fn exclude(
+        &self,
+        tenant: &str,
+        exclusion: &crate::catalog::Exclusion,
+    ) -> Result<crate::catalog::FenceAnswer, CatalogFailure> {
+        let mut client = self.fences();
+        let answer = self
+            .0
+            .call(
+                "ExcludeDataPlane",
+                client.exclude_data_plane(proto::ExcludeDataPlaneRequest {
+                    tenant: tenant.to_owned(),
+                    data_plane: exclusion.data_plane.clone(),
+                    host_id: exclusion.host_id.clone(),
+                    barrier: exclusion.barrier.clone(),
+                    idempotency_key: crate::catalog::idempotency_key()?,
+                    plan: exclusion.plan.clone(),
+                }),
+            )
+            .map_err(Self::failure)?;
+        fence_answer_of(answer)
+    }
+
+    fn approve_fence_plan(
+        &self,
+        tenant: &str,
+        plan: &str,
+    ) -> Result<crate::catalog::FenceAnswer, CatalogFailure> {
+        let mut client = self.fences();
+        let answer = self
+            .0
+            .call(
+                "ApprovePlan",
+                client.approve_plan(proto::ApproveFencePlanRequest {
+                    tenant: tenant.to_owned(),
+                    plan_id: plan.to_owned(),
+                    idempotency_key: crate::catalog::idempotency_key()?,
+                }),
+            )
+            .map_err(Self::failure)?;
+        fence_answer_of(answer)
     }
 
     fn import(
@@ -772,8 +1336,9 @@ impl crate::catalog::Catalog for GrpcAdmin {
             .call(
                 "Import",
                 client.import(proto::ImportRequest {
+                    tenant: self.1.clone(),
                     zone: zone.to_owned(),
-                    request_id: crate::catalog::request_id()?,
+                    idempotency_key: crate::catalog::idempotency_key()?,
                     mode: request.mode.clone(),
                     name: request.name.clone().unwrap_or_default(),
                     archive: request.archive.clone(),
@@ -832,6 +1397,7 @@ impl crate::catalog::Catalog for GrpcAdmin {
             .call(
                 "ExportZone",
                 client.export_zone(proto::ExportZoneRequest {
+                    tenant: self.1.clone(),
                     zone: zone.to_owned(),
                 }),
             )
@@ -888,6 +1454,10 @@ pub(crate) fn failure_of(status: tonic::Status) -> CatalogFailure {
 
 #[cfg(feature = "catalog")]
 impl GrpcAdmin {
+    fn fences(&self) -> proto::tenant_fence_service_client::TenantFenceServiceClient<AuthChannel> {
+        proto::tenant_fence_service_client::TenantFenceServiceClient::new(self.0.channel.clone())
+    }
+
     fn catalog(&self) -> proto::zone_catalog_client::ZoneCatalogClient<AuthChannel> {
         proto::zone_catalog_client::ZoneCatalogClient::new(self.0.channel.clone())
             // An export's archive is as large as the server lets one message be (WP-7.10): the
@@ -921,6 +1491,10 @@ impl GrpcAdmin {
     }
 
     fn zone(answer: proto::ZoneResponse) -> Result<Zone, CatalogFailure> {
+        Self::found_zone(proto::GetZoneResponse { zone: answer.zone })
+    }
+
+    fn found_zone(answer: proto::GetZoneResponse) -> Result<Zone, CatalogFailure> {
         let zone = answer.zone.ok_or_else(|| CatalogFailure {
             class: "internal".to_owned(),
             reason: permguard_core::codes::client::DECODE_FAILED.to_owned(),
@@ -930,6 +1504,7 @@ impl GrpcAdmin {
         Ok(Zone {
             id: zone.id,
             name: zone.name,
+            tenant: zone.tenant,
             created_at: zone.created_at,
             updated_at: zone.updated_at,
             revision: zone.revision,
@@ -970,8 +1545,9 @@ impl GrpcAdmin {
                 .call(
                     "CreateZone",
                     client.create_zone(proto::CreateZoneRequest {
+                        tenant: self.1.clone(),
                         name,
-                        request_id: crate::catalog::request_id()?,
+                        idempotency_key: crate::catalog::idempotency_key()?,
                     }),
                 )
                 .map_err(Self::failure)?,
@@ -980,36 +1556,50 @@ impl GrpcAdmin {
 
     pub fn list_zones(
         &self,
-        page: Option<u32>,
-        size: Option<u32>,
-    ) -> Result<Vec<Zone>, CatalogFailure> {
+        page_size: Option<u32>,
+        page_token: Option<&str>,
+    ) -> Result<crate::catalog::ZonePage, CatalogFailure> {
         let mut client = self.catalog();
         let answer = self
             .0
             .call(
                 "ListZones",
-                client.list_zones(proto::ListZonesRequest { page, size }),
+                client.list_zones(proto::ListZonesRequest {
+                    tenant: self.1.clone(),
+                    page_size: page_size.unwrap_or_default(),
+                    page_token: page_token.unwrap_or_default().to_owned(),
+                }),
             )
             .map_err(Self::failure)?;
-        Ok(answer
-            .zones
-            .into_iter()
-            .map(|zone| Zone {
-                id: zone.id,
-                name: zone.name,
-                created_at: zone.created_at,
-                updated_at: zone.updated_at,
-                revision: zone.revision,
-            })
-            .collect())
+        Ok(crate::catalog::ZonePage {
+            zones: answer
+                .zones
+                .into_iter()
+                .map(|zone| Zone {
+                    id: zone.id,
+                    name: zone.name,
+                    tenant: zone.tenant,
+                    created_at: zone.created_at,
+                    updated_at: zone.updated_at,
+                    revision: zone.revision,
+                })
+                .collect(),
+            next_page_token: answer.next_page_token,
+        })
     }
 
     pub fn get_zone(&self, zone: &str) -> Result<Zone, CatalogFailure> {
         let mut client = self.catalog();
         let zone = zone.to_owned();
-        Self::zone(
+        Self::found_zone(
             self.0
-                .call("GetZone", client.get_zone(proto::GetZoneRequest { zone }))
+                .call(
+                    "GetZone",
+                    client.get_zone(proto::GetZoneRequest {
+                        tenant: self.1.clone(),
+                        zone,
+                    }),
+                )
                 .map_err(Self::failure)?,
         )
     }
@@ -1027,9 +1617,10 @@ impl GrpcAdmin {
                 .call(
                     "RenameZone",
                     client.rename_zone(proto::RenameZoneRequest {
+                        tenant: self.1.clone(),
                         zone,
                         name,
-                        request_id: crate::catalog::request_id()?,
+                        idempotency_key: crate::catalog::idempotency_key()?,
                         expected_revision,
                     }),
                 )
@@ -1045,8 +1636,9 @@ impl GrpcAdmin {
                 .call(
                     "DeleteZone",
                     client.delete_zone(proto::DeleteZoneRequest {
+                        tenant: self.1.clone(),
                         zone,
-                        request_id: crate::catalog::request_id()?,
+                        idempotency_key: crate::catalog::idempotency_key()?,
                         expected_revision,
                     }),
                 )
@@ -1062,9 +1654,10 @@ impl GrpcAdmin {
                 .call(
                     "CreateLedger",
                     client.create_ledger(proto::CreateLedgerRequest {
+                        tenant: self.1.clone(),
                         zone,
                         name,
-                        request_id: crate::catalog::request_id()?,
+                        idempotency_key: crate::catalog::idempotency_key()?,
                     }),
                 )
                 .map_err(Self::failure)?,
@@ -1083,7 +1676,12 @@ impl GrpcAdmin {
             .0
             .call(
                 "ListLedgers",
-                client.list_ledgers(proto::ListLedgersRequest { zone, page, size }),
+                client.list_ledgers(proto::ListLedgersRequest {
+                    tenant: self.1.clone(),
+                    zone,
+                    page,
+                    size,
+                }),
             )
             .map_err(Self::failure)?;
         Ok(answer
@@ -1112,7 +1710,11 @@ impl GrpcAdmin {
             self.0
                 .call(
                     "GetLedger",
-                    client.get_ledger(proto::GetLedgerRequest { zone, ledger }),
+                    client.get_ledger(proto::GetLedgerRequest {
+                        tenant: self.1.clone(),
+                        zone,
+                        ledger,
+                    }),
                 )
                 .map_err(Self::failure)?,
         )
@@ -1132,10 +1734,11 @@ impl GrpcAdmin {
                 .call(
                     "RenameLedger",
                     client.rename_ledger(proto::RenameLedgerRequest {
+                        tenant: self.1.clone(),
                         zone,
                         ledger,
                         name,
-                        request_id: crate::catalog::request_id()?,
+                        idempotency_key: crate::catalog::idempotency_key()?,
                         expected_revision,
                     }),
                 )
@@ -1156,9 +1759,10 @@ impl GrpcAdmin {
                 .call(
                     "DeleteLedger",
                     client.delete_ledger(proto::DeleteLedgerRequest {
+                        tenant: self.1.clone(),
                         zone,
                         ledger,
-                        request_id: crate::catalog::request_id()?,
+                        idempotency_key: crate::catalog::idempotency_key()?,
                         expected_revision,
                     }),
                 )
@@ -1180,9 +1784,10 @@ impl GrpcAdmin {
                 .call(
                     "ArchiveLedger",
                     client.archive_ledger(proto::ArchiveLedgerRequest {
+                        tenant: self.1.clone(),
                         zone,
                         ledger,
-                        request_id: crate::catalog::request_id()?,
+                        idempotency_key: crate::catalog::idempotency_key()?,
                         expected_revision,
                     }),
                 )
@@ -1204,9 +1809,10 @@ impl GrpcAdmin {
                 .call(
                     "RestoreLedger",
                     client.restore_ledger(proto::RestoreLedgerRequest {
+                        tenant: self.1.clone(),
                         zone,
                         ledger,
-                        request_id: crate::catalog::request_id()?,
+                        idempotency_key: crate::catalog::idempotency_key()?,
                         expected_revision,
                     }),
                 )
@@ -1303,6 +1909,8 @@ pub struct GrpcRemote {
     compression: RefCell<Option<String>>,
     /// The last failure, with the class and code a string loses (BUG-0002, BUG-0087).
     failed: RefCell<Option<CatalogFailure>>,
+    /// The tenant of the ledger `resolve` reads, empty for `application`.
+    tenant: RefCell<String>,
 }
 
 #[cfg(feature = "notp")]
@@ -1318,6 +1926,37 @@ impl GrpcRemote {
             imported: RefCell::new(Vec::new()),
             compression: RefCell::new(None),
             failed: RefCell::new(None),
+            tenant: RefCell::new(String::new()),
+        })
+    }
+
+    /// Names the tenant of the ledger [`Remote::resolve`] reads (`req1-iam-community.md`
+    /// Workspace remotes): the reference's.
+    pub fn set_tenant(&self, tenant: &str) {
+        *self.tenant.borrow_mut() = tenant.to_owned();
+    }
+
+    /// A workspace's first contact (`req1-iam-community.md` Workspace remotes): the Host's
+    /// presentation, its ring statement and the proof that binds them to the Control Plane's
+    /// identifier for `challenge`.
+    pub fn first_contact(&self, challenge: &str) -> Result<crate::connect::FirstContact, String> {
+        let mut client = self.store();
+        let answer = self
+            .channel
+            .call(
+                "GetRingStatement",
+                client.get_ring_statement(proto::GetRingStatementRequest {
+                    challenge: challenge.to_owned(),
+                }),
+            )
+            .map_err(|status| self.refused(status))?;
+        if answer.proof.is_empty() {
+            return Err("the remote answered no first-contact proof".to_owned());
+        }
+        Ok(crate::connect::FirstContact {
+            presentation: answer.presentation,
+            statement: answer.statement,
+            proof: answer.proof,
         })
     }
 
@@ -1430,6 +2069,7 @@ impl Remote for GrpcRemote {
                 client.get_ledger(proto::GetLedgerRequest {
                     zone: zone.to_owned(),
                     ledger: ledger.to_owned(),
+                    tenant: self.tenant.borrow().clone(),
                 }),
             )
             .map_err(|status| self.refused(status))?
@@ -1470,7 +2110,9 @@ impl Remote for GrpcRemote {
             .channel
             .call(
                 "GetRingStatement",
-                client.get_ring_statement(proto::GetRingStatementRequest {}),
+                client.get_ring_statement(proto::GetRingStatementRequest {
+                    challenge: String::new(),
+                }),
             )
             .map_err(|status| self.refused(status))?;
         Ok((answer.presentation, answer.statement))
@@ -1868,6 +2510,7 @@ fn to_proto(
     request: &permguard_language_core::CheckRequest,
 ) -> Result<pdp::EvaluateRequest, String> {
     Ok(pdp::EvaluateRequest {
+        tenant: text(&request.tenant),
         zone: text(&request.zone),
         ledger: text(&request.ledger),
         // Sent as stated, even empty, for the plane to refuse naming the ledger's (BUG-0012).

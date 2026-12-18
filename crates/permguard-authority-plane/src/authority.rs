@@ -7,18 +7,61 @@
 //!
 //! | Part             | Here                                                                         |
 //! | ---------------- | ---------------------------------------------------------------------------- |
-//! | token endpoint   | an access key and its secret key for a token of the account's scopes          |
-//! | keys and lists   | the `authority.tokens` key set; each list signed again on a change or its `ttl` |
+//! | token endpoint   | an access key, or an attestation, for a token of one destination (`token`)   |
+//! | keys and lists   | the `tokens` and `trust` key sets, bound to the Host identity; each list signed again on a change or its `ttl` |
+//! | published        | the authorities, one document signed with `trust` (`publication`)          |
 //! | trust            | the key set and every list handed to this Host in-process, after each change  |
-//! | accounts         | every change one security mutation of `authority.accounts`, tokens following |
+//! | accounts         | by tenant; every change one mutation of `authority.accounts`, recorded whole as a security mutation (`authority.account.recorded`), tokens following |
+//! | authorities      | owned, at runtime, one security mutation of `authority.authorities` each (`attestations`) |
+//! | rights and roles | the rights table at runtime, one security mutation of `authority.rights` each (`rights`) |
 //! | tokens           | listed and revoked, a revocation one mutation of `authority.tokens`           |
+//! | revocations      | a Host revoked, keys denied; every revocation a security mutation (`revocations`) |
 
+mod attestations;
+mod credentials;
+mod deletion;
+mod fetched;
+mod plans;
+mod platform;
+mod publication;
+mod revocations;
+mod rights;
+mod token;
+
+pub use attestations::{
+    AnchorBody, ApplyAnswer, ApplyAuthorities, AuthoritiesDocument, AuthorityAnswer, AuthorityBody,
+    AuthorityChange, AuthorityGot, AuthorityList, BundleBody, ManagementAnswer, PrefixChange,
+    RetireAuthority, SetAuthority, StateChange,
+};
+pub use deletion::TenantRemoved;
+pub use fetched::{Kept, merged};
+pub use plans::{
+    ApprovalView, ApprovePlan, DIRECTORY as PLANS_DIRECTORY, DOMAIN as PLANS_DOMAIN, HeldPlan,
+    PlanApproved, PlanView, STORE as PLANS_STORE,
+};
+pub use publication::{
+    DIRECTORY as PUBLISHED_DIRECTORY, Published, Publishing, STORE as PUBLISHED_STORE,
+};
+pub use revocations::{
+    HostRevoked, KeysReported, ReportKeys, RevocationList, RevocationView, RevokeHost,
+};
+pub use rights::actions as rights_actions;
+pub use rights::{
+    ApplyRights, Bootstrapped, DEFAULT_MAX_SESSION, DeleteGrant, EntryBody, Explained, GrantBody,
+    OperationRoles, RightsAnswer, RightsChange, RightsDocument, RightsGot, RightsList, RoleList,
+    RoleView, SetAnswer, SetGrant,
+};
+pub use token::{DEFAULT_LIFETIME, WORKLOAD_LIFETIME, scope_words};
+
+use permguard_core::idempotency::Idempotency;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_core::assurance::AssuranceProfile;
-use permguard_core::authz::{Actor, Resource, Selector, TokenScope, operations};
-use permguard_core::keys::PublicSet as _;
+use permguard_core::authz::{Actor, AuthorizationDetail, Resource, operations};
+use permguard_core::extension::{Admission, CredentialVerifier, RolePolicy, TenantDirectory};
+use permguard_core::identifier::{Identifier, Tenant};
+use permguard_core::platform::PlatformRecord;
 use permguard_core::{AccessDenial, ApiError, ErrorClass, Fact, Subject, codes};
 use permguard_host::authz::{AuthorityTrust, Authorization};
 use permguard_host::composition::{
@@ -34,13 +77,26 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::access_keys;
+use crate::accounts::recorded::{AccountMutation, Verifier};
 use crate::accounts::{self, AccessKey, Account, AccountStore, AccountsError, Status};
+use crate::authorities::Trusted;
+use crate::issuing::Issuing;
 use crate::marks::MarkStore;
-use crate::tokens::{self, IssuedToken, TokenDraft, TokenError, TokenStore, status};
+use crate::revocations::{Revocation, Revoked};
+use crate::rights::{Move, Rights};
+use crate::security::Counter;
+use crate::state::Table;
+use crate::tokens::{self, IssuedToken, TokenError, TokenStore, status};
 
-/// The resource every operation of this plane is authorized on.
+/// The resource an operation of this plane on everything it holds is authorized on.
 pub fn resource() -> Resource {
     Resource::plane(crate::PLANE)
+}
+
+/// The resource an operation on what `tenant` owns is authorized on: `plane/authority/tenant/<t>`,
+/// which `plane/authority` covers.
+pub fn tenant_resource(tenant: Tenant) -> Resource {
+    Resource::plane_tenant(crate::PLANE, tenant)
 }
 
 /// Every action this plane records itself; its mutations are the engine's to record.
@@ -60,13 +116,34 @@ impl AuditSchema for AuthorityAudit {
 pub mod actions {
     pub const CREATED: &str = "authority.service_account.created";
     pub const UPDATED: &str = "authority.service_account.updated";
-    pub const SCOPES_SET: &str = "authority.service_account.scopes_set";
     pub const SUSPENDED: &str = "authority.service_account.suspended";
     pub const RESUMED: &str = "authority.service_account.resumed";
     pub const DELETED: &str = "authority.service_account.deleted";
     pub const KEY_CREATED: &str = "authority.access_key.created";
     pub const KEY_DELETED: &str = "authority.access_key.deleted";
     pub const TOKEN_REVOKED: &str = "authority.token.revoked";
+    pub const AUTHORITY_SET: &str = "authority.attestation.set";
+    pub const AUTHORITY_DISABLED: &str = "authority.attestation.disabled";
+    pub const AUTHORITY_ENABLED: &str = "authority.attestation.enabled";
+    pub const AUTHORITY_RETIRED: &str = "authority.attestation.retired";
+    pub const AUTHORITIES_APPLIED: &str = "authority.attestation.applied";
+    /// What the trust fetcher read for an authority, stored.
+    pub const AUTHORITY_FETCHED: &str = "authority.attestation.fetched";
+    /// The whole authority after a change, in the trail beside the mutation's record.
+    pub const AUTHORITY_RECORDED: &str = permguard_host::audit::AUDIT_AUTHORITY_RECORDED;
+    /// A Host revoked: its tokens end, and it gets none again.
+    pub const HOST_REVOKED: &str = "authority.host.revoked";
+    /// A revoked Host's keys a coordinator reported, denied (`keys.report`).
+    pub const KEYS_REPORTED: &str = "authority.keys.reported";
+    /// Every revocation, whole, with its `security_seq`.
+    pub const REVOCATION_RECORDED: &str = permguard_host::audit::AUDIT_REVOCATION_RECORDED;
+    /// Every change under `accounts.write`, whole, with its `security_seq`.
+    pub const ACCOUNT_RECORDED: &str = permguard_host::audit::AUDIT_ACCOUNT_RECORDED;
+    /// What a platform record declares beyond the state, recorded.
+    pub const PLATFORM_FOLLOWED: &str = "authority.platform.followed";
+    /// Each succession of the partition's Audit or Inventory Plane, whole, with its T and its
+    /// `security_seq`.
+    pub const SUCCESSION_RECORDED: &str = permguard_host::audit::AUDIT_SUCCESSION_RECORDED;
 }
 
 /// How long a status list token is valid and how soon a fresher one is fetched, per profile
@@ -98,9 +175,6 @@ impl ListTiming {
     }
 }
 
-/// A token's lifetime when none is asked.
-pub const DEFAULT_LIFETIME: u64 = 3_600;
-
 /// The longest lifetime a token may be issued for under `profile`: an hour from `production` up
 /// (iteration 06, D15), so a copied bearer token is worth an hour at most.
 pub fn max_lifetime(profile: AssuranceProfile) -> u64 {
@@ -119,7 +193,8 @@ pub const CONCURRENT_HASHES: usize = 4;
 pub const MAX_TOKEN_BYTES: usize = permguard_host::authz::access_tokens::MAX_TOKEN_BYTES;
 /// The most bytes a list token takes.
 pub const MAX_LIST_TOKEN_BYTES: usize = permguard_host::authz::status_lists::MAX_LIST_TOKEN_BYTES;
-/// The only grant of the community edition.
+/// The only grant of the community edition: with an access key, or with an attestation
+/// (`tls_client_auth`, RFC 8705).
 pub const CLIENT_CREDENTIALS: &str = "client_credentials";
 /// The edition this build serves.
 pub const EDITION: &str = "community";
@@ -128,14 +203,40 @@ pub const EDITION: &str = "community";
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct TokenRequest {
     pub grant_type: String,
+    /// The access key, or the identifier a certificate attests.
     pub client_id: String,
     pub client_secret: Zeroizing<String>,
-    /// Operations, space separated, narrowing the account's.
+    /// Whether the secret came in `Authorization: Basic`.
+    pub basic: bool,
+    /// Operations, space separated, narrowing what the rights give.
     pub scope: Option<String>,
+    /// Elements of the scope type, as JSON, narrowing what the rights give (RFC 9396).
+    pub authorization_details: Option<String>,
+    /// The destination's identifier (RFC 8707); the Authority Plane when left out.
+    pub resource: Option<String>,
     pub requested_lifetime: Option<u64>,
-    /// The `x5t#S256` thumbprint of the client certificate the request's TLS connection
-    /// presented, as the handshake verified it; never one a proxy asserted (iteration 06, D16).
-    pub certificate: Option<String>,
+    /// The certificate chain the request's TLS connection presented, end entity first, as the
+    /// handshake proved its key; never one a proxy asserted.
+    pub chain: Vec<Vec<u8>>,
+    /// The DPoP proof the request carried (RFC 9449, section 5): the token is then bound to its
+    /// key, `cnf.jkt`.
+    pub dpop: Option<DpopProof>,
+}
+
+/// A DPoP proof sent to `/token`, and the URL its `htu` must name: the listener's public URL and
+/// the token endpoint's path, never what the request says its host was.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct DpopProof {
+    pub proof: String,
+    pub url: String,
+}
+
+impl std::fmt::Debug for DpopProof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DpopProof")
+            .field("url", &self.url)
+            .finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Debug for TokenRequest {
@@ -144,19 +245,22 @@ impl std::fmt::Debug for TokenRequest {
             .field("grant_type", &self.grant_type)
             .field("client_id", &self.client_id)
             .field("scope", &self.scope)
+            .field("resource", &self.resource)
             .field("requested_lifetime", &self.requested_lifetime)
-            .field("certificate", &self.certificate)
+            .field("certificates", &self.chain.len())
+            .field("dpop", &self.dpop.is_some())
             .finish_non_exhaustive()
     }
 }
 
-/// What the token endpoint answers (RFC 6749 §5.1).
+/// What the token endpoint answers (RFC 6749 §5.1), with the elements it granted (RFC 9396 §7).
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TokenAnswer {
     pub access_token: String,
     pub token_type: String,
     pub expires_in: u64,
     pub scope: String,
+    pub authorization_details: Vec<AuthorizationDetail>,
 }
 
 impl std::fmt::Debug for TokenAnswer {
@@ -169,27 +273,49 @@ impl std::fmt::Debug for TokenAnswer {
     }
 }
 
-/// Why a token request was refused (RFC 6749 §5.2): a refusal says which rule of the protocol
-/// failed, never which key, account or secret.
+/// Why a token request was refused (RFC 6749 §5.2, RFC 8707, RFC 9396): a refusal says which rule
+/// failed, never which key, account, secret or authority.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenRefusal {
     InvalidRequest(String),
     InvalidClient,
     InvalidScope(String),
+    /// A `resource` the caller may not have (RFC 8707).
+    InvalidTarget(String),
+    /// `authorization_details` malformed, of another `type`, or beyond the rights (RFC 9396).
+    InvalidAuthorizationDetails(String),
     UnsupportedGrantType(String),
+    /// A principal's tenant the directory does not hold.
+    TenantUnknown(String),
+    /// An element outside the caller's tenant, or a role its policy refuses: the stored state
+    /// broke tenant containment.
+    TenantForbidden(String),
+    /// A principal of a tenant that is suspended or being deleted.
+    TenantFenced,
+    /// Refused by the admission every `/token` call passes.
+    Admission(String),
+    /// The DPoP proof sent with the request refused (RFC 9449, sections 5 and 8).
+    Dpop(permguard_host::authz::dpop::Refusal),
     /// Seconds until the minute ends.
     SlowDown(u64),
     Unavailable(String),
 }
 
 impl TokenRefusal {
-    /// RFC 6749's `error`.
+    /// The `error` it answers.
     pub fn error(&self) -> &'static str {
         match self {
             Self::InvalidRequest(_) => "invalid_request",
-            Self::InvalidClient => "invalid_client",
-            Self::InvalidScope(_) => "invalid_scope",
+            Self::InvalidClient => codes::iam::INVALID_CLIENT,
+            Self::InvalidScope(_) => codes::iam::INVALID_SCOPE,
+            Self::InvalidTarget(_) => codes::iam::INVALID_TARGET,
+            Self::InvalidAuthorizationDetails(_) => codes::iam::INVALID_AUTHORIZATION_DETAILS,
             Self::UnsupportedGrantType(_) => "unsupported_grant_type",
+            Self::TenantUnknown(_) => codes::iam::TENANT_UNKNOWN,
+            Self::TenantForbidden(_) => codes::iam::TENANT_FORBIDDEN,
+            Self::TenantFenced => codes::iam::TENANT_FENCED,
+            Self::Admission(_) => "access_denied",
+            Self::Dpop(refusal) => refusal.code(),
             Self::SlowDown(_) => "slow_down",
             Self::Unavailable(_) => "temporarily_unavailable",
         }
@@ -199,6 +325,7 @@ impl TokenRefusal {
     pub fn status(&self) -> u16 {
         match self {
             Self::InvalidClient => 401,
+            Self::TenantForbidden(_) | Self::TenantFenced | Self::Admission(_) => 403,
             Self::SlowDown(_) => 429,
             Self::Unavailable(_) => 503,
             _ => 400,
@@ -210,8 +337,15 @@ impl TokenRefusal {
         match self {
             Self::InvalidRequest(detail)
             | Self::InvalidScope(detail)
-            | Self::UnsupportedGrantType(detail) => detail.clone(),
+            | Self::InvalidTarget(detail)
+            | Self::InvalidAuthorizationDetails(detail)
+            | Self::UnsupportedGrantType(detail)
+            | Self::TenantUnknown(detail)
+            | Self::TenantForbidden(detail)
+            | Self::Admission(detail) => detail.clone(),
             Self::InvalidClient => "the client could not be authenticated".to_owned(),
+            Self::Dpop(refusal) => refusal.sentence().to_owned(),
+            Self::TenantFenced => "the caller's tenant is fenced: it gets no token".to_owned(),
             Self::SlowDown(_) => "too many token requests: slow down".to_owned(),
             Self::Unavailable(_) => "the token endpoint cannot answer now".to_owned(),
         }
@@ -249,25 +383,18 @@ fn invalid(message: impl Into<String>) -> Refusal {
     )
 }
 
-/// The bearer's principal, when `jti` names the very token it presents.
-/// Whether every operation `held` grants, where it grants it, is granted by `scopes` too.
-pub(crate) fn granted_within(held: &[TokenScope], scopes: &[TokenScope]) -> bool {
-    held.iter().all(|scope| {
-        scope.operations.iter().all(|operation| {
-            scopes.iter().any(|granted| {
-                granted.operations.contains(operation) && granted.selector.covers(&scope.selector)
-            })
-        })
-    })
-}
-
+/// The bearer's principal, when `jti` names the very token it presents; never for a token that
+/// reads only its bearer's own entry, which reaches no other route (Rights, Its own entry).
 fn own_token(actor: &Actor, jti: &str) -> Option<String> {
     let Actor::Authenticated(context) = actor else {
         return None;
     };
-    let presented = tokens::parse_id(&context.token()?.jti)?;
-    (tokens::parse_id(jti)? == presented)
-        .then(|| context.authorization_principal().as_str().to_owned())
+    let token = context.token()?;
+    if permguard_core::authz::reads_only_its_own_entry(&token.details) {
+        return None;
+    }
+    let presented = tokens::parse_id(&token.jti)?;
+    (tokens::parse_id(jti)? == presented).then(|| context.authorization_principal().to_string())
 }
 
 fn not_found(message: impl Into<String>) -> Refusal {
@@ -276,6 +403,11 @@ fn not_found(message: impl Into<String>) -> Refusal {
 
 fn conflict(message: impl Into<String>) -> Refusal {
     refused(ErrorClass::Conflict, codes::common::CONFLICT, message)
+}
+
+/// The refusal of a state that could not be read or written, for a caller outside the facade.
+pub fn unavailable_refusal(internal: impl std::fmt::Display) -> Refusal {
+    unavailable(internal)
 }
 
 fn unavailable(internal: impl std::fmt::Display) -> Refusal {
@@ -291,6 +423,8 @@ fn unavailable(internal: impl std::fmt::Display) -> Refusal {
 
 fn refusal_of(error: AccountsError) -> Refusal {
     match error {
+        AccountsError::Refused(error) => Refusal::Api(error),
+        AccountsError::Denied(denial) => Refusal::Denied(denial),
         AccountsError::Invalid(detail) => invalid(detail),
         AccountsError::NotFound(detail) => not_found(detail),
         AccountsError::Conflict(detail) => conflict(detail),
@@ -312,9 +446,11 @@ fn token_failure(error: TokenError) -> Failure<AccountsError> {
 fn mutation_refusal(error: MutationError<AccountsError>) -> Refusal {
     match error {
         MutationError::Refused(error) => refusal_of(error),
-        MutationError::RequestIdReused(detail) => {
-            refused(ErrorClass::Conflict, codes::host::REQUEST_ID_REUSED, detail)
-        }
+        MutationError::IdempotencyConflict(detail) => refused(
+            ErrorClass::Conflict,
+            codes::iam::IDEMPOTENCY_CONFLICT,
+            detail,
+        ),
         MutationError::InFlight(detail) => refused(
             ErrorClass::Unavailable,
             codes::host::REQUEST_IN_FLIGHT,
@@ -350,37 +486,6 @@ fn mutation_refusal(error: MutationError<AccountsError>) -> Refusal {
     }
 }
 
-/// One scope, as the API shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ScopeView {
-    pub operations: Vec<String>,
-    pub selector: String,
-}
-
-impl ScopeView {
-    pub fn of(scope: &TokenScope) -> Self {
-        Self {
-            operations: scope.operations.iter().cloned().collect(),
-            selector: scope.selector.to_string(),
-        }
-    }
-
-    /// The scope this view names, its selector read.
-    pub fn read(&self) -> Result<TokenScope, Refusal> {
-        let selector = Selector::parse(self.selector.trim())
-            .map_err(|error| invalid(format!("`{}` is not a selector: {error}", self.selector)))?;
-        Ok(TokenScope {
-            operations: self
-                .operations
-                .iter()
-                .map(|op| op.trim().to_owned())
-                .collect(),
-            selector,
-        })
-    }
-}
-
 /// One access key, as the API shows it: never its secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyView {
@@ -394,14 +499,16 @@ pub struct KeyView {
     pub status: String,
 }
 
-/// One service account, as the API shows it.
+/// One service account, as the API shows it: of one tenant, named within it, its identifier the
+/// `sub` of its tokens. What it may do is the rights table's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountView {
+    pub tenant: String,
     pub name: String,
+    pub identifier: String,
     pub description: String,
     /// `active` or `suspended`.
     pub status: String,
-    pub scopes: Vec<ScopeView>,
     pub keys: Vec<KeyView>,
     pub administrator: bool,
     pub created_at: String,
@@ -413,10 +520,19 @@ pub struct AccountView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenView {
     pub jti: String,
+    /// Its `sub`.
     pub subject: String,
-    pub account: String,
+    /// The tenant its `sub` names, when it names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
+    /// The access key it was obtained with; empty for an attestation.
     pub access_key: String,
-    pub scopes: Vec<ScopeView>,
+    /// Its `aud`.
+    pub audience: String,
+    pub authorization_details: Vec<AuthorizationDetail>,
+    /// The authority that attested its credential, `<owner>/<id>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority: Option<String>,
     pub issued_at: String,
     pub expires_at: String,
     /// `valid`, `invalid` or `suspended`.
@@ -425,23 +541,28 @@ pub struct TokenView {
     pub index: u64,
 }
 
-/// `POST /authority/v1/service-accounts`.
+/// `POST /authority/v1/tenants/{tenant}/service-accounts`: an account and no scope, which only
+/// `authority rights set` gives.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateAccount {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     pub name: String,
     #[serde(default)]
     pub description: String,
-    #[serde(default)]
-    pub scopes: Vec<ScopeView>,
 }
 
-/// `PATCH /authority/v1/service-accounts/{name}`.
+/// `PATCH /authority/v1/tenants/{tenant}/service-accounts/{name}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateAccount {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     pub description: String,
     #[serde(default)]
     pub expected_revision: Option<u64>,
@@ -451,39 +572,22 @@ pub struct UpdateAccount {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Change {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     #[serde(default)]
     pub expected_revision: Option<u64>,
 }
 
-/// `PUT /authority/v1/service-accounts/{name}/scopes`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SetScopes {
-    pub request_id: String,
-    pub scopes: Vec<ScopeView>,
-    #[serde(default)]
-    pub expected_revision: Option<u64>,
-    /// Revokes every live token of the account, not only those holding a scope the change
-    /// removes, which are revoked whether or not this is asked.
-    #[serde(default)]
-    pub revoke_tokens: bool,
-}
-
-/// What a scope change answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScopesView {
-    pub name: String,
-    pub scopes: Vec<ScopeView>,
-    pub revision: u64,
-    pub tokens_revoked: u64,
-}
-
-/// `POST /authority/v1/service-accounts/{name}/keys`.
+/// `POST /authority/v1/tenants/{tenant}/service-accounts/{name}/keys`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateKey {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     /// RFC 3339; never expires when absent.
     #[serde(default)]
     pub expires_at: Option<String>,
@@ -492,6 +596,7 @@ pub struct CreateKey {
 /// What a key creation answers: the secret once, by the call that made it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyCreated {
+    pub answer: ManagementAnswer,
     pub key: KeyView,
     /// Empty on a retry answered from what the first attempt committed.
     pub secret_key: String,
@@ -500,30 +605,107 @@ pub struct KeyCreated {
 impl std::fmt::Debug for KeyCreated {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("KeyCreated")
+            .field("answer", &self.answer)
             .field("key", &self.key)
             .finish_non_exhaustive()
     }
 }
 
-/// What an account's deletion answers.
+/// What a change of a service account answers (Management APIs): how far it went, and the account
+/// as it left it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Deleted {
-    pub name: String,
-    pub tokens_revoked: u64,
+pub struct AccountAnswer {
+    pub answer: ManagementAnswer,
+    pub account: AccountView,
 }
 
-/// What an access key's deletion answers.
+/// What an account's deletion answers: what it revoked is in `answer`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deleted {
+    pub answer: ManagementAnswer,
+    pub name: String,
+}
+
+/// What an access key's deletion answers: what it revoked is in `answer`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyDeleted {
+    pub answer: ManagementAnswer,
     pub access_key: String,
-    pub tokens_revoked: u64,
+}
+
+/// What a token's revocation answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenRevoked {
+    pub answer: ManagementAnswer,
+    pub token: TokenView,
+}
+
+/// `GET /authority/v1/service-accounts` and `…/tenants/{tenant}/service-accounts`: one page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountList {
+    pub accounts: Vec<AccountView>,
+    pub next_page_token: String,
+}
+
+/// `GET …/service-accounts/{name}/keys`: one page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyList {
+    pub keys: Vec<KeyView>,
+    pub next_page_token: String,
+}
+
+/// `GET /authority/v1/tokens` and `…/service-accounts/{name}/tokens`: one page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenList {
+    pub tokens: Vec<TokenView>,
+    pub next_page_token: String,
+}
+
+/// The most items a page of a list holds, and the page when none is asked (Management APIs, List).
+pub(crate) const MAX_PAGE: usize = 1_000;
+pub(crate) const DEFAULT_PAGE: usize = 100;
+
+/// One page of `items`, in the order of `key`: those after `page_token`, at most `page_size`, and
+/// the token of the next page, empty on the last.
+fn page<T>(
+    mut items: Vec<T>,
+    key: impl Fn(&T) -> String,
+    page_size: Option<usize>,
+    page_token: Option<&str>,
+) -> Result<(Vec<T>, String), Refusal> {
+    let size = page_size.unwrap_or(DEFAULT_PAGE);
+    if size == 0 || size > MAX_PAGE {
+        return Err(invalid(format!("`page_size` is 1 to {MAX_PAGE}")));
+    }
+    items.sort_by_key(|item| key(item));
+    if let Some(after) = page_token.filter(|token| !token.is_empty()) {
+        items.retain(|item| key(item).as_str() > after);
+    }
+    let next = if items.len() > size {
+        items.truncate(size);
+        items.last().map(&key).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    Ok((items, next))
+}
+
+/// The tokens a change revoked: how many, and the end of the longest of them that allowed
+/// `decision.evaluate`, which bounds a decision in `production` (Revocation).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RevokedTokens {
+    pub count: u64,
+    pub longest: u64,
 }
 
 /// `POST /authority/v1/tokens/{jti}/revoke`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RevokeToken {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
 }
 
 fn rfc3339(seconds: u64) -> String {
@@ -615,12 +797,31 @@ pub fn source_key(source: &str) -> String {
 
 /// What the facade is built from.
 pub struct Parts {
+    /// The Authority Plane's own identifier, read from its attestation: its trust domain and
+    /// partition are everything it governs.
+    pub own: Identifier,
     pub accounts: Arc<dyn AccountStore>,
     pub registry: Arc<dyn TokenStore>,
+    pub rights: Arc<dyn Table<crate::rights::Entry>>,
+    /// The moves of Data Planes to another cluster, beside the rights.
+    pub moves: Arc<dyn Table<Move>>,
+    pub authorities: Arc<dyn Table<Trusted>>,
+    /// The space's `security_seq`.
+    pub security: Counter,
+    /// The plans of the changes `operations.dual_control` holds until a second principal approves.
+    pub plans: Arc<dyn Table<plans::HeldPlan>>,
+    /// The Hosts revoked and the keys denied: what bars a token beside the authorities.
+    pub revocations: Arc<dyn Table<Revoked>>,
+    /// The token endpoint's DPoP nonce and `jti` cache: a proof sent to `/token` is accepted
+    /// once, with the nonce this replica gave.
+    pub dpop: Arc<permguard_host::authz::dpop::Replica>,
+    pub issuing: Issuing,
     pub tokens: Option<Signer<AccessTokenV1>>,
     pub lists: Option<Signer<StatusListTokenV1>>,
+    /// What publishes the key sets and the authorities: none without a `trust` key set and a
+    /// Host identity that presents both sets, and nothing is published.
+    pub publishing: Option<Publishing>,
     pub issuer: String,
-    pub audience: String,
     pub profile: AssuranceProfile,
     pub authorization: Arc<Authorization>,
     pub mutations: Option<MutationHandle>,
@@ -629,19 +830,55 @@ pub struct Parts {
     pub time: Arc<TimeGuard>,
     /// Where the highest `iat` signed of each list is kept (BUG-0278); `None` keeps none.
     pub marks: Option<Arc<dyn MarkStore>>,
-    /// The operations of Planes' own a scope may name (HX-6): those the Planes beside it
-    /// declared, and those `authority.operations` lists for Planes elsewhere.
+    /// The operations of Planes' own a Plane beside it declared, or `authorityPlane.operations`
+    /// lists for Planes elsewhere (HX-6): what the metadata says a token may carry.
     pub plane_operations: BTreeSet<String>,
+    /// The extension points `/token` and every write ask: Community's, unless composed with
+    /// others.
+    pub directory: Arc<dyn TenantDirectory>,
+    pub policy: Arc<dyn RolePolicy>,
+    pub admission: Arc<dyn Admission>,
+    /// The credential verifiers `/token` asks after Community's own, access keys, certificates and
+    /// SVIDs: the ones Enterprise adds, none in Community.
+    pub credentials: Vec<Arc<dyn CredentialVerifier>>,
+    /// The platform record the Authority Plane's Host holds: none on a Host that reads none, a
+    /// test or an offline command, so no token toward an Audit or Inventory Plane.
+    pub platform: Option<Arc<permguard_host::platform::HeldPlatform>>,
+    /// The partition's Audit and Inventory Planes as this Authority Plane recorded them
+    /// (`crate::successions`): none in an offline command, which issues no token.
+    pub successions: Option<Arc<dyn Table<crate::successions::Held>>>,
+    /// The restore generation of the volume, when it was restored: no token toward an Audit or
+    /// Inventory Plane until the document is read again.
+    pub restored: Option<u64>,
+    /// `revocation.max_staleness`: what a change's `bounded_at` adds to its commit.
+    pub max_staleness: u64,
+    /// `time.max_clock_skew`, in seconds: what the `expired` barrier of a move adds.
+    pub max_clock_skew: u64,
+    /// Whether `operations.dual_control` is in force: required by `regulated`, or added.
+    pub dual_control: bool,
 }
 
 /// The Authority Plane's facade: one per process, shared by both transports.
 pub struct Authority {
+    own: Identifier,
     accounts: Arc<dyn AccountStore>,
     registry: Arc<dyn TokenStore>,
+    rights: Rights,
+    moves: Arc<dyn Table<Move>>,
+    authorities: Arc<dyn Table<Trusted>>,
+    plans: Arc<dyn Table<plans::HeldPlan>>,
+    revocations: Arc<dyn Table<Revoked>>,
+    dpop: Arc<permguard_host::authz::dpop::Replica>,
+    counter: Counter,
+    /// What its own listener verifies a client certificate against: the authorities, followed.
+    listener: Arc<crate::listener::ListenerTrust>,
+    issuing: Issuing,
     tokens: Option<Signer<AccessTokenV1>>,
     lists: Option<Signer<StatusListTokenV1>>,
+    publishing: Option<Publishing>,
+    /// One publication of the authorities at a time in this process.
+    publishing_order: Mutex<()>,
     issuer: String,
-    audience: String,
     profile: AssuranceProfile,
     timing: ListTiming,
     authorization: Arc<Authorization>,
@@ -655,10 +892,24 @@ pub struct Authority {
     marks: Mutex<BTreeMap<[u8; 16], u64>>,
     mark_store: Option<Arc<dyn MarkStore>>,
     plane_operations: BTreeSet<String>,
+    directory: Arc<dyn TenantDirectory>,
+    policy: Arc<dyn RolePolicy>,
+    admission: Arc<dyn Admission>,
+    /// Every credential verifier `/token` asks, in order: Community's, then those composed.
+    credentials: Vec<Arc<dyn CredentialVerifier>>,
+    platform: Option<Arc<permguard_host::platform::HeldPlatform>>,
+    successions: Option<Arc<dyn Table<crate::successions::Held>>>,
+    restored: Option<u64>,
+    max_staleness: u64,
+    max_clock_skew: u64,
+    dual_control: bool,
     limiter: Limiter,
     /// Whether the shared backend does not answer: no token is issued while it does not
     /// (BUG-0383). `None` on a volume.
     outage: Option<permguard_host::backend::Outage>,
+    /// What tells whether the Audit Plane witnessed a change of this space (`witnessed` under
+    /// `regulated`); `None` when the Host composes no shipper, and then nothing is witnessed.
+    witness: Option<permguard_host::audit::witness::SpaceWitness>,
     /// Every Argon2id verification, one bound.
     pub hashing: Arc<tokio::sync::Semaphore>,
 }
@@ -676,8 +927,10 @@ impl std::fmt::Debug for Authority {
 #[derive(Debug, Clone)]
 pub struct Issued {
     pub answer: TokenAnswer,
-    pub account: String,
-    pub access_key: String,
+    /// Its `sub`.
+    pub subject: String,
+    /// What the request named as its client: an access key, or an identifier.
+    pub client_id: String,
     pub jti: String,
     pub expires_at: u64,
 }
@@ -687,21 +940,37 @@ impl Authority {
     /// this process signed it is dated past whatever an earlier process signed.
     pub fn new(parts: Parts) -> Result<Self, TokenError> {
         let inherited = parts.registry.list_ids()?.into_iter().collect();
+        let listener = Arc::new(crate::listener::ListenerTrust::default());
         let marks = parts
             .marks
             .as_ref()
             .map(|store| store.held())
             .unwrap_or_default();
+        let mut credentials =
+            credentials::community(&parts.own, &parts.accounts, &parts.authorities);
+        credentials.extend(parts.credentials);
         Ok(Self {
+            credentials,
             inherited,
             marks: Mutex::new(marks),
             mark_store: parts.marks,
+            rights: Rights::new(parts.rights, parts.own.clone()),
+            moves: parts.moves,
+            counter: parts.security,
+            own: parts.own,
             accounts: parts.accounts,
             registry: parts.registry,
+            authorities: parts.authorities,
+            plans: parts.plans,
+            revocations: parts.revocations,
+            dpop: parts.dpop,
+            listener,
+            issuing: parts.issuing,
             tokens: parts.tokens,
             lists: parts.lists,
+            publishing: parts.publishing,
+            publishing_order: Mutex::default(),
             issuer: permguard_host::authz::authority::normalized(&parts.issuer),
-            audience: parts.audience,
             timing: ListTiming::of(parts.profile),
             profile: parts.profile,
             authorization: parts.authorization,
@@ -710,11 +979,34 @@ impl Authority {
             trust: parts.trust,
             time: parts.time,
             plane_operations: parts.plane_operations,
+            directory: parts.directory,
+            policy: parts.policy,
+            admission: parts.admission,
+            platform: parts.platform,
+            successions: parts.successions,
+            restored: parts.restored,
+            max_staleness: parts.max_staleness,
+            max_clock_skew: parts.max_clock_skew,
+            dual_control: parts.dual_control,
             signed: Mutex::default(),
             limiter: Limiter::default(),
             outage: None,
+            witness: None,
             hashing: Arc::new(tokio::sync::Semaphore::new(CONCURRENT_HASHES)),
         })
+    }
+
+    /// The platform record the Authority Plane's Host holds now.
+    pub(crate) fn platform_record(&self) -> Option<PlatformRecord> {
+        self.platform
+            .as_ref()
+            .and_then(|platform| platform.current())
+    }
+
+    /// Reads the platform record from `platform`: what a test composes the Host's record with.
+    #[cfg(test)]
+    pub(crate) fn read_platform(&mut self, platform: Arc<permguard_host::platform::HeldPlatform>) {
+        self.platform = Some(platform);
     }
 
     /// Issues no token while `outage` is held (BUG-0383).
@@ -722,6 +1014,40 @@ impl Authority {
     pub fn with_outage(mut self, outage: permguard_host::backend::Outage) -> Self {
         self.outage = Some(outage);
         self
+    }
+
+    /// Answers a change `witnessed` as `witness` tells (Restore and clone, `regulated`).
+    pub fn witness_with(&mut self, witness: permguard_host::audit::witness::SpaceWitness) {
+        self.witness = Some(witness);
+    }
+
+    /// What the Authority Plane's own listener verifies a presented client certificate against
+    /// (`req1-iam-community.md` The listener follows).
+    pub fn listener_trust(&self) -> Arc<crate::listener::ListenerTrust> {
+        Arc::clone(&self.listener)
+    }
+
+    /// Follows the authorities when their revision moved, here or on another replica: rebuilds
+    /// the listener's trust and swaps it without dropping a connection, and publishes them again
+    /// ([`Self::authorities_document`]), at least every 15 minutes whatever moved. A store that
+    /// does not answer leaves what it had, and says so.
+    pub fn follow_authorities(&self) {
+        self.publish_authorities();
+        match self.listener.follow(&*self.authorities) {
+            Ok(true) => tracing::info!(
+                event.name = "authority.listener_trust_rebuilt",
+                component = crate::COMPONENT,
+                revision = self.listener.revision().unwrap_or_default(),
+                "the token listener's trust follows the authorities"
+            ),
+            Ok(false) => {}
+            Err(error) => tracing::warn!(
+                event.name = "authority.listener_trust_unread",
+                component = crate::COMPONENT,
+                error = %error,
+                "the authorities did not read: the token listener keeps the trust it had"
+            ),
+        }
     }
 
     /// The issuer every token names.
@@ -739,8 +1065,179 @@ impl Authority {
         &self.registry
     }
 
+    /// The Authority Plane's own identifier.
+    pub fn own(&self) -> &Identifier {
+        &self.own
+    }
+
+    /// The rights table, as `/token` reads it.
+    pub fn rights(&self) -> &Rights {
+        &self.rights
+    }
+
+    /// The trusted authorities.
+    pub fn authorities(&self) -> &Arc<dyn Table<Trusted>> {
+        &self.authorities
+    }
+
+    /// The moves of Data Planes to another cluster.
+    pub fn moves(&self) -> &Arc<dyn Table<Move>> {
+        &self.moves
+    }
+
+    /// The plans of the changes under `operations.dual_control`.
+    pub fn plans(&self) -> &Arc<dyn Table<HeldPlan>> {
+        &self.plans
+    }
+
+    /// The Hosts revoked and the keys denied.
+    pub fn revocations(&self) -> &Arc<dyn Table<Revoked>> {
+        &self.revocations
+    }
+
+    /// The partition's Audit and Inventory Planes as this Authority Plane recorded them, when it
+    /// keeps them.
+    pub fn successions(&self) -> Option<&Arc<dyn Table<crate::successions::Held>>> {
+        self.successions.as_ref()
+    }
+
+    /// The `DPoP-Nonce` the token endpoint's proofs carry now (RFC 9449, section 8): what every
+    /// answer to a request with a proof gives, a `use_dpop_nonce` refusal among them.
+    pub fn dpop_nonce(&self) -> Option<String> {
+        self.dpop.nonce(self.now())
+    }
+
+    /// Projects a security record of the change `applying` makes into the trail of `tenant`, the
+    /// owner's, `administration` for the platform's, before the change writes anything: a record
+    /// the trail does not take refuses the change, nothing written.
+    fn record_security(
+        &self,
+        applying: &Applying<'_>,
+        action: &'static str,
+        principal: &str,
+        tenant: Tenant,
+        target: &str,
+        facts: &[(&str, Fact<'_>)],
+    ) -> Result<(), Failure<AccountsError>> {
+        let mutations = self.mutations.as_ref().ok_or_else(|| {
+            Failure::Refused(AccountsError::Unavailable(
+                "no mutation journal is open on this process: nothing was applied".to_owned(),
+            ))
+        })?;
+        let resource = tenant_resource(tenant).to_string();
+        let operation_id = applying.operation_id();
+        let event = permguard_core::AuditEvent::new(action, Subject::Principal(principal))
+            .in_operation(operation_id.as_bytes(), permguard_core::AuditPhase::Intent)
+            .with_outcome(permguard_core::AuditOutcome::Ok)
+            .on(target)
+            .in_resource(&resource)
+            .with_facts(facts);
+        mutations.engine().project(&event).map_err(|error| {
+            Failure::Refused(AccountsError::Unavailable(format!(
+                "the security trail did not take the change's record: {error}"
+            )))
+        })
+    }
+
+    /// Records `change`, a security mutation under `accounts.write`, whole, with the space's next
+    /// `security_seq`, in the trail of the account's tenant, before the change writes anything
+    /// (Restore and clone).
+    fn account_recorded(
+        &self,
+        applying: &Applying<'_>,
+        principal: &str,
+        tenant: Tenant,
+        change: &AccountMutation,
+    ) -> Result<(), Failure<AccountsError>> {
+        let taken = self
+            .counter
+            .next(applying)
+            .map_err(attestations::state_failure)?;
+        let after = serde_json::to_string(change).map_err(|error| {
+            Failure::Refused(AccountsError::Invalid(format!(
+                "the account's change did not encode: {error}"
+            )))
+        })?;
+        let (_, account) = change.account();
+        let facts = [
+            ("change", Fact::Text(change.kind())),
+            ("after", Fact::Text(&after)),
+            ("security_epoch", Fact::Uint(taken.epoch())),
+            ("security_number", Fact::Uint(taken.number())),
+        ];
+        self.record_security(
+            applying,
+            actions::ACCOUNT_RECORDED,
+            principal,
+            tenant,
+            &accounts::key_of(tenant, account),
+            &facts,
+        )?;
+        Ok(())
+    }
+
     fn now(&self) -> u64 {
         self.time.now_secs()
+    }
+
+    /// Sets every live token `matches` picks to `value`, inside `applying` when given: what a
+    /// change revokes, with the end of the longest of them that allowed `decision.evaluate`.
+    pub(crate) fn revoke(
+        &self,
+        applying: Option<&Applying<'_>>,
+        matches: &dyn Fn(&IssuedToken) -> bool,
+        value: u8,
+        by: &str,
+        now: u64,
+    ) -> Result<RevokedTokens, Failure<AccountsError>> {
+        let longest = std::cell::Cell::new(0_u64);
+        let picked = |token: &IssuedToken| {
+            let picked = matches(token);
+            if picked
+                && token
+                    .details
+                    .iter()
+                    .any(|detail| detail.actions.contains(operations::DECISION_EVALUATE))
+            {
+                longest.set(longest.get().max(token.expires_at));
+            }
+            picked
+        };
+        let count = self
+            .registry
+            .set_status(applying, &picked, value, by, now)
+            .map_err(token_failure)?;
+        Ok(RevokedTokens {
+            count: count as u64,
+            longest: longest.get(),
+        })
+    }
+
+    /// What every change of a management API answers (Management APIs): `bounded`, since no Plane
+    /// acknowledges rights, authorities or service accounts, by the commit plus
+    /// `revocation.max_staleness`, and in `production` by the end of the longest token it revoked
+    /// that allowed `decision.evaluate`; Community claims no more.
+    pub(crate) fn answer(
+        &self,
+        operation_id: String,
+        revision: u64,
+        revoked: RevokedTokens,
+        now: u64,
+        dry_run: bool,
+    ) -> ManagementAnswer {
+        let mut bounded = now.saturating_add(self.max_staleness);
+        if self.profile.at_least(AssuranceProfile::Production) {
+            bounded = bounded.max(revoked.longest);
+        }
+        ManagementAnswer {
+            operation_id,
+            state: if dry_run { "dry_run" } else { "committed" }.to_owned(),
+            revision,
+            tokens_revoked: revoked.count,
+            propagation: "bounded".to_owned(),
+            bounded_at: (!dry_run).then(|| rfc3339(bounded)),
+            witnessed: false,
+        }
     }
 
     // ---- keys, lists, metadata -------------------------------------------------------------
@@ -754,13 +1251,20 @@ impl Authority {
         )
     }
 
-    /// The `authority.tokens` key set, a JWK set document.
-    pub fn keys_document(&self) -> Result<serde_json::Value, Refusal> {
-        let signer = self.tokens.as_ref().ok_or_else(|| {
-            unavailable("no authority.tokens ring is composed in this deployment")
-        })?;
-        let keys = signer.public_keys().map_err(unavailable)?;
-        serde_json::to_value(permguard_core::keys::JwkSet::new(keys)).map_err(unavailable)
+    /// The methods the token endpoint proves a caller by: every composed verifier's, once each, in
+    /// the order they are asked.
+    fn methods(&self) -> Vec<&'static str> {
+        let mut methods: Vec<&'static str> = Vec::new();
+        for method in self
+            .credentials
+            .iter()
+            .flat_map(|verifier| verifier.methods().iter().copied())
+        {
+            if !methods.contains(&method) {
+                methods.push(method);
+            }
+        }
+        methods
     }
 
     /// The RFC 8414 authorization server metadata.
@@ -770,7 +1274,10 @@ impl Authority {
             "token_endpoint": format!("{}/authority/v1/token", self.issuer),
             "jwks_uri": format!("{}/authority/v1/keys", self.issuer),
             "grant_types_supported": [CLIENT_CREDENTIALS],
-            "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
+            "token_endpoint_auth_methods_supported": self.methods(),
+            "tls_client_certificate_bound_access_tokens": true,
+            "dpop_signing_alg_values_supported": permguard_host::authz::dpop::ALGORITHMS,
+            "authorization_details_types_supported": [permguard_core::authz::SCOPE_TYPE],
             "response_types_supported": [],
             "scopes_supported": operations::ALL
                 .iter()
@@ -778,7 +1285,6 @@ impl Authority {
                 .chain(self.plane_operations.iter().map(String::as_str))
                 .collect::<Vec<_>>(),
             "permguard_edition": EDITION,
-            "permguard_audience": self.audience,
             "permguard_status_lists": format!("{}/authority/v1/status-lists", self.issuer),
         })
     }
@@ -904,16 +1410,21 @@ impl Authority {
         })
     }
 
-    /// Hands this Host the key set and every list as they stand: what a change or a tick of the
-    /// plane calls, so the Planes in this process verify with what was just decided.
+    /// Hands this Host the key sets and every list as they stand: what a change or a tick of the
+    /// plane calls, so the Planes in this process verify with what was just decided, through the
+    /// checks a Host elsewhere makes of what it fetches.
     pub fn feed_trust(&self) {
         let Some(trust) = &self.trust else {
             return;
         };
-        trust.announce(&self.issuer);
+        trust.announce(&self.issuer, &self.own);
         match self.keys_document() {
             Ok(jwks) => {
-                if let Err(reason) = trust.accept_keys(&jwks) {
+                if let Err(reason) = trust.accept_keys(
+                    &jwks,
+                    self.now(),
+                    permguard_host::authz::authority::Contact::InProcess,
+                ) {
                     tracing::warn!(
                         event.name = "authority.trust_keys_refused",
                         component = crate::COMPONENT,
@@ -962,196 +1473,14 @@ impl Authority {
             .map_err(unavailable)
     }
 
-    // ---- the token endpoint ------------------------------------------------------------------
-
-    /// Issues a token for `request`, from `source` (`2-security/8` Token endpoint). Verifies the
-    /// secret key with Argon2id: called off the async workers, within [`Self::hashing`].
-    pub fn issue_token(
-        &self,
-        request: &TokenRequest,
-        source: &str,
-    ) -> Result<Issued, TokenRefusal> {
-        let now = self.now();
-        // While the database or the bucket does not answer, no token is issued, whichever of the
-        // two is gone (BUG-0383).
-        if let Some(reason) = self
-            .outage
-            .as_ref()
-            .and_then(permguard_host::backend::Outage::held)
-        {
-            return Err(TokenRefusal::Unavailable(format!(
-                "the database or the bucket does not answer, and no token is issued until both \
-                 do: {reason}"
-            )));
-        }
-        if request.grant_type != CLIENT_CREDENTIALS {
-            return Err(TokenRefusal::UnsupportedGrantType(format!(
-                "`{}` is not a grant this Authority Plane serves: {CLIENT_CREDENTIALS}",
-                request.grant_type
-            )));
-        }
-        self.limiter
-            .admit(&source_key(source), SOURCE_REQUESTS_PER_MINUTE, now)?;
-        // Under `regulated` every token is bound, so a request with no certificate to bind it to
-        // is refused before any hashing (iteration 06, D17).
-        if self.profile == AssuranceProfile::Regulated && request.certificate.is_none() {
-            return Err(TokenRefusal::InvalidClient);
-        }
-        if !access_keys::is_access_key(&request.client_id)
-            || !access_keys::is_secret_key(&request.client_secret)
-        {
-            return Err(TokenRefusal::InvalidClient);
-        }
-        // An access key not held is refused before any hashing (`2-security/8` Token endpoint):
-        // only a caller who names a held key makes the endpoint spend Argon2id work, and the
-        // quicker answer tells only what the access key, no secret, already tells.
-        let found = self
-            .accounts
-            .by_access_key(&request.client_id)
-            .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
-        let Some((account, key)) = found else {
-            return Err(TokenRefusal::InvalidClient);
-        };
-        if !access_keys::verify(&request.client_secret, &key.secret_hash) {
-            return Err(TokenRefusal::InvalidClient);
-        }
-        // Only a request that proved the key counts against it: an access key is no secret, and
-        // wrong secrets counted here would let anybody who knows one keep its account from
-        // obtaining tokens (BUG-0334). Refused proofs stay limited at their source, above.
-        self.limiter
-            .admit(&request.client_id, CLIENT_REQUESTS_PER_MINUTE, now)?;
-        if account.status != Status::Active || !key.is_live(now) {
-            return Err(TokenRefusal::InvalidClient);
-        }
-        // Refused here from the account as it was read: what a caller is told first is the same
-        // whatever else arrives. What the token carries is decided again below, under the gate.
-        narrowed(&account.scopes, request.scope.as_deref())?;
-        let lifetime = match request.requested_lifetime {
-            None => DEFAULT_LIFETIME,
-            Some(0) => {
-                return Err(TokenRefusal::InvalidRequest(
-                    "`requested_lifetime` is at least one second".to_owned(),
-                ));
-            }
-            Some(asked) if asked > max_lifetime(self.profile) => {
-                return Err(TokenRefusal::InvalidRequest(format!(
-                    "`requested_lifetime` is at most {} seconds under the `{}` profile",
-                    max_lifetime(self.profile),
-                    self.profile.as_str()
-                )));
-            }
-            Some(asked) => asked,
-        };
-        let signer = self
-            .tokens
-            .as_ref()
-            .ok_or_else(|| TokenRefusal::Unavailable("no authority.tokens ring".to_owned()))?;
-        signer
-            .ready()
-            .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
-        // The account is read again and the token recorded as one step with any change of the
-        // account (decision E26): a token is never issued for an account, a key or a scope that
-        // a change which has already ended its tokens took away.
-        let record = || {
-            let current = self
-                .accounts
-                .get(&account.name)
-                .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?
-                .ok_or(TokenRefusal::InvalidClient)?;
-            let key = current
-                .key(&key.access_key)
-                .ok_or(TokenRefusal::InvalidClient)?;
-            if current.status != Status::Active || !key.is_live(now) {
-                return Err(TokenRefusal::InvalidClient);
-            }
-            let scopes = narrowed(&current.scopes, request.scope.as_deref())?;
-            let lifetime = match key.expires_at {
-                Some(expires) => lifetime.min(expires.saturating_sub(now)),
-                None => lifetime,
-            };
-            let issued = self
-                .registry
-                .issue(
-                    TokenDraft {
-                        account: current.name.clone(),
-                        access_key: key.access_key.clone(),
-                        scopes: scopes.clone(),
-                        expires_at: now.saturating_add(lifetime),
-                    },
-                    now,
-                )
-                .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
-            Ok((issued, scopes))
-        };
-        let (issued, scopes) = match &self.mutations {
-            Some(mutations) => mutations
-                .consistent(record)
-                .map_err(TokenRefusal::Unavailable)?,
-            // No change of an account is made on a process with no mutation journal.
-            None => record(),
-        }?;
-        let scope = scope_words(&scopes);
-        let mut claims = serde_json::json!({
-            "iss": self.issuer,
-            "sub": accounts::principal_of(&account.name),
-            "client_id": key.access_key,
-            "aud": self.audience,
-            "scope": scope,
-            "permguard_scopes": scopes.iter().map(ScopeView::of).collect::<Vec<_>>(),
-            "iat": now,
-            "nbf": now,
-            "exp": issued.expires_at,
-            "jti": issued.jti_text(),
-            "status": {"status_list": {"idx": issued.index, "uri": self.list_uri(&issued.list_id)}},
-        });
-        // Bound to the certificate the request presented (RFC 8705 §3.1, D16).
-        if let Some(certificate) = &request.certificate {
-            claims["cnf"] = serde_json::json!({ "x5t#S256": certificate });
-        }
-        let bytes = serde_json::to_vec(&claims)
-            .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
-        let parts = signer
-            .sign(&Jws::<AccessTokenV1>::new(&bytes))
-            .map_err(|error| TokenRefusal::Unavailable(format!("signing the token: {error}")))?;
-        let token = format!("{}.{}.{}", parts.protected, parts.payload, parts.signature);
-        if token.len() > MAX_TOKEN_BYTES {
-            // Never handed out: an over-long token is revoked at once.
-            let _ = self.registry.set_status(
-                None,
-                &|held: &IssuedToken| held.jti == issued.jti,
-                status::INVALID,
-                "authority",
-                now,
-            );
-            return Err(TokenRefusal::InvalidScope(format!(
-                "the token would take {} bytes, past {MAX_TOKEN_BYTES}: ask fewer scopes",
-                token.len()
-            )));
-        }
-        // A token's list changed: this Host's Planes hold it before anyone presents the token.
-        self.feed_trust();
-        Ok(Issued {
-            answer: TokenAnswer {
-                access_token: token,
-                token_type: "Bearer".to_owned(),
-                expires_in: issued.expires_at.saturating_sub(now),
-                scope,
-            },
-            account: account.name,
-            access_key: key.access_key,
-            jti: issued.jti_text(),
-            expires_at: issued.expires_at,
-        })
-    }
-
     /// Records a token issued, never the token.
     pub async fn record_issued(&self, issued: &Issued) {
         let Some(audit) = &self.audit else {
             return;
         };
-        let principal = accounts::principal_of(&issued.account);
+        let principal = issued.subject.clone();
         let facts = [
-            ("client_id", Fact::Text(&issued.access_key)),
+            ("client_id", Fact::Text(&issued.client_id)),
             ("scope", Fact::Text(&issued.answer.scope)),
             ("jti", Fact::Text(&issued.jti)),
             ("expires_at", Fact::Uint(issued.expires_at)),
@@ -1175,12 +1504,14 @@ impl Authority {
     /// so a refusing source can be found and blocked at the network, and in the audit trail
     /// without it (`2-security/8` Token endpoint).
     pub async fn record_refused(&self, client_id: &str, source: &str, refusal: &TokenRefusal) {
-        // What a caller claims is said only when it has the form of an access key.
-        let claimed = if access_keys::is_access_key(client_id) {
-            client_id
-        } else {
-            "unknown"
-        };
+        // What a caller claims is said only when it has the form of an access key or of an
+        // identifier.
+        let claimed =
+            if access_keys::is_access_key(client_id) || Identifier::parse(client_id).is_ok() {
+                client_id
+            } else {
+                "unknown"
+            };
         tracing::info!(
             event.name = "authority.token_refused",
             component = crate::COMPONENT,
@@ -1213,19 +1544,56 @@ impl Authority {
 
     // ---- reads -------------------------------------------------------------------------------
 
-    fn admit(&self, actor: &Actor, operation: &str) -> Result<String, Refusal> {
-        self.authorization
-            .authorize(actor, operation, &resource())?;
-        Ok(actor.principal()?.as_str().to_owned())
+    /// Authorizes `operation` on `resource` for `actor`, and answers who it is.
+    fn admit_on(
+        &self,
+        actor: &Actor,
+        operation: &str,
+        resource: &Resource,
+    ) -> Result<String, Refusal> {
+        self.authorization.authorize(actor, operation, resource)?;
+        Ok(actor.principal()?.to_string())
+    }
+
+    /// The tenant `name` names, held by the tenant directory: `tenant_unknown` otherwise.
+    pub fn tenant(&self, name: &str) -> Result<Tenant, Refusal> {
+        let unknown = || {
+            refused(
+                ErrorClass::Validation,
+                codes::iam::TENANT_UNKNOWN,
+                format!("`{name}` is not a tenant of this Authority Plane"),
+            )
+        };
+        let tenant = Tenant::parse(name.trim()).ok_or_else(unknown)?;
+        self.directory.tenant(tenant).ok_or_else(unknown)?;
+        Ok(tenant)
+    }
+
+    /// Asks the admission every management write passes, before the change.
+    fn admitted(
+        &self,
+        actor: &Actor,
+        tenant: Option<Tenant>,
+        operation: &str,
+    ) -> Result<(), Refusal> {
+        let principal = actor.principal()?;
+        self.admission
+            .admit(&permguard_core::extension::AdmissionRequest {
+                principal: &principal,
+                tenant,
+                operation: Some(operation),
+            })
+            .map_err(Refusal::Api)
     }
 
     fn view(&self, account: &Account) -> AccountView {
         let now = self.now();
         AccountView {
+            tenant: account.tenant.to_string(),
             name: account.name.clone(),
+            identifier: self.account_subject(account.tenant, &account.name),
             description: account.description.clone(),
             status: account.status.as_str().to_owned(),
-            scopes: account.scopes.iter().map(ScopeView::of).collect(),
             keys: account
                 .keys
                 .iter()
@@ -1262,10 +1630,12 @@ impl Authority {
     fn token_view(&self, token: &IssuedToken) -> TokenView {
         TokenView {
             jti: token.jti_text(),
-            subject: accounts::principal_of(&token.account),
-            account: token.account.clone(),
+            subject: token.subject.clone(),
+            tenant: token::tenant_of(&token.subject).map(|tenant| tenant.to_string()),
             access_key: token.access_key.clone(),
-            scopes: token.scopes.iter().map(ScopeView::of).collect(),
+            audience: token.audience.clone(),
+            authorization_details: token.details.clone(),
+            authority: token.authority.clone(),
             issued_at: rfc3339(token.issued_at),
             expires_at: rfc3339(token.expires_at),
             status: status::name(token.status).to_owned(),
@@ -1274,63 +1644,127 @@ impl Authority {
         }
     }
 
-    fn held(&self, name: &str) -> Result<Account, Refusal> {
+    fn held(&self, tenant: Tenant, name: &str) -> Result<Account, Refusal> {
         self.accounts
-            .get(name)
+            .get(tenant, name)
             .map_err(refusal_of)?
-            .ok_or_else(|| not_found(format!("no service account `{name}`")))
+            .ok_or_else(|| {
+                not_found(format!(
+                    "no service account `{name}` in the tenant `{tenant}`"
+                ))
+            })
     }
 
-    /// `GET /authority/v1/service-accounts`.
-    pub fn list_accounts(&self, actor: &Actor) -> Result<Vec<AccountView>, Refusal> {
-        self.admit(actor, operations::ACCOUNTS_READ)?;
-        Ok(self
-            .accounts
-            .list()
-            .map_err(refusal_of)?
-            .iter()
-            .map(|account| self.view(account))
-            .collect())
+    /// The identifier of `tenant`'s account `name`: the `sub` of its tokens.
+    fn account_subject(&self, tenant: Tenant, name: &str) -> String {
+        accounts::identifier_of(&self.own, tenant, name)
+            .map(|identifier| identifier.to_string())
+            .unwrap_or_default()
     }
 
-    /// `GET /authority/v1/service-accounts/{name}`.
-    pub fn get_account(&self, actor: &Actor, name: &str) -> Result<AccountView, Refusal> {
-        self.admit(actor, operations::ACCOUNTS_READ)?;
-        Ok(self.view(&self.held(name)?))
-    }
-
-    /// `GET /authority/v1/service-accounts/{name}/scopes`.
-    pub fn get_scopes(&self, actor: &Actor, name: &str) -> Result<ScopesView, Refusal> {
-        self.admit(actor, operations::ACCOUNTS_READ)?;
-        let account = self.held(name)?;
-        Ok(ScopesView {
-            name: account.name.clone(),
-            scopes: account.scopes.iter().map(ScopeView::of).collect(),
-            revision: account.revision,
-            tokens_revoked: 0,
+    /// `GET /authority/v1/service-accounts`: one page of every tenant's accounts the caller reads,
+    /// by tenant.
+    pub fn list_accounts(
+        &self,
+        actor: &Actor,
+        page_size: Option<usize>,
+        page_token: Option<&str>,
+    ) -> Result<AccountList, Refusal> {
+        // One tenant at a time, only those the caller reads: a listing never opens a tenant the
+        // caller does not reach (Tenants on the volume).
+        let mut reachable: Vec<Account> = Vec::new();
+        for tenant in self.accounts.tenants().map_err(refusal_of)? {
+            if self
+                .authorization
+                .authorize(actor, operations::ACCOUNTS_READ, &tenant_resource(tenant))
+                .is_ok()
+            {
+                reachable.extend(self.accounts.list(tenant).map_err(refusal_of)?);
+            }
+        }
+        if reachable.is_empty() {
+            // A caller that reads no tenant's accounts is refused as it would be on the Plane.
+            self.admit_on(actor, operations::ACCOUNTS_READ, &resource())?;
+        }
+        let (accounts, next_page_token) = page(reachable, Account::held_as, page_size, page_token)?;
+        Ok(AccountList {
+            accounts: accounts.iter().map(|account| self.view(account)).collect(),
+            next_page_token,
         })
     }
 
-    /// `GET /authority/v1/service-accounts/{name}/keys`.
-    pub fn list_keys(&self, actor: &Actor, name: &str) -> Result<Vec<KeyView>, Refusal> {
-        self.admit(actor, operations::ACCOUNTS_READ)?;
-        let now = self.now();
-        Ok(self
-            .held(name)?
-            .keys
-            .iter()
-            .map(|key| self.key_view(key, now))
-            .collect())
+    /// `GET /authority/v1/tenants/{tenant}/service-accounts`.
+    pub fn list_tenant_accounts(
+        &self,
+        actor: &Actor,
+        tenant: Tenant,
+        page_size: Option<usize>,
+        page_token: Option<&str>,
+    ) -> Result<AccountList, Refusal> {
+        self.admit_on(actor, operations::ACCOUNTS_READ, &tenant_resource(tenant))?;
+        let held: Vec<Account> = self.accounts.list(tenant).map_err(refusal_of)?;
+        let (accounts, next_page_token) = page(held, Account::held_as, page_size, page_token)?;
+        Ok(AccountList {
+            accounts: accounts.iter().map(|account| self.view(account)).collect(),
+            next_page_token,
+        })
     }
 
-    /// `GET /authority/v1/tokens?account&status`.
+    /// `GET /authority/v1/tenants/{tenant}/service-accounts/{name}`.
+    pub fn get_account(
+        &self,
+        actor: &Actor,
+        tenant: Tenant,
+        name: &str,
+    ) -> Result<AccountView, Refusal> {
+        self.admit_on(actor, operations::ACCOUNTS_READ, &tenant_resource(tenant))?;
+        Ok(self.view(&self.held(tenant, name)?))
+    }
+
+    /// `GET /authority/v1/tenants/{tenant}/service-accounts/{name}/keys`.
+    pub fn list_keys(
+        &self,
+        actor: &Actor,
+        tenant: Tenant,
+        name: &str,
+        page_size: Option<usize>,
+        page_token: Option<&str>,
+    ) -> Result<KeyList, Refusal> {
+        self.admit_on(actor, operations::ACCOUNTS_READ, &tenant_resource(tenant))?;
+        let now = self.now();
+        let (keys, next_page_token) = page(
+            self.held(tenant, name)?.keys,
+            |key| key.access_key.clone(),
+            page_size,
+            page_token,
+        )?;
+        Ok(KeyList {
+            keys: keys.iter().map(|key| self.key_view(key, now)).collect(),
+            next_page_token,
+        })
+    }
+
+    /// `GET /authority/v1/tokens?status`, under `tokens.read` on `plane/authority`, or
+    /// `GET /authority/v1/tenants/{tenant}/service-accounts/{name}/tokens` for one account's,
+    /// on `plane/authority/tenant/<tenant>`.
     pub fn list_tokens(
         &self,
         actor: &Actor,
-        account: Option<&str>,
+        account: Option<(Tenant, &str)>,
         wanted: Option<&str>,
-    ) -> Result<Vec<TokenView>, Refusal> {
-        self.admit(actor, operations::TOKENS_READ)?;
+        page_size: Option<usize>,
+        page_token: Option<&str>,
+    ) -> Result<TokenList, Refusal> {
+        let subject = match account {
+            Some((tenant, name)) => {
+                self.admit_on(actor, operations::TOKENS_READ, &tenant_resource(tenant))?;
+                Some(self.account_subject(tenant, name))
+            }
+            None => {
+                self.admit_on(actor, operations::TOKENS_READ, &resource())?;
+                None
+            }
+        };
         let wanted = wanted
             .filter(|wanted| !wanted.is_empty())
             .map(|wanted| {
@@ -1338,24 +1772,31 @@ impl Authority {
                     .ok_or_else(|| invalid("`status` is `valid`, `invalid` or `suspended`"))
             })
             .transpose()?;
-        Ok(self
+        let live: Vec<IssuedToken> = self
             .registry
             .live_tokens(self.now())
             .map_err(unavailable)?
-            .iter()
+            .into_iter()
             .filter(|token| {
-                account.is_none_or(|account| account.is_empty() || token.account == account)
+                subject
+                    .as_ref()
+                    .is_none_or(|subject| &token.subject == subject)
             })
             .filter(|token| wanted.is_none_or(|wanted| token.status == wanted))
-            .map(|token| self.token_view(token))
-            .collect())
+            .collect();
+        let (tokens, next_page_token) = page(live, IssuedToken::jti_text, page_size, page_token)?;
+        Ok(TokenList {
+            tokens: tokens.iter().map(|token| self.token_view(token)).collect(),
+            next_page_token,
+        })
     }
 
     // ---- changes -----------------------------------------------------------------------------
 
     /// Runs one change as `principal` through the transaction: once per `(principal, request
     /// id)` inside the window. `rebuild` answers an operation recovery committed without its
-    /// answer, from the state.
+    /// answer, from the state. The change takes the tokens' revision row exclusively: it waits
+    /// for every token being issued, and none is issued beside it.
     #[allow(clippy::too_many_arguments)]
     fn transact<T, R>(
         &self,
@@ -1363,142 +1804,151 @@ impl Authority {
         domain: &'static str,
         operation: &'static str,
         action: &'static str,
-        request_id: &str,
+        idempotency: &Idempotency,
         request: &R,
         target: &str,
         check: impl FnMut() -> Result<(), AccountsError>,
-        apply: impl FnMut(&Applying<'_>) -> Result<Applied<T>, Failure<AccountsError>>,
-        rebuild: impl FnOnce() -> Result<T, Refusal>,
+        mut apply: impl FnMut(&Applying<'_>) -> Result<Applied<T>, Failure<AccountsError>>,
+        rebuild: impl FnOnce(String) -> Result<T, Refusal>,
     ) -> Result<(T, bool), Refusal>
     where
-        T: Serialize + serde::de::DeserializeOwned,
+        T: Serialize + serde::de::DeserializeOwned + attestations::Answered,
         R: Serialize,
     {
-        let request_id = request_id.trim();
-        if request_id.is_empty()
-            || request_id.len() > 128
-            || request_id.chars().any(char::is_control)
-        {
-            return Err(refused(
-                ErrorClass::Validation,
-                codes::host::REQUEST_ID_REQUIRED,
-                "every change carries a `request_id` of 1 to 128 printable bytes",
-            ));
-        }
+        // Bound to the request line and to the change asked, the target with its body.
+        let request = RequestKey::of(idempotency, operation, &(target, request))?;
         let mutations = self.mutations.as_ref().ok_or_else(|| {
             unavailable("no mutation journal is open on this process: nothing was applied")
         })?;
-        let digest = {
-            use sha2::Digest as _;
-            let bytes = serde_json::to_vec(&(operation, target, request)).map_err(unavailable)?;
-            sha2::Sha256::digest(&bytes)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
-        };
-        // The engine's handle runs one domain; a token revocation runs in the tokens' domain on
-        // a handle of its own.
+        // The engine's handle runs one domain; the others run on a handle of their own.
         let handle = if domain == mutations.domain() {
             mutations.clone()
         } else {
             mutations.for_domain(domain)
         };
+        let exclusive = self.issuing.exclusive();
         let outcome = handle
             .run_checked(
                 Begin {
                     domain,
                     operation,
                     action,
-                    initiator: Initiator::Principal(principal.to_owned()),
-                    request: Some(RequestKey {
-                        request_id: request_id.to_owned(),
-                        digest,
-                    }),
+                    // Every principal this Plane admits with a token was vouched for by this
+                    // Plane: its identifier is kept beside the principal's.
+                    initiator: Initiator::Principal {
+                        name: principal.to_owned(),
+                        issuer: Identifier::parse(principal)
+                            .ok()
+                            .map(|_| self.own.to_string()),
+                    },
+                    request,
                     target: Some(target.to_owned()),
                 },
                 check,
-                apply,
+                |applying| {
+                    self.issuing.raise().map_err(|error| {
+                        Failure::Indeterminate(AccountsError::Unavailable(error))
+                    })?;
+                    apply(applying)
+                },
             )
             .map_err(mutation_refusal)?;
-        let answered = match outcome {
+        drop(exclusive);
+        let (mut answered, applied) = match outcome {
             Outcome::Applied(value) => (value, true),
             Outcome::Replayed(value) => (value, false),
-            Outcome::Reconciled { .. } => (rebuild()?, false),
+            Outcome::Reconciled { operation_id, .. } => (rebuild(operation_id.to_string())?, false),
         };
         // Whatever changed, this Host's Planes verify with it now.
         self.feed_trust();
-        Ok(answered)
+        // Under `regulated`, witnessed once the Audit Plane, on another Host, acknowledged it;
+        // asked after the commit, a retry included, never inside the transaction.
+        if let (Some(answer), Some(witness)) = (answered.answer(), &self.witness) {
+            answer.witnessed = witness.witnessed();
+        }
+        Ok((answered, applied))
     }
 
-    /// `POST /authority/v1/service-accounts`.
+    /// `POST /authority/v1/tenants/{tenant}/service-accounts`: an account of `tenant`, with no
+    /// right until `authority rights set` gives it one.
     pub fn create_account(
         &self,
         actor: &Actor,
+        tenant: Tenant,
         create: CreateAccount,
-    ) -> Result<AccountView, Refusal> {
-        let principal = self.admit(actor, operations::ACCOUNTS_WRITE)?;
-        let scopes = create
-            .scopes
-            .iter()
-            .map(ScopeView::read)
-            .collect::<Result<Vec<_>, _>>()?;
+    ) -> Result<AccountAnswer, Refusal> {
+        let principal =
+            self.admit_on(actor, operations::ACCOUNTS_WRITE, &tenant_resource(tenant))?;
+        self.admitted(actor, Some(tenant), operations::ACCOUNTS_WRITE)?;
         let name = create.name.trim().to_owned();
         let now = self.now();
-        let account = Account::new(&name, &create.description, scopes, now);
-        let rebuilt = || self.held(&name).map(|account| self.view(&account));
+        let account = Account::new(tenant, &name, &create.description, now);
+        let key = account.held_as();
+        let rebuilt = |operation_id: String| {
+            self.held(tenant, &name).map(|account| {
+                self.account_answer(operation_id, &account, RevokedTokens::default(), now)
+            })
+        };
         self.transact(
             &principal,
             accounts::DOMAIN,
             "authority.accounts.create",
             actions::CREATED,
-            &create.request_id,
-            &create,
-            &name,
+            &create.idempotency,
+            &(tenant.to_string(), &create),
+            &key,
             || {
                 accounts::check_name(&name).map_err(AccountsError::Invalid)?;
-                self.check_known(&account.scopes)?;
-                if self.accounts.get(&name)?.is_some() {
+                if self.accounts.get(tenant, &name)?.is_some() {
                     return Err(AccountsError::Conflict(format!(
-                        "the service account `{name}` exists"
+                        "the service account `{name}` of the tenant `{tenant}` exists"
                     )));
                 }
                 Ok(())
             },
             |applying| {
+                self.account_recorded(
+                    applying,
+                    &principal,
+                    tenant,
+                    &AccountMutation::Created {
+                        tenant: tenant.to_string(),
+                        account: name.clone(),
+                        description: account.description.clone(),
+                        created_at: now,
+                    },
+                )?;
                 let written = self
                     .accounts
                     .create(Some(applying), account.clone(), &principal, now)
                     .map_err(failure)?;
                 Ok(Applied {
                     revision: written.revision,
-                    target: Some(written.name.clone()),
-                    value: self.view(&written),
+                    target: Some(written.held_as()),
+                    value: self.account_answer(
+                        applying.operation_id().to_string(),
+                        &written,
+                        RevokedTokens::default(),
+                        now,
+                    ),
                 })
             },
             rebuilt,
         )
-        .map(|(view, _)| view)
+        .map(|(answer, _)| answer)
     }
 
-    /// Refuses a scope naming an operation of a Plane's own this Authority Plane does not know:
-    /// one a Plane beside it declared, or one `authority.operations` lists (HX-6). The stores
-    /// check its shape alone, so an account written while a Plane was known still reads.
-    fn check_known(&self, scopes: &[TokenScope]) -> Result<(), AccountsError> {
-        let unknown = scopes
-            .iter()
-            .flat_map(|scope| scope.operations.iter())
-            .find_map(|operation| {
-                operations::plane_of(operation)
-                    .filter(|_| !self.plane_operations.contains(operation))
-                    .map(|plane| (operation, plane))
-            });
-        match unknown {
-            Some((operation, plane)) => Err(AccountsError::Invalid(format!(
-                "`{operation}` is an operation of the Plane `{plane}`, which this Authority Plane \
-                 does not know: compose the Plane beside it, or list the operation in \
-                 authority.operations"
-            ))),
-            None => Ok(()),
+    /// The answer of a change of `account`, as the change left it.
+    fn account_answer(
+        &self,
+        operation_id: String,
+        account: &Account,
+        revoked: RevokedTokens,
+        now: u64,
+    ) -> AccountAnswer {
+        AccountAnswer {
+            answer: self.answer(operation_id, account.revision, revoked, now, false),
+            account: self.view(account),
         }
     }
 
@@ -1514,15 +1964,19 @@ impl Authority {
         }
     }
 
-    /// `PATCH /authority/v1/service-accounts/{name}`: the description.
+    /// `PATCH /authority/v1/tenants/{tenant}/service-accounts/{name}`: the description.
     pub fn update_account(
         &self,
         actor: &Actor,
+        tenant: Tenant,
         name: &str,
         update: UpdateAccount,
-    ) -> Result<AccountView, Refusal> {
-        let principal = self.admit(actor, operations::ACCOUNTS_WRITE)?;
-        let held = self.held(name)?;
+    ) -> Result<AccountAnswer, Refusal> {
+        let principal =
+            self.admit_on(actor, operations::ACCOUNTS_WRITE, &tenant_resource(tenant))?;
+        self.admitted(actor, Some(tenant), operations::ACCOUNTS_WRITE)?;
+        let held = self.held(tenant, name)?;
+        let key = held.held_as();
         let now = self.now();
         // Decided again on the account as it stands when the change is applied.
         let changed = |current: &Account| {
@@ -1537,45 +1991,74 @@ impl Authority {
             accounts::DOMAIN,
             "authority.accounts.update",
             actions::UPDATED,
-            &update.request_id,
+            &update.idempotency,
             &update,
-            name,
+            &key,
             || changed(&held).map(|_| ()),
             |applying| {
+                self.account_recorded(
+                    applying,
+                    &principal,
+                    tenant,
+                    &AccountMutation::Updated {
+                        tenant: tenant.to_string(),
+                        account: name.to_owned(),
+                        description: update.description.clone(),
+                    },
+                )?;
                 let written = self
                     .accounts
-                    .update(Some(applying), name, &changed, &principal, now)
+                    .update(Some(applying), tenant, name, &changed, &principal, now)
                     .map_err(failure)?;
                 Ok(Applied {
                     revision: written.revision,
-                    target: Some(written.name.clone()),
-                    value: self.view(&written),
+                    target: Some(written.held_as()),
+                    value: self.account_answer(
+                        applying.operation_id().to_string(),
+                        &written,
+                        RevokedTokens::default(),
+                        now,
+                    ),
                 })
             },
-            || self.held(name).map(|account| self.view(&account)),
+            |operation_id| {
+                self.held(tenant, name).map(|account| {
+                    self.account_answer(operation_id, &account, RevokedTokens::default(), now)
+                })
+            },
         )
-        .map(|(view, _)| view)
+        .map(|(answer, _)| answer)
     }
 
-    /// `POST /authority/v1/service-accounts/{name}/suspend` and `/resume`: the account's live
-    /// tokens are `SUSPENDED` while it is, and `INVALID` once it resumes, which obtains new ones.
+    /// `POST /authority/v1/tenants/{tenant}/service-accounts/{name}/suspend` and `/resume`: the
+    /// account's live tokens are `SUSPENDED` while it is, and `INVALID` once it resumes, which
+    /// obtains new ones.
     pub fn set_account_status(
         &self,
         actor: &Actor,
+        tenant: Tenant,
         name: &str,
         suspended: bool,
         change: Change,
-    ) -> Result<AccountView, Refusal> {
-        let principal = self.admit(actor, operations::ACCOUNTS_WRITE)?;
-        let held = self.held(name)?;
+    ) -> Result<AccountAnswer, Refusal> {
+        let principal =
+            self.admit_on(actor, operations::ACCOUNTS_WRITE, &tenant_resource(tenant))?;
+        self.admitted(actor, Some(tenant), operations::ACCOUNTS_WRITE)?;
+        let held = self.held(tenant, name)?;
+        let key = held.held_as();
+        let subject = self.account_subject(tenant, name);
         let now = self.now();
-        let (operation, action, wanted, from, to) = if suspended {
+        let (operation, action, wanted, from, to, change_made) = if suspended {
             (
                 "authority.accounts.suspend",
                 actions::SUSPENDED,
                 Status::Suspended,
                 status::VALID,
                 status::SUSPENDED,
+                AccountMutation::Suspended {
+                    tenant: tenant.to_string(),
+                    account: name.to_owned(),
+                },
             )
         } else {
             // A resumed account obtains new tokens; those it held when suspended end for good,
@@ -1587,6 +2070,10 @@ impl Authority {
                 Status::Active,
                 status::SUSPENDED,
                 status::INVALID,
+                AccountMutation::Resumed {
+                    tenant: tenant.to_string(),
+                    account: name.to_owned(),
+                },
             )
         };
         // Decided again on the account as it stands when the change is applied.
@@ -1609,57 +2096,72 @@ impl Authority {
             accounts::DOMAIN,
             operation,
             action,
-            &change.request_id,
+            &change.idempotency,
             &change,
-            name,
+            &key,
             || changed(&held).map(|_| ()),
             |applying| {
+                self.account_recorded(applying, &principal, tenant, &change_made)?;
                 let written = self
                     .accounts
-                    .update(Some(applying), name, &changed, &principal, now)
+                    .update(Some(applying), tenant, name, &changed, &principal, now)
                     .map_err(failure)?;
-                self.registry
-                    .set_status(
-                        None,
-                        &|token: &IssuedToken| token.account == name && token.status == from,
-                        to,
-                        &principal,
-                        now,
-                    )
-                    .map_err(token_failure)?;
+                let revoked = self.revoke(
+                    None,
+                    &|token: &IssuedToken| token.subject == subject && token.status == from,
+                    to,
+                    &principal,
+                    now,
+                )?;
                 Ok(Applied {
                     revision: written.revision,
-                    target: Some(written.name.clone()),
-                    value: self.view(&written),
+                    target: Some(written.held_as()),
+                    value: self.account_answer(
+                        applying.operation_id().to_string(),
+                        &written,
+                        revoked,
+                        now,
+                    ),
                 })
             },
-            || self.held(name).map(|account| self.view(&account)),
+            |operation_id| {
+                self.held(tenant, name).map(|account| {
+                    self.account_answer(operation_id, &account, RevokedTokens::default(), now)
+                })
+            },
         )
-        .map(|(view, _)| view)
+        .map(|(answer, _)| answer)
     }
 
-    /// `DELETE /authority/v1/service-accounts/{name}`: its keys with it, every live token of it
-    /// `INVALID`.
+    /// `DELETE /authority/v1/tenants/{tenant}/service-accounts/{name}`: its keys with it, every
+    /// live token of it `INVALID`.
     pub fn delete_account(
         &self,
         actor: &Actor,
+        tenant: Tenant,
         name: &str,
         change: Change,
     ) -> Result<Deleted, Refusal> {
-        let principal = self.admit(actor, operations::ACCOUNTS_WRITE)?;
+        let principal =
+            self.admit_on(actor, operations::ACCOUNTS_WRITE, &tenant_resource(tenant))?;
+        self.admitted(actor, Some(tenant), operations::ACCOUNTS_WRITE)?;
         let now = self.now();
-        let held = self.accounts.get(name).map_err(refusal_of)?;
+        let key = accounts::key_of(tenant, name);
+        let subject = self.account_subject(tenant, name);
+        let held = self.accounts.get(tenant, name).map_err(refusal_of)?;
         self.transact(
             &principal,
             accounts::DOMAIN,
             "authority.accounts.delete",
             actions::DELETED,
-            &change.request_id,
+            &change.idempotency,
             &change,
-            name,
+            &key,
             || {
                 let held = held.as_ref().ok_or_else(|| {
-                    AccountsError::NotFound(format!("no service account `{name}`"))
+                    AccountsError::NotFound(format!(
+                        "no service account `{name}` in the tenant `{tenant}`"
+                    ))
                 })?;
                 if held.is_admin() {
                     return Err(AccountsError::Conflict(
@@ -1671,133 +2173,79 @@ impl Authority {
                 Self::expect_revision(held, change.expected_revision)
             },
             |applying| {
+                self.account_recorded(
+                    applying,
+                    &principal,
+                    tenant,
+                    &AccountMutation::Deleted {
+                        tenant: tenant.to_string(),
+                        account: name.to_owned(),
+                    },
+                )?;
                 // The revision the caller expects is the account's when it is deleted.
                 self.accounts
                     .delete(
                         Some(applying),
+                        tenant,
                         name,
                         &|current| Self::expect_revision(current, change.expected_revision),
                         &principal,
                         now,
                     )
                     .map_err(failure)?;
-                let revoked = self
-                    .registry
-                    .set_status(
-                        None,
-                        &|token: &IssuedToken| token.account == name,
-                        status::INVALID,
-                        &principal,
-                        now,
-                    )
-                    .map_err(token_failure)?;
+                let revoked = self.revoke(
+                    None,
+                    &|token: &IssuedToken| token.subject == subject,
+                    status::INVALID,
+                    &principal,
+                    now,
+                )?;
+                let revision = self.accounts.revision().map_err(failure)?;
                 Ok(Applied {
-                    revision: self.accounts.revision().map_err(failure)?,
-                    target: Some(name.to_owned()),
+                    revision,
+                    target: Some(key.clone()),
                     value: Deleted {
+                        answer: self.answer(
+                            applying.operation_id().to_string(),
+                            revision,
+                            revoked,
+                            now,
+                            false,
+                        ),
                         name: name.to_owned(),
-                        tokens_revoked: revoked as u64,
                     },
                 })
             },
-            || {
+            |operation_id| {
                 Ok(Deleted {
+                    answer: self.answer(
+                        operation_id,
+                        self.accounts.revision().map_err(refusal_of)?,
+                        RevokedTokens::default(),
+                        now,
+                        false,
+                    ),
                     name: name.to_owned(),
-                    tokens_revoked: 0,
                 })
             },
         )
         .map(|(deleted, _)| deleted)
     }
 
-    /// `PUT /authority/v1/service-accounts/{name}/scopes`: replaced whole; the live tokens holding
-    /// a scope it removes revoked at once, and every live token of the account when asked.
-    pub fn set_scopes(
-        &self,
-        actor: &Actor,
-        name: &str,
-        set: SetScopes,
-    ) -> Result<ScopesView, Refusal> {
-        let principal = self.admit(actor, operations::ACCOUNTS_WRITE)?;
-        let held = self.held(name)?;
-        let scopes = set
-            .scopes
-            .iter()
-            .map(ScopeView::read)
-            .collect::<Result<Vec<_>, _>>()?;
-        let now = self.now();
-        // Decided again on the account as it stands when the change is applied.
-        let changed = |current: &Account| {
-            if current.is_admin() {
-                return Err(AccountsError::Conflict(
-                    "`admin`'s scopes are every operation on every resource, and never change"
-                        .to_owned(),
-                ));
-            }
-            accounts::check_scopes(&scopes).map_err(AccountsError::Invalid)?;
-            self.check_known(&scopes)?;
-            Self::expect_revision(current, set.expected_revision)?;
-            Ok(Account {
-                scopes: scopes.clone(),
-                ..current.clone()
-            })
-        };
-        self.transact(
-            &principal,
-            accounts::DOMAIN,
-            "authority.accounts.scopes",
-            actions::SCOPES_SET,
-            &set.request_id,
-            &set,
-            name,
-            || changed(&held).map(|_| ()),
-            |applying| {
-                let written = self
-                    .accounts
-                    .update(Some(applying), name, &changed, &principal, now)
-                    .map_err(failure)?;
-                // A narrowing holds at once: a live token holding anything the new scopes do not
-                // grant is revoked, and with `revoke_tokens` every live token of the account is
-                // (BUG-0339). A widening revokes nothing.
-                let revoked = self
-                    .registry
-                    .set_status(
-                        None,
-                        &|token: &IssuedToken| {
-                            token.account == name
-                                && (set.revoke_tokens || !granted_within(&token.scopes, &scopes))
-                        },
-                        status::INVALID,
-                        &principal,
-                        now,
-                    )
-                    .map_err(token_failure)?;
-                Ok(Applied {
-                    revision: written.revision,
-                    target: Some(written.name.clone()),
-                    value: ScopesView {
-                        name: written.name.clone(),
-                        scopes: written.scopes.iter().map(ScopeView::of).collect(),
-                        revision: written.revision,
-                        tokens_revoked: revoked as u64,
-                    },
-                })
-            },
-            || self.get_scopes(actor, name),
-        )
-        .map(|(view, _)| view)
-    }
-
-    /// `POST /authority/v1/service-accounts/{name}/keys`: the secret key answered once, by the
-    /// call that made it; the engine keeps the answer without it.
+    /// `POST /authority/v1/tenants/{tenant}/service-accounts/{name}/keys`: the secret key
+    /// answered once, by the call that made it; the engine keeps the answer without it.
     pub fn create_key(
         &self,
         actor: &Actor,
+        tenant: Tenant,
         name: &str,
         create: CreateKey,
     ) -> Result<KeyCreated, Refusal> {
-        let principal = self.admit(actor, operations::ACCOUNTS_WRITE)?;
-        let held = self.held(name)?;
+        let principal =
+            self.admit_on(actor, operations::ACCOUNTS_WRITE, &tenant_resource(tenant))?;
+        self.admitted(actor, Some(tenant), operations::ACCOUNTS_WRITE)?;
+        let held = self.held(tenant, name)?;
+        let account_key = held.held_as();
         let now = self.now();
         let expires_at = create
             .expires_at
@@ -1837,29 +2285,53 @@ impl Authority {
             accounts::DOMAIN,
             "authority.keys.create",
             actions::KEY_CREATED,
-            &create.request_id,
+            &create.idempotency,
             &create,
-            name,
+            &account_key,
             || with_key(&held).map(|_| ()),
             |applying| {
+                self.account_recorded(
+                    applying,
+                    &principal,
+                    tenant,
+                    &AccountMutation::KeyCreated {
+                        tenant: tenant.to_string(),
+                        account: name.to_owned(),
+                        access_key: key.access_key.clone(),
+                        verifier: Verifier(key.secret_hash.clone()),
+                        created_at: key.created_at,
+                        expires_at: key.expires_at,
+                    },
+                )?;
                 let written = self
                     .accounts
-                    .update(Some(applying), name, &with_key, &principal, now)
+                    .update(Some(applying), tenant, name, &with_key, &principal, now)
                     .map_err(failure)?;
                 Ok(Applied {
                     revision: written.revision,
-                    target: Some(written.name.clone()),
-                    value: self.key_view(&key, now),
+                    target: Some(written.held_as()),
+                    value: (
+                        self.answer(
+                            applying.operation_id().to_string(),
+                            written.revision,
+                            RevokedTokens::default(),
+                            now,
+                            false,
+                        ),
+                        self.key_view(&key, now),
+                    ),
                 })
             },
-            || {
+            |_| {
                 Err(conflict(
                     "the key was made before a restart and its secret is gone: delete it and \
                      make another",
                 ))
             },
         )?;
+        let (answer, view) = view;
         Ok(KeyCreated {
+            answer,
             key: view,
             secret_key: if applied {
                 secret.to_string()
@@ -1869,17 +2341,22 @@ impl Authority {
         })
     }
 
-    /// `DELETE /authority/v1/service-accounts/{name}/keys/{access_key}`: every live token it
-    /// obtained `INVALID`; `admin`'s last live key that does not expire is never deleted.
+    /// `DELETE /authority/v1/tenants/{tenant}/service-accounts/{name}/keys/{access_key}`: every
+    /// live token it obtained `INVALID`; `admin`'s last live key that does not expire is never
+    /// deleted.
     pub fn delete_key(
         &self,
         actor: &Actor,
+        tenant: Tenant,
         name: &str,
         access_key: &str,
         change: Change,
     ) -> Result<KeyDeleted, Refusal> {
-        let principal = self.admit(actor, operations::ACCOUNTS_WRITE)?;
-        let held = self.held(name)?;
+        let principal =
+            self.admit_on(actor, operations::ACCOUNTS_WRITE, &tenant_resource(tenant))?;
+        self.admitted(actor, Some(tenant), operations::ACCOUNTS_WRITE)?;
+        let held = self.held(tenant, name)?;
+        let account_key = held.held_as();
         let now = self.now();
         // Decided again on the account as it stands when the key is removed: `admin`'s last
         // live key that never expires is judged among the keys it holds then.
@@ -1911,38 +2388,57 @@ impl Authority {
             accounts::DOMAIN,
             "authority.keys.delete",
             actions::KEY_DELETED,
-            &change.request_id,
+            &change.idempotency,
             &(access_key, &change),
-            name,
+            &account_key,
             || without_key(&held).map(|_| ()),
             |applying| {
+                self.account_recorded(
+                    applying,
+                    &principal,
+                    tenant,
+                    &AccountMutation::KeyDeleted {
+                        tenant: tenant.to_string(),
+                        account: name.to_owned(),
+                        access_key: access_key.to_owned(),
+                    },
+                )?;
                 let written = self
                     .accounts
-                    .update(Some(applying), name, &without_key, &principal, now)
+                    .update(Some(applying), tenant, name, &without_key, &principal, now)
                     .map_err(failure)?;
-                let revoked = self
-                    .registry
-                    .set_status(
-                        None,
-                        &|token: &IssuedToken| token.access_key == access_key,
-                        status::INVALID,
-                        &principal,
-                        now,
-                    )
-                    .map_err(token_failure)?;
+                let revoked = self.revoke(
+                    None,
+                    &|token: &IssuedToken| token.access_key == access_key,
+                    status::INVALID,
+                    &principal,
+                    now,
+                )?;
                 Ok(Applied {
                     revision: written.revision,
-                    target: Some(written.name.clone()),
+                    target: Some(written.held_as()),
                     value: KeyDeleted {
+                        answer: self.answer(
+                            applying.operation_id().to_string(),
+                            written.revision,
+                            revoked,
+                            now,
+                            false,
+                        ),
                         access_key: access_key.to_owned(),
-                        tokens_revoked: revoked as u64,
                     },
                 })
             },
-            || {
+            |operation_id| {
                 Ok(KeyDeleted {
+                    answer: self.answer(
+                        operation_id,
+                        self.held(tenant, name)?.revision,
+                        RevokedTokens::default(),
+                        now,
+                        false,
+                    ),
                     access_key: access_key.to_owned(),
-                    tokens_revoked: 0,
                 })
             },
         )
@@ -1950,34 +2446,53 @@ impl Authority {
     }
 
     /// `POST /authority/v1/tokens/{jti}/revoke`: `INVALID` in its list, at once here and on each
-    /// Plane once it holds the list; under `tokens.revoke`, or by the token's own bearer.
+    /// Plane once it holds the list; under `tokens.revoke` on what its `sub`'s tenant owns, or
+    /// by the token's own bearer.
     pub fn revoke_token(
         &self,
         actor: &Actor,
         jti: &str,
         revoke: RevokeToken,
-    ) -> Result<TokenView, Refusal> {
+    ) -> Result<TokenRevoked, Refusal> {
+        let id = tokens::parse_id(jti).ok_or_else(|| not_found(format!("no token `{jti}`")))?;
         // A bearer may always end its own token: that widens nothing. Any other is
-        // `tokens.revoke`'s.
+        // `tokens.revoke`'s, on the tenant the token's subject names.
         let principal = match own_token(actor, jti) {
             Some(principal) => principal,
-            None => self.admit(actor, operations::TOKENS_REVOKE)?,
+            None => {
+                let owner = self
+                    .registry
+                    .token(&id)
+                    .map_err(unavailable)?
+                    .and_then(|token| token::tenant_of(&token.subject))
+                    .map_or_else(resource, tenant_resource);
+                self.admit_on(actor, operations::TOKENS_REVOKE, &owner)?
+            }
         };
-        let id = tokens::parse_id(jti).ok_or_else(|| not_found(format!("no token `{jti}`")))?;
         let now = self.now();
-        let rebuild = || {
-            self.registry
+        let rebuild = |operation_id: String| {
+            let token = self
+                .registry
                 .token(&id)
                 .map_err(unavailable)?
-                .map(|token| self.token_view(&token))
-                .ok_or_else(|| not_found(format!("no token `{jti}`")))
+                .ok_or_else(|| not_found(format!("no token `{jti}`")))?;
+            Ok(TokenRevoked {
+                answer: self.answer(
+                    operation_id,
+                    self.registry.revision().map_err(unavailable)?,
+                    RevokedTokens::default(),
+                    now,
+                    false,
+                ),
+                token: self.token_view(&token),
+            })
         };
         self.transact(
             &principal,
             tokens::DOMAIN,
             "authority.tokens.revoke",
             actions::TOKEN_REVOKED,
-            &revoke.request_id,
+            &revoke.idempotency,
             &revoke,
             jti,
             || {
@@ -1994,24 +2509,46 @@ impl Authority {
                 Ok(())
             },
             |applying| {
-                self.registry
-                    .set_status(
-                        Some(applying),
-                        &|token: &IssuedToken| token.jti == id,
-                        status::INVALID,
-                        &principal,
-                        now,
-                    )
-                    .map_err(token_failure)?;
+                let tenant = self
+                    .registry
+                    .token(&id)
+                    .map_err(token_failure)?
+                    .and_then(|token| token::tenant_of(&token.subject))
+                    .unwrap_or(Tenant::Administration);
+                self.revocation_recorded(
+                    applying,
+                    &principal,
+                    tenant,
+                    &Revocation::Token {
+                        jti: uuid_text(&id),
+                    },
+                )?;
+                let revoked = self.revoke(
+                    Some(applying),
+                    &|token: &IssuedToken| token.jti == id,
+                    status::INVALID,
+                    &principal,
+                    now,
+                )?;
                 let token = self
                     .registry
                     .token(&id)
                     .map_err(token_failure)?
                     .ok_or_else(|| failure(AccountsError::NotFound(format!("no token `{jti}`"))))?;
+                let revision = self.registry.revision().map_err(token_failure)?;
                 Ok(Applied {
-                    revision: self.registry.revision().map_err(token_failure)?,
+                    revision,
                     target: Some(jti.to_owned()),
-                    value: self.token_view(&token),
+                    value: TokenRevoked {
+                        answer: self.answer(
+                            applying.operation_id().to_string(),
+                            revision,
+                            revoked,
+                            now,
+                            false,
+                        ),
+                        token: self.token_view(&token),
+                    },
                 })
             },
             rebuild,
@@ -2020,114 +2557,23 @@ impl Authority {
     }
 }
 
-/// The scopes a token carries: the account's, narrowed to the operations `asked` names when it
-/// names some; an operation the account does not hold is `invalid_scope`.
-pub fn narrowed(
-    scopes: &[TokenScope],
-    asked: Option<&str>,
-) -> Result<Vec<TokenScope>, TokenRefusal> {
-    let asked: BTreeSet<&str> = asked
-        .map(|asked| asked.split_whitespace().collect())
-        .unwrap_or_default();
-    if let Some(missing) = asked.iter().find(|operation| {
-        !scopes
-            .iter()
-            .any(|scope| scope.operations.contains(**operation))
-    }) {
-        return Err(TokenRefusal::InvalidScope(format!(
-            "the account holds no scope with `{missing}`"
-        )));
-    }
-    let narrowed: Vec<TokenScope> = scopes
-        .iter()
-        .filter_map(|scope| {
-            let operations: BTreeSet<String> = scope
-                .operations
-                .iter()
-                .filter(|operation| asked.is_empty() || asked.contains(operation.as_str()))
-                .cloned()
-                .collect();
-            (!operations.is_empty()).then(|| TokenScope {
-                operations,
-                selector: scope.selector.clone(),
-            })
-        })
-        .collect();
-    if narrowed.is_empty() {
-        return Err(TokenRefusal::InvalidScope(
-            "the account holds no scope: a token would allow nothing".to_owned(),
-        ));
-    }
-    Ok(narrowed)
-}
-
-/// The operations of `scopes`, space separated, as OAuth tools read `scope`.
-pub fn scope_words(scopes: &[TokenScope]) -> String {
-    scopes
-        .iter()
-        .flat_map(|scope| scope.operations.iter().map(String::as_str))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn scope(operations: &[&str], selector: &str) -> TokenScope {
-        TokenScope {
-            operations: operations.iter().map(|op| (*op).to_owned()).collect(),
-            selector: Selector::parse(selector).unwrap_or_else(|_| unreachable!("a selector")),
-        }
-    }
-
-    /// What a token is issued with is within its account's scopes, whatever was asked: a start
-    /// ends the tokens that hold more than their account grants, and must end none of these.
-    #[test]
-    fn what_a_token_is_issued_with_is_within_its_accounts_scopes() {
-        let held = vec![
-            scope(&["decision.evaluate", "event.submit"], "plane/data/*"),
-            scope(&["catalog.read"], "plane/control/*"),
-        ];
-        for asked in [
-            None,
-            Some("decision.evaluate"),
-            Some("event.submit catalog.read"),
-            Some("catalog.read"),
-        ] {
-            let issued = narrowed(&held, asked).unwrap_or_else(|_| unreachable!("granted"));
-            assert!(granted_within(&issued, &held), "{asked:?}: {issued:?}");
-        }
-    }
-
-    #[test]
-    fn a_token_narrows_to_what_is_asked_and_never_widens() {
-        let held = vec![
-            scope(&["decision.evaluate", "event.submit"], "plane/data/*"),
-            scope(&["catalog.read"], "plane/control/*"),
-        ];
-        assert_eq!(narrowed(&held, None).ok(), Some(held.clone()));
-        assert_eq!(
-            narrowed(&held, Some("decision.evaluate")).ok(),
-            Some(vec![scope(&["decision.evaluate"], "plane/data/*")])
-        );
-        assert!(matches!(
-            narrowed(&held, Some("catalog.write")),
-            Err(TokenRefusal::InvalidScope(_))
-        ));
-        assert!(narrowed(&[], None).is_err());
-        assert_eq!(
-            scope_words(&held),
-            "catalog.read decision.evaluate event.submit"
-        );
-    }
 
     #[test]
     fn a_refusal_names_the_rule_never_the_cause() {
         assert_eq!(TokenRefusal::InvalidClient.status(), 401);
         assert_eq!(TokenRefusal::SlowDown(3).status(), 429);
+        assert_eq!(
+            TokenRefusal::InvalidTarget("x".to_owned()).error(),
+            "invalid_target"
+        );
+        assert_eq!(
+            TokenRefusal::InvalidAuthorizationDetails("x".to_owned()).error(),
+            "invalid_authorization_details"
+        );
+        assert_eq!(TokenRefusal::TenantForbidden("x".to_owned()).status(), 403);
         assert_eq!(
             TokenRefusal::InvalidClient.description(),
             "the client could not be authenticated"
@@ -2149,59 +2595,28 @@ mod tests {
         );
     }
 
-    /// A token's scopes are within new scopes when every operation it holds is granted where it
-    /// holds it: a narrowing that takes any away is not (BUG-0339).
-    #[test]
-    fn a_token_is_within_new_scopes_only_when_they_grant_all_it_holds() {
-        let held = [scope(
-            &["decision.evaluate", "catalog.read"],
-            "plane/data/zone/z/*",
-        )];
-        assert!(granted_within(
-            &held,
-            &[scope(
-                &["decision.evaluate", "catalog.read"],
-                "plane/data/*"
-            )]
-        ));
-        assert!(granted_within(
-            &held,
-            &[
-                scope(&["decision.evaluate"], "plane/data/*"),
-                scope(&["catalog.read"], "plane/data/zone/z/*"),
-            ]
-        ));
-        assert!(
-            !granted_within(&held, &[scope(&["decision.evaluate"], "plane/data/*")]),
-            "an operation taken away"
-        );
-        assert!(
-            !granted_within(
-                &held,
-                &[scope(
-                    &["decision.evaluate", "catalog.read"],
-                    "plane/data/zone/other/*"
-                )]
-            ),
-            "a resource taken away"
-        );
-        assert!(
-            granted_within(&[], &[]),
-            "a token holding nothing loses nothing"
-        );
-    }
-
     /// A bearer names its own token by its `jti`, however it is spelt; any other `jti`, or a
     /// caller without a token, is left to `tokens.revoke`.
     #[test]
     fn a_bearer_may_revoke_its_own_token_only() {
-        use permguard_core::authz::{ActorContext, Credential, Principal, TokenGrant};
+        use permguard_core::authz::{ActorContext, Credential, Principal, Selector, TokenGrant};
 
+        const SUB: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing";
         let jti = "0198f2aa-0000-7000-8000-000000000001";
         let bearer = Actor::Authenticated(ActorContext::of_token(
-            Principal::new("sa:billing").unwrap_or_else(|_| unreachable!("a principal")),
+            Principal::of_subject("https://authority.test", SUB)
+                .unwrap_or_else(|_| unreachable!("a principal")),
             TokenGrant {
-                scopes: vec![scope(&["decision.evaluate"], "plane/data/*")],
+                tenant: None,
+                expires_at: u64::MAX,
+                degraded: false,
+                audience: "permguard://acme.com/global/eu-west-1/authority-plane".to_owned(),
+                confirmation: permguard_core::authz::Confirmation::Bearer,
+                details: vec![AuthorizationDetail {
+                    actions: std::iter::once("decision.evaluate".to_owned()).collect(),
+                    selector: Selector::parse("plane/data/*")
+                        .unwrap_or_else(|_| unreachable!("a selector")),
+                }],
                 jti: jti.to_owned(),
                 list_uri: String::new(),
                 list_iat: 0,
@@ -2209,10 +2624,10 @@ mod tests {
                 list_index: 0,
             },
         ));
-        assert_eq!(own_token(&bearer, jti).as_deref(), Some("sa:billing"));
+        assert_eq!(own_token(&bearer, jti).as_deref(), Some(SUB));
         assert_eq!(
             own_token(&bearer, &jti.to_uppercase()).as_deref(),
-            Some("sa:billing")
+            Some(SUB)
         );
         assert_eq!(
             own_token(&bearer, "0198f2aa-0000-7000-8000-000000000002"),
@@ -2220,7 +2635,7 @@ mod tests {
         );
         assert_eq!(own_token(&bearer, "not-a-jti"), None);
         let certificate = Actor::Authenticated(ActorContext::new(
-            Principal::new("cert:sha256:ab").unwrap_or_else(|_| unreachable!("a principal")),
+            Principal::bootstrap(&"ab".repeat(32)).unwrap_or_else(|_| unreachable!("a principal")),
             Credential::Certificate,
             None,
         ));

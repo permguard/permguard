@@ -52,6 +52,8 @@ pub struct EngineLimits {
 /// The identity of the ledger being served, for the signed statement.
 #[derive(Debug, Clone)]
 pub struct LedgerIdentity {
+    /// The tenant of its zone.
+    pub tenant: permguard_core::identifier::Tenant,
     pub zone_id: String,
     pub ledger_id: String,
 }
@@ -93,6 +95,9 @@ pub enum EngineError {
     StoreUnavailable { detail: String },
     /// The store or the signer failed.
     Internal { detail: String },
+    /// The tenant's fence, read where the ref update commits, no longer serves the push: nothing
+    /// was applied (`req1-iam-community.md`, Tenants).
+    Fenced(permguard_core::fence::Fenced),
 }
 
 impl std::fmt::Display for EngineError {
@@ -125,6 +130,11 @@ impl std::fmt::Display for EngineError {
                 write!(f, "the ledger store does not answer: {detail}")
             }
             EngineError::Internal { detail } => write!(f, "internal: {detail}"),
+            EngineError::Fenced(fenced) => write!(
+                f,
+                "the tenant `{}` is fenced `{}`: the push is not served",
+                fenced.tenant, fenced.state
+            ),
         }
     }
 }
@@ -151,6 +161,7 @@ impl From<StoreError> for EngineError {
             },
             StoreError::Unavailable { detail } => EngineError::StoreUnavailable { detail },
             StoreError::Backend { detail } => EngineError::Internal { detail },
+            StoreError::Fenced(fenced) => EngineError::Fenced(fenced),
         }
     }
 }
@@ -737,6 +748,7 @@ impl Engine<'_> {
         use permguard_host::operations::mutation::{Applied, Begin, Failure, MutationError};
 
         let target = crate::store::RefDomain::target(
+            self.identity.tenant,
             &self.identity.zone_id,
             &self.identity.ledger_id,
             &request.r#ref,
@@ -748,7 +760,7 @@ impl Engine<'_> {
             domain: crate::store::REFS_DOMAIN,
             operation: crate::store::REF_UPDATE,
             action: LEDGER_PUSHED,
-            initiator: Initiator::Principal(self.caller.clone()),
+            initiator: Initiator::named(self.caller.clone()),
             request: Some(RequestKey {
                 request_id: request.request_id.clone(),
                 digest: digest.to_string(),
@@ -791,7 +803,7 @@ impl Engine<'_> {
                 }
             }
             Err(MutationError::Refused(error)) => Err(error),
-            Err(MutationError::RequestIdReused(detail)) => Err(EngineError::Transfer {
+            Err(MutationError::IdempotencyConflict(detail)) => Err(EngineError::Transfer {
                 code: permguard_core::codes::host::REQUEST_ID_REUSED,
                 message: detail.to_owned(),
             }),

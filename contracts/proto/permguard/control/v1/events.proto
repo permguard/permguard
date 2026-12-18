@@ -52,6 +52,9 @@ message GetSignersRequest {
   // Resume strictly after this position — the `next` of the previous page.
   // All three fields or none: two thirds of a position is not a position.
   StreamCursor after = 8;
+  // The tenant the zone belongs to: `administration`, `application` or a UUID
+  // in lower case; `application` when empty.
+  string tenant = 9;
 }
 
 // A position in the (class, producer, instance) order of one ledger's streams.
@@ -190,6 +193,10 @@ message ListRecordsRequest {
   // default, answers at once; clamped to the server's `max_wait_ms`; refused
   // beside `until`, since an export never waits.
   uint64 wait_ms = 19;
+  // The tenant the zone belongs to: `administration`, `application` or a UUID
+  // in lower case; `application` when empty. Only that tenant's records are
+  // read.
+  string tenant = 20;
 }
 
 // What a block proves about what it covers.
@@ -222,8 +229,7 @@ message ListRecordsResponse {
   // The exclusive end this read observed, opaque.
   string high_watermark = 5;
   // The envelopes attesting these records, when asked for, each JSON naming its
-  // `format`: `legacy-jws-v1`, a legacy store's batch JWS with its members
-  // unchanged, or `host-batch-v1`, `{format, signature}` with the batch the
+  // `format`: `host-batch-v1`, `{format, signature}` with the batch the
   // producing Host's engine sealed (WP-6.2b).
   repeated bytes proof = 6;
   // One inclusion path per record, as JSON, when asked for.
@@ -239,6 +245,8 @@ message GetRecordRequest {
   string zone = 1;
   string ledger = 2;
   string event_id = 3;
+  // The tenant the zone belongs to: `application` when empty.
+  string tenant = 4;
 }
 
 message GetRecordResponse {

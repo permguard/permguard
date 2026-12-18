@@ -14,4 +14,4 @@ aside: false
 
 # Access Tokens & Clusters moved
 
-Access tokens are now explained in the [Authority Plane](/authority-plane) overview.
+Access tokens are explained in the [Authority Plane](/authority-plane#tokens) overview.

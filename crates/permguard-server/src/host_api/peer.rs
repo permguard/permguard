@@ -1,13 +1,14 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The peer channel, the responder's half (WP-2.3): the stream the Host listener serves for
-//! `permguard.host.v1.IdentityService/PeerChannel`. The frames the peer sends go to a
-//! [`Responder`] and its answers go back, until the session is refused or the peer closes.
+//! The membership session, the coordinator's half (`req1-iam-community.md` Memberships): the
+//! stream the Peer API listener serves for `permguard.host.v1.IdentityService/PeerChannel`. The
+//! frames the member sends go to a [`Responder`] and its answers go back, until the session is
+//! refused or the member closes.
 //!
-//! The initiator's half, how a member reaches its coordinators, is the client library's: a Host
-//! that only dials out links it and no listener. It is named here for the server that composes
-//! both.
+//! The member's half, how a member space reaches the Control Plane it follows, is the client
+//! library's: a Host that only dials out links it and no listener. It is named here for the
+//! server that composes both.
 
 use std::sync::Arc;
 
@@ -19,8 +20,7 @@ use permguard_core::codes;
 use permguard_host::session::{Frame, Responder};
 
 pub use permguard_client::peer::{
-    Connection, Established, HANDSHAKE, IDLE, MAX_MESSAGE_BYTES, PeerClient, PeerConnector,
-    PeerError, channel_path, initiate, member_client,
+    Connection, HANDSHAKE, IDLE, MAX_MESSAGE_BYTES, PeerConnector, PeerError, channel_path,
 };
 use permguard_client::peer::{QUEUE, Receiving, frame_of, refused, wire_of};
 
@@ -33,8 +33,8 @@ fn stream_of(
     Box::pin(Receiving(receiver))
 }
 
-/// Serves one PeerChannel stream with `responder`: the handshake bounded by [`HANDSHAKE`], the
-/// established session kept until the peer closes. Any refusal is sent as its code, then the
+/// Serves one PeerChannel stream with `responder`: the opening bounded by [`HANDSHAKE`], the
+/// established session kept until the member closes. Any refusal is sent as its code, then the
 /// stream ends.
 pub(crate) fn respond(
     mut responder: Responder,
@@ -71,7 +71,7 @@ pub(crate) fn respond(
                 match read {
                     Ok(next) => next,
                     Err(_) => {
-                        let refusal = responder.abort("the handshake took too long");
+                        let refusal = responder.abort("the opening took too long");
                         let _ = sender.send(Ok(refused(&refusal))).await;
                         return;
                     }

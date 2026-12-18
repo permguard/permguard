@@ -1,0 +1,318 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+// The Audit Plane's reads, `permguard.audit.v1` (`req1-iam-community.md`, Audit reads): the
+// trails every Host of the partition ships, by tenant, and each Host's liveness. Every RPC has its
+// REST route on the Audit Plane's public listener, `/audit/v1/…`, and answers what that route
+// answers; `contracts/openapi/audit.json` is the REST side.
+//
+// A call carries its access token as every Plane's does, toward the Audit Plane, under
+// `audit.read`: on `plane/audit/tenant/<tenant>/*` for one tenant's trails, on `plane/audit/*` for
+// the Hosts; a restored Authority Plane's export alone is read by the recovery principal's
+// certificate, with no token (D-892). A trail's records and seals arrive by `audit.ship`, a membership task of the Peer API,
+// whose CBOR is frozen with its encoder; here they are read back. A record page holds at most
+// 1 000 records, 100 when `limit` is zero, as Host reads do; a list of trails or Hosts is paginated
+// by `page_size`, 100 when zero and at most 1 000, and `page_token`.
+
+syntax = "proto3";
+
+package permguard.audit.v1;
+
+// The plane itself, as every Plane answers it: its info, its health and its discovery document,
+// with no token, as `/`, `/health` and `/.well-known/server-configuration` answer over REST.
+service AuditPlane {
+  rpc GetInfo(GetInfoRequest) returns (GetInfoResponse);
+  rpc GetHealth(GetHealthRequest) returns (GetHealthResponse);
+  // The plane's discovery document: the JSON `/.well-known/server-configuration` answers.
+  rpc GetServerConfiguration(GetServerConfigurationRequest) returns (GetServerConfigurationResponse);
+}
+
+service AuditService {
+  // `GET /audit/v1/tenants/{tenant}/trails`: the tenant's trails.
+  rpc ListTrails(ListTrailsRequest) returns (ListTrailsResponse);
+  // `GET /audit/v1/tenants/{tenant}/trails/{trail}/records`: one page of a trail, in order.
+  rpc ListTrailRecords(ListTrailRecordsRequest) returns (RecordPage);
+  // `GET /audit/v1/tenants/{tenant}/trails/{trail}/export`: the whole trail with its checkpoints,
+  // which verifies on its own.
+  rpc ExportTrail(ExportTrailRequest) returns (TrailExport);
+  // `GET /audit/v1/tenants/{tenant}/records`: the records of every trail of the tenant that
+  // match, by time, then trail and sequence.
+  rpc QueryRecords(QueryRecordsRequest) returns (RecordPage);
+  // `GET /audit/v1/hosts`: each Host that ships here, under `audit.read` on `plane/audit/*`.
+  rpc ListHosts(ListHostsRequest) returns (ListHostsResponse);
+  // `GET /audit/v1/hosts/{host_id}`: one of them.
+  rpc GetHost(GetHostRequest) returns (AuditHost);
+  // `GET /audit/v1/recovery/hosts/{host_id}`: every trail of the Authority Plane's space of that
+  // Host, whole, to the recovery principal `auditPlane.recovery` names for it, by the certificate
+  // its connection proves and no token (D-892); the read is recorded.
+  rpc ExportRecovery(ExportRecoveryRequest) returns (RecoveryExport);
+}
+
+// One trail as the Host wrote it, one per class and resource, under the Host and space that
+// shipped it.
+message Trail {
+  // The trail's digest, which names it in the other reads.
+  string digest = 1;
+  string host_id = 2;
+  // The space that wrote it; absent for the Host's own trail.
+  optional string plane_id = 3;
+  // `security`, `operations` or `access`.
+  string class = 4;
+  // The resource it covers, which names one tenant: `plane/<plane>/tenant/<tenant>[/…]`, a
+  // Control or Data Plane resource below the tenant in the native form,
+  // `…/profile/native/zone/<zone id>[/ledger/<ledger id>]`, or `host` and `plane/<plane>`, which
+  // are `administration`'s.
+  string resource = 5;
+  // The last sequence kept.
+  uint64 last_seq = 6;
+  // The digest of the last checkpoint kept; absent before the first.
+  optional string last_checkpoint = 7;
+}
+
+// A security record's place in its space's order (Restore and clone).
+message SecuritySeq {
+  // Raised by a start as `risk_accepted`.
+  uint64 epoch = 1;
+  // From 1 in each epoch, raised in the transaction of each mutation of a registered type.
+  uint64 number = 2;
+}
+
+// The record that starts a trail at this Audit Plane after a change of Audit Plane, sealed in the
+// trail: what follows it is bound to this Audit Plane.
+message Handover {
+  // The identifier of the Audit Plane the trail was shipped to before.
+  string audit_plane = 1;
+  // The digest of the last checkpoint that Audit Plane acknowledged.
+  string checkpoint = 2;
+}
+
+// One record of a trail, as the Host wrote, signed and shipped it, with what the Audit Plane reads
+// from it to file and find it.
+message AuditRecord {
+  // The digest of its trail.
+  string trail = 1;
+  uint64 seq = 2;
+  string host_id = 3;
+  // Absent for the Host's own trail.
+  optional string plane_id = 4;
+  // `administration` when nothing else names one.
+  string tenant = 5;
+  // Only when the event touched a zone.
+  optional string zone = 6;
+  // RFC 3339.
+  string at = 7;
+  // The record's canonical CBOR, base64url without padding, as the Host signed it.
+  string record = 8;
+  // `sha256:` and 64 lowercase hex characters.
+  string digest = 9;
+  // A security mutation's place in its space's order.
+  SecuritySeq security_seq = 10;
+  // The handover that starts the trail here.
+  Handover handover = 11;
+}
+
+// One page of records, in order.
+message RecordPage {
+  repeated AuditRecord records = 1;
+  // Where the next page starts; empty on the last.
+  string next_cursor = 2;
+}
+
+// One seal of a trail.
+message AuditCheckpoint {
+  // COSE_Sign1 `permguard.audit.checkpoint.v1` under the Host's `operations` key, base64url
+  // without padding.
+  string envelope = 1;
+}
+
+// A whole trail: its records and every checkpoint that seals them, verifiable on its own with the
+// keys the Host registered.
+message TrailExport {
+  Trail trail = 1;
+  repeated AuditRecord records = 2;
+  repeated AuditCheckpoint checkpoints = 3;
+}
+
+message ListTrailsRequest {
+  string tenant = 1;
+  uint32 page_size = 2;
+  string page_token = 3;
+}
+
+// One page of a tenant's trails.
+message ListTrailsResponse {
+  repeated Trail trails = 1;
+  string next_page_token = 2;
+}
+
+message ListTrailRecordsRequest {
+  string tenant = 1;
+  string trail = 2;
+  // A zone: the records that name it, a view that does not verify alone.
+  optional string zone = 3;
+  // Seconds since the epoch, inclusive.
+  optional uint64 from = 4;
+  optional uint64 to = 5;
+  string cursor = 6;
+  uint32 limit = 7;
+}
+
+message ExportTrailRequest {
+  string tenant = 1;
+  string trail = 2;
+}
+
+message QueryRecordsRequest {
+  string tenant = 1;
+  optional string host_id = 2;
+  // A space, by its `plane_id`.
+  optional string space = 3;
+  optional string zone = 4;
+  optional string class = 5;
+  optional uint64 from = 6;
+  optional uint64 to = 7;
+  string cursor = 8;
+  uint32 limit = 9;
+}
+
+// A gap in a trail: sequences the Audit Plane does not hold.
+message TrailGap {
+  string trail = 1;
+  uint64 from_seq = 2;
+  uint64 to_seq = 3;
+}
+
+// A fork of a trail: a batch whose first record does not continue the last kept, kept in the
+// quarantine as evidence.
+message TrailFork {
+  string trail = 1;
+  uint64 at_seq = 2;
+  // The digest of the batch refused.
+  string batch = 3;
+}
+
+// A Host that ships here, by its last contact: a batch or a heartbeat.
+message AuditHost {
+  string host_id = 1;
+  // `live`; `stale` after three `audit.ship_interval` without a contact; `dead` after
+  // `audit.host_dead_after`.
+  string state = 2;
+  // RFC 3339.
+  string last_contact = 3;
+  repeated Trail trails = 4;
+  repeated TrailGap gaps = 5;
+  repeated TrailFork forks = 6;
+  // The trails its last heartbeat states beyond what this Audit Plane keeps: a trail that stopped.
+  repeated TrailBehind behind = 7;
+  // The trails its last heartbeat reported this Audit Plane keeping less of than it acknowledged
+  // (`audit_rollback`): this Audit Plane restored from an older backup.
+  repeated TrailRollback audit_rollback = 8;
+}
+
+// A trail a Host's last heartbeat reported this Audit Plane keeping less of than it acknowledged to
+// it (`audit_rollback`).
+message TrailRollback {
+  // The trail's digest, as the trail list names it.
+  string trail = 1;
+  optional string plane_id = 2;
+  string class = 3;
+  string resource = 4;
+  // The last record this Audit Plane acknowledged to the Host, as the Host kept it.
+  optional uint64 acknowledged = 5;
+  // The last record the Host found kept here; absent when none, or not said.
+  optional uint64 kept = 6;
+  // RFC 3339: when the heartbeat that reported it was heard.
+  string stated_at = 7;
+}
+
+// A trail of a Host that its last heartbeat states beyond what this Audit Plane keeps: records or
+// a checkpoint the Host holds and has not shipped.
+message TrailBehind {
+  // The trail's digest, as the trail list names it.
+  string trail = 1;
+  optional string plane_id = 2;
+  string class = 3;
+  string resource = 4;
+  // The sequence of its last record on the Host, as the heartbeat stated it.
+  optional uint64 host_last_seq = 5;
+  // Its last checkpoint on the Host, as the heartbeat stated it.
+  optional string host_checkpoint = 6;
+  // The sequence of the last record this Audit Plane keeps; absent while it keeps none.
+  optional uint64 kept_last_seq = 7;
+  // RFC 3339: when the heartbeat that stated it was heard.
+  string stated_at = 8;
+}
+
+message ListHostsRequest {
+  uint32 page_size = 1;
+  string page_token = 2;
+}
+
+// One page of the Hosts that ship here.
+message ListHostsResponse {
+  repeated AuditHost hosts = 1;
+  string next_page_token = 2;
+}
+
+message GetHostRequest {
+  string host_id = 1;
+}
+
+message ExportRecoveryRequest {
+  string host_id = 1;
+}
+
+// Every trail of a Host's Authority Plane space, whole, with its seals: what `restore reconcile`
+// reads of a restored Authority Plane, which issues no token until it is reconciled.
+message RecoveryExport {
+  string host_id = 1;
+  string plane_id = 2;
+  // The Authority Plane's identifier, as its registration at this Audit Plane names it.
+  string identifier = 3;
+  repeated TrailExport trails = 4;
+}
+
+message GetInfoRequest {}
+
+message GetInfoResponse {
+  string plane = 1;
+  string product = 2;
+  string version = 3;
+  string commit = 4;
+}
+
+message GetHealthRequest {}
+
+message GetHealthResponse {
+  bool live = 1;
+  bool ready = 2;
+  // The lifecycle (P2): this plane's phase, what it serves without, and every component.
+  string state = 3;
+  repeated Degraded degraded = 4;
+  repeated Component components = 5;
+}
+
+// One capability that is served and cannot currently do its work.
+message Degraded {
+  string capability = 1;
+  string reason = 2;
+}
+
+// One component of the process, as every Plane's health names it.
+message Component {
+  string component = 1;
+  string kind = 2;
+  string state = 3;
+  bool required = 4;
+  optional string stalled_since = 5;
+  optional string last_success = 6;
+  optional string next_attempt = 7;
+  optional string reason = 8;
+}
+
+message GetServerConfigurationRequest {}
+
+message GetServerConfigurationResponse {
+  // The discovery document, as JSON: byte-identical to the HTTP answer.
+  string document_json = 1;
+}

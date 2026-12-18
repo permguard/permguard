@@ -1,24 +1,14 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The loops beside the decision log: measuring its pressure, and shipping a legacy spool.
+//! The loop beside the decision log: measuring its pressure.
 //!
-//! # Why these are a service and not tasks on the decision path
+//! # Why this is a service and not a task on the decision path
 //!
-//! Because the decision path may never wait on them. The Host's producer ships the log over
-//! `decisions.ship` (WP-6.1); what runs here is what the plane still owns:
-//!
-//! - **the pressure measure**, once a second: each stream's unacknowledged bytes and age against
-//!   the bounds, read from memory by every decision, which never reads a journal itself;
-//! - **the legacy shipper**, only on an upgraded plane whose version 1 spool still holds records:
-//!   it ships them to the configured destination until the spool is empty, and stops.
-//!
-//! # What stops the legacy shipper
-//!
-//! An empty spool, or a refusal on the merits — a signature that does not verify, a chain that
-//! does not hold, a stream the store has closed. Those are incidents, and a loop that retried
-//! them would spin forever while hiding the one thing an operator needed to see. Everything else
-//! is retried with backoff, because the records are still on this plane's own disk.
+//! Because the decision path may never wait on it. The Host's producer ships the log over
+//! `decisions.ship` (WP-6.1); what runs here is what the plane still owns: **the pressure
+//! measure**, once a second, each stream's unacknowledged bytes and age against the bounds, read
+//! from memory by every decision, which never reads a stream itself.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -40,9 +30,8 @@ struct Running {
     stop: watch::Sender<bool>,
 }
 
-/// Measures the decision log, and ships a legacy spool until it is empty.
+/// Measures the decision log.
 pub struct DecisionService {
-    tick: Option<Duration>,
     running: Mutex<Option<Running>>,
 }
 
@@ -56,16 +45,8 @@ impl DecisionService {
     /// Builds the service beside this plane's decision log.
     pub fn new() -> Self {
         Self {
-            tick: None,
             running: Mutex::new(None),
         }
-    }
-
-    /// Ships a legacy spool at a fixed cadence regardless of configuration.
-    pub fn every(mut self, tick: Duration) -> Self {
-        self.tick = Some(tick);
-
-        self
     }
 }
 
@@ -151,8 +132,8 @@ const UNRECORDABLE: &str = "decisions";
 const UNRECORDABLE_CAPABILITY: &str = "decisions.recordable";
 
 /// Reads the zone keys the Host holds and measures `log`'s pressure every [`MEASURE_EVERY`]
-/// until stopped, off the runtime's threads: the measure reads journals, and a key version seen
-/// the first time is witnessed against the spool.
+/// until stopped, off the runtime's threads: the measure reads the streams, and a key version seen
+/// the first time is witnessed in its tenants' `ZONE_KEYS`.
 ///
 /// While every stream the log writes refuses its decisions, or the Host holds no zone keys for
 /// them, the plane answers none: the process's readiness is held, so a balancer sends the

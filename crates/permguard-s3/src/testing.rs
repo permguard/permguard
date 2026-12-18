@@ -9,7 +9,8 @@
 //! `PERMGUARD_TEST_S3_CA` the file of the authority its certificate is verified against;
 //! without the second the connection is in the clear, which a loopback address allows.
 //! `scripts/test-s3.sh` starts a disposable server and sets both. Without the first a test is
-//! skipped, and says so.
+//! skipped, and says so; in a run whose script set its servers up, `PERMGUARD_TEST_SERVERS`, it
+//! fails instead, so a backend run is never green by skipping.
 
 #![allow(clippy::expect_used, clippy::panic)]
 
@@ -23,6 +24,8 @@ use crate::{Bucket, Config, Tls};
 
 const SERVER: &str = "PERMGUARD_TEST_S3";
 const AUTHORITY: &str = "PERMGUARD_TEST_S3_CA";
+/// The servers the run's scripts set up, as `permguard_postgres::testing::SERVERS` says.
+const SERVERS: &str = "PERMGUARD_TEST_SERVERS";
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -44,6 +47,12 @@ pub fn roots() -> Option<Arc<rustls::RootCertStore>> {
 /// when the run names no server.
 pub fn config(test: &str, prefix: &str, tls: Tls) -> Option<Config> {
     let Ok(server) = std::env::var(SERVER) else {
+        if let Ok(servers) = std::env::var(SERVERS) {
+            panic!(
+                "{test}: {SERVER} names no S3 server, in a run that set up its servers \
+                 ({SERVERS}={servers}): a backend run never passes a test by skipping it"
+            );
+        }
         eprintln!("skipped {test}: {SERVER} names no S3 server");
         return None;
     };

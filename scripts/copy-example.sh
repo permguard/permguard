@@ -65,10 +65,11 @@ languages="${languages:-cedar,rego}"
 
 printf 'Next:\n'
 printf '  task cli -- -w %s init %s --language %s\n' "${destination}" "${example}" "${languages}"
-printf '  task cli -- -w %s remote add origin http://127.0.0.1:6443\n' "${destination}"
+printf '  task cli -- -w %s remote add origin permguard://localhost/global/local/control-plane/local\n' "${destination}"
 printf '  task cli -- -w %s validate\n' "${destination}"
 
 if [ "${example}" = "dogwood-session-access" ]; then
     printf '\nThis one needs a plane with the temporal interface on:\n'
-    printf '  task run:experimental        # both planes in one process, event path enabled\n'
+    printf '  task run:experimental        # every Plane in one process over TLS, event path enabled\n'
+    printf 'and its README walks the rest with the development certificates: %s\n' "${source_dir}/README.md"
 fi

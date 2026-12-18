@@ -117,7 +117,7 @@
         ],
         "additionalProperties": false,
         "x-grpc-message": null,
-        "x-grpc-note": "Shared by three similar protos (permguard.control.v1.DecisionSignerSpan, permguard.control.v1.SignerSpan, permguard.data.v1.TemporalSignerSpan) that differ from this schema: REST names the first offset `from`, gRPC `from_seq`, and REST carries `jwk` as a JSON object while gRPC carries it as `bytes` holding the JWK's JSON text."
+        "x-grpc-note": "Shared by two similar protos (permguard.control.v1.DecisionSignerSpan, permguard.control.v1.SignerSpan) that differ from this schema: REST names the first offset `from`, gRPC `from_seq`, and REST carries `jwk` as a JSON object while gRPC carries it as `bytes` holding the JWK's JSON text."
       },
       "Signers": {
         "type": "object",

@@ -4,7 +4,8 @@
 //! A plane's own documents, over either transport (owner decision of 2026-11-15).
 //!
 //! What a client reads to find its way around a plane: the plane's document, its health, its
-//! streams, its keys, the Authority Plane's status lists, and each interface's configuration. One URL, and its
+//! streams, its keys, the Authority Plane's status lists, and each interface's configuration; of
+//! the Audit and Inventory Planes, their document and their health alone. One URL, and its
 //! scheme is the transport, as everywhere here: REST reads the paths the contracts fix, gRPC calls
 //! the methods the same contracts pair with them (`contracts/endpoints.csv`).
 //!
@@ -32,6 +33,8 @@ use crate::rest::call;
 use crate::tls::TlsOptions;
 #[cfg(feature = "grpc")]
 use crate::{authority_v1 as authority, pdp_v1 as data, v1 as control};
+#[cfg(feature = "grpc")]
+use permguard_contracts::{audit::v1 as audit, inventory::v1 as inventory};
 use permguard_core::domains::interface;
 
 /// Which plane a URL reaches: each answers on its own gRPC services.
@@ -40,15 +43,20 @@ pub enum Plane {
     Control,
     Data,
     Authority,
+    Audit,
+    Inventory,
 }
 
 impl Plane {
-    /// The plane a document's public name names: `control-plane`, `data-plane`, `authority-plane`.
+    /// The plane a document's public name names: `control-plane`, `data-plane`,
+    /// `authority-plane`, `audit-plane`, `inventory-plane`.
     pub fn of_name(name: &str) -> Option<Self> {
         match name {
             "control-plane" => Some(Self::Control),
             "data-plane" => Some(Self::Data),
             "authority-plane" => Some(Self::Authority),
+            "audit-plane" => Some(Self::Audit),
+            "inventory-plane" => Some(Self::Inventory),
             _ => None,
         }
     }
@@ -59,16 +67,26 @@ impl Plane {
             Self::Control => "control-plane",
             Self::Data => "data-plane",
             Self::Authority => "authority-plane",
+            Self::Audit => "audit-plane",
+            Self::Inventory => "inventory-plane",
         }
     }
 
+    /// Where it publishes its key set; the Audit and Inventory Planes publish none.
     #[cfg(feature = "http")]
-    const fn keys_path(self) -> &'static str {
+    const fn keys_path(self) -> Option<&'static str> {
         match self {
-            Self::Control => "/control-plane/v1/keys",
-            Self::Data => "/data-plane/v1/keys",
-            Self::Authority => "/authority/v1/keys",
+            Self::Control => Some("/control-plane/v1/keys"),
+            Self::Data => Some("/data-plane/v1/keys"),
+            Self::Authority => Some("/authority/v1/keys"),
+            Self::Audit | Self::Inventory => None,
         }
+    }
+
+    /// Whether it lists evidence streams: the Control and Data Planes alone.
+    #[cfg(feature = "http")]
+    const fn has_streams(self) -> bool {
+        matches!(self, Self::Control | Self::Data)
     }
 }
 
@@ -136,7 +154,7 @@ pub trait Documents {
     /// `GET /streams/v1`, `<Plane>/GetStreams`: the Control and Data Planes only.
     fn streams(&self) -> Result<Value, Failure>;
     /// The plane's public key set: `GitLikeStore/GetKeyRing`, `DataPlane/GetKeys` or
-    /// `TokenService/GetKeys`.
+    /// `TokenService/GetKeys`; the Audit and Inventory Planes publish none.
     fn keys(&self) -> Result<Value, Failure>;
     /// `GET /authority/v1/status-lists`, `TokenService/ListStatusLists`: the Authority Plane only.
     fn status_lists(&self) -> Result<Value, Failure>;
@@ -229,14 +247,18 @@ impl Documents for RestDocuments {
     }
 
     fn streams(&self) -> Result<Value, Failure> {
-        if self.plane == Plane::Authority {
+        if !self.plane.has_streams() {
             return Err(not_on(self.plane, "streams"));
         }
         self.get("/streams/v1")
     }
 
     fn keys(&self) -> Result<Value, Failure> {
-        self.get(self.plane.keys_path())
+        let path = self
+            .plane
+            .keys_path()
+            .ok_or_else(|| not_on(self.plane, "key set"))?;
+        self.get(path)
     }
 
     fn status_lists(&self) -> Result<Value, Failure> {
@@ -298,6 +320,22 @@ impl Documents for GrpcDocuments {
                     "GetServerConfiguration",
                     authority::authority_plane_client::AuthorityPlaneClient::new(channel)
                         .get_server_configuration(authority::GetServerConfigurationRequest {}),
+                )?
+                .document_json
+            }
+            Plane::Audit => {
+                self.run(
+                    "GetServerConfiguration",
+                    audit::audit_plane_client::AuditPlaneClient::new(channel)
+                        .get_server_configuration(audit::GetServerConfigurationRequest {}),
+                )?
+                .document_json
+            }
+            Plane::Inventory => {
+                self.run(
+                    "GetServerConfiguration",
+                    inventory::inventory_plane_client::InventoryPlaneClient::new(channel)
+                        .get_server_configuration(inventory::GetServerConfigurationRequest {}),
                 )?
                 .document_json
             }
@@ -401,6 +439,68 @@ impl Documents for GrpcDocuments {
                         .collect(),
                 )
             }
+            Plane::Audit => {
+                let answer = self.run(
+                    "GetHealth",
+                    audit::audit_plane_client::AuditPlaneClient::new(channel)
+                        .get_health(audit::GetHealthRequest {}),
+                )?;
+                health_document(
+                    answer.live,
+                    answer.ready,
+                    answer.state,
+                    answer
+                        .degraded
+                        .into_iter()
+                        .map(|held| (held.capability, held.reason))
+                        .collect(),
+                    answer
+                        .components
+                        .into_iter()
+                        .map(|held| HealthComponent {
+                            component: held.component,
+                            kind: held.kind,
+                            state: held.state,
+                            required: held.required,
+                            stalled_since: held.stalled_since,
+                            last_success: held.last_success,
+                            next_attempt: held.next_attempt,
+                            reason: held.reason,
+                        })
+                        .collect(),
+                )
+            }
+            Plane::Inventory => {
+                let answer = self.run(
+                    "GetHealth",
+                    inventory::inventory_plane_client::InventoryPlaneClient::new(channel)
+                        .get_health(inventory::GetHealthRequest {}),
+                )?;
+                health_document(
+                    answer.live,
+                    answer.ready,
+                    answer.state,
+                    answer
+                        .degraded
+                        .into_iter()
+                        .map(|held| (held.capability, held.reason))
+                        .collect(),
+                    answer
+                        .components
+                        .into_iter()
+                        .map(|held| HealthComponent {
+                            component: held.component,
+                            kind: held.kind,
+                            state: held.state,
+                            required: held.required,
+                            stalled_since: held.stalled_since,
+                            last_success: held.last_success,
+                            next_attempt: held.next_attempt,
+                            reason: held.reason,
+                        })
+                        .collect(),
+                )
+            }
         })
     }
 
@@ -423,7 +523,9 @@ impl Documents for GrpcDocuments {
                 )?
                 .document_json
             }
-            Plane::Authority => return Err(not_on(self.plane, "streams")),
+            Plane::Authority | Plane::Audit | Plane::Inventory => {
+                return Err(not_on(self.plane, "streams"));
+            }
         };
         decoded("streams document", document.as_bytes())
     }
@@ -461,6 +563,7 @@ impl Documents for GrpcDocuments {
                 .jwks_json
                 .as_bytes(),
             ),
+            Plane::Audit | Plane::Inventory => Err(not_on(self.plane, "key set")),
         }
     }
 

@@ -1,0 +1,1252 @@
+{
+  "comment": "Identifiers, prefixes and references (iteration 1, WP-01); see README.md and identifiers.py. Every accepted text writes back unchanged, every refusal is `code`, and every text accepted in one section is refused by the other two parsers.",
+  "max_bytes": 2048,
+  "kinds": [
+    {
+      "kind": "platform-plane",
+      "naming": "never",
+      "port": 11443
+    },
+    {
+      "kind": "authority-plane",
+      "naming": "never",
+      "port": 8443
+    },
+    {
+      "kind": "audit-plane",
+      "naming": "successor",
+      "port": 9443
+    },
+    {
+      "kind": "inventory-plane",
+      "naming": "successor",
+      "port": 10443
+    },
+    {
+      "kind": "control-plane",
+      "naming": "always",
+      "port": 6443
+    },
+    {
+      "kind": "data-plane",
+      "naming": "always",
+      "port": 7443
+    },
+    {
+      "kind": "host",
+      "naming": "always",
+      "port": null
+    },
+    {
+      "kind": "application",
+      "naming": "always",
+      "port": null
+    },
+    {
+      "kind": "tenant-plane",
+      "naming": "never",
+      "port": null
+    }
+  ],
+  "identifiers": {
+    "accepted": [
+      {
+        "text": "permguard://acme.com/global/eu-west-1/platform-plane",
+        "org": "acme.com",
+        "partition": "global",
+        "region": "eu-west-1",
+        "kind": "platform-plane",
+        "tenant": null,
+        "principal": null,
+        "name": null
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane",
+        "org": "acme.com",
+        "partition": "global",
+        "region": "eu-west-1",
+        "kind": "authority-plane",
+        "tenant": null,
+        "principal": null,
+        "name": null
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/audit-plane",
+        "org": "acme.com",
+        "partition": "global",
+        "region": "eu-west-1",
+        "kind": "audit-plane",
+        "tenant": null,
+        "principal": null,
+        "name": null
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/audit-plane/2027",
+        "org": "acme.com",
+        "partition": "global",
+        "region": "eu-west-1",
+        "kind": "audit-plane",
+        "tenant": null,
+        "principal": null,
+        "name": "2027"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/inventory-plane",
+        "org": "acme.com",
+        "partition": "global",
+        "region": "eu-west-1",
+        "kind": "inventory-plane",
+        "tenant": null,
+        "principal": null,
+        "name": null
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/inventory-plane/2027",
+        "org": "acme.com",
+        "partition": "global",
+        "region": "eu-west-1",
+        "kind": "inventory-plane",
+        "tenant": null,
+        "principal": null,
+        "name": "2027"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/tenant-plane",
+        "org": "acme.com",
+        "partition": "global",
+        "region": "eu-west-1",
+        "kind": "tenant-plane",
+        "tenant": null,
+        "principal": null,
+        "name": null
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing",
+        "org": "acme.com",
+        "partition": "global",
+        "region": "eu-west-1",
+        "kind": "control-plane",
+        "tenant": null,
+        "principal": null,
+        "name": "billing"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+        "org": "acme.com",
+        "partition": "global",
+        "region": "eu-west-1",
+        "kind": "data-plane",
+        "tenant": null,
+        "principal": null,
+        "name": "billing-dp-01"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-02",
+        "org": "acme.com",
+        "partition": "global",
+        "region": "eu-west-1",
+        "kind": "data-plane",
+        "tenant": null,
+        "principal": null,
+        "name": "billing-dp-02"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+        "org": "acme.com",
+        "partition": "global",
+        "region": "eu-west-1",
+        "kind": "host",
+        "tenant": null,
+        "principal": null,
+        "name": "01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/application/orders",
+        "org": "acme.com",
+        "partition": "global",
+        "region": "eu-west-1",
+        "kind": "application",
+        "tenant": null,
+        "principal": null,
+        "name": "orders"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/application/application",
+        "org": "acme.com",
+        "partition": "global",
+        "region": "eu-west-1",
+        "kind": "application",
+        "tenant": null,
+        "principal": null,
+        "name": "application"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/application/tenants/application/invoices",
+        "org": "acme.com",
+        "partition": "global",
+        "region": "eu-west-1",
+        "kind": "application",
+        "tenant": "application",
+        "principal": null,
+        "name": "invoices"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/application/tenants/0198f2aa-0000-7000-8000-000000000010/invoices",
+        "org": "acme.com",
+        "partition": "global",
+        "region": "eu-west-1",
+        "kind": "application",
+        "tenant": "0198f2aa-0000-7000-8000-000000000010",
+        "principal": null,
+        "name": "invoices"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario",
+        "org": "acme.com",
+        "partition": "global",
+        "region": "eu-west-1",
+        "kind": "authority-plane",
+        "tenant": "administration",
+        "principal": "identity",
+        "name": "mario"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/admin",
+        "org": "acme.com",
+        "partition": "global",
+        "region": "eu-west-1",
+        "kind": "authority-plane",
+        "tenant": "administration",
+        "principal": "service-account",
+        "name": "admin"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia",
+        "org": "acme.com",
+        "partition": "global",
+        "region": "eu-west-1",
+        "kind": "authority-plane",
+        "tenant": "application",
+        "principal": "identity",
+        "name": "lucia"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing",
+        "org": "acme.com",
+        "partition": "global",
+        "region": "eu-west-1",
+        "kind": "authority-plane",
+        "tenant": "application",
+        "principal": "service-account",
+        "name": "billing"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/0198f2aa-0000-7000-8000-000000000010/identity/anna",
+        "org": "acme.com",
+        "partition": "global",
+        "region": "eu-west-1",
+        "kind": "authority-plane",
+        "tenant": "0198f2aa-0000-7000-8000-000000000010",
+        "principal": "identity",
+        "name": "anna"
+      },
+      {
+        "text": "permguard://acme.com/0198f2aa-0000-7000-8000-000000000010/eu-west-1/control-plane/billing",
+        "org": "acme.com",
+        "partition": "0198f2aa-0000-7000-8000-000000000010",
+        "region": "eu-west-1",
+        "kind": "control-plane",
+        "tenant": null,
+        "principal": null,
+        "name": "billing"
+      },
+      {
+        "text": "permguard://acme.com/global/aws-eu-west-1/data-plane/payments-dp-01",
+        "org": "acme.com",
+        "partition": "global",
+        "region": "aws-eu-west-1",
+        "kind": "data-plane",
+        "tenant": null,
+        "principal": null,
+        "name": "payments-dp-01"
+      },
+      {
+        "text": "permguard://eu.acme.com/global/onprem-milan/control-plane/payments",
+        "org": "eu.acme.com",
+        "partition": "global",
+        "region": "onprem-milan",
+        "kind": "control-plane",
+        "tenant": null,
+        "principal": null,
+        "name": "payments"
+      },
+      {
+        "text": "permguard://localhost/global/dev/control-plane/local",
+        "org": "localhost",
+        "partition": "global",
+        "region": "dev",
+        "kind": "control-plane",
+        "tenant": null,
+        "principal": null,
+        "name": "local"
+      }
+    ],
+    "refused": [
+      {
+        "text": "permguard://ACME.com/global/eu-west-1/control-plane/billing",
+        "code": "invalid_argument",
+        "why": "upper case"
+      },
+      {
+        "text": "permguard://acme.com/%67lobal/eu-west-1/control-plane/billing",
+        "code": "invalid_argument",
+        "why": "percent-encoding"
+      },
+      {
+        "text": "permguard://acme.com/*/eu-west-1/control-plane/billing",
+        "code": "invalid_argument",
+        "why": "`*` is not a partition"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1//control-plane/billing",
+        "code": "invalid_argument",
+        "why": "an empty segment"
+      },
+      {
+        "text": "permguard://acme.com:443/global/eu-west-1/control-plane/billing",
+        "code": "invalid_argument",
+        "why": "a port"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/",
+        "code": "invalid_argument",
+        "why": "a trailing `/` on an identifier"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/application/tenants",
+        "code": "invalid_argument",
+        "why": "`tenants` is never a name: it opens a tenant's applications"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/application/tenants/administration/orders",
+        "code": "invalid_argument",
+        "why": "`administration` has no applications"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/data-plane",
+        "code": "invalid_argument",
+        "why": "no name: a Data Plane always has one"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/billing",
+        "code": "invalid_argument",
+        "why": "a name: the Authority Plane is one per partition"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/database/orders",
+        "code": "invalid_argument",
+        "why": "`database` is not a kind"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "code": "invalid_argument",
+        "why": "longer than 2048 bytes"
+      },
+      {
+        "text": "PERMGUARD://acme.com/global/eu-west-1/control-plane/billing",
+        "code": "invalid_argument",
+        "why": "the scheme in upper case"
+      },
+      {
+        "text": "https://acme.com/global/eu-west-1/control-plane/billing",
+        "code": "invalid_argument",
+        "why": "another scheme"
+      },
+      {
+        "text": "permguard://mario@acme.com/global/eu-west-1/control-plane/billing",
+        "code": "invalid_argument",
+        "why": "a user"
+      },
+      {
+        "text": "permguard://acme.com./global/eu-west-1/control-plane/billing",
+        "code": "invalid_argument",
+        "why": "a trailing dot on the org"
+      },
+      {
+        "text": "permguard://10.0.0.1/global/eu-west-1/control-plane/billing",
+        "code": "invalid_argument",
+        "why": "an address, not a DNS name"
+      },
+      {
+        "text": "permguard://acme_corp.com/global/eu-west-1/control-plane/billing",
+        "code": "invalid_argument",
+        "why": "`_` in the org"
+      },
+      {
+        "text": "permguard://-acme.com/global/eu-west-1/control-plane/billing",
+        "code": "invalid_argument",
+        "why": "a label starting with `-`"
+      },
+      {
+        "text": "permguard://acme.com",
+        "code": "invalid_argument",
+        "why": "the trust domain, never a workload"
+      },
+      {
+        "text": "permguard://acme.com/global",
+        "code": "invalid_argument",
+        "why": "no region and no kind"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1",
+        "code": "invalid_argument",
+        "why": "no kind"
+      },
+      {
+        "text": "permguard://acme.com/Global/eu-west-1/control-plane/billing",
+        "code": "invalid_argument",
+        "why": "`Global`, not `global`"
+      },
+      {
+        "text": "permguard://acme.com/dedicated/eu-west-1/control-plane/billing",
+        "code": "invalid_argument",
+        "why": "a partition neither `global` nor a UUID"
+      },
+      {
+        "text": "permguard://acme.com/0198F2AA-0000-7000-8000-000000000010/eu-west-1/control-plane/billing",
+        "code": "invalid_argument",
+        "why": "a UUID in upper case"
+      },
+      {
+        "text": "permguard://acme.com/global/-eu-west-1/control-plane/billing",
+        "code": "invalid_argument",
+        "why": "a region starting with `-`"
+      },
+      {
+        "text": "permguard://acme.com/global/eu_west_1/control-plane/billing",
+        "code": "invalid_argument",
+        "why": "`_` in a region"
+      },
+      {
+        "text": "permguard://acme.com/global/rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr/control-plane/billing",
+        "code": "invalid_argument",
+        "why": "a region of 64 characters"
+      },
+      {
+        "text": "permguard://acme.com/global/./control-plane/billing",
+        "code": "invalid_argument",
+        "why": "a `.` segment"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/..",
+        "code": "invalid_argument",
+        "why": "a `..` segment"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/Billing",
+        "code": "invalid_argument",
+        "why": "upper case in a name"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/bïgling",
+        "code": "invalid_argument",
+        "why": "a name outside ASCII"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing?view=1",
+        "code": "invalid_argument",
+        "why": "a query"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing#top",
+        "code": "invalid_argument",
+        "why": "a fragment"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/tenants",
+        "code": "invalid_argument",
+        "why": "`tenants` is never a name"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/extra",
+        "code": "invalid_argument",
+        "why": "a segment after the name"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/platform-plane/main",
+        "code": "invalid_argument",
+        "why": "a name: the Platform Plane is one per partition"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/tenant-plane/main",
+        "code": "invalid_argument",
+        "why": "a name: the Tenant Plane is one per partition"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/audit-plane/2027/more",
+        "code": "invalid_argument",
+        "why": "a segment after a successor's name"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/audit-plane/tenants",
+        "code": "invalid_argument",
+        "why": "`tenants` is never a successor's name"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/host",
+        "code": "invalid_argument",
+        "why": "no name: a Host always has one"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/host/host-01",
+        "code": "invalid_argument",
+        "why": "a Host's name is its host_id, a UUID"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/host/01A26437-4AF8-7CDF-A862-9EF8D58F9ABF",
+        "code": "invalid_argument",
+        "why": "a host_id in upper case"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/application",
+        "code": "invalid_argument",
+        "why": "no name: an application always has one"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/application/tenants/application",
+        "code": "invalid_argument",
+        "why": "no name after the tenant"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/application/tenants/Application/invoices",
+        "code": "invalid_argument",
+        "why": "`Application`, not a tenant"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/application/tenants/application/tenants",
+        "code": "invalid_argument",
+        "why": "`tenants` is never an application's name"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application",
+        "code": "invalid_argument",
+        "why": "a tenant, no principal: a reference, not an identifier"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/billing/identity/mario",
+        "code": "invalid_argument",
+        "why": "`billing` is not a tenant"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/person/lucia",
+        "code": "invalid_argument",
+        "why": "`person` is not a principal"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity",
+        "code": "invalid_argument",
+        "why": "a principal without a name"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/tenants",
+        "code": "invalid_argument",
+        "why": "`tenants` is never a principal's name"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/data-plane/*",
+        "code": "invalid_argument",
+        "why": "`*` is never a name"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/profile/native",
+        "code": "invalid_argument",
+        "why": "an identifier carries no profile"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery",
+        "code": "invalid_argument",
+        "why": "a reference, not an identifier"
+      }
+    ]
+  },
+  "prefixes": {
+    "accepted": [
+      {
+        "text": "permguard://acme.com/global/",
+        "org": "acme.com",
+        "partition": "global",
+        "segments": [],
+        "covers": [
+          "permguard://acme.com/global/eu-west-1/authority-plane",
+          "permguard://acme.com/global/eu-west-1/control-plane/billing",
+          "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+        ],
+        "covers_not": [
+          "permguard://acme.org/global/eu-west-1/control-plane/billing",
+          "permguard://acme.com/0198f2aa-0000-7000-8000-000000000010/eu-west-1/control-plane/billing"
+        ]
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/",
+        "org": "acme.com",
+        "partition": "global",
+        "segments": [
+          "eu-west-1"
+        ],
+        "covers": [
+          "permguard://acme.com/global/eu-west-1/control-plane/billing",
+          "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia"
+        ],
+        "covers_not": [
+          "permguard://acme.com/global/us-east-1/control-plane/billing"
+        ]
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/data-plane/",
+        "org": "acme.com",
+        "partition": "global",
+        "segments": [
+          "eu-west-1",
+          "data-plane"
+        ],
+        "covers": [
+          "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+          "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-02"
+        ],
+        "covers_not": [
+          "permguard://acme.com/global/eu-west-1/control-plane/billing",
+          "permguard://acme.com/global/us-east-1/data-plane/billing-dp-01"
+        ]
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/",
+        "org": "acme.com",
+        "partition": "global",
+        "segments": [
+          "eu-west-1",
+          "control-plane"
+        ],
+        "covers": [
+          "permguard://acme.com/global/eu-west-1/control-plane/billing"
+        ],
+        "covers_not": [
+          "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"
+        ]
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/host/",
+        "org": "acme.com",
+        "partition": "global",
+        "segments": [
+          "eu-west-1",
+          "host"
+        ],
+        "covers": [
+          "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+        ],
+        "covers_not": [
+          "permguard://acme.com/global/eu-west-1/application/orders"
+        ]
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/application/",
+        "org": "acme.com",
+        "partition": "global",
+        "segments": [
+          "eu-west-1",
+          "application"
+        ],
+        "covers": [
+          "permguard://acme.com/global/eu-west-1/application/orders",
+          "permguard://acme.com/global/eu-west-1/application/tenants/application/invoices"
+        ],
+        "covers_not": [
+          "permguard://acme.com/global/eu-west-1/control-plane/billing"
+        ]
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/application/tenants/",
+        "org": "acme.com",
+        "partition": "global",
+        "segments": [
+          "eu-west-1",
+          "application",
+          "tenants"
+        ],
+        "covers": [
+          "permguard://acme.com/global/eu-west-1/application/tenants/application/invoices"
+        ],
+        "covers_not": [
+          "permguard://acme.com/global/eu-west-1/application/orders"
+        ]
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/application/tenants/application/",
+        "org": "acme.com",
+        "partition": "global",
+        "segments": [
+          "eu-west-1",
+          "application",
+          "tenants",
+          "application"
+        ],
+        "covers": [
+          "permguard://acme.com/global/eu-west-1/application/tenants/application/invoices"
+        ],
+        "covers_not": [
+          "permguard://acme.com/global/eu-west-1/application/tenants/0198f2aa-0000-7000-8000-000000000010/invoices",
+          "permguard://acme.com/global/eu-west-1/application/orders"
+        ]
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/",
+        "org": "acme.com",
+        "partition": "global",
+        "segments": [
+          "eu-west-1",
+          "authority-plane"
+        ],
+        "covers": [
+          "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario"
+        ],
+        "covers_not": [
+          "permguard://acme.com/global/eu-west-1/authority-plane"
+        ]
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/",
+        "org": "acme.com",
+        "partition": "global",
+        "segments": [
+          "eu-west-1",
+          "authority-plane",
+          "tenants"
+        ],
+        "covers": [
+          "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia"
+        ],
+        "covers_not": [
+          "permguard://acme.com/global/eu-west-1/authority-plane"
+        ]
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/",
+        "org": "acme.com",
+        "partition": "global",
+        "segments": [
+          "eu-west-1",
+          "authority-plane",
+          "tenants",
+          "administration"
+        ],
+        "covers": [
+          "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario"
+        ],
+        "covers_not": [
+          "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia"
+        ]
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/",
+        "org": "acme.com",
+        "partition": "global",
+        "segments": [
+          "eu-west-1",
+          "authority-plane",
+          "tenants",
+          "application",
+          "identity"
+        ],
+        "covers": [
+          "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia"
+        ],
+        "covers_not": [
+          "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing"
+        ]
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/",
+        "org": "acme.com",
+        "partition": "global",
+        "segments": [
+          "eu-west-1",
+          "authority-plane",
+          "tenants",
+          "application",
+          "service-account"
+        ],
+        "covers": [
+          "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing"
+        ],
+        "covers_not": [
+          "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/admin"
+        ]
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/audit-plane/",
+        "org": "acme.com",
+        "partition": "global",
+        "segments": [
+          "eu-west-1",
+          "audit-plane"
+        ],
+        "covers": [
+          "permguard://acme.com/global/eu-west-1/audit-plane/2027"
+        ],
+        "covers_not": [
+          "permguard://acme.com/global/eu-west-1/audit-plane"
+        ]
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/inventory-plane/",
+        "org": "acme.com",
+        "partition": "global",
+        "segments": [
+          "eu-west-1",
+          "inventory-plane"
+        ],
+        "covers": [
+          "permguard://acme.com/global/eu-west-1/inventory-plane/2027"
+        ],
+        "covers_not": [
+          "permguard://acme.com/global/eu-west-1/inventory-plane"
+        ]
+      },
+      {
+        "text": "permguard://acme.com/0198f2aa-0000-7000-8000-000000000010/",
+        "org": "acme.com",
+        "partition": "0198f2aa-0000-7000-8000-000000000010",
+        "segments": [],
+        "covers": [
+          "permguard://acme.com/0198f2aa-0000-7000-8000-000000000010/eu-west-1/control-plane/billing"
+        ],
+        "covers_not": [
+          "permguard://acme.com/global/eu-west-1/control-plane/billing"
+        ]
+      }
+    ],
+    "refused": [
+      {
+        "text": "permguard://acme.com/global/eu-west-1/data-plane",
+        "code": "invalid_argument",
+        "why": "no trailing `/`: an identifier, not a prefix"
+      },
+      {
+        "text": "permguard://acme.com",
+        "code": "invalid_argument",
+        "why": "the trust domain"
+      },
+      {
+        "text": "permguard://acme.com/",
+        "code": "invalid_argument",
+        "why": "a prefix reaches at least the partition"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/data-plane/*",
+        "code": "invalid_argument",
+        "why": "`*` is refused everywhere"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1//",
+        "code": "invalid_argument",
+        "why": "an empty segment"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01/",
+        "code": "invalid_argument",
+        "why": "nothing lies below a Data Plane's identifier"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/platform-plane/",
+        "code": "invalid_argument",
+        "why": "the Platform Plane is one per partition: nothing below it"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/tenant-plane/",
+        "code": "invalid_argument",
+        "why": "the Tenant Plane is one per partition: nothing below it"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/billing/",
+        "code": "invalid_argument",
+        "why": "the Authority Plane takes no name"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/tenants/",
+        "code": "invalid_argument",
+        "why": "`tenants` is never a name"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/audit-plane/2027/",
+        "code": "invalid_argument",
+        "why": "nothing lies below a successor's identifier"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/database/",
+        "code": "invalid_argument",
+        "why": "`database` is not a kind"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/Data-plane/",
+        "code": "invalid_argument",
+        "why": "upper case"
+      },
+      {
+        "text": "permguard://acme.com/Global/",
+        "code": "invalid_argument",
+        "why": "`Global`, not `global`"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/application/tenants/administration/",
+        "code": "invalid_argument",
+        "why": "`administration` has no applications"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/billing/",
+        "code": "invalid_argument",
+        "why": "`billing` is not a tenant"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/person/",
+        "code": "invalid_argument",
+        "why": "`person` is not a principal"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia/",
+        "code": "invalid_argument",
+        "why": "nothing lies below a principal"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf/",
+        "code": "invalid_argument",
+        "why": "nothing lies below a Host's identifier"
+      },
+      {
+        "text": "permguard://acme.com:443/global/",
+        "code": "invalid_argument",
+        "why": "a port"
+      }
+    ]
+  },
+  "references": {
+    "accepted": [
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline",
+        "identifier": "permguard://acme.com/global/eu-west-1/control-plane/billing",
+        "tenant": "application",
+        "zone": "delivery",
+        "ledger": "release-pipeline",
+        "ref": null
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline@main",
+        "identifier": "permguard://acme.com/global/eu-west-1/control-plane/billing",
+        "tenant": "application",
+        "zone": "delivery",
+        "ledger": "release-pipeline",
+        "ref": "main"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release_pipeline@feature/login",
+        "identifier": "permguard://acme.com/global/eu-west-1/control-plane/billing",
+        "tenant": "application",
+        "zone": "delivery",
+        "ledger": "release_pipeline",
+        "ref": "feature/login"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery",
+        "identifier": "permguard://acme.com/global/eu-west-1/control-plane/billing",
+        "tenant": "application",
+        "zone": "delivery",
+        "ledger": null,
+        "ref": null
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/0198f2aa-0000-7000-8000-000000000010/ledgers/0198f2aa-0000-7000-8000-000000000010",
+        "identifier": "permguard://acme.com/global/eu-west-1/control-plane/billing",
+        "tenant": "application",
+        "zone": "0198f2aa-0000-7000-8000-000000000010",
+        "ledger": "0198f2aa-0000-7000-8000-000000000010",
+        "ref": null
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/0198f2aa-0000-7000-8000-000000000010/profile/native/zones/delivery",
+        "identifier": "permguard://acme.com/global/eu-west-1/control-plane/billing",
+        "tenant": "0198f2aa-0000-7000-8000-000000000010",
+        "zone": "delivery",
+        "ledger": null,
+        "ref": null
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/administration",
+        "identifier": "permguard://acme.com/global/eu-west-1/control-plane/billing",
+        "tenant": "administration",
+        "zone": null,
+        "ledger": null,
+        "ref": null
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application",
+        "identifier": "permguard://acme.com/global/eu-west-1/control-plane/billing",
+        "tenant": "application",
+        "zone": null,
+        "ledger": null,
+        "ref": null
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01/tenants/application/profile/native/zones/invoices",
+        "identifier": "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+        "tenant": "application",
+        "zone": "invoices",
+        "ledger": null,
+        "ref": null
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01/tenants/application/profile/native/zones/0198f2aa-0000-7000-8000-000000000010",
+        "identifier": "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+        "tenant": "application",
+        "zone": "0198f2aa-0000-7000-8000-000000000010",
+        "ledger": null,
+        "ref": null
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application",
+        "identifier": "permguard://acme.com/global/eu-west-1/authority-plane",
+        "tenant": "application",
+        "zone": null,
+        "ledger": null,
+        "ref": null
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/audit-plane/tenants/administration",
+        "identifier": "permguard://acme.com/global/eu-west-1/audit-plane",
+        "tenant": "administration",
+        "zone": null,
+        "ledger": null,
+        "ref": null
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/audit-plane/2027/tenants/application",
+        "identifier": "permguard://acme.com/global/eu-west-1/audit-plane/2027",
+        "tenant": "application",
+        "zone": null,
+        "ledger": null,
+        "ref": null
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/inventory-plane/tenants/application",
+        "identifier": "permguard://acme.com/global/eu-west-1/inventory-plane",
+        "tenant": "application",
+        "zone": null,
+        "ledger": null,
+        "ref": null
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/inventory-plane/2027/tenants/0198f2aa-0000-7000-8000-000000000010",
+        "identifier": "permguard://acme.com/global/eu-west-1/inventory-plane/2027",
+        "tenant": "0198f2aa-0000-7000-8000-000000000010",
+        "zone": null,
+        "ledger": null,
+        "ref": null
+      }
+    ],
+    "refused": [
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/iam/zones/delivery",
+        "code": "invalid_argument",
+        "why": "another profile than `native`"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/Native/zones/delivery",
+        "code": "invalid_argument",
+        "why": "`Native` is not `native`"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/*/zones/delivery",
+        "code": "invalid_argument",
+        "why": "`profile/*`: a profile is named, never matched"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/*",
+        "code": "invalid_argument",
+        "why": "`profile/*`"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/zones/delivery",
+        "code": "invalid_argument",
+        "why": "no profile where a zone follows"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/zones/delivery/ledgers/release-pipeline",
+        "code": "invalid_argument",
+        "why": "no profile where a zone follows"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01/tenants/application/zones/invoices",
+        "code": "invalid_argument",
+        "why": "no profile where a zone follows"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native",
+        "code": "invalid_argument",
+        "why": "a profile without its zone"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones",
+        "code": "invalid_argument",
+        "why": "`zones` without a zone"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/*",
+        "code": "invalid_argument",
+        "why": "`*` is never a zone"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/profile/native/zones/delivery",
+        "code": "invalid_argument",
+        "why": "only a Control or Data Plane takes a profile"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/audit-plane/tenants/application/profile/native/zones/delivery",
+        "code": "invalid_argument",
+        "why": "the Audit Plane stops at the tenant"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/inventory-plane/tenants/application/profile/native",
+        "code": "invalid_argument",
+        "why": "the Inventory Plane stops at the tenant"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01/tenants/application/profile/native/zones/invoices/ledgers/main",
+        "code": "invalid_argument",
+        "why": "ledgers only below a Control Plane"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery@main",
+        "code": "invalid_argument",
+        "why": "a ref without a ledger"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline@",
+        "code": "invalid_argument",
+        "why": "an empty ref"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline@Main",
+        "code": "invalid_argument",
+        "why": "a ref in upper case"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline@feature//login",
+        "code": "invalid_argument",
+        "why": "a ref with an empty segment"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/Delivery",
+        "code": "invalid_argument",
+        "why": "a zone name in upper case"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/0198F2AA-0000-7000-8000-000000000010",
+        "code": "invalid_argument",
+        "why": "a zone id in upper case"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/de",
+        "code": "invalid_argument",
+        "why": "a zone name shorter than 3 characters"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/1zone",
+        "code": "invalid_argument",
+        "why": "a zone name starting with a digit"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/a.b",
+        "code": "invalid_argument",
+        "why": "a `.` in a ledger name"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline/more",
+        "code": "invalid_argument",
+        "why": "a segment after the ledger"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery%2Fx",
+        "code": "invalid_argument",
+        "why": "percent-encoding"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/",
+        "code": "invalid_argument",
+        "why": "a trailing `/`"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants//profile/native/zones/delivery",
+        "code": "invalid_argument",
+        "why": "an empty segment"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing",
+        "code": "invalid_argument",
+        "why": "an identifier: a reference names a tenant"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants",
+        "code": "invalid_argument",
+        "why": "no tenant"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/billing",
+        "code": "invalid_argument",
+        "why": "`billing` is not a tenant"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/billing/zones/delivery",
+        "code": "invalid_argument",
+        "why": "no tenant before the zone"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/tenants/application",
+        "code": "invalid_argument",
+        "why": "`tenants` is never a Control Plane's name"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/control-plane/tenants/application/profile/native/zones/delivery",
+        "code": "invalid_argument",
+        "why": "a Control Plane without a name"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/platform-plane/tenants/application",
+        "code": "invalid_argument",
+        "why": "the Platform Plane holds no tenant"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/tenant-plane/tenants/application",
+        "code": "invalid_argument",
+        "why": "the Tenant Plane is not a Plane that holds tenants"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf/tenants/application",
+        "code": "invalid_argument",
+        "why": "a Host is not a Plane"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/application/orders/tenants/application",
+        "code": "invalid_argument",
+        "why": "an application is not a Plane"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia",
+        "code": "invalid_argument",
+        "why": "a principal's identifier, not a reference"
+      },
+      {
+        "text": "permguard://ACME.com/global/eu-west-1/control-plane/billing/tenants/application",
+        "code": "invalid_argument",
+        "why": "upper case in the org"
+      }
+    ]
+  }
+}

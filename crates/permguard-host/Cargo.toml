@@ -18,8 +18,9 @@ publish = false
 # the check.
 crash-points = []
 # A test Authority Plane minting signed tokens and lists (`authz::testing`), for the tests of
-# every crate that authorizes a token. Tests only.
-test-support = []
+# every crate that authorizes a token, and a certificate authority signing attestations
+# (`x509::testing`). Tests only.
+test-support = ["dep:rcgen"]
 
 [dependencies]
 permguard-core.workspace = true
@@ -27,6 +28,9 @@ permguard-core.workspace = true
 permguard-owner-only.workspace = true
 # The canonical CBOR of the bootstrap commitment (`authz`).
 permguard-objects.workspace = true
+# The canonical JSON of the authorities the Authority Plane publishes, which their digest names
+# (`authz::published`).
+permguard-canonical.workspace = true
 # The compact JWS of an access token and of a status list (`authz`); the Host API's documents and
 # the replay journal's frames (`api`).
 base64.workspace = true
@@ -38,6 +42,12 @@ tracing.workspace = true
 # signatures (`authz`).
 ring.workspace = true
 sha2.workspace = true
+# The one URI SAN of the Host's and each Plane's attestation, its identifier (`attestation`); the
+# attestations checked against an authority's anchors, chains, name constraints and CRLs, with the
+# `ring` rustls already links (`x509`, `verify`).
+x509-parser = { workspace = true, features = ["verify"] }
+# The certificate authority and attestations `x509::testing` makes, under `test-support` only.
+rcgen = { workspace = true, optional = true }
 # The secret handle's HMAC, computed inside the Host, and the key wiped when it is dropped
 # (`composition`).
 hmac.workspace = true
@@ -52,8 +62,12 @@ name = "crash_points"
 required-features = ["crash-points"]
 
 [dev-dependencies]
+# Attestations of the tests (`attestation`).
+rcgen.workspace = true
 # The audit handle and the Host API mutations are async (`composition` and `api` tests).
 tokio = { workspace = true, features = ["macros", "rt"] }
+# The Platform Plane's configuration the platform record's tests publish from (`platform`).
+serde_norway.workspace = true
 
 # TS-9: what token verification adds to a decision, against its budget.
 [[bench]]

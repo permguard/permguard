@@ -125,9 +125,30 @@ fn the_offline_admin_key_needs_the_authority_plane_and_never_prints_its_secret()
     );
     assert!(!out.exists(), "nothing is written for a refusal");
 
-    // The Authority Plane's first start, as the server makes it: `admin` and its first key.
-    let plane_dir = volume.volume.join("planes/authority");
-    std::fs::create_dir_all(&plane_dir).expect("the plane's directory");
+    // The Authority Plane's first start, as the server makes it: its space, `admin` and its
+    // first key.
+    let plane_dir = {
+        let claimed = permguard_host::storage::volume::Volume::claim(
+            &volume.volume,
+            permguard_core::assurance::AssuranceProfile::Development,
+        )
+        .expect("claimed");
+        let identifier = permguard_core::identifier::Identifier::parse(
+            "permguard://localhost/global/local/authority-plane",
+        )
+        .expect("an identifier");
+        let opened = permguard_host::spaces::open(
+            &permguard_host::spaces::VolumeSpaces::new(&claimed),
+            std::slice::from_ref(&identifier),
+            permguard_core::time::unix_now() * 1000,
+        )
+        .expect("the spaces open");
+        let space = opened.spaces.of(&identifier).expect("its space");
+        permguard_host::spaces::state_dir(&volume.volume, space)
+            .expect("the plane's directory")
+            .path()
+            .to_path_buf()
+    };
     let first = {
         let dir = permguard_host::storage::Dir::open(&plane_dir).expect("opens");
         let (held, _) = accounts::files::FileAccounts::open(
@@ -180,7 +201,10 @@ fn the_offline_admin_key_needs_the_authority_plane_and_never_prints_its_secret()
         )
         .expect("the accounts open");
         let keys: Vec<String> = held
-            .get(accounts::ADMIN)
+            .get(
+                permguard_core::identifier::Tenant::Administration,
+                accounts::ADMIN,
+            )
             .expect("the accounts read")
             .expect("admin")
             .keys

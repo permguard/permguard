@@ -20,7 +20,8 @@
 //! ```
 //!
 //! A read names one ledger, always: `?producer_class&producer&instance` narrow it to one producer
-//! stream, read in that stream's own order. The tenant read is physically isolated: it is served
+//! stream, read in that stream's own order. Every route takes `?tenant=`, the tenant the zone
+//! belongs to, `application` when left out: only that tenant's data is read. The tenant read is physically isolated: it is served
 //! from that tenant's own view directory, so a bug would have to be a bug in `open` to cross the
 //! boundary.
 //!
@@ -48,8 +49,8 @@ use permguard_stream::Window;
 
 #[cfg(test)]
 use super::measure;
+use super::read::Scope;
 use super::read::{self, Filters};
-use super::store::Scope;
 
 pub use super::facade::*;
 use crate::wire;
@@ -152,7 +153,15 @@ async fn signers(
     let answered = {
         let facade = facade.clone();
         tokio::task::spawn_blocking(move || {
-            facade.signers_of(&actor, &zone, &ledger, from_seq, until_seq, &wanted)
+            facade.signers_of(
+                &actor,
+                asked.tenant,
+                &zone,
+                &ledger,
+                from_seq,
+                until_seq,
+                &wanted,
+            )
         })
         .await
         .unwrap_or_else(|error| {
@@ -196,7 +205,7 @@ async fn document(State(facade): State<EventFacade>) -> Response {
 }
 
 /// How far a reader wants to go, from where, and narrowed to what.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Asked {
     from: Option<String>,
     /// The export's bound as presented: the read opens it with its own key, scope and filters
@@ -206,6 +215,8 @@ struct Asked {
     limit_bytes: Option<u64>,
     proof: bool,
     filters: Filters,
+    /// The tenant the zone belongs to, `?tenant=`: `application` when left out.
+    tenant: permguard_core::identifier::Tenant,
     query: crate::query::Query,
 }
 
@@ -228,12 +239,23 @@ impl Asked {
 /// The filters a read of events narrows by: the list the configuration document publishes.
 use super::configuration::FILTERS;
 
-/// Reads the query string of a read taking `names`, strictly (WP-5.5): a parameter it does not
-/// name, one given twice (but `event_type`, which a reader repeats to ask for several), or a value
-/// that does not parse is refused.
+/// Reads the query string of a read taking `names` and `tenant`, strictly (WP-5.5): a parameter
+/// it does not name, one given twice (but `event_type`, which a reader repeats to ask for
+/// several), or a value that does not parse is refused.
 fn asked_of(query: Option<&str>, names: &[&str]) -> Result<Asked, ApiError> {
-    let query = crate::query::parse(query, names, &["event_type"])?;
-    let mut asked = Asked::default();
+    let mut named = names.to_vec();
+    named.push("tenant");
+    let query = crate::query::parse(query, &named, &["event_type"])?;
+    let mut asked = Asked {
+        from: None,
+        until: None,
+        limit_records: None,
+        limit_bytes: None,
+        proof: false,
+        filters: Filters::default(),
+        tenant: permguard_core::identifier::Tenant::named(query.value("tenant").as_deref())?,
+        query: crate::query::Query::default(),
+    };
     if names.contains(&"from") {
         asked.from = query.value("from");
         asked.until = crate::query::until_of(query.value("until"))?;
@@ -296,9 +318,17 @@ async fn records(
         named("producer"),
         named("instance"),
     ) {
-        (None, ..) => (Scope::Tenant { zone, ledger }, "tenant"),
+        (None, ..) => (
+            Scope::Tenant {
+                tenant: asked.tenant,
+                zone,
+                ledger,
+            },
+            "tenant",
+        ),
         (Some(class), Some(producer), Some(instance)) => (
             Scope::Stream {
+                tenant: asked.tenant,
                 zone,
                 ledger,
                 class,
@@ -328,13 +358,19 @@ async fn record(
     Path((zone, ledger, event_id)): Path<(String, String, String)>,
     RawQuery(query): RawQuery,
 ) -> Response {
-    if let Err(error) = asked_of(query.as_deref(), &[]) {
-        return refuse(&facade, error);
-    }
+    let tenant = match asked_of(query.as_deref(), &[]) {
+        Ok(asked) => asked.tenant,
+        Err(error) => return refuse(&facade, error),
+    };
     // Resolved like every other read, and like the gRPC `get` beside it. Without this the two
     // transports answered the same request differently: gRPC found the record by name, REST looked
     // for a directory named after it and reported the occurrence missing.
-    let scope = match facade.gate(&actor, Scope::Tenant { zone, ledger }) {
+    let asked = Scope::Tenant {
+        tenant,
+        zone,
+        ledger,
+    };
+    let scope = match facade.gate(&actor, asked) {
         Ok(scope) => scope,
         Err(crate::evidence::Gated::Denied(denial)) => {
             facade.denied("record");
@@ -525,42 +561,20 @@ mod openapi {
 
     use permguard_core::keys::PublicSet as _;
 
-    use std::time::Duration;
-
     use permguard_conformance::schema::Document;
-    use permguard_core::KeyManager;
+
     use permguard_events::envelope::{Envelope, Signed};
     use permguard_events::record::{
         GENESIS, HistoryKey, PRODUCER_CLASS_DATA_PLANE, Producer, RECORD_TYPE, Record, Stream,
         VERSION, digest_of, occurrence_digest_of,
     };
-    use permguard_std::keys::{DirectoryKeyManager, KeyPolicy};
+    use permguard_std::keys::testing::TestRing;
     use serde_json::{Value, json};
 
     use super::*;
 
-    fn ring() -> DirectoryKeyManager {
-        let root = std::env::temp_dir().join(format!(
-            "permguard-events-openapi-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|since| since.as_nanos())
-                .unwrap_or_default()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        let keys = DirectoryKeyManager::new(
-            root,
-            KeyPolicy {
-                publish_ahead: Duration::from_secs(0),
-                rotate_every: Duration::from_secs(3600),
-                retain: Duration::from_secs(3600),
-                verify_retain: Duration::from_secs(7200),
-            },
-        );
-        keys.maintain().expect("the ring produces a key");
-
-        keys
+    fn ring() -> TestRing {
+        TestRing::new("data.attest")
     }
 
     fn stream() -> Stream {
@@ -690,18 +704,11 @@ mod openapi {
             oldest_available: "BBBB".to_owned(),
             high_watermark: "CCCC".to_owned(),
             more: false,
-            // Each entry names its format (WP-6.2b): the legacy JWS, and a Host batch's.
-            proof: vec![
-                {
-                    let mut legacy = serde_json::to_value(&signed).expect("a signature serialises");
-                    legacy["format"] = json!(crate::decisions::read::LEGACY_FORMAT);
-                    legacy
-                },
-                json!({
-                    "format": crate::decisions::read::HOST_FORMAT,
-                    "signature": serde_json::to_value(&signed).expect("a signature serialises"),
-                }),
-            ],
+            // Each entry names its format (WP-6.2b): a Host batch's.
+            proof: vec![json!({
+                "format": crate::decisions::read::HOST_FORMAT,
+                "signature": serde_json::to_value(&signed).expect("a signature serialises"),
+            })],
             inclusion: vec![json!({
                 "seq": 1,
                 "leaf": leaves[0],
@@ -736,7 +743,8 @@ mod openapi {
             .expect("an object")
             .remove("name");
         assert!(!doc.accepts_json("EventBlock", &nameless));
-        // A proof entry naming no format, or the other format's members, is not one.
+        // A proof entry naming no format, or another format, is not one: the legacy store's JWS
+        // is gone with the store.
         let mut unnamed = serde_json::to_value(&page).expect("a page serialises");
         unnamed["proof"][0]
             .as_object_mut()
@@ -744,7 +752,7 @@ mod openapi {
             .remove("format");
         assert!(!doc.accepts_json("EventBlock", &unnamed));
         let mut crossed = serde_json::to_value(&page).expect("a page serialises");
-        crossed["proof"][1]["format"] = json!(crate::decisions::read::LEGACY_FORMAT);
+        crossed["proof"][0]["format"] = json!("legacy-jws-v1");
         assert!(!doc.accepts_json("EventBlock", &crossed));
         let bare = permguard_stream::Block {
             proof: Vec::new(),
@@ -904,16 +912,12 @@ mod openapi {
         use http_body_util::BodyExt as _;
         use permguard_stream::cursor::CursorError;
 
-        let root =
-            std::env::temp_dir().join(format!("permguard-events-refusal-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
         let facade = EventFacade {
+            fences: None,
             members: None,
             host: None,
+            index: None,
             catalog: None,
-            store: Some(std::sync::Arc::new(
-                crate::events::EventStore::open(&root).expect("it opens"),
-            )),
             cursor_key: crate::decisions::cursorkey::CursorKeys::from_root(
                 b"a-test-cursor-key-of-32-bytes!!!!",
                 [1; 16],
@@ -945,7 +949,6 @@ mod openapi {
             let body: serde_json::Value = serde_json::from_slice(&bytes).expect("a JSON body");
             assert_eq!(body["code"], code, "{body}");
         }
-        let _ = std::fs::remove_dir_all(&root);
     }
 }
 
@@ -964,28 +967,25 @@ mod gate {
     fn auditor() -> Arc<permguard_core::authz::Actor> {
         Arc::new(permguard_core::authz::Actor::Authenticated(
             permguard_core::authz::ActorContext::new(
-                permguard_core::authz::Principal::new("spiffe://acme/auditor")
-                    .expect("a principal"),
+                permguard_core::authz::Principal::of_subject(
+                    "https://authority.test",
+                    "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/auditor",
+                )
+                .expect("a principal"),
                 permguard_core::authz::Credential::Certificate,
                 None,
             ),
         ))
     }
 
-    /// A store nobody wrote, read under a grant of `evidence.read` on `selector` alone.
-    fn facade(tag: &str, selector: &str) -> EventFacade {
-        let root = std::env::temp_dir().join(format!(
-            "permguard-events-gate-{tag}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
+    /// A plane that received nothing, read under a grant of `evidence.read` on `selector` alone.
+    fn facade(selector: &str) -> EventFacade {
         EventFacade {
+            fences: None,
             members: None,
             host: None,
+            index: None,
             catalog: None,
-            store: Some(Arc::new(
-                crate::events::EventStore::open(&root).expect("it opens"),
-            )),
             cursor_key: crate::decisions::cursorkey::CursorKeys::from_root(
                 b"a-test-cursor-key-of-32-bytes!!!!",
                 [1; 16],
@@ -1043,7 +1043,7 @@ mod gate {
             )
         };
 
-        let served = facade("header", "plane/control/*");
+        let served = facade("plane/control/*");
         let (status, document) = get(served.clone()).await;
         assert_eq!(status, 200);
         assert_eq!(
@@ -1120,7 +1120,7 @@ mod gate {
     /// ledger they name, and no other.
     #[tokio::test]
     async fn an_event_read_takes_evidence_read_on_its_ledger() {
-        let held = facade("ledger", "plane/control/zone/acme/ledger/main");
+        let held = facade("plane/control/tenant/application/profile/native/zone/acme/ledger/main");
         let stream = |ledger: &str| {
             format!(
                 "/events/v1alpha1/zones/acme/ledgers/{ledger}/records?producer_class={}&producer=p&instance=i",
@@ -1153,7 +1153,7 @@ mod gate {
     /// takes.
     #[tokio::test]
     async fn every_published_filter_is_accepted_by_the_tenant_read() {
-        let held = facade("published-filters", "plane/control/zone/acme/ledger/main");
+        let held = facade("plane/control/tenant/application/profile/native/zone/acme/ledger/main");
         let document = crate::events::configuration::FILTERS;
         assert!(document.contains(&"event_type"), "{document:?}");
         for name in document {
@@ -1172,7 +1172,7 @@ mod gate {
     async fn the_grpc_event_reads_are_gated_as_the_rest_reads() {
         use crate::v1::event_log_server::EventLog;
 
-        let held = facade("grpc", "plane/control/zone/acme/ledger/main");
+        let held = facade("plane/control/tenant/application/profile/native/zone/acme/ledger/main");
         let list = |ledger: &str| {
             let mut request = tonic::Request::new(crate::v1::ListRecordsRequest {
                 zone: "acme".to_owned(),
@@ -1195,6 +1195,7 @@ mod gate {
             zone: "acme".to_owned(),
             ledger: "main".to_owned(),
             event_id: "e-1".to_owned(),
+            tenant: String::new(),
         });
         let refused = EventLog::get_record(&crate::served::Served(held.clone()), nobody)
             .await
@@ -1204,6 +1205,7 @@ mod gate {
             zone: "acme".to_owned(),
             ledger: "audit".to_owned(),
             event_id: "e-1".to_owned(),
+            tenant: String::new(),
         });
         nobody.extensions_mut().insert(auditor());
         let refused = EventLog::get_record(&crate::served::Served(held.clone()), nobody)
@@ -1222,11 +1224,12 @@ mod gate {
 
         let registry = Arc::new(permguard_std::metrics::Registry::new());
         let held = EventFacade {
+            fences: None,
             catalog: Some(Arc::new(crate::testing::Untouchable)),
             metrics: permguard_core::Metrics::new(
                 Arc::clone(&registry) as Arc<dyn permguard_core::Recorder>
             ),
-            ..facade("before", "plane/data/*")
+            ..facade("plane/data/*")
         };
         assert_eq!(
             status(&held, "/events/v1alpha1/zones/acme/ledgers/main/records").await,
@@ -1282,22 +1285,33 @@ mod gate {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let catalog = permguard_std::catalog::FileCatalog::new(root.join("catalog"));
-        let zone = catalog.create_zone("acme").expect("a zone");
+        let zone = catalog
+            .create_zone("acme", permguard_core::identifier::Tenant::Application)
+            .expect("a zone");
         let main = catalog
-            .create_ledger(&Selector::Id(zone.id.clone()), "main")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(zone.id.clone()),
+                "main",
+            )
             .expect("a ledger");
         catalog
-            .create_ledger(&Selector::Id(zone.id.clone()), "audit")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(zone.id.clone()),
+                "audit",
+            )
             .expect("another");
         let catalog: Arc<dyn permguard_core::catalog::Catalog> = Arc::new(catalog);
-        let on = |tag: &str, selector: &str| EventFacade {
+        let on = |selector: &str| EventFacade {
+            fences: None,
             catalog: Some(Arc::clone(&catalog)),
-            ..facade(tag, selector)
+            ..facade(selector)
         };
-        let ledger = on(
-            "unknown-ledger",
-            &format!("plane/control/zone/{}/ledger/{}", zone.id, main.id),
-        );
+        let ledger = on(&format!(
+            "plane/control/tenant/application/profile/native/zone/{}/ledger/{}",
+            zone.id, main.id
+        ));
         let records = |name: &str| format!("/events/v1alpha1/zones/acme/ledgers/{name}/records");
         let record = |name: &str| format!("/events/v1alpha1/zones/acme/ledgers/{name}/records/e-1");
         assert_eq!(status(&ledger, &records("main")).await, StatusCode::OK);
@@ -1318,6 +1332,7 @@ mod gate {
                 zone: "acme".to_owned(),
                 ledger: name.to_owned(),
                 event_id: "e-1".to_owned(),
+                tenant: String::new(),
             });
             asked.extensions_mut().insert(auditor());
             asked
@@ -1328,7 +1343,7 @@ mod gate {
                 .expect_err("refused");
             assert_eq!(refused.code(), tonic::Code::PermissionDenied, "{name}");
         }
-        let plane = on("unknown-plane", "plane/control/*");
+        let plane = on("plane/control/*");
         assert_eq!(
             status(&plane, &records("nowhere")).await,
             StatusCode::NOT_FOUND
@@ -1337,5 +1352,39 @@ mod gate {
             .await
             .expect_err("not held");
         assert_eq!(refused.code(), tonic::Code::NotFound);
+
+        // CL CLI (`events`: `--tenant` beside `--zone`): `?tenant=` names the zone's tenant,
+        // `application` when left out; under another tenant the zone is one nothing holds, on
+        // both transports, and a ledger grant of `application` reaches nothing of that tenant.
+        assert_eq!(
+            status(&ledger, &format!("{}?tenant=application", records("main"))).await,
+            StatusCode::OK
+        );
+        let theirs = "0198f2aa-0000-7000-8000-000000000077";
+        for path in [
+            format!("{}?tenant={theirs}", records("main")),
+            format!("{}?tenant={theirs}", record("main")),
+            format!(
+                "/events/v1alpha1/zones/{}/ledgers/{}/records?tenant={theirs}",
+                zone.id, main.id
+            ),
+        ] {
+            assert_eq!(status(&plane, &path).await, StatusCode::NOT_FOUND, "{path}");
+            assert_eq!(
+                status(&ledger, &path).await,
+                StatusCode::FORBIDDEN,
+                "{path}"
+            );
+        }
+        let mut elsewhere = get("main");
+        elsewhere.get_mut().tenant = theirs.to_owned();
+        let refused = EventLog::get_record(&crate::served::Served(plane.clone()), elsewhere)
+            .await
+            .expect_err("not held in that tenant");
+        assert_eq!(refused.code(), tonic::Code::NotFound);
+        assert_eq!(
+            status(&plane, &format!("{}?tenant=Application", records("main"))).await,
+            StatusCode::BAD_REQUEST
+        );
     }
 }

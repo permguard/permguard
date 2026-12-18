@@ -36,10 +36,9 @@ CLI at this workspace.
 > Prefer the binary where the exit status matters: `task cli` reports a clean refusal as
 > success on purpose, so it always exits `0`.
 
-## What `task run:all` already wires up
+## What `task run-as-tls:all` already wires up
 
-One process, both planes, and **both directions already configured** — there is
-nothing to connect by hand:
+One process, every Plane of a development partition, the Platform Plane first, and **both directions already configured** between the Control Plane and the Data Plane — there is nothing to connect by hand:
 
 ```text
                     ┌──────────────────────── control plane :6443 ───────────────┐
@@ -47,17 +46,16 @@ nothing to connect by hand:
                     └───────┬─────────────────────────────────▲──────────────────┘
                             │ mirrors, every 15s              │ ships, every 1s
                     ┌───────▼─────────────────────────────────┴──────────────────┐
-   check ─────────► │  data plane :7443 — decides from what it mirrored,          │
-                    │  records every decision, ships it back                      │
+   check ─────────► │  data plane :7443 — decides from what it mirrored,         │
+                    │  records every decision, ships it back                     │
                     └────────────────────────────────────────────────────────────┘
 ```
 
-- **Policies flow down**: `dataPlane.mirrors` in `config.local.yml` follows the
-  control plane in the same process, over the loopback, with the same NOTP
-  transfer a remote plane uses. Not a shortcut — the real path.
+- **Policies flow down**: `dataPlane.mirrors` in `config.local-tls.yml` follows the Control Plane in the same process: every zone and ledger it holds, verified under the Host's own `control.attest` ring.
 - **Decisions flow up**: `dataPlane.decisions.log` records every answer to a
-  local durable spool and ships signed batches to `controlPlane.decisions`.
+  local durable spool, and the Host's stream ships signed batches to the Control Plane, which keeps them (`controlPlane.decisions`).
 - You read them back with `permguard decisions`, from the **control plane**.
+- **Everything else is there too**: the Authority Plane that issues the tokens, the Audit and Inventory Planes, and the Platform Plane that names them, each serving its own certificate, `permguard://localhost/global/local/<kind>`.
 
 ---
 
@@ -65,23 +63,77 @@ nothing to connect by hand:
 
 Policies up, decisions answered, decisions read back.
 
-### A1. Start, and create the ledger
+### A1. Start, connect the CLI, and create the ledger
 
 ```bash
-task run:all          # control :6443, data :7443
+task run-as-tls:all   # platform :11443, authority :8443, control :6443, data :7443
 ```
 
+The TLS run is the one to use: the CLI sends a credential only to a Plane it has proved over TLS, and creating a zone takes one.
+At its first start the Host writes a local authority and two development people on its volume, under `.volume/all-in-one-tls/tls/`: `ca.pem`, the anchor every Plane's certificate chains to, and `administrator.pem` with its key, the development administrator, whom that authority attests as `permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator`.
+
+Tell the CLI, once, where the Platform Plane is, what proves it, who you are, and which Control and Data Plane you talk to.
+The settings are kept in `~/.permguard/cli/config.yml`:
+
 ```bash
-permguard zones create acme --endpoint http://127.0.0.1:6443
-permguard ledgers create main-ledger --zone acme --endpoint http://127.0.0.1:6443
+TLS=$PWD/.volume/all-in-one-tls/tls
+permguard config set auth.client.platform permguard://localhost/global/local/platform-plane
+permguard config set auth.client.platform_endpoint https://localhost:11443
+permguard config set auth.client.platform_anchor $TLS/ca.pem
+permguard config set tls.ca_file $TLS/ca.pem
+permguard config set tls.cert_file $TLS/administrator.pem
+permguard config set tls.key_file $TLS/administrator.key
+permguard config set control-plane.identifier permguard://localhost/global/local/control-plane/local
+permguard config set data-plane.identifier permguard://localhost/global/local/data-plane/local
+
+permguard platform show       # the Authority, Audit and Inventory Plane the Platform Plane names
+permguard authority whoami    # the administrator, attested by the `local` authority
+```
+
+No address is needed for the Control and Data Planes: an identifier resolves to `https://{org}` and the port of its kind, `https://localhost:6443` and `https://localhost:7443` here, and every Plane proves its identifier by its certificate before the CLI sends anything.
+
+The administrator starts with the Authority Plane's rights only (`authority-admin@plane/authority`).
+Give it what this walkthrough does on the Control Plane and the Data Plane, inside the tenant `application`:
+
+```bash
+ADMIN=permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator
+permguard authority rights set $ADMIN --resource permguard://localhost/global/local/control-plane/local \
+  --scope "zone-manager@plane/control/*" \
+  --scope "ledger-manager,ledger-pusher,evidence-reader@plane/control/tenant/application/profile/native/*"
+permguard authority rights set $ADMIN --resource permguard://localhost/global/local/data-plane/local \
+  --scope "evaluator@plane/data/tenant/application/profile/native/*"
+```
+
+Then the zone and its ledger; a zone created without `--tenant` is the tenant `application`'s:
+
+```bash
+permguard zones create acme
+permguard ledgers create main-ledger --zone acme
 ```
 
 <details>
 <summary>Run it through the Taskfile instead</summary>
 
 ```bash
-task cli -- zones create acme --endpoint http://127.0.0.1:6443
-task cli -- ledgers create main-ledger --zone acme --endpoint http://127.0.0.1:6443
+TLS=$PWD/.volume/all-in-one-tls/tls
+task cli -- config set auth.client.platform permguard://localhost/global/local/platform-plane
+task cli -- config set auth.client.platform_endpoint https://localhost:11443
+task cli -- config set auth.client.platform_anchor $TLS/ca.pem
+task cli -- config set tls.ca_file $TLS/ca.pem
+task cli -- config set tls.cert_file $TLS/administrator.pem
+task cli -- config set tls.key_file $TLS/administrator.key
+task cli -- config set control-plane.identifier permguard://localhost/global/local/control-plane/local
+task cli -- config set data-plane.identifier permguard://localhost/global/local/data-plane/local
+
+ADMIN=permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator
+task cli -- authority rights set $ADMIN --resource permguard://localhost/global/local/control-plane/local \
+  --scope "zone-manager@plane/control/*" \
+  --scope "ledger-manager,ledger-pusher,evidence-reader@plane/control/tenant/application/profile/native/*"
+task cli -- authority rights set $ADMIN --resource permguard://localhost/global/local/data-plane/local \
+  --scope "evaluator@plane/data/tenant/application/profile/native/*"
+
+task cli -- zones create acme
+task cli -- ledgers create main-ledger --zone acme
 ```
 
 </details>
@@ -90,9 +142,9 @@ task cli -- ledgers create main-ledger --zone acme --endpoint http://127.0.0.1:6
 
 ```bash
 permguard -w examples/basics init basics --language cedar,rego    # adopts the existing manifest.yml
-permguard -w examples/basics remote add origin http://127.0.0.1:6443
+permguard -w examples/basics remote add origin permguard://localhost/global/local/control-plane/local
 permguard -w examples/basics validate                              # Cedar + Rego parse, schema, identities
-permguard -w examples/basics checkout origin/acme/main-ledger      # bind + resolve GUIDs
+permguard -w examples/basics checkout origin/tenants/application/profile/native/zones/acme/ledgers/main-ledger      # bind + resolve GUIDs
 permguard -w examples/basics plan
 permguard -w examples/basics apply -m "lab policies"               # negotiate → upload → signed commit
 ```
@@ -102,22 +154,28 @@ permguard -w examples/basics apply -m "lab policies"               # negotiate �
 
 ```bash
 task cli -- -w examples/basics init basics --language cedar,rego    # adopts the existing manifest.yml
-task cli -- -w examples/basics remote add origin http://127.0.0.1:6443
+task cli -- -w examples/basics remote add origin permguard://localhost/global/local/control-plane/local
 task cli -- -w examples/basics validate                              # Cedar + Rego parse, schema, identities
-task cli -- -w examples/basics checkout origin/acme/main-ledger      # bind + resolve GUIDs
+task cli -- -w examples/basics checkout origin/tenants/application/profile/native/zones/acme/ledgers/main-ledger      # bind + resolve GUIDs
 task cli -- -w examples/basics plan
 task cli -- -w examples/basics apply -m "lab policies"               # negotiate → upload → signed commit
 ```
 
 </details>
 
+`checkout` is the first contact with the Control Plane: it shows the fingerprint of its Host identity and asks to pin it.
+A run without a terminal names it with `--accept-identity <fingerprint>`, the one the refusal prints.
+
 Expected plan:
 
 ```text
-  + document-readers (cedar) <uuid>
-  + document-owners  (cedar) <uuid>
-  + gateway-access   (rego)  <uuid>
-Plan: 3 to create, 0 to update, 0 to delete (0 unchanged).
+  + cedar/document-readers.cedar  af4c4260-ba94-8f5f-8ae1-942ea8644f4e
+  + cedar/document-owners.cedar  1773c5f6-4ee7-8682-9c18-8d6b9b38eddc
+  + rego/gateway-access.rego  e63ec998-0364-882f-8b78-31c59c6b79de
+  ~ manifest/manifest
+  ~ cedar/model.cedarschema
+
+Plan: 3 to create, 2 to update, 0 to delete (0 unchanged).
 ```
 
 ```bash
@@ -161,14 +219,16 @@ checkout — the requests in `requests/` name neither, which is what makes them
 portable between ledgers.
 
 **A permit.** `alice` is in `Group::"finance"`, and `document-readers` permits
-that group to read:
+that group to read; `gateway-access`, the Rego module, lets any `User` read:
 
 ```text
   decision PERMIT
-  ledger   acme/main-ledger [workspace]
+  ledger   01a2…/01a2… [workspace]          ← the zone and ledger ids the checkout resolved
   request  User:alice read Document:budget-2026
-  + permitted by 01a0…                      ← the policy identity, not a file name
-  decision id 68aa…                         ← the same id the log records
+  + permitted by af4c4260-…, e63ec998-…     ← the policy identities, not file names
+    policy document-readers af4c4260-…
+    policy gateway-access e63ec998-…
+  decision id 01a2…                         ← the same id the log records
 
 Permitted.
 ```
@@ -227,8 +287,8 @@ permguard -w examples/basics check -f requests/error-no-store.json --ignore-work
 # no zone and no ledger anywhere: refused before a round trip (exit 64)
 
 permguard -w examples/basics check -f requests/error-unknown-ledger.json --ignore-workspace
-# a ledger this plane does not mirror: 404, not a deny — a PEP must tell "no"
-# from "ask somebody else"
+# a ledger this plane does not hold: refused (forbidden, exit 64), not a deny —
+# a PEP must tell "no" from "ask somebody else"
 ```
 
 <details>
@@ -242,8 +302,8 @@ task cli -- -w examples/basics check -f requests/error-no-store.json --ignore-wo
 # no zone and no ledger anywhere: refused before a round trip (exit 64)
 
 task cli -- -w examples/basics check -f requests/error-unknown-ledger.json --ignore-workspace
-# a ledger this plane does not mirror: 404, not a deny — a PEP must tell "no"
-# from "ask somebody else"
+# a ledger this plane does not hold: refused (forbidden, exit 64), not a deny —
+# a PEP must tell "no" from "ask somebody else"
 ```
 
 </details>
@@ -251,11 +311,11 @@ task cli -- -w examples/basics check -f requests/error-unknown-ledger.json --ign
 Same over gRPC, and straight at the API:
 
 ```bash
-permguard -w examples/basics --data-endpoint grpc://127.0.0.1:7443 check -f requests/permit.json
+permguard -w examples/basics --data-endpoint grpcs://localhost:7443 check -f requests/permit.json
 
 # what `permguard.pdp.v1` offers here — the endpoints below come from this document
-curl -s http://127.0.0.1:7443/.well-known/permguard-pdp-v1-configuration | jq
-curl -s -X POST http://127.0.0.1:7443/access/v1/evaluation \
+curl -s --cacert .volume/all-in-one-tls/tls/ca.pem https://localhost:7443/.well-known/permguard-pdp-v1-configuration | jq
+curl -s --cacert .volume/all-in-one-tls/tls/ca.pem -X POST https://localhost:7443/access/v1/evaluation \
   -H 'content-type: application/json' -H 'x-request-id: lab-1' \
   -d "$(jq '. + {zone: "acme", ledger: "main-ledger"}' examples/basics/requests/permit.json)" | jq
 ```
@@ -264,11 +324,11 @@ curl -s -X POST http://127.0.0.1:7443/access/v1/evaluation \
 <summary>Run it through the Taskfile instead</summary>
 
 ```bash
-task cli -- -w examples/basics --data-endpoint grpc://127.0.0.1:7443 check -f requests/permit.json
+task cli -- -w examples/basics --data-endpoint grpcs://localhost:7443 check -f requests/permit.json
 
 # what `permguard.pdp.v1` offers here — the endpoints below come from this document
-curl -s http://127.0.0.1:7443/.well-known/permguard-pdp-v1-configuration | jq
-curl -s -X POST http://127.0.0.1:7443/access/v1/evaluation \
+curl -s --cacert .volume/all-in-one-tls/tls/ca.pem https://localhost:7443/.well-known/permguard-pdp-v1-configuration | jq
+curl -s --cacert .volume/all-in-one-tls/tls/ca.pem -X POST https://localhost:7443/access/v1/evaluation \
   -H 'content-type: application/json' -H 'x-request-id: lab-1' \
   -d "$(jq '. + {zone: "acme", ledger: "main-ledger"}' examples/basics/requests/permit.json)" | jq
 ```
@@ -294,27 +354,30 @@ task cli -- decisions list --zone acme --ledger main-ledger
 </details>
 
 ```text
-  scope    acme/main-ledger
+  scope    application/acme/main-ledger
 
-  ~      1  marker  sampling permits=1.0, build 0.1.0
-  +      2  2026-08-24T21:45:03Z  User:v1:3717f5b1… read Document:budget-2026
-         at commit sha256:0e5e305fd961 [5852 µs]
+  ~      1  marker  sampling permits=1.0, build 0.1.0, commitment key v1 af0a…, pseudonym key v1 a2d1…
+  +      2  2026-12-17T09:43:41Z  User:v1:ef386dc6… read Document:budget-2026
+         at commit sha256:43a830f48b16 [1603 µs]
+         by pdp 01a28361afb8798391b run d9d56ef596d23ad3a25
          policy af4c4260-ba94-8f5f-8ae1-942ea8644f4e
-  -      3  2026-08-24T21:45:04Z  User:v1:4180c27b… write Document:budget-2026
-         at commit sha256:0e5e305fd961 [4097 µs]
+         policy e63ec998-0364-882f-8b78-31c59c6b79de
+  -      3  2026-12-17T09:43:41Z  User:v1:b30f7c6a… write Document:budget-2026
+         at commit sha256:43a830f48b16 [737 µs]
+         by pdp 01a28361afb8798391b run d9d56ef596d23ad3a25
 
-2 decision(s), 1 permitted, 1 denied.
+2 decision(s), 1 permitted, 1 denied, 0 indeterminate.
 ```
 
 Three things in that output are worth stopping on:
 
-- **`marker`** — an epoch. It declares the sampling rate, the build and the
-  commitment key that govern the records after it, so a reader knows what the
+- **`marker`** — an epoch. It declares the sampling rate, the build, the
+  commitment key and the pseudonym key that govern the records after it, so a reader knows what the
   log claims to be complete about instead of inferring it.
-- **`User:v1:3717f5b1…`** — pseudonymised **on the data plane**, before the
+- **`User:v1:ef386dc6…`** — pseudonymised **on the data plane**, before the
   record left it. The control plane never holds a raw identifier, and neither
   does any consumer.
-- **`at commit sha256:0e5e…`** — the exact policy state that produced the
+- **`at commit sha256:43a8…`** — the exact policy state that produced the
   answer. This is the forensic join: the log says what a decision was decided
   against, and it is a content-addressed digest, so it means the same thing
   forever.
@@ -323,10 +386,10 @@ Everything else the command does:
 
 ```bash
 permguard decisions tail --zone acme --ledger main-ledger --follow   # as they arrive
-permguard decisions get 68aa1f3c9e2b47d0 --zone acme --ledger main-ledger
+permguard decisions get <decision id> --zone acme --ledger main-ledger
 permguard decisions export --zone acme --ledger main-ledger -o json  # bulk, resumable
 permguard decisions list --zone acme --ledger main-ledger -o yaml --limit 5
-permguard --control-endpoint grpc://127.0.0.1:6443 decisions list --zone acme --ledger main-ledger
+permguard --control-endpoint grpcs://localhost:6443 decisions list --zone acme --ledger main-ledger
 ```
 
 <details>
@@ -334,10 +397,10 @@ permguard --control-endpoint grpc://127.0.0.1:6443 decisions list --zone acme --
 
 ```bash
 task cli -- decisions tail --zone acme --ledger main-ledger --follow   # as they arrive
-task cli -- decisions get 68aa1f3c9e2b47d0 --zone acme --ledger main-ledger
+task cli -- decisions get <decision id> --zone acme --ledger main-ledger
 task cli -- decisions export --zone acme --ledger main-ledger -o json  # bulk, resumable
 task cli -- decisions list --zone acme --ledger main-ledger -o yaml --limit 5
-task cli -- --control-endpoint grpc://127.0.0.1:6443 decisions list --zone acme --ledger main-ledger
+task cli -- --control-endpoint grpcs://localhost:6443 decisions list --zone acme --ledger main-ledger
 ```
 
 </details>
@@ -345,7 +408,7 @@ task cli -- --control-endpoint grpc://127.0.0.1:6443 decisions list --zone acme 
 **Verify it yourself**, without trusting the server that served it:
 
 ```bash
-curl -s http://127.0.0.1:7443/data-plane/v1/keys -o /tmp/pdp-keys.json
+curl -s --cacert .volume/all-in-one-tls/tls/ca.pem https://localhost:7443/data-plane/v1/keys -o /tmp/pdp-keys.json
 permguard decisions list --zone acme --ledger main-ledger --verify --keys /tmp/pdp-keys.json
 ```
 
@@ -353,7 +416,7 @@ permguard decisions list --zone acme --ledger main-ledger --verify --keys /tmp/p
 <summary>Run it through the Taskfile instead</summary>
 
 ```bash
-curl -s http://127.0.0.1:7443/data-plane/v1/keys -o /tmp/pdp-keys.json
+curl -s --cacert .volume/all-in-one-tls/tls/ca.pem https://localhost:7443/data-plane/v1/keys -o /tmp/pdp-keys.json
 task cli -- decisions list --zone acme --ledger main-ledger --verify --keys /tmp/pdp-keys.json
 ```
 
@@ -368,11 +431,12 @@ Which proof runs is decided by the scope, not by preference. A **tenant view**
 is a subsequence of a producer's stream — the records in between belong to other
 tenants and must not be disclosed — so the chain cannot be checked across it,
 and each record is proven by its **inclusion path** into a batch the data plane
-signed. Ask for the whole producer stream and the **chain** is what verifies:
+signed. Ask for one run of a producer, named by a record's `pdp` and `instance`, and the **chain** is what verifies:
 
 ```bash
-PDP=all-in-one-local
-INST=$(ls .volume/all-in-one/data/decisions/store/streams/$PDP | head -1)
+FIRST=$(permguard decisions list --zone acme --ledger main-ledger -o json --limit 1)
+PDP=$(echo "$FIRST" | jq -r '.decisions[0].pdp')
+INST=$(echo "$FIRST" | jq -r '.decisions[0].instance')
 permguard decisions list --pdp $PDP --instance $INST --verify --keys /tmp/pdp-keys.json
 # chain  intact
 ```
@@ -381,8 +445,9 @@ permguard decisions list --pdp $PDP --instance $INST --verify --keys /tmp/pdp-ke
 <summary>Run it through the Taskfile instead</summary>
 
 ```bash
-PDP=all-in-one-local
-INST=$(ls .volume/all-in-one/data/decisions/store/streams/$PDP | head -1)
+FIRST=$(task cli -- decisions list --zone acme --ledger main-ledger -o json --limit 1)
+PDP=$(echo "$FIRST" | jq -r '.decisions[0].pdp')
+INST=$(echo "$FIRST" | jq -r '.decisions[0].instance')
 task cli -- decisions list --pdp $PDP --instance $INST --verify --keys /tmp/pdp-keys.json
 # chain  intact
 ```
@@ -424,14 +489,14 @@ Two ways — pick either.
 **Clone** (one command, fetches everything into a fresh directory):
 
 ```bash
-permguard -w /tmp clone http://127.0.0.1:6443/acme/main-ledger lab-clone
+permguard -w /tmp clone permguard://localhost/global/local/control-plane/local/tenants/application/profile/native/zones/acme/ledgers/main-ledger lab-clone
 ```
 
 <details>
 <summary>Run it through the Taskfile instead</summary>
 
 ```bash
-task cli -- -w /tmp clone http://127.0.0.1:6443/acme/main-ledger lab-clone
+task cli -- -w /tmp clone permguard://localhost/global/local/control-plane/local/tenants/application/profile/native/zones/acme/ledgers/main-ledger lab-clone
 ```
 
 </details>
@@ -442,8 +507,8 @@ task cli -- -w /tmp clone http://127.0.0.1:6443/acme/main-ledger lab-clone
 mkdir -p /tmp/lab-b
 permguard -w /tmp/lab-b init lab-b --language cedar,rego
 rm /tmp/lab-b/manifest.yml                    # the manifest arrives from the ledger
-permguard -w /tmp/lab-b remote add origin http://127.0.0.1:6443
-permguard -w /tmp/lab-b checkout origin/acme/main-ledger
+permguard -w /tmp/lab-b remote add origin permguard://localhost/global/local/control-plane/local
+permguard -w /tmp/lab-b checkout origin/tenants/application/profile/native/zones/acme/ledgers/main-ledger
 ls /tmp/lab-b/cedar /tmp/lab-b/rego           # policies and schema, materialized by alias
 ```
 
@@ -454,8 +519,8 @@ ls /tmp/lab-b/cedar /tmp/lab-b/rego           # policies and schema, materialize
 mkdir -p /tmp/lab-b
 task cli -- -w /tmp/lab-b init lab-b --language cedar,rego
 rm /tmp/lab-b/manifest.yml                    # the manifest arrives from the ledger
-task cli -- -w /tmp/lab-b remote add origin http://127.0.0.1:6443
-task cli -- -w /tmp/lab-b checkout origin/acme/main-ledger
+task cli -- -w /tmp/lab-b remote add origin permguard://localhost/global/local/control-plane/local
+task cli -- -w /tmp/lab-b checkout origin/tenants/application/profile/native/zones/acme/ledgers/main-ledger
 ls /tmp/lab-b/cedar /tmp/lab-b/rego           # policies and schema, materialized by alias
 ```
 
@@ -588,18 +653,17 @@ appears within a second or two, because the shipper batches on a one-second
 interval. Two people can run that tail at once — the control plane keeps no
 cursor for either of them.
 
-Every flow above also rides gRPC — the scheme is the transport, nothing else
-changes:
+Every flow above also rides gRPC — the scheme of the address is the transport, and the identifier, the proof and the token stay the same:
 
 ```bash
-permguard -w /tmp clone grpc://127.0.0.1:6443/acme/main-ledger lab-grpc
+permguard -w /tmp clone permguard://localhost/global/local/control-plane/local/tenants/application/profile/native/zones/acme/ledgers/main-ledger lab-grpc --url grpcs://localhost:6443
 ```
 
 <details>
 <summary>Run it through the Taskfile instead</summary>
 
 ```bash
-task cli -- -w /tmp clone grpc://127.0.0.1:6443/acme/main-ledger lab-grpc
+task cli -- -w /tmp clone permguard://localhost/global/local/control-plane/local/tenants/application/profile/native/zones/acme/ledgers/main-ledger lab-grpc --url grpcs://localhost:6443
 ```
 
 </details>

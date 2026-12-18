@@ -64,9 +64,11 @@ fn test_the_volume_is_created_even_when_nothing_may_be_generated() {
 
     prepare(&config).expect("the volume is prepared");
 
-    // The directory is where the server keeps what it keeps; creating it grants no trust.
+    // The directory is where the server keeps what it keeps; creating it grants no trust. Every
+    // Plane keeps its files in its space, which the Host creates: no `data/` (Files on the volume).
     assert!(root.is_dir());
-    assert!(root.join("data").is_dir());
+    assert!(root.join("operations/state").is_dir());
+    assert!(!root.join("data").exists(), "no directory of a Plane kind");
     assert!(!root.join("tls").exists(), "nothing was generated");
 }
 
@@ -124,8 +126,59 @@ fn test_what_is_already_there_is_never_overwritten() {
 
 #[test]
 fn test_certificates_are_generated_only_when_the_configuration_wants_tls() {
+    use permguard_core::planes::settings::{CONTROL_ATTESTATION, DATA_ATTESTATION};
+    // No listener asks for TLS, and the Planes that run here have attestations of their own.
     let without = volume("no-tls");
-    prepare(&generating(&without, &[])).expect("the volume is prepared");
+    let pairs = [
+        (
+            "PERMGUARD_WORKING_DIR",
+            without.to_str().expect("a UTF-8 path"),
+        ),
+        ("PERMGUARD_AUTOGENERATE", "true"),
+        ("PERMGUARD_SECRETS_PROVIDER", "directory"),
+        ("PERMGUARD_AUDIT_PSEUDONYM_ENABLED", "true"),
+        ("PERMGUARD_AUDIT_PSEUDONYM_KEY_REF", "audit-pseudonym"),
+        (
+            permguard_core::config::SETTING_RUNTIME_PLANES,
+            "control,data",
+        ),
+        (
+            CONTROL_ATTESTATION.cert,
+            "/etc/permguard/attestation/control-plane.pem",
+        ),
+        (
+            CONTROL_ATTESTATION.key,
+            "/etc/permguard/attestation/control-plane.key",
+        ),
+        (
+            DATA_ATTESTATION.cert,
+            "/etc/permguard/attestation/data-plane.pem",
+        ),
+        (
+            DATA_ATTESTATION.key,
+            "/etc/permguard/attestation/data-plane.key",
+        ),
+    ];
+    let mut declared = vec![permguard_core::config::SETTING_RUNTIME_PLANES.to_owned()];
+    declared.extend(
+        CONTROL_ATTESTATION
+            .settings()
+            .into_iter()
+            .chain(DATA_ATTESTATION.settings())
+            .map(str::to_owned),
+    );
+    let planes = Config::from_layers(
+        BuildSettings::new("9.9.9", "2026", "Test Holder"),
+        declared,
+        Layers::new().with_file(
+            pairs
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect::<Vec<_>>(),
+        ),
+    )
+    .expect("the config builds");
+    prepare(&planes).expect("the volume is prepared");
     assert!(
         !without.join("tls/server.pem").exists(),
         "nothing asked for TLS"
@@ -141,14 +194,140 @@ fn test_certificates_are_generated_only_when_the_configuration_wants_tls() {
     ))
     .expect("the volume is prepared");
 
-    for file in [
-        "tls/ca.pem",
-        "tls/server.pem",
-        "tls/server.key",
-        "tls/client.pem",
-    ] {
+    for file in ["tls/ca.pem", "tls/server.pem", "tls/server.key"] {
         assert!(with.join(file).is_file(), "{file} was not generated");
     }
+    // `req1-iam-community.md` What goes away: no operator's client certificate, no bootstrap
+    // principal: the people of a development volume are attested by the local authority.
+    for file in ["tls/client.pem", "tls/client.key"] {
+        assert!(!with.join(file).exists(), "{file} was generated");
+    }
+}
+
+/// The issuer of the certificate at `path`, and whether its extended key usage allows client and
+/// server authentication.
+fn attested(path: &Path) -> (String, (bool, bool)) {
+    use x509_parser::prelude::{FromDer, X509Certificate};
+    let pem = fs::read(path).expect("the certificate reads");
+    let (_, pem) = x509_parser::pem::parse_x509_pem(&pem).expect("a PEM");
+    let (_, certificate) = X509Certificate::from_der(&pem.contents).expect("a certificate");
+    let usage = certificate
+        .extended_key_usage()
+        .expect("its extended key usage reads")
+        .expect("an extended key usage")
+        .value;
+    (
+        certificate.issuer().to_string(),
+        (usage.client_auth, usage.server_auth),
+    )
+}
+
+/// `req1-iam-community.md` What goes away: beside a development Authority Plane, the local
+/// authority attests two people, the administrator of `administration` and the developer of
+/// `application`, each by the one URI SAN of a certificate it signed, for client authentication
+/// only, where a space's attestation serves too; their keys are their owner's alone, and a
+/// certificate the volume holds is kept.
+#[test]
+fn test_the_local_authority_attests_the_administrator_and_the_developer() {
+    let root = volume("identities");
+    prepare(&generating(&root, &[])).expect("the volume is prepared");
+    let (authority, usage) = attested(&root.join("tls/authority-plane.pem"));
+    assert_eq!(usage, (true, true), "a space's: client and server");
+    let expected = [
+        "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator",
+        "permguard://localhost/global/local/authority-plane/tenants/application/identity/developer",
+    ];
+    for (person, expected) in permguard_host::attestation::DEVELOPMENT_PEOPLE
+        .iter()
+        .zip(expected)
+    {
+        assert_eq!(person.identifier, expected);
+        let (certificate, key) = person.development;
+        assert_eq!(
+            permguard_host::attestation::identifier_of(&root.join(certificate))
+                .expect("one identifier")
+                .to_string(),
+            expected
+        );
+        let (issuer, usage) = attested(&root.join(certificate));
+        assert_eq!(issuer, authority, "signed by the local authority");
+        assert_eq!(usage, (true, false), "a person's: client only");
+        assert!(root.join(key).is_file(), "{key}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(root.join(key))
+                .expect("the key is there")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "{key} is {mode:o}");
+        }
+    }
+    let made = fs::read(root.join("tls/developer.pem")).expect("the developer reads");
+    prepare(&generating(&root, &[])).expect("prepared again");
+    assert_eq!(
+        fs::read(root.join("tls/developer.pem")).expect("the developer reads"),
+        made,
+        "a certificate the volume holds is kept"
+    );
+}
+
+#[test]
+fn test_the_authority_plane_run_here_is_given_an_attestation_by_the_local_authority() {
+    // No listener asks for TLS, but the Planes run here with no attestation configured: the local
+    // authority is made, and signs each one naming its development identifier.
+    let root = volume("attestation");
+    prepare(&generating(&root, &[])).expect("the volume is prepared");
+    for file in [
+        "tls/ca.pem",
+        "tls/authority-plane.pem",
+        "tls/authority-plane.key",
+        "tls/control-plane.pem",
+        "tls/control-plane.key",
+        "tls/data-plane.pem",
+        "tls/data-plane.key",
+    ] {
+        assert!(root.join(file).is_file(), "{file} was not generated");
+    }
+    for (file, identifier) in [
+        (
+            "tls/authority-plane.pem",
+            "permguard://localhost/global/local/authority-plane",
+        ),
+        (
+            "tls/control-plane.pem",
+            "permguard://localhost/global/local/control-plane/local",
+        ),
+        (
+            "tls/data-plane.pem",
+            "permguard://localhost/global/local/data-plane/local",
+        ),
+    ] {
+        assert_eq!(
+            permguard_host::attestation::identifier_of(&root.join(file))
+                .expect("one identifier")
+                .to_string(),
+            identifier
+        );
+    }
+    // The Host's, once its identity names it.
+    let host_id = "01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+    permguard_std::provision::prepare_host_attestation(&generating(&root, &[]), host_id)
+        .expect("the Host's attestation");
+    assert_eq!(
+        permguard_host::attestation::identifier_of(&root.join("tls/host.pem"))
+            .expect("one identifier")
+            .to_string(),
+        format!("permguard://localhost/global/local/host/{host_id}")
+    );
+    let made = fs::read(root.join("tls/authority-plane.pem")).expect("the attestation reads");
+    prepare(&generating(&root, &[])).expect("prepared again");
+    assert_eq!(
+        fs::read(root.join("tls/authority-plane.pem")).expect("the attestation reads"),
+        made,
+        "an attestation the volume holds is kept"
+    );
 }
 
 #[test]
@@ -204,38 +383,193 @@ fn test_the_volume_is_the_working_directory() {
     assert_eq!(Volume::of(&config).root(), root);
 }
 
+/// Opens `root`, made here before provisioning runs, to others: what provisioning must narrow.
 #[cfg(unix)]
-#[test]
-fn test_generated_material_is_readable_by_nobody_else() {
-    use std::os::unix::fs::PermissionsExt;
+fn open_to_others(root: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    for directory in [root.to_path_buf(), root.join("tls")] {
+        fs::create_dir_all(&directory).expect("the directory is created");
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).expect("opened");
+    }
+}
 
-    let root = volume("modes");
-    prepare(&generating(
+/// Opens `root`, made here before provisioning runs, to others: `Users` may read it and everything
+/// it will hold, as a folder of a shared machine may grant them.
+#[cfg(windows)]
+fn open_to_others(root: &Path) {
+    fs::create_dir_all(root).expect("the directory is created");
+    let granted = std::process::Command::new("icacls")
+        .arg(root)
+        .args(["/grant", "*S-1-5-32-545:(OI)(CI)R"])
+        .output()
+        .expect("icacls runs");
+    assert!(granted.status.success(), "{granted:?}");
+    assert!(
+        !permguard_owner_only::access_beyond_owner(root)
+            .expect("its access list reads")
+            .is_empty(),
+        "the volume is open to others before provisioning"
+    );
+}
+
+/// Asserts that `path` is its owner's alone: `0700` for a directory and `0600` for a file on Unix.
+#[cfg(unix)]
+fn assert_owner_only(path: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let metadata = fs::metadata(path).expect("it is there");
+    let mode = metadata.permissions().mode() & 0o777;
+    let expected = if metadata.is_dir() { 0o700 } else { 0o600 };
+    assert_eq!(mode, expected, "{} is {mode:o}", path.display());
+}
+
+/// Asserts that `path` is its owner's alone: an access list that grants nobody but the owner,
+/// `SYSTEM` and the Administrators on Windows.
+#[cfg(windows)]
+fn assert_owner_only(path: &Path) {
+    assert_eq!(
+        permguard_owner_only::access_beyond_owner(path).expect("its access list reads"),
+        Vec::<String>::new(),
+        "{} may be read by others",
+        path.display()
+    );
+}
+
+/// SEC-015, `req1-iam-community.md` The key is the identity: no private key is readable by anyone
+/// but its owner, on every platform. Every key provisioning writes (the local authority's, the
+/// server's, each space's attestation and the two people's) is its owner's alone, and so are the
+/// secret, the certificates and the revocation list beside them, and the directories that hold
+/// them, though the volume was open to others before: `0600` and `0700` on Unix, an access list
+/// granting the owner alone on Windows. `production` verifies every file of the volume private,
+/// and refused the server's own generated certificates when they were `0644`.
+#[test]
+fn sec_015_every_key_provisioning_writes_is_readable_by_its_owner_alone() {
+    use permguard_host::attestation::{
+        AUTHORITY_PLANE, CONTROL_PLANE, DATA_PLANE, DEVELOPMENT_PEOPLE, HOST,
+    };
+
+    let root = volume("sec-015");
+    open_to_others(&root);
+    let config = generating(
         &root,
         &[
             ("PERMGUARD_PUBLIC_TLS_CERT", "tls/server.pem"),
             ("PERMGUARD_PUBLIC_TLS_KEY", "tls/server.key"),
         ],
-    ))
-    .expect("the volume is prepared");
+    );
+    prepare(&config).expect("the volume is prepared");
+    permguard_std::provision::prepare_host_attestation(
+        &config,
+        "01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+    )
+    .expect("the Host's attestation");
 
-    // The certificates and the revocation list too: `production` verifies every file of the
-    // volume private, and refused the server's own generated certificates when they were 0644.
-    for private in [
-        "operations/secrets/audit-pseudonym",
-        "tls/server.key",
+    let mut files = vec![
         "tls/ca.key",
-        "tls/server.pem",
+        "tls/server.key",
         "tls/ca.pem",
-        "tls/client.pem",
         "tls/ca.crl",
-    ] {
-        let mode = fs::metadata(root.join(private))
-            .expect("the file is there")
-            .permissions()
-            .mode()
-            & 0o777;
+        "tls/server.pem",
+        "operations/secrets/audit-pseudonym",
+    ];
+    for (certificate, key) in [HOST, AUTHORITY_PLANE, CONTROL_PLANE, DATA_PLANE]
+        .map(|space| space.development)
+        .into_iter()
+        .chain(DEVELOPMENT_PEOPLE.map(|person| person.development))
+    {
+        files.extend([key, certificate]);
+    }
+    for file in files {
+        let path = root.join(file);
+        assert!(path.is_file(), "{file} was not generated");
+        assert_owner_only(&path);
+    }
+    for directory in ["tls", "operations", "operations/secrets"] {
+        assert_owner_only(&root.join(directory));
+    }
+    assert_owner_only(&root);
+}
 
-        assert_eq!(mode, 0o600, "{private} is {mode:o}");
+/// The Subject Key Identifier of the certificate at `path`, and its Authority Key Identifier.
+fn key_identifiers(path: &Path) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    use x509_parser::extensions::ParsedExtension;
+    use x509_parser::prelude::{FromDer, X509Certificate};
+    let pem = fs::read(path).expect("the certificate reads");
+    let (_, pem) = x509_parser::pem::parse_x509_pem(&pem).expect("a PEM");
+    let (_, certificate) = X509Certificate::from_der(&pem.contents).expect("a certificate");
+    let mut subject = None;
+    let mut authority = None;
+    for extension in certificate.extensions() {
+        match extension.parsed_extension() {
+            ParsedExtension::SubjectKeyIdentifier(id) => subject = Some(id.0.to_vec()),
+            ParsedExtension::AuthorityKeyIdentifier(id) => {
+                authority = id.key_identifier.as_ref().map(|id| id.0.to_vec());
+            }
+            _ => {}
+        }
+    }
+    (subject, authority)
+}
+
+/// Every certificate the local authority makes passes a strict X.509 verifier, as Python 3.13 and
+/// newer verify by default (`VERIFY_X509_STRICT`): the authority states its key usage and its
+/// Subject Key Identifier, and each certificate it signs, the server's, every space's attestation
+/// and the two people's, carries its own Subject Key Identifier and names the authority's as its
+/// Authority Key Identifier (RFC 5280, section 4.2.1). Checked by reading the extensions, then by
+/// `openssl verify -x509_strict`.
+#[test]
+fn test_every_certificate_the_local_authority_makes_passes_a_strict_verifier() {
+    use permguard_host::attestation::{
+        AUTHORITY_PLANE, CONTROL_PLANE, DATA_PLANE, DEVELOPMENT_PEOPLE, HOST,
+    };
+
+    let root = volume("strict");
+    let config = generating(
+        &root,
+        &[
+            ("PERMGUARD_PUBLIC_TLS_CERT", "tls/server.pem"),
+            ("PERMGUARD_PUBLIC_TLS_KEY", "tls/server.key"),
+        ],
+    );
+    prepare(&config).expect("the volume is prepared");
+    permguard_std::provision::prepare_host_attestation(
+        &config,
+        "01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+    )
+    .expect("the Host's attestation");
+
+    let authority = root.join("tls/ca.pem");
+    let (authority_key, _) = key_identifiers(&authority);
+    let authority_key = authority_key.expect("the authority carries its Subject Key Identifier");
+    let mut signed = vec!["tls/server.pem"];
+    signed.extend(
+        [HOST, AUTHORITY_PLANE, CONTROL_PLANE, DATA_PLANE]
+            .map(|space| space.development.0)
+            .into_iter()
+            .chain(DEVELOPMENT_PEOPLE.map(|person| person.development.0)),
+    );
+    for file in signed {
+        let path = root.join(file);
+        let (subject, issuer) = key_identifiers(&path);
+        assert!(
+            subject.is_some(),
+            "{file} carries no Subject Key Identifier"
+        );
+        assert_eq!(
+            issuer.as_deref(),
+            Some(authority_key.as_slice()),
+            "{file} does not name the local authority's key"
+        );
+        let verified = std::process::Command::new("openssl")
+            .args(["verify", "-x509_strict", "-CAfile"])
+            .arg(&authority)
+            .arg(&path)
+            .output()
+            .expect("openssl runs: install it and put it on the PATH");
+        assert!(
+            verified.status.success(),
+            "{file} fails a strict verifier: {}{}",
+            String::from_utf8_lossy(&verified.stdout),
+            String::from_utf8_lossy(&verified.stderr)
+        );
     }
 }

@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use super::trail::SecurityTrail;
 use super::{
-    Hold, HoldError, HoldStore, MAX_HOLD_BYTES, MAX_TIME, is_catalog_id, is_text, resource_ids,
+    Hold, HoldError, HoldStore, MAX_HOLD_BYTES, MAX_TIME, holdable, is_catalog_id, is_text,
 };
 use crate::audit::trail::{self, TrailStore};
 use crate::audit::{Class, HOST, TRAILS};
@@ -265,8 +265,10 @@ impl FileHolds {
         if file(&hold.id).as_deref() != Some(name) || !is_catalog_id(&hold.id) {
             return refused("it names another hold");
         }
-        if resource_ids(&hold.resource).is_none() {
-            return refused("its resource is not a Control Plane zone or ledger by ids");
+        if !holdable(&hold.resource) {
+            return refused(
+                "its resource is not a Control Plane zone or ledger by ids, nor a quarantined batch",
+            );
         }
         if !is_text(&hold.owner) || !is_text(&hold.reason) {
             return refused("its owner or reason is not one a hold carries");

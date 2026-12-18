@@ -77,13 +77,20 @@ In terminal 1:
 task run:experimental
 ```
 
-This starts one all-in-one process with:
+This starts one all-in-one process, `crates/permguard-all-in-one/config.local-experimental-tls.yml`, with:
 
-| Surface | Address | Purpose |
-| --- | --- | --- |
-| Control plane | `http://127.0.0.1:6443` | policies and replicated event evidence |
-| Data plane | `http://127.0.0.1:7443` | event ingestion and temporal decisions |
-| Server Host / operations | `http://127.0.0.1:5443` | process discovery, health, readiness, version, and metrics |
+| Surface                  | Address                   | Purpose                                                                      |
+| ------------------------ | ------------------------- | ---------------------------------------------------------------------------- |
+| Platform Plane           | `https://localhost:11443` | which Authority, Audit and Inventory Plane the partition uses, started first |
+| Authority Plane          | `https://localhost:8443`  | tokens, rights and the authorities that attest the development people        |
+| Control plane            | `https://localhost:6443`  | policies and replicated event evidence                                       |
+| Data plane               | `https://localhost:7443`  | event ingestion and temporal decisions                                       |
+| Server Host / operations | `https://localhost:5443`  | process discovery, health, readiness, version, and metrics                   |
+
+The Audit and Inventory Planes run in the same process, where the Platform Plane names them.
+Every Plane is served over TLS with the certificate whose URI SAN is its identifier, so the CLI proves each one before it sends anything and acts with a certificate.
+Its first start writes a development volume under `.volume/all-in-one-experimental-tls/`: a local CA, `tls/ca.pem`, which the Authority Plane registers as the authority `local`, and the certificates of the two people it attests, an administrator and a developer.
+A caller without a credential may only ask decisions and submit occurrences on the Data Plane, `decision.evaluate` and `event.submit`, and read the catalog, push and read the evidence on the Control Plane (`host.authz.public`): nothing creates a zone without a credential, in development either.
 
 Dogwood is deliberately disabled by the ordinary `task run:all`; the temporal
 contract is still `v1alpha1` and must be enabled explicitly.
@@ -94,38 +101,64 @@ The data plane records every event on the Host's stream engine, named by the
 Host's `host_id` and the run of its stream, and decides against it locally: the
 temporal decisions in steps 6 to 9 need nothing else.
 
-The control plane's event and decision reads (steps 10 and 11) read what the
-Host's consumer holds, and records reach it only when a Host ships them over the
-membership tasks `events.ship` and `decisions.ship` to its coordinator. A single
-all-in-one process with no membership keeps them on its own stream, so those
-reads answer nothing until the Host is a member of a coordinator. There is no
-producer key file to publish: the batches are sealed under the Host's
-`data.attest` ring.
+The control plane's event and decision reads (steps 10 and 11) read what the Control Plane received: the Host's stream ships the Data Plane's batches to it, `events.ship` and `decisions.ship`, and in this all-in-one the Control Plane runs in the same process, so they arrive within seconds.
+There is no producer key file to publish: the batches are sealed under the Host's `data.attest` ring.
 
 ## Step 3 — Create and publish the ledger
 
+In terminal 2, from the repository root, tell the CLI once where the partition starts and which Planes it talks to.
+The volume's local authority attests every Plane, so it is both the Platform Plane's anchor and the authority the CLI checks every Plane's certificate under.
+
 ```bash
+v=$PWD/.volume/all-in-one-experimental-tls
+id=permguard://localhost/global/local
+task cli -- config set auth.client.platform $id/platform-plane
+task cli -- config set auth.client.platform_anchor $v/tls/ca.pem
+task cli -- config set tls.ca_file $v/tls/ca.pem
+task cli -- config set control-plane.identifier $id/control-plane/local
+task cli -- config set data-plane.identifier $id/data-plane/local
+```
+
+The administrator creates the zone, once it has given itself the right to.
+The zone is the tenant `application`'s, since no `--tenant` names another.
+
+```bash
+task cli -- config set tls.cert_file $v/tls/administrator.pem
+task cli -- config set tls.key_file $v/tls/administrator.key
+task cli -- authority rights set $id/authority-plane/tenants/administration/identity/administrator \
+  --resource $id/control-plane/local --scope "zone-manager@plane/control/*"
 task cli -- zones create acme
+```
+
+The developer, whose rights already give every zone role of `application`, does the rest.
+`init` takes no arguments: it adopts the example's manifest, which names the workspace `dogwood-session-access`.
+
+```bash
+task cli -- config set tls.cert_file $v/tls/developer.pem
+task cli -- config set tls.key_file $v/tls/developer.key
 task cli -- ledgers create --zone acme agent-governance
 
-task cli -- -w examples/dogwood-session-access \
-  init agent-governance --language dogwood
-task cli -- -w examples/dogwood-session-access \
-  remote add origin http://127.0.0.1:6443
+task cli -- -w examples/dogwood-session-access init
+task cli -- -w examples/dogwood-session-access remote add origin $id/control-plane/local
 task cli -- -w examples/dogwood-session-access validate
 task cli -- -w examples/dogwood-session-access \
-  checkout origin/acme/agent-governance
+  checkout origin/tenants/application/profile/native/zones/acme/ledgers/agent-governance
 task cli -- -w examples/dogwood-session-access plan
 task cli -- -w examples/dogwood-session-access \
   apply -m "Dogwood session access policy"
 ```
 
-`plan` should contain one policy:
+`checkout` is the first contact with the Control Plane: it shows the fingerprint of its Host identity and asks to pin it.
+
+`plan` should contain one policy, beside the manifest and the two schemas:
 
 ```text
-+ governance/read_after_login.dw
+  + governance/read_after_login.dw  7e9be319-739a-8a7f-952a-e9f6c4c2d0ad
+  ~ manifest/manifest
+  ~ governance/events.dwschema
+  ~ governance/schema.cedarschema
 
-Plan: 1 to create, 0 to update, 0 to delete (0 unchanged).
+Plan: 1 to create, 3 to update, 0 to delete (0 unchanged).
 ```
 
 Give the mirror one local synchronization round:
@@ -162,7 +195,12 @@ export PERMGUARD_DEMO_ID="demo-$(date +%s)"
 
 The script accepts a path relative to either the current directory or the
 example itself. `--endpoint` can target another data plane; by default it uses
-`http://127.0.0.1:7443`.
+`https://localhost:7443`, whose certificate it checks under the CA the CLI reads,
+`PERMGUARD_TLS_CA_FILE`:
+
+```bash
+export PERMGUARD_TLS_CA_FILE=$v/tls/ca.pem
+```
 
 > **This walkthrough starts from an empty history.** The event schema pins
 > `callerPrincipal`, so alice's history belongs to alice and outlives the run —
@@ -223,7 +261,7 @@ history-only and returns `"outcome": "accepted"` without inventing a decision:
 {
   "outcome": "decided",
   "decision": true,
-  "policies": ["6079fd0b-0405-849a-a5a2-626c007b399b"],
+  "policies": ["7e9be319-739a-8a7f-952a-e9f6c4c2d0ad"],
   "reason": {
     "code": "permitted",
     "message": "a policy permitted it against this partition's history"
@@ -295,14 +333,16 @@ sleep 6
 > An empty answer here means "no records under that scope", never "this ledger is
 > empty". `decisions` in step 11 is scoped the other way, by name.
 
-The six seconds allow the Host to ship one round to its coordinator; without a
-membership these reads answer nothing (step 2). Now read from the control plane:
+The six seconds allow the Host to ship one round to the Control Plane (step 2).
+Now read from the control plane:
 
 ```bash
 task cli -- events list --zone "$ZONE_ID" --ledger "$LEDGER_ID"
 ```
 
 ```text
+  scope    application/<zone id>/<ledger id>
+
   ~      1  2026-08-29T20:01:39Z  demo-1788033699-read-before-login request
          at commit d7b1467305b7 profile temporal
          history   callerPrincipal
@@ -335,15 +375,13 @@ third terminal while you submit:
 task cli -- events tail --zone "$ZONE_ID" --ledger "$LEDGER_ID" --follow
 ```
 
-Then verify the Merkle inclusion paths and the sealed batches against the
-Host's `data.attest` public keys, exported from the volume with the server's
-`keys export --directory .volume/all-in-one/host/keys/data.attest` and saved
-apart:
+Then verify the Merkle inclusion paths and the sealed batches against the Data Plane's `data.attest` public keys, fetched from it and saved apart:
 
 ```bash
+curl -s --cacert $v/tls/ca.pem https://localhost:7443/data-plane/v1/keys -o /tmp/pdp-keys.json
 task cli -- events verify \
   --zone "$ZONE_ID" --ledger "$LEDGER_ID" \
-  --keys .volume/all-in-one/trust/data-attest.jwks
+  --keys /tmp/pdp-keys.json
 ```
 
 ```text
@@ -367,14 +405,16 @@ task cli -- decisions list --zone acme --ledger agent-governance
 ```
 
 ```text
-  ~      1  marker  sampling permits=1.0, build 0.1.0
+  scope    application/acme/agent-governance
+
+  ~      1  marker  sampling permits=1.0, build 0.1.0, commitment key v1 b4e3…, pseudonym key v1 6c20…
   -      2  2026-08-29T20:01:39Z  Drupe::OAuthUser:v1:6cd37c23… Drupe::Action::Read  Drupe::Gateway:gw1
   -      3  2026-08-29T20:01:48Z  Drupe::OAuthUser:v1:6cd37c23… Drupe::Action::Login Drupe::Gateway:gw1
   +      4  2026-08-29T20:01:48Z  Drupe::OAuthUser:v1:6cd37c23… Drupe::Action::Read  Drupe::Gateway:gw1
-         policy 6079fd0b-0405-849a-a5a2-626c007b399b
+         policy 7e9be319-739a-8a7f-952a-e9f6c4c2d0ad
   -      5  2026-08-29T20:01:58Z  Drupe::OAuthUser:v1:87b67b89… Drupe::Action::Read  Drupe::Gateway:gw1
 
-4 decision(s), 1 permitted, 3 denied.
+4 decision(s), 1 permitted, 3 denied, 0 indeterminate.
 ```
 
 Three things are worth reading twice.
@@ -461,7 +501,7 @@ To discard every local all-in-one demo artifact — catalog, journals, audit log
 and generated development keys — remove its explicitly scoped volume:
 
 ```bash
-rm -rf .volume/all-in-one
+rm -rf .volume/all-in-one-experimental-tls
 rm -rf examples/dogwood-session-access/.permguard
 ```
 

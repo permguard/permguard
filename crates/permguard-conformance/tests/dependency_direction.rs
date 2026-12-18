@@ -799,7 +799,8 @@ fn the_runtime_is_headless_and_a_server_composes_its_adapters() {
 /// The Data Plane embedded over a Host composed for it (`permguard-embedded`) links the headless
 /// runtime and no server: built by itself, no listener, no transport, no telemetry exporter, no
 /// network client, no generated contract, no TLS stack and no argument parser. A client arrives
-/// only with the adapter an application selects, the Authority refresh, and never a server's.
+/// only with the adapter an application selects, the Authority refresh, and never a server's; a
+/// shared Plane only with the feature that composes it, its domain and never its server.
 #[test]
 fn an_embedded_host_links_no_server_and_only_the_adapters_it_selects() {
     let alone = carried_with("permguard-embedded", "");
@@ -808,11 +809,41 @@ fn an_embedded_host_links_no_server_and_only_the_adapters_it_selects() {
     for name in SERVER_STACK.iter().copied().chain([
         "permguard-client",
         "permguard-contracts",
+        "permguard-audit-plane",
+        "permguard-inventory-plane",
         "rustls",
         "clap",
     ]) {
         if alone.contains(name) {
             problems.push(format!("permguard-embedded, built by itself, links {name}"));
+        }
+    }
+    // The partition's shared Planes, beside the Data Plane: each its domain, never its server.
+    for (feature, domain, server) in [
+        (
+            "audit-plane",
+            "permguard-audit-plane",
+            "permguard-audit-plane-server",
+        ),
+        (
+            "inventory-plane",
+            "permguard-inventory-plane",
+            "permguard-inventory-plane-server",
+        ),
+    ] {
+        let linked = carried_with("permguard-embedded", feature);
+        if !linked.contains(domain) {
+            problems.push(format!("with `{feature}`, it does not link {domain}"));
+        }
+        for name in [
+            server,
+            "permguard-server",
+            "permguard-transport",
+            "permguard-telemetry",
+        ] {
+            if linked.contains(name) {
+                problems.push(format!("with `{feature}`, it links {name}"));
+            }
         }
     }
     for name in [
@@ -1112,8 +1143,9 @@ const NOT_A_RECORD: &[&str] = &[
 
 /// An evidence model is the record alone (phase 6): built with no feature it links no Host, no
 /// stream engine and no decision point, and neither model links the other. A decision record's
-/// answer from an evaluator's brings the kernel with no language, and still no Host. `storage` and
-/// `stream` are the only way either reaches a Host, and both do.
+/// answer from an evaluator's brings the kernel with no language, and still no Host. `stream`, and
+/// the event model's `storage` (its temporal index), are the only way either reaches a Host, and
+/// each does.
 #[test]
 fn an_evidence_model_links_no_host_until_a_runtime_is_selected() {
     let mut problems = Vec::new();
@@ -1140,16 +1172,27 @@ fn an_evidence_model_links_no_host_until_a_runtime_is_selected() {
             ));
         }
     }
-    // The check reads a real graph: a runtime half does reach the Host and the stream engine.
-    for package in ["permguard-decisions", "permguard-events"] {
-        for features in ["storage", "stream"] {
-            let linked = carried_with(package, features);
-            for name in ["permguard-host", "permguard-stream"] {
-                if !linked.contains(name) {
-                    problems.push(format!(
-                        "{package} built with `{features}` does not link {name}"
-                    ));
-                }
+    // The check reads a real graph: a runtime half does reach the Host, and the registration the
+    // stream engine.
+    for (package, features, reached) in [
+        (
+            "permguard-decisions",
+            "stream",
+            &["permguard-host", "permguard-stream"][..],
+        ),
+        ("permguard-events", "storage", &["permguard-host"][..]),
+        (
+            "permguard-events",
+            "stream",
+            &["permguard-host", "permguard-stream"][..],
+        ),
+    ] {
+        let linked = carried_with(package, features);
+        for name in reached {
+            if !linked.contains(*name) {
+                problems.push(format!(
+                    "{package} built with `{features}` does not link {name}"
+                ));
             }
         }
     }
@@ -1217,10 +1260,10 @@ fn the_evaluator_links_only_the_one_engine_it_selects() {
 }
 
 /// A decision record and an event record are a normative model first (RD-14): built with no
-/// feature, each package links no Host stream engine, which is what a verifier links; the durable
-/// storage and the stream registration are features that bring it. The Control Plane's domain
-/// registers the two streams and keeps what it receives in its own store, so its build takes the
-/// registration and never a producer's spool or journal.
+/// feature, each package links no Host stream engine, which is what a verifier links; the stream
+/// registration is the feature that brings it, and the event model's temporal index does not. The
+/// Control Plane's domain registers the two streams and keeps what it receives on its Host's
+/// consumer, so its build takes the registration and never the temporal index.
 #[test]
 fn an_evidence_model_links_no_stream_runtime_until_a_feature_asks() {
     let mut problems = Vec::new();
@@ -1230,13 +1273,14 @@ fn an_evidence_model_links_no_stream_runtime_until_a_feature_asks() {
                 "{package}, the model alone, links permguard-stream"
             ));
         }
-        for feature in ["storage", "stream"] {
-            if !carried_with(package, feature).contains("permguard-stream") {
-                problems.push(format!(
-                    "{package} with `{feature}` does not link permguard-stream"
-                ));
-            }
+        if !carried_with(package, "stream").contains("permguard-stream") {
+            problems.push(format!(
+                "{package} with `stream` does not link permguard-stream"
+            ));
         }
+    }
+    if carried_with("permguard-events", "storage").contains("permguard-stream") {
+        problems.push("permguard-events with `storage` links permguard-stream".to_owned());
     }
     let control = features_of("permguard-control-plane");
     for package in ["permguard-decisions", "permguard-events"] {

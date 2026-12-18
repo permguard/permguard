@@ -56,14 +56,37 @@ fn volume(dir: &Path) -> PathBuf {
     volume
 }
 
+/// The Control Plane's data on `volume`, in the space the Host's registry holds for it, registered
+/// as a first start registers it: where its catalog and ledgers are.
+fn control_data(volume: &Path) -> PathBuf {
+    let held = permguard_host::storage::volume::hold(volume).expect("the volume is held");
+    let control = permguard_core::identifier::Identifier::parse(
+        "permguard://localhost/global/local/control-plane/test",
+    )
+    .expect("an identifier");
+    let opened = permguard_host::spaces::open(
+        &permguard_host::spaces::VolumeSpaces::new(&held),
+        std::slice::from_ref(&control),
+        1_797_096_425_000,
+    )
+    .expect("the spaces open");
+    permguard_host::spaces::state_dir(volume, opened.spaces.of(&control).expect("its space"))
+        .expect("its data")
+        .path()
+        .to_path_buf()
+}
+
 /// A zone of the volume's catalog and a ledger of it, by ids, where the server keeps them.
 fn catalogued(volume: &Path, zone: &str) -> (String, String) {
     use permguard_core::Catalog as _;
 
-    let catalog = permguard_std::catalog::FileCatalog::new(volume.join("data").join("zones"));
-    let zone = catalog.create_zone(zone).expect("a zone");
+    let catalog = permguard_std::catalog::FileCatalog::new(control_data(volume));
+    let zone = catalog
+        .create_zone(zone, permguard_core::identifier::Tenant::Application)
+        .expect("a zone");
     let ledger = catalog
         .create_ledger(
+            permguard_core::identifier::Tenant::Application,
             &permguard_core::catalog::Selector::Id(zone.id.clone()),
             "policies",
         )
@@ -79,7 +102,8 @@ fn the_cli_adds_lists_and_releases_a_hold_offline() {
     let volume = volume(&dir);
     let (zone, ledger) = catalogued(&volume, "delivery");
     let volume = volume.to_str().expect("a path");
-    let resource = format!("plane/control/zone/{zone}/ledger/{ledger}");
+    let resource =
+        format!("plane/control/tenant/application/profile/native/zone/{zone}/ledger/{ledger}");
 
     let added = json(&run(
         &dir,
@@ -142,7 +166,7 @@ fn the_cli_adds_lists_and_releases_a_hold_offline() {
     for refused in [
         vec![
             "--resource",
-            "plane/control/zone/delivery",
+            "plane/control/tenant/application/profile/native/zone/delivery",
             "--review-at",
             "2099-01-01T00:00:00Z",
         ],
@@ -228,17 +252,24 @@ fn a_hold_on_ids_the_catalog_does_not_hold_is_refused() {
     let volume = volume.to_str().expect("a path");
 
     for (resource, named) in [
-        (format!("plane/control/zone/{UNKNOWN}"), UNKNOWN),
         (
-            format!("plane/control/zone/{UNKNOWN}/ledger/{ledger}"),
+            format!("plane/control/tenant/application/profile/native/zone/{UNKNOWN}"),
             UNKNOWN,
         ),
         (
-            format!("plane/control/zone/{zone}/ledger/{UNKNOWN}"),
+            format!(
+                "plane/control/tenant/application/profile/native/zone/{UNKNOWN}/ledger/{ledger}"
+            ),
             UNKNOWN,
         ),
         (
-            format!("plane/control/zone/{zone}/ledger/{other_ledger}"),
+            format!("plane/control/tenant/application/profile/native/zone/{zone}/ledger/{UNKNOWN}"),
+            UNKNOWN,
+        ),
+        (
+            format!(
+                "plane/control/tenant/application/profile/native/zone/{zone}/ledger/{other_ledger}"
+            ),
             other_ledger.as_str(),
         ),
     ] {
@@ -260,12 +291,12 @@ fn a_hold_on_ids_the_catalog_does_not_hold_is_refused() {
     json(&add(
         &dir,
         volume,
-        &format!("plane/control/zone/{other_zone}"),
+        &format!("plane/control/tenant/application/profile/native/zone/{other_zone}"),
     ));
     json(&add(
         &dir,
         volume,
-        &format!("plane/control/zone/{zone}/ledger/{ledger}"),
+        &format!("plane/control/tenant/application/profile/native/zone/{zone}/ledger/{ledger}"),
     ));
     let listed = json(&run(
         &dir,
@@ -286,7 +317,7 @@ fn a_hold_removed_outside_a_release_is_named_by_list_and_verify() {
     let added = json(&add(
         &dir,
         volume,
-        &format!("plane/control/zone/{zone}/ledger/{ledger}"),
+        &format!("plane/control/tenant/application/profile/native/zone/{zone}/ledger/{ledger}"),
     ));
     let id = added["id"].as_str().expect("an id").to_owned();
 
@@ -333,8 +364,9 @@ fn a_hold_lifted_with_its_index_rewritten_is_named_by_list_and_verify() {
     let holds = volume.join("host").join("holds");
     let volume = volume.to_str().expect("a path");
     let id_of = |output: &Output| json(output)["id"].as_str().expect("an id").to_owned();
-    let on_ledger = format!("plane/control/zone/{zone}/ledger/{ledger}");
-    let on_zone = format!("plane/control/zone/{zone}");
+    let on_ledger =
+        format!("plane/control/tenant/application/profile/native/zone/{zone}/ledger/{ledger}");
+    let on_zone = format!("plane/control/tenant/application/profile/native/zone/{zone}");
     let removed = id_of(&add(&dir, volume, &on_ledger));
     let moved = id_of(&add(&dir, volume, &on_zone));
     // Released, then added again: both agree with the trail.

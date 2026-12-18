@@ -21,25 +21,17 @@
 //! | `a_deletion_asks_first`      | a deletion its guard refuses deletes nothing                  |
 //! | `a_deletion_takes_the_keys`  | a deleted account's keys name nothing                         |
 //! | `an_operation_changes_once`  | a change made in an operation is found by it, and is its only one |
+//! | `a_deleted_tenant_is_removed`| a tenant's accounts and keys go whole, another's stay; never a fixed tenant's |
 
 #![allow(clippy::expect_used, clippy::panic)]
 
 use std::sync::Arc;
 
-use permguard_core::authz::{Selector, TokenScope, operations};
+use permguard_core::identifier::Tenant;
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
 
-use super::{
-    ADMIN, AccessKey, Account, AccountStore, AccountsError, MAX_LIVE_KEYS, Status, admin_scopes,
-};
-
-fn scope(operations: &[&str], selector: &str) -> TokenScope {
-    TokenScope {
-        operations: operations.iter().map(|op| (*op).to_owned()).collect(),
-        selector: Selector::parse(selector).expect("a selector"),
-    }
-}
+use super::{ADMIN, AccessKey, Account, AccountStore, AccountsError, MAX_LIVE_KEYS, Status};
 
 fn key(id: &str) -> AccessKey {
     AccessKey {
@@ -59,8 +51,14 @@ fn allowed(_: &Account) -> Result<(), AccountsError> {
     Ok(())
 }
 
+/// The account `name` of the tenant `application`, or `administration`'s `admin`.
 fn held<S: AccountStore + ?Sized>(store: &S, name: &str) -> Option<Account> {
-    store.get(name).expect("the account reads")
+    let tenant = if name == ADMIN {
+        Tenant::Administration
+    } else {
+        Tenant::Application
+    };
+    store.get(tenant, name).expect("the account reads")
 }
 
 /// How a suite runs something inside one operation of the mutation engine: the token it is
@@ -81,12 +79,57 @@ pub fn run<S: AccountStore + ?Sized>(make: &dyn Fn() -> Arc<S>, operate: Operate
     the_administrator_stays(&*make());
     a_deletion_asks_first(&*make());
     a_deletion_takes_the_keys(&*make());
+    a_deleted_tenant_is_removed(&*make());
+}
+
+/// Tenants on the volume, deleting a tenant (D-885): every account of a deleted tenant goes, its
+/// keys with it, and no other tenant's; a fixed tenant's accounts are never removed whole.
+fn a_deleted_tenant_is_removed<S: AccountStore + ?Sized>(store: &S) {
+    let gone = Tenant::parse("0198f2aa-0000-7000-8000-0000000000d1").expect("a tenant");
+    let mut theirs = Account::new(gone, "payroll", "", 10);
+    theirs.keys.push(key("pgak_AAAAAAAAAAAAAAAAAAAA"));
+    store.create(None, theirs, "test", 10).expect("written");
+    store
+        .create(None, Account::new(gone, "ledger", "", 10), "test", 10)
+        .expect("written");
+    let kept = store
+        .create(
+            None,
+            Account::new(Tenant::Application, "billing", "", 10),
+            "test",
+            10,
+        )
+        .expect("written");
+    for fixed in [Tenant::Administration, Tenant::Application] {
+        assert!(matches!(
+            store.remove_tenant(fixed),
+            Err(AccountsError::Invalid(_))
+        ));
+    }
+    assert_eq!(store.remove_tenant(gone).expect("removed"), 2);
+    assert!(store.list(gone).expect("the list reads").is_empty());
+    assert!(!store.tenants().expect("the tenants read").contains(&gone));
+    assert!(
+        store
+            .by_access_key("pgak_AAAAAAAAAAAAAAAAAAAA")
+            .expect("the key reads")
+            .is_none(),
+        "a removed account's key names nothing"
+    );
+    assert_eq!(held(store, "billing").as_ref(), Some(&kept));
+    assert_eq!(store.remove_tenant(gone).expect("nothing more"), 0);
 }
 
 fn an_empty_store<S: AccountStore + ?Sized>(store: &S) {
     assert_eq!(revision(store), 0);
     assert_eq!(store.count().expect("the count reads"), 0);
-    assert!(store.list().expect("the list reads").is_empty());
+    assert!(store.tenants().expect("the tenants read").is_empty());
+    assert!(
+        store
+            .list(Tenant::Application)
+            .expect("the list reads")
+            .is_empty()
+    );
     assert!(held(store, "billing").is_none());
     assert!(
         store
@@ -103,12 +146,7 @@ fn an_empty_store<S: AccountStore + ?Sized>(store: &S) {
 }
 
 fn what_is_written_is_read<S: AccountStore + ?Sized>(store: &S) {
-    let billing = Account::new(
-        "billing",
-        "the billing service",
-        vec![scope(&[operations::DECISION_EVALUATE], "plane/data/*")],
-        10,
-    );
+    let billing = Account::new(Tenant::Application, "billing", "the billing service", 10);
     let written = store.create(None, billing, "test", 10).expect("written");
     assert_eq!(written.revision, 1);
     assert_eq!(written.created_at, 10);
@@ -118,6 +156,7 @@ fn what_is_written_is_read<S: AccountStore + ?Sized>(store: &S) {
     let changed = store
         .update(
             None,
+            Tenant::Application,
             "billing",
             &|held| {
                 let mut changed = held.clone();
@@ -137,7 +176,18 @@ fn what_is_written_is_read<S: AccountStore + ?Sized>(store: &S) {
     let read = held(store, "billing").expect("held");
     assert_eq!(read, changed);
     assert_eq!(store.count().expect("the count reads"), 1);
-    assert_eq!(store.list().expect("the list reads"), vec![changed.clone()]);
+    assert_eq!(
+        store.list(Tenant::Application).expect("the list reads"),
+        vec![changed.clone()]
+    );
+    assert_eq!(store.tenants().expect("read"), vec![Tenant::Application]);
+    assert!(
+        store
+            .list(Tenant::Administration)
+            .expect("the list reads")
+            .is_empty(),
+        "one tenant's listing never reads another's"
+    );
     let (account, found) = store
         .by_access_key("pgak_AAAAAAAAAAAAAAAAAAAA")
         .expect("the key reads")
@@ -149,30 +199,44 @@ fn what_is_written_is_read<S: AccountStore + ?Sized>(store: &S) {
 fn the_revision_counts_changes<S: AccountStore + ?Sized>(store: &S) {
     for (at, name) in ["one", "two", "three"].into_iter().enumerate() {
         let written = store
-            .create(None, Account::new(name, "", Vec::new(), 1), "test", 1)
+            .create(
+                None,
+                Account::new(Tenant::Application, name, "", 1),
+                "test",
+                1,
+            )
             .expect("written");
         assert_eq!(written.revision, at as u64 + 1);
         assert_eq!(revision(store), at as u64 + 1);
     }
     store
-        .delete(None, "two", &allowed, "test", 2)
+        .delete(None, Tenant::Application, "two", &allowed, "test", 2)
         .expect("deleted");
     assert_eq!(revision(store), 4);
     // A refusal changes nothing, the revision included.
-    assert!(store.delete(None, "two", &allowed, "test", 3).is_err());
     assert!(
         store
-            .create(None, Account::new("Upper", "", Vec::new(), 3), "test", 3)
+            .delete(None, Tenant::Application, "two", &allowed, "test", 3)
+            .is_err()
+    );
+    assert!(
+        store
+            .create(
+                None,
+                Account::new(Tenant::Application, "Upper", "", 3),
+                "test",
+                3
+            )
             .is_err()
     );
     assert_eq!(revision(store), 4);
     let names: Vec<String> = store
-        .list()
+        .list(Tenant::Application)
         .expect("the list reads")
         .into_iter()
         .map(|account| account.name)
         .collect();
-    assert_eq!(names, vec!["one", "three"], "the list is by name");
+    assert_eq!(names, vec!["one", "three"], "the list is by key");
 }
 
 fn the_invalid_is_refused<S: AccountStore + ?Sized>(store: &S) {
@@ -180,7 +244,7 @@ fn the_invalid_is_refused<S: AccountStore + ?Sized>(store: &S) {
     for bad in ["", "Upper", "-dash", long.as_str(), "sp ace"] {
         assert!(
             matches!(
-                store.create(None, Account::new(bad, "", Vec::new(), 1), "t", 1),
+                store.create(None, Account::new(Tenant::Application, bad, "", 1), "t", 1),
                 Err(AccountsError::Invalid(_))
             ),
             "the name {bad:?}"
@@ -189,24 +253,39 @@ fn the_invalid_is_refused<S: AccountStore + ?Sized>(store: &S) {
     assert!(matches!(
         store.create(
             None,
-            Account::new("a", &"d".repeat(1_025), Vec::new(), 1),
+            Account::new(Tenant::Application, "a", &"d".repeat(1_025), 1),
             "t",
             1
         ),
         Err(AccountsError::Invalid(_))
     ));
-    // An operation outside the registry, one that never applies where it is placed, none.
-    for scopes in [
-        vec![scope(&["nothing.at.all"], "plane/data/*")],
-        vec![scope(&[operations::DECISION_EVALUATE], "plane/control/*")],
-        vec![scope(&[], "plane/data/*")],
-    ] {
-        assert!(matches!(
-            store.create(None, Account::new("a", "", scopes, 1), "t", 1),
-            Err(AccountsError::Invalid(_))
-        ));
-    }
-    let mut crowded = Account::new("crowded", "", Vec::new(), 1);
+    // A name unique within its tenant only.
+    store
+        .create(
+            None,
+            Account::new(Tenant::Application, "same", "", 1),
+            "t",
+            1,
+        )
+        .expect("one tenant's");
+    store
+        .create(
+            None,
+            Account::new(Tenant::Administration, "same", "", 1),
+            "t",
+            1,
+        )
+        .expect("another tenant's, the same name");
+    assert!(matches!(
+        store.create(
+            None,
+            Account::new(Tenant::Application, "same", "", 1),
+            "t",
+            1
+        ),
+        Err(AccountsError::Conflict(_))
+    ));
+    let mut crowded = Account::new(Tenant::Application, "crowded", "", 1);
     crowded.keys = (0..=MAX_LIVE_KEYS)
         .map(|at| key(&format!("pgak_{}", ["A", "B", "C", "D"][at % 4].repeat(20))))
         .collect();
@@ -214,15 +293,15 @@ fn the_invalid_is_refused<S: AccountStore + ?Sized>(store: &S) {
         store.create(None, crowded, "t", 1),
         Err(AccountsError::Conflict(_))
     ));
-    assert_eq!(revision(store), 0, "a refusal writes nothing");
-    assert_eq!(store.count().expect("the count reads"), 0);
+    assert_eq!(revision(store), 2, "a refusal writes nothing");
+    assert_eq!(store.count().expect("the count reads"), 2);
 }
 
 fn a_key_names_one_account<S: AccountStore + ?Sized>(store: &S) {
-    let mut one = Account::new("one", "", Vec::new(), 1);
+    let mut one = Account::new(Tenant::Application, "one", "", 1);
     one.keys = vec![key("pgak_AAAAAAAAAAAAAAAAAAAA")];
     store.create(None, one, "t", 1).expect("written");
-    let mut other = Account::new("other", "", Vec::new(), 1);
+    let mut other = Account::new(Tenant::Application, "other", "", 1);
     other.keys = vec![key("pgak_AAAAAAAAAAAAAAAAAAAA")];
     assert!(matches!(
         store.create(None, other, "t", 1),
@@ -231,11 +310,17 @@ fn a_key_names_one_account<S: AccountStore + ?Sized>(store: &S) {
     assert!(held(store, "other").is_none());
     // Nor by a change of an account that is held.
     store
-        .create(None, Account::new("other", "", Vec::new(), 2), "t", 2)
+        .create(
+            None,
+            Account::new(Tenant::Application, "other", "", 2),
+            "t",
+            2,
+        )
         .expect("written");
     assert!(matches!(
         store.update(
             None,
+            Tenant::Application,
             "other",
             &|held| {
                 let mut changed = held.clone();
@@ -255,6 +340,7 @@ fn a_key_names_one_account<S: AccountStore + ?Sized>(store: &S) {
     store
         .update(
             None,
+            Tenant::Application,
             "one",
             &|held| {
                 let mut changed = held.clone();
@@ -269,7 +355,12 @@ fn a_key_names_one_account<S: AccountStore + ?Sized>(store: &S) {
 
 fn a_change_reads_its_account<S: AccountStore + ?Sized>(store: &S) {
     let first = store
-        .create(None, Account::new("billing", "", Vec::new(), 1), "t", 1)
+        .create(
+            None,
+            Account::new(Tenant::Application, "billing", "", 1),
+            "t",
+            1,
+        )
         .expect("written");
     // Two changes decided from one read of the account: each is given the account as it
     // stands when it is applied, so the second does not undo the first.
@@ -284,11 +375,11 @@ fn a_change_reads_its_account<S: AccountStore + ?Sized>(store: &S) {
         Ok(changed)
     };
     let keyed = store
-        .update(None, "billing", &add_key, "t", 2)
+        .update(None, Tenant::Application, "billing", &add_key, "t", 2)
         .expect("a key added");
     assert_eq!(keyed.revision, first.revision + 1);
     let described = store
-        .update(None, "billing", &describe, "t", 3)
+        .update(None, Tenant::Application, "billing", &describe, "t", 3)
         .expect("described");
     assert_eq!(described.keys.len(), 1, "the key added before is kept");
     assert_eq!(described.description, "described");
@@ -300,6 +391,7 @@ fn a_change_reads_its_account<S: AccountStore + ?Sized>(store: &S) {
     let seen = std::cell::Cell::new(0);
     let refused = store.update(
         None,
+        Tenant::Application,
         "billing",
         &|held| {
             seen.set(held.revision);
@@ -316,6 +408,7 @@ fn a_change_reads_its_account<S: AccountStore + ?Sized>(store: &S) {
     let renamed = store
         .update(
             None,
+            Tenant::Application,
             "billing",
             &|held| {
                 let mut changed = held.clone();
@@ -335,6 +428,7 @@ fn a_change_reads_its_account<S: AccountStore + ?Sized>(store: &S) {
     assert!(matches!(
         store.update(
             None,
+            Tenant::Application,
             "billing",
             &|held| {
                 let mut changed = held.clone();
@@ -350,11 +444,16 @@ fn a_change_reads_its_account<S: AccountStore + ?Sized>(store: &S) {
 
     // An account that is not held is not changed, and one that is held is not made again.
     assert!(matches!(
-        store.update(None, "nobody", &describe, "t", 7),
+        store.update(None, Tenant::Application, "nobody", &describe, "t", 7),
         Err(AccountsError::NotFound(_))
     ));
     assert!(matches!(
-        store.create(None, Account::new("billing", "", Vec::new(), 7), "t", 7),
+        store.create(
+            None,
+            Account::new(Tenant::Application, "billing", "", 7),
+            "t",
+            7
+        ),
         Err(AccountsError::Conflict(_))
     ));
     assert_eq!(revision(store), renamed.revision);
@@ -367,7 +466,12 @@ fn changes_together_all_hold<S: AccountStore + ?Sized>(store: &S) {
     const THREADS: u64 = 8;
     const EACH: u64 = 25;
     let made = store
-        .create(None, Account::new("counter", "0", Vec::new(), 1), "t", 1)
+        .create(
+            None,
+            Account::new(Tenant::Application, "counter", "0", 1),
+            "t",
+            1,
+        )
         .expect("written");
     let count_up = |held: &Account| {
         let count: u64 = held
@@ -383,7 +487,7 @@ fn changes_together_all_hold<S: AccountStore + ?Sized>(store: &S) {
             scope.spawn(|| {
                 for _ in 0..EACH {
                     store
-                        .update(None, "counter", &count_up, "t", 2)
+                        .update(None, Tenant::Application, "counter", &count_up, "t", 2)
                         .expect("a change that arrives with others is applied");
                 }
             });
@@ -401,15 +505,20 @@ fn changes_together_all_hold<S: AccountStore + ?Sized>(store: &S) {
 
 fn the_administrator_stays<S: AccountStore + ?Sized>(store: &S) {
     store
-        .create(None, Account::new(ADMIN, "", admin_scopes(), 1), "t", 1)
+        .create(
+            None,
+            Account::new(Tenant::Administration, ADMIN, "", 1),
+            "t",
+            1,
+        )
         .expect("the administrator");
     assert!(matches!(
-        store.delete(None, ADMIN, &allowed, "t", 2),
+        store.delete(None, Tenant::Administration, "admin", &allowed, "t", 2),
         Err(AccountsError::Conflict(_))
     ));
     assert!(held(store, ADMIN).is_some());
     assert!(matches!(
-        store.delete(None, "nobody", &allowed, "t", 2),
+        store.delete(None, Tenant::Application, "nobody", &allowed, "t", 2),
         Err(AccountsError::NotFound(_))
     ));
     assert_eq!(revision(store), 1);
@@ -417,11 +526,17 @@ fn the_administrator_stays<S: AccountStore + ?Sized>(store: &S) {
 
 fn a_deletion_asks_first<S: AccountStore + ?Sized>(store: &S) {
     let written = store
-        .create(None, Account::new("billing", "", Vec::new(), 1), "t", 1)
+        .create(
+            None,
+            Account::new(Tenant::Application, "billing", "", 1),
+            "t",
+            1,
+        )
         .expect("written");
     let seen = std::cell::Cell::new(0);
     let refused = store.delete(
         None,
+        Tenant::Application,
         "billing",
         &|held| {
             seen.set(held.revision);
@@ -437,11 +552,11 @@ fn a_deletion_asks_first<S: AccountStore + ?Sized>(store: &S) {
 }
 
 fn a_deletion_takes_the_keys<S: AccountStore + ?Sized>(store: &S) {
-    let mut one = Account::new("one", "", Vec::new(), 1);
+    let mut one = Account::new(Tenant::Application, "one", "", 1);
     one.keys = vec![key("pgak_AAAAAAAAAAAAAAAAAAAA")];
     store.create(None, one, "t", 1).expect("written");
     store
-        .delete(None, "one", &allowed, "t", 2)
+        .delete(None, Tenant::Application, "one", &allowed, "t", 2)
         .expect("deleted");
     assert!(held(store, "one").is_none());
     assert!(
@@ -452,7 +567,12 @@ fn a_deletion_takes_the_keys<S: AccountStore + ?Sized>(store: &S) {
     );
     // The name is free again, and the account made under it is a new one.
     let again = store
-        .create(None, Account::new("one", "", Vec::new(), 3), "t", 3)
+        .create(
+            None,
+            Account::new(Tenant::Application, "one", "", 3),
+            "t",
+            3,
+        )
         .expect("written again");
     assert_eq!(again.revision, 3);
     assert_eq!(again.created_at, 3);
@@ -461,7 +581,12 @@ fn a_deletion_takes_the_keys<S: AccountStore + ?Sized>(store: &S) {
 fn an_operation_changes_once<S: AccountStore + ?Sized>(store: &S, operate: Operate<'_>) {
     // Outside an operation, nothing is recorded of one.
     store
-        .create(None, Account::new("plain", "", Vec::new(), 1), "t", 1)
+        .create(
+            None,
+            Account::new(Tenant::Application, "plain", "", 1),
+            "t",
+            1,
+        )
         .expect("written");
     let describe = |held: &Account| {
         let mut changed = held.clone();
@@ -473,7 +598,7 @@ fn an_operation_changes_once<S: AccountStore + ?Sized>(store: &S, operate: Opera
         let written = store
             .create(
                 Some(applying),
-                Account::new("made", "", Vec::new(), 2),
+                Account::new(Tenant::Application, "made", "", 2),
                 "t",
                 2,
             )
@@ -483,27 +608,48 @@ fn an_operation_changes_once<S: AccountStore + ?Sized>(store: &S, operate: Opera
             store
                 .operation(&applying.operation_id())
                 .expect("the operation reads"),
-            Some((written.revision, "made".to_owned()))
+            Some((written.revision, "application/made".to_owned()))
         );
         // An operation changes the accounts once: a second change in it is refused, whatever
         // it is, and writes nothing.
         let before = revision(store);
         assert!(matches!(
-            store.update(Some(applying), "made", &describe, "t", 3),
+            store.update(
+                Some(applying),
+                Tenant::Application,
+                "made",
+                &describe,
+                "t",
+                3
+            ),
             Err(AccountsError::Conflict(_))
         ));
         assert!(matches!(
-            store.update(Some(applying), "plain", &describe, "t", 3),
+            store.update(
+                Some(applying),
+                Tenant::Application,
+                "plain",
+                &describe,
+                "t",
+                3
+            ),
             Err(AccountsError::Conflict(_))
         ));
         assert!(matches!(
-            store.delete(Some(applying), "plain", &allowed, "t", 3),
+            store.delete(
+                Some(applying),
+                Tenant::Application,
+                "plain",
+                &allowed,
+                "t",
+                3
+            ),
             Err(AccountsError::Conflict(_))
         ));
         assert!(matches!(
             store.create(
                 Some(applying),
-                Account::new("other", "", Vec::new(), 3),
+                Account::new(Tenant::Application, "other", "", 3),
                 "t",
                 3
             ),
@@ -516,7 +662,7 @@ fn an_operation_changes_once<S: AccountStore + ?Sized>(store: &S, operate: Opera
     // It is still found once the operation has ended: what recovery reads.
     assert_eq!(
         store.operation(&operation).expect("the operation reads"),
-        Some((made_at, "made".to_owned()))
+        Some((made_at, "application/made".to_owned()))
     );
     assert_eq!(held(store, "plain").expect("held").description, "");
     assert!(held(store, "other").is_none());
@@ -525,7 +671,14 @@ fn an_operation_changes_once<S: AccountStore + ?Sized>(store: &S, operate: Opera
     let mut deleted = None;
     operate(&mut |applying| {
         store
-            .delete(Some(applying), "made", &allowed, "t", 4)
+            .delete(
+                Some(applying),
+                Tenant::Application,
+                "made",
+                &allowed,
+                "t",
+                4,
+            )
             .expect("deleted in its own operation");
         deleted = Some(applying.operation_id());
     });
@@ -533,7 +686,7 @@ fn an_operation_changes_once<S: AccountStore + ?Sized>(store: &S, operate: Opera
     assert_ne!(deleted, operation);
     assert_eq!(
         store.operation(&deleted).expect("the operation reads"),
-        Some((revision(store), "made".to_owned()))
+        Some((revision(store), "application/made".to_owned()))
     );
     assert!(held(store, "made").is_none());
 }

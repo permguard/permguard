@@ -6,7 +6,6 @@
 //! The commitment is written once: the table holds one row, by its key, so of the commitments
 //! that arrive together, on any instance, one is written whatever each names.
 
-use permguard_core::authz::Principal;
 use permguard_host::authz::store::{AuthzError, Bootstrap, BootstrapStore, bootstrap_principal};
 use permguard_host::operations::mutation::Applying;
 use postgres::error::SqlState;
@@ -38,9 +37,15 @@ fn held(unit: &Unit) -> Result<Option<Bootstrap>, Failure<AuthzError>> {
             "the bootstrap commitment held does not read as one".to_owned(),
         ))
     };
+    // The principal is the fingerprint's: one written for another is no commitment.
+    let fingerprint: String = row.get(1);
+    let principal = bootstrap_principal(&fingerprint).map_err(|_| unread())?;
+    if principal.to_string() != row.get::<_, String>(0) {
+        return Err(unread());
+    }
     Ok(Some(Bootstrap {
-        principal: Principal::new(row.get::<_, String>(0)).map_err(|_| unread())?,
-        fingerprint: row.get(1),
+        principal,
+        fingerprint,
         created_at: u64::try_from(row.get::<_, i64>(2)).map_err(|_| unread())?,
     }))
 }
@@ -62,7 +67,7 @@ impl PostgresBootstrap {
                 "INSERT INTO permguard_bootstrap (principal, fingerprint, created_at)
                  VALUES ($1, $2, $3)",
                 &[
-                    &commitment.principal.as_str(),
+                    &commitment.principal.to_string(),
                     &commitment.fingerprint,
                     &created_at,
                 ],
@@ -109,7 +114,7 @@ impl BootstrapStore for PostgresBootstrap {
             match unit.execute(
                 "INSERT INTO permguard_bootstrap (principal, fingerprint, created_at)
                  VALUES ($1, $2, $3)",
-                &[&principal.as_str(), &commitment.fingerprint, &created_at],
+                &[&principal.to_string(), &commitment.fingerprint, &created_at],
             ) {
                 Ok(_) => Ok((commitment.clone(), true)),
                 // Another instance committed between the read and the write: the database could

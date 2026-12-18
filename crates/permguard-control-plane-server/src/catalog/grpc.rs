@@ -13,16 +13,36 @@ use crate::v1;
 use crate::v1::zone_catalog_server::ZoneCatalog;
 use crate::wire;
 
-use super::{CatalogFacade, exports, imports, ledgers, zones};
+use super::{CatalogFacade, ZoneRef, exports, imports, ledgers, zones};
 
 fn wire_zone(zone: permguard_core::Zone) -> v1::Zone {
     v1::Zone {
         id: zone.id,
         name: zone.name,
+        tenant: zone.tenant.to_string(),
         created_at: zone.created_at,
         updated_at: zone.updated_at,
         revision: zone.revision,
     }
+}
+
+/// A change of a zone, on the wire: how far it went, and the zone.
+fn wire_changed(changed: zones::ZoneChanged) -> v1::ZoneResponse {
+    v1::ZoneResponse {
+        zone: Some(wire_zone(changed.zone)),
+        answer: Some(super::fences::wire_management(changed.answer)),
+    }
+}
+
+/// The zone a request names, under the tenant it names: `application` when empty (Tenants).
+fn zone_ref<'a>(
+    facade: &CatalogFacade,
+    tenant: &str,
+    zone: &'a str,
+) -> Result<ZoneRef<'a>, Status> {
+    super::tenant_of(Some(tenant))
+        .map(|tenant| ZoneRef::new(tenant, zone))
+        .map_err(|error| facade.refuse(error))
 }
 
 /// A change's expected revision over gRPC, where 0 is none: required (WP-7.3a).
@@ -111,14 +131,18 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         request: Request<v1::CreateZoneRequest>,
     ) -> Answer<v1::ZoneResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let request = request.into_inner();
-        let zone = zones::create(&self.0, &actor, &request.name, &request.request_id)
+        let tenant =
+            super::tenant_of(Some(&request.tenant)).map_err(|error| self.0.refuse(error))?;
+        let changed = zones::create(&self.0, &actor, &request.name, tenant, &idempotency)
             .await
             .map_err(|error| self.0.refuse(error))?;
 
-        Ok(Response::new(v1::ZoneResponse {
-            zone: Some(wire_zone(zone)),
-        }))
+        Ok(Response::new(wire_changed(changed)))
     }
 
     async fn list_zones(
@@ -127,24 +151,38 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
     ) -> Answer<v1::ListZonesResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let asked = request.into_inner();
-        let zones = zones::list(
+        let tenant = match asked.tenant.as_str() {
+            "" => None,
+            named => Some(super::tenant_of(Some(named)).map_err(|error| self.0.refuse(error))?),
+        };
+        let page = zones::list(
             &self.0,
             &actor,
-            super::ListWindow::of(asked.page, asked.size),
+            tenant,
+            super::Page {
+                page_size: (asked.page_size > 0).then_some(asked.page_size),
+                page_token: Some(asked.page_token.as_str()),
+            },
         )
         .map_err(|error| self.0.refuse(error))?;
 
         Ok(Response::new(v1::ListZonesResponse {
-            zones: zones.into_iter().map(wire_zone).collect(),
+            zones: page.zones.into_iter().map(wire_zone).collect(),
+            next_page_token: page.next_page_token,
         }))
     }
 
-    async fn get_zone(&self, request: Request<v1::GetZoneRequest>) -> Answer<v1::ZoneResponse> {
+    async fn get_zone(&self, request: Request<v1::GetZoneRequest>) -> Answer<v1::GetZoneResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
-        let zone = zones::get(&self.0, &actor, &request.into_inner().zone)
-            .map_err(|error| self.0.refuse(error))?;
+        let request = request.into_inner();
+        let zone = zones::get(
+            &self.0,
+            &actor,
+            zone_ref(&self.0, &request.tenant, &request.zone)?,
+        )
+        .map_err(|error| self.0.refuse(error))?;
 
-        Ok(Response::new(v1::ZoneResponse {
+        Ok(Response::new(v1::GetZoneResponse {
             zone: Some(wire_zone(zone)),
         }))
     }
@@ -154,22 +192,24 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         request: Request<v1::RenameZoneRequest>,
     ) -> Answer<v1::ZoneResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let request = request.into_inner();
         let revision = expected(request.expected_revision).map_err(|error| self.0.refuse(error))?;
-        let zone = zones::rename(
+        let changed = zones::rename(
             &self.0,
             &actor,
-            &request.zone,
+            zone_ref(&self.0, &request.tenant, &request.zone)?,
             &request.name,
             revision,
-            &request.request_id,
+            &idempotency,
         )
         .await
         .map_err(|error| self.0.refuse(error))?;
 
-        Ok(Response::new(v1::ZoneResponse {
-            zone: Some(wire_zone(zone)),
-        }))
+        Ok(Response::new(wire_changed(changed)))
     }
 
     async fn delete_zone(
@@ -177,21 +217,23 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         request: Request<v1::DeleteZoneRequest>,
     ) -> Answer<v1::ZoneResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let request = request.into_inner();
         let revision = expected(request.expected_revision).map_err(|error| self.0.refuse(error))?;
-        let zone = zones::delete(
+        let changed = zones::delete(
             &self.0,
             &actor,
-            &request.zone,
+            zone_ref(&self.0, &request.tenant, &request.zone)?,
             revision,
-            &request.request_id,
+            &idempotency,
         )
         .await
         .map_err(|error| self.0.refuse(error))?;
 
-        Ok(Response::new(v1::ZoneResponse {
-            zone: Some(wire_zone(zone)),
-        }))
+        Ok(Response::new(wire_changed(changed)))
     }
 
     async fn create_ledger(
@@ -199,13 +241,17 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         request: Request<v1::CreateLedgerRequest>,
     ) -> Answer<v1::LedgerResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let request = request.into_inner();
         let ledger = ledgers::create(
             &self.0,
             &actor,
-            &request.zone,
+            zone_ref(&self.0, &request.tenant, &request.zone)?,
             &request.name,
-            &request.request_id,
+            &idempotency,
         )
         .await
         .map_err(|error| self.0.refuse(error))?;
@@ -224,7 +270,7 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         let ledgers = ledgers::list(
             &self.0,
             &actor,
-            &asked.zone,
+            zone_ref(&self.0, &asked.tenant, &asked.zone)?,
             super::ListWindow::of(asked.page, asked.size),
         )
         .map_err(|error| self.0.refuse(error))?;
@@ -240,8 +286,13 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
     ) -> Answer<v1::LedgerResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let request = request.into_inner();
-        let served = ledgers::get_served(&self.0, &actor, &request.zone, &request.ledger)
-            .map_err(|error| self.0.refuse(error))?;
+        let served = ledgers::get_served(
+            &self.0,
+            &actor,
+            zone_ref(&self.0, &request.tenant, &request.zone)?,
+            &request.ledger,
+        )
+        .map_err(|error| self.0.refuse(error))?;
         let mut ledger = wire_ledger(served.ledger);
         ledger.serving_members = served
             .serving_members
@@ -259,16 +310,20 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         request: Request<v1::RenameLedgerRequest>,
     ) -> Answer<v1::LedgerResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let request = request.into_inner();
         let revision = expected(request.expected_revision).map_err(|error| self.0.refuse(error))?;
         let ledger = ledgers::rename(
             &self.0,
             &actor,
-            &request.zone,
+            zone_ref(&self.0, &request.tenant, &request.zone)?,
             &request.ledger,
             &request.name,
             revision,
-            &request.request_id,
+            &idempotency,
         )
         .await
         .map_err(|error| self.0.refuse(error))?;
@@ -283,15 +338,19 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         request: Request<v1::DeleteLedgerRequest>,
     ) -> Answer<v1::LedgerResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let request = request.into_inner();
         let revision = expected(request.expected_revision).map_err(|error| self.0.refuse(error))?;
         let ledger = ledgers::delete(
             &self.0,
             &actor,
-            &request.zone,
+            zone_ref(&self.0, &request.tenant, &request.zone)?,
             &request.ledger,
             revision,
-            &request.request_id,
+            &idempotency,
         )
         .await
         .map_err(|error| self.0.refuse(error))?;
@@ -307,14 +366,23 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
     ) -> Answer<v1::ExportResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let request = request.into_inner();
-        let exported = exports::ledger(&self.0, &actor, &request.zone, &request.ledger)
-            .await
-            .map_err(|error| self.0.refuse(error))?;
+        let exported = exports::ledger(
+            &self.0,
+            &actor,
+            zone_ref(&self.0, &request.tenant, &request.zone)?,
+            &request.ledger,
+        )
+        .await
+        .map_err(|error| self.0.refuse(error))?;
         Ok(Response::new(wire_export(exported)))
     }
 
     async fn import(&self, request: Request<v1::ImportRequest>) -> Answer<v1::ImportResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let request = request.into_inner();
         let mode = imports::Mode::parse(&request.mode).ok_or_else(|| {
             self.0.refuse(
@@ -329,11 +397,11 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         let imported = imports::import(
             &self.0,
             &actor,
-            &request.zone,
+            zone_ref(&self.0, &request.tenant, &request.zone)?,
             imports::Request {
                 mode,
                 name: (!request.name.is_empty()).then_some(request.name.as_str()),
-                request_id: &request.request_id,
+                idempotency: &idempotency,
                 archive: &request.archive,
                 bundle_manifest: &request.bundle_manifest,
                 bundle_items: &request.bundle_items,
@@ -377,9 +445,13 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
     ) -> Answer<v1::ExportResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
         let request = request.into_inner();
-        let exported = exports::zone(&self.0, &actor, &request.zone)
-            .await
-            .map_err(|error| self.0.refuse(error))?;
+        let exported = exports::zone(
+            &self.0,
+            &actor,
+            zone_ref(&self.0, &request.tenant, &request.zone)?,
+        )
+        .await
+        .map_err(|error| self.0.refuse(error))?;
         Ok(Response::new(wire_export(exported)))
     }
 
@@ -388,15 +460,19 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         request: Request<v1::ArchiveLedgerRequest>,
     ) -> Answer<v1::LedgerResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let request = request.into_inner();
         let revision = expected(request.expected_revision).map_err(|error| self.0.refuse(error))?;
         let ledger = ledgers::archive(
             &self.0,
             &actor,
-            &request.zone,
+            zone_ref(&self.0, &request.tenant, &request.zone)?,
             &request.ledger,
             revision,
-            &request.request_id,
+            &idempotency,
         )
         .await
         .map_err(|error| self.0.refuse(error))?;
@@ -411,15 +487,19 @@ impl ZoneCatalog for crate::served::Served<CatalogFacade> {
         request: Request<v1::RestoreLedgerRequest>,
     ) -> Answer<v1::LedgerResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let request = request.into_inner();
         let revision = expected(request.expected_revision).map_err(|error| self.0.refuse(error))?;
         let ledger = ledgers::restore(
             &self.0,
             &actor,
-            &request.zone,
+            zone_ref(&self.0, &request.tenant, &request.zone)?,
             &request.ledger,
             revision,
-            &request.request_id,
+            &idempotency,
         )
         .await
         .map_err(|error| self.0.refuse(error))?;
@@ -437,7 +517,8 @@ mod tests {
     use std::sync::Arc;
 
     use permguard_core::authz::{
-        Actor, ActorContext, Credential, Principal, Selector, TokenGrant, TokenScope, operations,
+        Actor, ActorContext, AuthorizationDetail, Credential, Principal, Selector, TokenGrant,
+        operations,
     };
     use permguard_core::{Catalog as _, Disclosure};
     use permguard_host::composition::Authorization;
@@ -458,7 +539,14 @@ mod tests {
 
     fn actor(principal: &str) -> Arc<Actor> {
         Arc::new(Actor::Authenticated(ActorContext::new(
-            Principal::new(principal).expect("a principal"),
+            Principal::of_subject(
+                "https://authority.test",
+                &format!(
+                    "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{}",
+                    principal.strip_prefix("sa:").unwrap_or(principal)
+                ),
+            )
+            .expect("a principal"),
             Credential::Certificate,
             None,
         )))
@@ -467,10 +555,22 @@ mod tests {
     /// The bearer of a token holding `operations` on `selector`.
     fn bearer(principal: &str, operations: &[&str], selector: &str) -> Arc<Actor> {
         Arc::new(Actor::Authenticated(ActorContext::of_token(
-            Principal::new(principal).expect("a principal"),
+            Principal::of_subject(
+                "https://authority.test",
+                &format!(
+                    "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{}",
+                    principal.strip_prefix("sa:").unwrap_or(principal)
+                ),
+            )
+            .expect("a principal"),
             TokenGrant {
-                scopes: vec![TokenScope {
-                    operations: operations.iter().map(|op| (*op).to_owned()).collect(),
+                tenant: None,
+                expires_at: u64::MAX,
+                degraded: false,
+                audience: "permguard".to_owned(),
+                confirmation: permguard_core::authz::Confirmation::Bearer,
+                details: vec![AuthorizationDetail {
+                    actions: operations.iter().map(|op| (*op).to_owned()).collect(),
                     selector: Selector::parse(selector).expect("a selector"),
                 }],
                 jti: "j".to_owned(),
@@ -482,14 +582,15 @@ mod tests {
         )))
     }
 
-    /// WP-7.3a over gRPC: a change without a request id, or naming revision 0, the field's default
-    /// that names none, is `invalid_argument`; a stale revision is `revision_conflict`,
+    /// WP-7.3a over gRPC: a change whose idempotency key is out of bounds, or naming revision 0,
+    /// the field's default that names none, is `invalid_argument`; a stale revision is `revision_conflict`,
     /// `FAILED_PRECONDITION` as every catalog conflict but `name_taken`; the record answers its
     /// revision.
     #[tokio::test]
-    async fn over_grpc_a_change_names_its_request_id_and_a_revision() {
+    async fn over_grpc_a_change_bounds_its_idempotency_key_and_names_a_revision() {
         let root = scratch("revision");
         let facade = CatalogFacade {
+            fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(Authorization::permissive()),
             mutations: Some(crate::testing::catalog_mutations_for_tests(
@@ -502,6 +603,7 @@ mod tests {
             metrics: permguard_core::Metrics::none(),
             exports: None,
             ledgers: None,
+            witness: None,
         };
         fn request<T>(inner: T) -> Request<T> {
             let mut request = Request::new(inner);
@@ -519,16 +621,18 @@ mod tests {
 
         let refused = crate::served::Served(facade.clone())
             .create_zone(request(v1::CreateZoneRequest {
+                tenant: String::new(),
                 name: "billing".to_owned(),
-                request_id: String::new(),
+                idempotency_key: "a\u{7}b".to_owned(),
             }))
             .await
-            .expect_err("no request id");
+            .expect_err("a key that is not printable");
         assert_eq!(refused.code(), tonic::Code::InvalidArgument);
         let created = crate::served::Served(facade.clone())
             .create_zone(request(v1::CreateZoneRequest {
+                tenant: String::new(),
                 name: "billing".to_owned(),
-                request_id: "r-1".to_owned(),
+                idempotency_key: "r-1".to_owned(),
             }))
             .await
             .expect("created")
@@ -538,9 +642,10 @@ mod tests {
         assert_eq!(created.revision, 1);
 
         let rename = |expected_revision, request_id: &str| v1::RenameZoneRequest {
+            tenant: String::new(),
             zone: "billing".to_owned(),
             name: "finance".to_owned(),
-            request_id: request_id.to_owned(),
+            idempotency_key: request_id.to_owned(),
             expected_revision,
         };
         let refused = crate::served::Served(facade.clone())
@@ -566,8 +671,9 @@ mod tests {
 
         let refused = crate::served::Served(facade.clone())
             .delete_zone(request(v1::DeleteZoneRequest {
+                tenant: String::new(),
                 zone: "finance".to_owned(),
-                request_id: "r-5".to_owned(),
+                idempotency_key: "r-5".to_owned(),
                 expected_revision: 1,
             }))
             .await
@@ -575,12 +681,13 @@ mod tests {
         assert_eq!(code(refused), "revision_conflict");
     }
 
-    /// BUG-0187: over gRPC an `Import` without a `request_id`, empty or blank, is
-    /// `INVALID_ARGUMENT` in both modes, before the archive is read.
+    /// BUG-0187: over gRPC an `Import` without an `idempotency_key`, or with one out of bounds,
+    /// is `INVALID_ARGUMENT` in both modes, before the archive is read.
     #[tokio::test]
-    async fn over_grpc_an_import_names_its_request_id_in_both_modes() {
+    async fn over_grpc_an_import_names_its_idempotency_key_in_both_modes() {
         let fixture = crate::testing::exports::fixture("grpc-import-request-id", 1 << 20);
         let facade = CatalogFacade {
+            fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(Authorization::permissive()),
             mutations: None,
@@ -591,12 +698,14 @@ mod tests {
             metrics: permguard_core::Metrics::none(),
             exports: Some(Arc::new(fixture.exports)),
             ledgers: None,
+            witness: None,
         };
         for mode in ["archive", "re-home"] {
-            for request_id in ["", "   "] {
+            for request_id in ["", "a\u{7}b"] {
                 let mut request = Request::new(v1::ImportRequest {
+                    tenant: String::new(),
                     zone: fixture.zone.id.clone(),
-                    request_id: request_id.to_owned(),
+                    idempotency_key: request_id.to_owned(),
                     mode: mode.to_owned(),
                     name: "evidence".to_owned(),
                     archive: vec![0xa0],
@@ -604,20 +713,18 @@ mod tests {
                     bundle_items: Vec::new(),
                     pin: "p".to_owned(),
                 });
-                request
-                    .extensions_mut()
-                    .insert(actor("spiffe://acme/operator"));
+                request.extensions_mut().insert(actor("operator"));
                 let refused = crate::served::Served(facade.clone())
                     .import(request)
                     .await
-                    .expect_err("no request id");
+                    .expect_err("no usable key");
                 assert_eq!(
                     refused.code(),
                     tonic::Code::InvalidArgument,
                     "{mode} {request_id:?}: {refused:?}"
                 );
                 assert!(
-                    refused.message().contains("request_id"),
+                    refused.message().to_lowercase().contains("idempotency"),
                     "{mode} {request_id:?}: {refused:?}"
                 );
             }
@@ -630,6 +737,7 @@ mod tests {
     async fn a_change_is_authorized_before_its_request_is_looked_at() {
         let root = scratch("closed");
         let facade = CatalogFacade {
+            fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(Authorization::closed()),
             mutations: Some(crate::testing::catalog_mutations_for_tests(
@@ -642,6 +750,7 @@ mod tests {
             metrics: permguard_core::Metrics::none(),
             exports: None,
             ledgers: None,
+            witness: None,
         };
         fn anonymous<T>(inner: T) -> Request<T> {
             let mut request = Request::new(inner);
@@ -651,8 +760,9 @@ mod tests {
         let codes = [
             crate::served::Served(facade.clone())
                 .delete_zone(anonymous(v1::DeleteZoneRequest {
+                    tenant: String::new(),
                     zone: "billing".to_owned(),
-                    request_id: String::new(),
+                    idempotency_key: String::new(),
                     expected_revision: 1,
                 }))
                 .await
@@ -660,9 +770,10 @@ mod tests {
                 .code(),
             crate::served::Served(facade.clone())
                 .rename_zone(anonymous(v1::RenameZoneRequest {
+                    tenant: String::new(),
                     zone: "billing".to_owned(),
                     name: "finance".to_owned(),
-                    request_id: String::new(),
+                    idempotency_key: String::new(),
                     expected_revision: 1,
                 }))
                 .await
@@ -670,9 +781,10 @@ mod tests {
                 .code(),
             crate::served::Served(facade.clone())
                 .delete_ledger(anonymous(v1::DeleteLedgerRequest {
+                    tenant: String::new(),
                     zone: "billing".to_owned(),
                     ledger: "invoices".to_owned(),
-                    request_id: String::new(),
+                    idempotency_key: String::new(),
                     expected_revision: 1,
                 }))
                 .await
@@ -682,12 +794,13 @@ mod tests {
         assert_eq!(codes, [tonic::Code::Unauthenticated; 3]);
     }
 
-    /// WP-7.3a: the replay window is keyed by the principal, so two callers that chose the same
-    /// request id make two changes, and neither learns the other's answer.
+    /// Management APIs (Retry): a key never crosses callers, so two callers that chose the same
+    /// idempotency key make two changes, and neither learns the other's answer.
     #[tokio::test]
-    async fn the_same_request_id_from_two_principals_is_two_changes() {
+    async fn the_same_idempotency_key_from_two_principals_is_two_changes() {
         let root = scratch("principals");
         let facade = CatalogFacade {
+            fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(Authorization::permissive()),
             mutations: Some(crate::testing::catalog_mutations_for_tests(
@@ -700,25 +813,27 @@ mod tests {
             metrics: permguard_core::Metrics::none(),
             exports: None,
             ledgers: None,
+            witness: None,
         };
         let create = |principal: &str, name: &str| {
             let mut request = Request::new(v1::CreateZoneRequest {
+                tenant: String::new(),
                 name: name.to_owned(),
-                request_id: "r-shared".to_owned(),
+                idempotency_key: "r-shared".to_owned(),
             });
             request.extensions_mut().insert(actor(principal));
             request
         };
 
         let billing = crate::served::Served(facade.clone())
-            .create_zone(create("spiffe://acme/billing", "billing"))
+            .create_zone(create("billing", "billing"))
             .await
             .expect("billing's change")
             .into_inner()
             .zone
             .expect("a zone");
         let people = crate::served::Served(facade.clone())
-            .create_zone(create("spiffe://acme/people", "people"))
+            .create_zone(create("people", "people"))
             .await
             .expect("people's change, not a reused id")
             .into_inner()
@@ -727,7 +842,7 @@ mod tests {
         assert_ne!(billing.id, people.id);
         assert_eq!(people.name, "people");
         let again = crate::served::Served(facade.clone())
-            .create_zone(create("spiffe://acme/billing", "billing"))
+            .create_zone(create("billing", "billing"))
             .await
             .expect("billing's retry")
             .into_inner()
@@ -742,14 +857,22 @@ mod tests {
     async fn f21_f22_over_grpc_the_actor_rides_the_request_extensions() {
         let root = scratch("f22");
         let catalog = Arc::new(FileCatalog::new(root.join("zones")));
-        let billing = catalog.create_zone("billing").expect("billing");
-        let people = catalog.create_zone("people").expect("people");
+        let billing = catalog
+            .create_zone("billing", permguard_core::identifier::Tenant::Application)
+            .expect("billing");
+        let people = catalog
+            .create_zone("people", permguard_core::identifier::Tenant::Application)
+            .expect("people");
         let billing_reader = bearer(
             "sa:billing",
             &[operations::CATALOG_READ],
-            &format!("plane/control/zone/{}/*", billing.id),
+            &format!(
+                "plane/control/tenant/application/profile/native/zone/{}/*",
+                billing.id
+            ),
         );
         let facade = CatalogFacade {
+            fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             catalog,
             mutations: Some(crate::testing::catalog_mutations_for_tests(
@@ -762,11 +885,13 @@ mod tests {
             authorization: Arc::new(Authorization::closed()),
             exports: None,
             ledgers: None,
+            witness: None,
         };
 
         // Nobody: UNAUTHENTICATED, with the code as metadata and no class.
         let refused = crate::served::Served(facade.clone())
             .get_zone(Request::new(v1::GetZoneRequest {
+                tenant: String::new(),
                 zone: billing.id.clone(),
             }))
             .await
@@ -783,6 +908,7 @@ mod tests {
 
         // Billing reads billing.
         let mut request = Request::new(v1::GetZoneRequest {
+            tenant: String::new(),
             zone: "billing".to_owned(),
         });
         request.extensions_mut().insert(Arc::clone(&billing_reader));
@@ -795,6 +921,7 @@ mod tests {
 
         // And cannot read people, nor tell it from a zone that is not there.
         let mut request = Request::new(v1::GetZoneRequest {
+            tenant: String::new(),
             zone: people.id.clone(),
         });
         request.extensions_mut().insert(Arc::clone(&billing_reader));
@@ -804,6 +931,7 @@ mod tests {
             .expect_err("F-22");
         assert_eq!(foreign.code(), tonic::Code::PermissionDenied);
         let mut request = Request::new(v1::GetZoneRequest {
+            tenant: String::new(),
             zone: "nowhere".to_owned(),
         });
         request.extensions_mut().insert(Arc::clone(&billing_reader));

@@ -1,73 +1,116 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! How a person names a ledger on the command line: `<remote>/<zone>/<ledger>[@<ref>]`
-//! for a tracked workspace, and a full URL for a clone.
+//! How a person names a ledger on the command line (`req1-iam-community.md` Workspace remotes): by
+//! a reference, the identifier of the Control Plane that holds it, then its tenant, its resource
+//! profile, its zone and its name, or a remote's name in place of the identifier.
 //!
-//! Syntax the CLI owns — a server never sees these shapes, it sees the
-//! resolved parts.
+//! ```text
+//! permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline[@main]
+//! origin/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline[@main]
+//! ```
+//!
+//! The reference is read by the core's one parser, `Reference`, in its canonical form only: a
+//! profile other than `native`, a zone without the profile, `profile/*`, a reference to another
+//! kind than a Control Plane or naming no ledger are refused. Today's forms, `<remote>/<zone>/
+//! <ledger>` and a URL with the zone and the ledger at its end, are refused with the target form.
 
-pub fn parse_reference(text: &str) -> Result<(String, String, String, String), String> {
-    let (path, r#ref) = match text.rsplit_once('@') {
-        Some((path, r#ref)) if !r#ref.is_empty() => (path, r#ref.to_owned()),
-        _ => (text, "main".to_owned()),
-    };
-    let parts: Vec<&str> = path.split('/').collect();
-    if parts.len() != 3 || parts.iter().any(|part| part.is_empty()) {
-        return Err("a reference is <remote>/<zone>/<ledger>[@<ref>]".to_owned());
-    }
-    named("zone", parts[1])?;
-    named("ledger", parts[2])?;
-    Ok((
-        parts[0].to_owned(),
-        parts[1].to_owned(),
-        parts[2].to_owned(),
-        r#ref,
-    ))
+use std::collections::BTreeMap;
+
+use permguard_core::catalog::Selector;
+use permguard_core::identifier::{Identifier, Kind, Reference};
+
+use crate::engine::workspace::config::{LedgerConfig, RemoteConfig};
+
+/// The ref a reference names none of.
+const DEFAULT_REF: &str = "main";
+
+/// A ledger, named: the Control Plane's identifier, the tenant, the zone and the ledger, each as
+/// written (a name or an id), and the ref.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    /// The remote's name, when the reference was written under one.
+    pub remote: Option<String>,
+    pub identifier: Identifier,
+    pub tenant: String,
+    pub zone: String,
+    pub ledger: String,
+    pub r#ref: String,
 }
 
-/// Parses a clone URL: the last two path segments are zone and ledger, the
-/// rest is the server.
-pub fn parse_clone_url(url: &str) -> Result<(String, String, String), String> {
-    let (scheme, rest) = url.split_once("://").ok_or_else(|| {
-        "a clone URL is https://host[:port][/prefix]/zone/ledger (or grpcs://…)".to_owned()
-    })?;
-    let mut segments: Vec<&str> = rest.split('/').filter(|part| !part.is_empty()).collect();
-    if segments.len() < 3 {
-        return Err("a clone URL ends in /<zone>/<ledger>".to_owned());
+impl Named {
+    /// The full reference, as the canonical form writes it.
+    pub fn reference(&self) -> String {
+        format!(
+            "{}/tenants/{}/profile/native/zones/{}/ledgers/{}@{}",
+            self.identifier, self.tenant, self.zone, self.ledger, self.r#ref
+        )
     }
-    let (Some(ledger), Some(zone)) = (segments.pop(), segments.pop()) else {
-        return Err("a clone URL ends in /<zone>/<ledger>".to_owned());
-    };
-    named("zone", zone)?;
-    named("ledger", ledger)?;
-    Ok((
-        format!("{scheme}://{}", segments.join("/")),
-        zone.to_owned(),
-        ledger.to_owned(),
-    ))
 }
 
-/// Checks that `value` names a zone or a ledger the catalog could hold: its id, or a name the
-/// catalog accepts (BUG-0251, DEC-0017). A query or a fragment folded into it (`orders?view=1`,
-/// `orders#top`) names no ledger, and would be recorded, and made a folder, as if it did.
-fn named(kind: &str, value: &str) -> Result<(), String> {
-    if let Some(at) = value.find(['?', '#']) {
+/// The target form, as a refusal names it.
+const FORMS: &str = "a reference is \
+    permguard://<org>/<partition>/<region>/control-plane/<name>/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>[@<ref>], \
+    or <remote>/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>[@<ref>]";
+
+/// Reads `text`, a full reference or one under a remote of `remotes`.
+pub fn parse(text: &str, remotes: &BTreeMap<String, RemoteConfig>) -> Result<Named, String> {
+    if text.starts_with("permguard://") {
+        return of(None, text);
+    }
+    if text.contains("://") {
         return Err(format!(
-            "the {kind} `{value}` carries a {} (`{}`), which names no ledger: remove it",
-            if value[at..].starts_with('?') {
-                "query"
-            } else {
-                "fragment"
-            },
-            &value[at..]
+            "`{text}` is an address, and a ledger is named by its reference: {FORMS}; where the \
+             Control Plane is reached is `--url`, or `permguard config resolve`"
         ));
     }
-    if permguard_core::catalog::is_guid_shaped(value) {
-        return Ok(());
+    let (remote, rest) = text
+        .split_once('/')
+        .ok_or_else(|| format!("`{text}` names no ledger: {FORMS}"))?;
+    if !rest.starts_with("tenants/") {
+        return Err(format!("`{text}` is not a reference: {FORMS}"));
     }
-    permguard_core::catalog::validate_name(value)
-        .map_err(|error| format!("`{value}` is not a {kind} name or id: {error}"))
+    let held = remotes.get(remote).ok_or_else(|| {
+        format!(
+            "no remote `{remote}`: add it with `permguard remote add {remote} <identifier>`, or \
+             name the ledger by its full reference"
+        )
+    })?;
+    of(Some(remote), &format!("{}/{rest}", held.identifier))
+}
+
+/// The ledger the full reference `text` names, read through the core's parser.
+fn of(remote: Option<&str>, text: &str) -> Result<Named, String> {
+    let reference = Reference::parse(text).map_err(|error| format!("{error}: {FORMS}"))?;
+    if reference.identifier().kind() != Kind::ControlPlane {
+        return Err(format!(
+            "`{text}` names a `{}`: a ledger is held by a Control Plane alone",
+            reference.identifier().kind()
+        ));
+    }
+    let (Some(zone), Some(ledger)) = (reference.zone(), reference.ledger()) else {
+        return Err(format!("`{text}` names no ledger: {FORMS}"));
+    };
+    let written = |selector: &Selector| match selector {
+        Selector::Id(id) => id.clone(),
+        Selector::Name(name) => name.clone(),
+    };
+    Ok(Named {
+        remote: remote.map(str::to_owned),
+        identifier: reference.identifier().clone(),
+        tenant: reference.tenant().to_string(),
+        zone: written(zone),
+        ledger: written(ledger),
+        r#ref: reference.ref_name().unwrap_or(DEFAULT_REF).to_owned(),
+    })
+}
+
+/// The tracked ledger as a message names it, under its remote's name.
+pub fn named(remote: &str, held: &LedgerConfig) -> String {
+    format!(
+        "{remote}/tenants/{}/profile/native/zones/{}/ledgers/{}",
+        held.tenant, held.zone, held.ledger
+    )
 }
 
 #[cfg(test)]
@@ -75,56 +118,79 @@ fn named(kind: &str, value: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    const BILLING: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+
+    fn remotes() -> BTreeMap<String, RemoteConfig> {
+        let mut remotes = BTreeMap::new();
+        remotes.insert(
+            "origin".to_owned(),
+            RemoteConfig {
+                identifier: BILLING.to_owned(),
+                url: None,
+                tls_ca_file: None,
+                identity: None,
+            },
+        );
+        remotes
+    }
+
+    /// `req1-iam-community.md` Workspace remotes: `origin/…` and the full reference name the same
+    /// ledger, its ref `main` when none is named.
     #[test]
-    fn references_parse() {
-        let (remote, zone, ledger, r#ref) = parse_reference("origin/delivery/main-ledger").unwrap();
+    fn a_remote_stands_for_its_identifier() {
+        let full = parse(
+            &format!("{BILLING}/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline"),
+            &remotes(),
+        )
+        .unwrap();
+        let under = parse(
+            "origin/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline@main",
+            &remotes(),
+        )
+        .unwrap();
+        assert_eq!(full.identifier, under.identifier);
         assert_eq!(
             (
-                remote.as_str(),
-                zone.as_str(),
-                ledger.as_str(),
-                r#ref.as_str()
+                full.tenant.as_str(),
+                full.zone.as_str(),
+                full.ledger.as_str(),
+                full.r#ref.as_str()
             ),
-            ("origin", "delivery", "main-ledger", "main")
+            ("application", "delivery", "release-pipeline", "main")
         );
-        let (.., r#ref) = parse_reference("origin/delivery/main-ledger@feature/login").unwrap();
-        assert_eq!(r#ref, "feature/login");
-        assert!(parse_reference("just-a-name").is_err());
+        assert_eq!(under.remote.as_deref(), Some("origin"));
+        assert_eq!(full.reference(), under.reference());
     }
 
+    /// Today's forms are refused, with the target form in the message.
     #[test]
-    fn clone_urls_parse() {
-        let (base, zone, ledger) =
-            parse_clone_url("https://permguard.acme.com/delivery/main-ledger").unwrap();
-        assert_eq!(base, "https://permguard.acme.com");
-        assert_eq!(
-            (zone.as_str(), ledger.as_str()),
-            ("delivery", "main-ledger")
-        );
-        let (base, ..) = parse_clone_url("https://saas.io/acme-corp/delivery/main-ledger").unwrap();
-        assert_eq!(base, "https://saas.io/acme-corp");
-    }
-
-    /// BUG-0251: a query or a fragment is never folded into the ledger, and a zone or ledger is
-    /// a name the catalog accepts or an id.
-    #[test]
-    fn a_query_or_fragment_is_refused_and_names_are_checked() {
-        for url in [
-            "http://127.0.0.1:52443/shop/orders?view=1",
-            "http://127.0.0.1:52443/shop/orders#top",
+    fn todays_forms_are_refused_with_the_target_form() {
+        for text in [
+            "origin/delivery/release-pipeline",
+            "https://permguard.internal:6443/delivery/release-pipeline",
         ] {
-            let refused = parse_clone_url(url).unwrap_err();
-            assert!(
-                refused.contains("query") || refused.contains("fragment"),
-                "{refused}"
-            );
+            let refused = parse(text, &remotes()).unwrap_err();
+            assert!(refused.contains("profile/native"), "{refused}");
         }
-        let refused = parse_reference("origin/shop/orders?view=1").unwrap_err();
-        assert!(refused.contains("query"), "{refused}");
-        assert!(parse_reference("origin/Shop/orders").is_err());
+    }
+
+    /// Only a Control Plane holds a ledger, and a reference names one.
+    #[test]
+    fn only_a_control_plane_ledger_is_a_reference() {
+        let data = "permguard://acme.com/global/eu-west-1/data-plane/dp/tenants/application/profile/native/zones/delivery";
+        assert!(parse(data, &remotes()).is_err());
+        let zone = format!("{BILLING}/tenants/application/profile/native/zones/delivery");
         assert!(
-            parse_reference("origin/0f8e2a10-2c4b-4d7e-9a61-3b5c7d9e1f20/orders").is_ok(),
-            "an id is accepted"
+            parse(&zone, &remotes())
+                .unwrap_err()
+                .contains("names no ledger")
+        );
+        assert!(
+            parse(
+                "elsewhere/tenants/application/profile/native/zones/z/ledgers/l",
+                &remotes()
+            )
+            .is_err()
         );
     }
 }

@@ -2,37 +2,40 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 #
-# The Compose lab's gate (TD-3): start a profile, let the lab's authority enroll it, run what the
-# profile must prove, tear it down. The same script, the same assertions, on Linux and on macOS.
+# The Compose lab's gate (TD-3): start a profile, let the lab's authority attest it and its
+# administrator give the rights, the catalog and the grants, run what the profile must prove, tear
+# it down. The same script, the same assertions, on Linux and on macOS.
 #
 #   scripts/compose-lab.sh [profile ...]
 #
 # With no profile, every one of them, in turn: all-in-one, split-plane, multi-data-plane,
 # multi-group, temporal-replicas. Each runs as its own Compose project, `permguard-lab-<profile>`,
-# with fresh volumes, so two profiles share nothing.
+# with fresh volumes, so two profiles share nothing. Every profile proves the end to end
+# (`permguard-lab assert <profile> e2e`): each Plane proved by its identifier (`inspect`), who the
+# administrator and the applications are (`whoami`), the grants and the joins, decisions answered by
+# the Authority Plane's tokens and read back at the Control Plane, every Host heard live by the
+# Audit Plane with nothing quarantined (`audit hosts`) and seen by the Inventory Plane (`inventory
+# show`); then what the profile proves of its own.
 #
 # It needs docker with Compose v2.24 or later. The lab image is built first (cached; NO_BUILD=1
 # skips it, PERMGUARD_LAB_IMAGE names another). KEEP=1 leaves the last profile running; the logs
-# of a failed profile are written under ARTIFACTS (default `target/compose-lab`). ROTATION=1 runs
-# the all-in-one with keys replaced every two minutes (`docker-compose.lab.rotation.yml`) and proves
-# its decisions keep reaching its Control Plane across the rotations (BUG-0195). Every all-in-one
-# run also proves the Authority Plane: a service account, its key and scopes over HTTPS and gRPC, a
-# token revoked and the token keys rotated. BACKEND=postgresql-s3 runs the split-plane profile with
-# its Control Plane on PostgreSQL and S3 (`docker-compose.lab.postgresql-s3.yml`, iteration 03,
-# WP-28.1): the Data Plane on files, as always. Two Control Plane instances serve it behind one
-# address (`docker-compose.lab.replicas.yml`, WP-28.6), and the profile is proved again with each
-# of them stopped in turn; DRILLS=1 then runs the resilience drills on them (WP-29.1): the database
-# stopped, answering nothing and restarted, S3 stopped, an instance killed while it rotates keys
-# and revokes tokens, rotations and revocations at once on both, and a load. BACKEND=import runs it with its Control Plane on
-# files first (`docker-compose.lab.import.yml`), stops it, imports its volume into PostgreSQL and
-# S3 with `permguard migrate import`, serves it from there and proves the profile again. The
-# all-in-one and the multi-data-plane prove the evidence freshness, from a decision's answer to its
-# durable acknowledgement by the Control Plane (iteration 04): LAB_FRESHNESS_SAMPLES samples, six by
-# default, the worst held to bench/slo.json's `freshness_ms`; LAB_FRESHNESS_P99_MS=0 only measures.
-# SHIP_DRILLS=1 runs the shipping drills on the multi-data-plane (iteration 04, WP-35.1): the
-# coordinator stopped, cut from the network, frozen, killed in a burst and restored from a snapshot,
-# a member killed in a burst, and a burst from both members; every decision answered is proved held
-# by the coordinator, and the time it took reported.
+# of a failed profile, and what each run proved, are written under ARTIFACTS (default
+# `target/compose-lab`). ROTATION=1 runs the all-in-one with keys replaced every two minutes
+# (`docker-compose.lab.rotation.yml`) and proves its decisions keep reaching its Control Plane
+# across the rotations (BUG-0195). Every all-in-one run also proves the Authority Plane: a service
+# account, its key and its rights, a token revoked and the tokens key set rotated. SPIFFE=1 runs
+# the split-plane profile with its Data Plane's Host proved by X.509-SVIDs from a SPIRE agent
+# (`docker-compose.lab.spiffe.yml`). BACKEND=postgresql-s3 runs the split-plane profile with its
+# Control Plane and its Authority Plane on PostgreSQL and S3 (`docker-compose.lab.postgresql-s3.yml`,
+# iteration 03, WP-28.1): two Control Plane instances serve it behind one address
+# (`docker-compose.lab.replicas.yml`, WP-28.6), and the profile is proved again with each of them
+# stopped in turn; DRILLS=1 then runs the resilience drills on them (WP-29.1). BACKEND=import runs
+# it with its Control Plane on files first (`docker-compose.lab.import.yml`), stops it, imports its
+# volume into PostgreSQL and S3 with `permguard migrate import`, serves it from there and proves the
+# profile again. The all-in-one and the multi-data-plane prove the evidence freshness
+# (iteration 04): LAB_FRESHNESS_SAMPLES samples, six by default, the worst held to bench/slo.json's
+# `freshness_ms`; LAB_FRESHNESS_P99_MS=0 only measures. SHIP_DRILLS=1 runs the shipping drills on
+# the multi-data-plane (iteration 04, WP-35.1).
 set -euo pipefail
 
 # Written for the bash macOS ships, 3.2: no negative indexes, no empty array expanded under `-u`.
@@ -89,14 +92,21 @@ run_profile() {
     if [ "${ROTATION:-0}" = 1 ] && [ "${profile}" = all-in-one ]; then
         files+=(-f docker-compose.lab.rotation.yml)
     fi
+    if [ "${SPIFFE:-0}" = 1 ]; then
+        [ "${profile}" = split-plane ] || {
+            echo "compose-lab: SPIFFE=1 runs the split-plane profile alone" >&2
+            exit 64
+        }
+        files+=(-f docker-compose.lab.spiffe.yml)
+    fi
     dc() { COMPOSE_PROFILES="${profile}" docker compose "${files[@]}" -p "${project}" "$@"; }
     dc_served() { COMPOSE_PROFILES="${profile}" docker compose "${served[@]}" -p "${project}" "$@"; }
     failed() {
         dc ps -a >"${artifacts}/${profile}.ps" 2>&1 || true
         dc logs --no-color --timestamps >"${artifacts}/${profile}.log" 2>&1 || true
         echo "FAIL: ${profile}: $* (logs in ${artifacts}/${profile}.log)" >&2
-        # The lab's authority first, then whatever a Host refused: the lines that say why.
-        dc logs --no-color lab-pki lab-catalog lab-enroll 2>/dev/null | tail -n 20 >&2 || true
+        # The lab's administrator first, then whatever a Host refused: the lines that say why.
+        dc logs --no-color lab-rights lab-catalog lab-enroll 2>/dev/null | tail -n 20 >&2 || true
         grep -v -e '"level":"INFO"' -e '^lab-' "${artifacts}/${profile}.log" | tail -n 20 >&2 || true
         [ "${KEEP:-0}" = 1 ] || dc down -v --remove-orphans >/dev/null 2>&1 || true
         exit 1
@@ -176,7 +186,7 @@ run_profile() {
         drill concurrent
         drill load
         step "${profile}: what it must prove, after the drills"
-        dc run --rm lab assert "${profile}" || failed "an assertion failed after the drills"
+        dc run --rm lab assert "${profile}" e2e || failed "an assertion failed after the drills"
     }
 
     # The shipping drills (iteration 04, WP-35.1) on the multi-data-plane: what each fault does is
@@ -282,16 +292,21 @@ run_profile() {
     step "${profile}: a fresh project, ${project}"
     dc down -v --remove-orphans >/dev/null 2>&1 || true
     dc up -d 2>/dev/null || failed "the profile did not start"
-    # The one-shot services are the lab's authority: each must have finished, and cleanly.
-    local jobs=(lab-pki lab-catalog)
+    # The one-shot services are the lab's administrator: each must have finished, and cleanly.
+    local jobs=(lab-rights lab-catalog)
     [ "${profile}" = all-in-one ] || jobs+=(lab-enroll)
     for job in "${jobs[@]}"; do
         finished "${job}" || failed "${job} did not finish cleanly"
     done
-    dc logs --no-color lab-catalog lab-enroll 2>/dev/null | sed -n 's/^[^|]*| //p' || true
+    dc logs --no-color lab-rights lab-catalog lab-enroll 2>/dev/null | sed -n 's/^[^|]*| //p' || true
 
-    step "${profile}: what it must prove"
-    dc run --rm lab assert "${profile}" || failed "an assertion failed"
+    step "${profile}: the end to end"
+    dc run --rm lab assert "${profile}" e2e 2>&1 | tee "${artifacts}/${profile}${SPIFFE:+-spiffe}-${BACKEND:-files}.e2e" ||
+        failed "an assertion failed"
+    if [ "${SPIFFE:-0}" = 1 ]; then
+        step "${profile}: the Host and its Data Plane proved by their SVIDs"
+        dc run --rm lab assert "${profile}" spiffe || failed "the SPIFFE path failed"
+    fi
     if [ "${BACKEND:-files}" = postgresql-s3 ]; then
         step "${profile}: two Control Plane instances behind one address"
         dc run --rm lab assert "${profile}" replicas || failed "the instances are not one Control Plane"
@@ -299,7 +314,7 @@ run_profile() {
         for instance in control-plane control-plane-2; do
             step "${profile}: ${instance} stopped, the other instance serves"
             dc stop "${instance}" >/dev/null 2>&1 || failed "${instance} did not stop"
-            dc run --rm lab assert "${profile}" || failed "an assertion failed with ${instance} stopped"
+            dc run --rm lab assert "${profile}" e2e || failed "an assertion failed with ${instance} stopped"
             dc up -d --no-deps --wait "${instance}" 2>/dev/null || failed "${instance} did not serve again"
         done
         if [ "${DRILLS:-0}" = 1 ]; then
@@ -321,7 +336,7 @@ run_profile() {
             failed "the Control Plane did not open the database"
         step "${profile}: what it must prove, served from postgresql-s3"
         dc_served run --rm lab assert "${profile}" imported || failed "the imported identity differs"
-        dc_served run --rm lab assert "${profile}" || failed "an assertion failed after the import"
+        dc_served run --rm lab assert "${profile}" e2e || failed "an assertion failed after the import"
         step "${profile}: the offline commands on postgresql-s3, the Control Plane stopped"
         dc_served stop control-plane >/dev/null 2>&1 || failed "the Control Plane did not stop"
         dc_served run --rm --no-deps control-plane offline permguard-control-plane \
@@ -362,6 +377,10 @@ run_profile() {
         step "${profile}: the Control Plane stopped, the members decide on what they hold"
         dc stop control-plane >/dev/null 2>&1 || failed "the Control Plane did not stop"
         dc run --rm lab assert "${profile}" offline || failed "a member stopped deciding without its Control Plane"
+    fi
+    if [ "${profile}" = multi-group ]; then
+        step "${profile}: each group serves its zone, and only it"
+        dc run --rm lab assert "${profile}" groups || failed "a group reaches beyond its zone"
     fi
     if [ "${profile}" = temporal-replicas ]; then
         step "${profile}: failover, the first replica stopped"

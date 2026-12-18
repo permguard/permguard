@@ -25,8 +25,10 @@ audit = ["dep:permguard-postgres"]
 # from the configuration, and every store of the Host over them.
 backend = [
     "audit",
+    "audit-plane",
     "authority-plane",
     "control-plane",
+    "inventory-plane",
     "streams",
     "dep:anyhow",
     "dep:permguard-host",
@@ -40,7 +42,11 @@ streams = ["dep:permguard-host", "dep:permguard-postgres", "dep:permguard-stream
 # The Control Plane's stores whose objects this bucket keeps: a ledger's, and the archives. They
 # live here and not in the Control Plane's own package, whose domain links no network client.
 # The Authority Plane's stores on the backend: its accounts, tokens and marks.
+# The Audit Plane's store on the backend: its trails, quarantine, contacts and registrations.
+audit-plane = ["dep:permguard-audit-plane", "dep:permguard-postgres"]
 authority-plane = ["dep:permguard-authority-plane", "dep:permguard-postgres"]
+# The Inventory Plane's store on the backend: each Host it keeps, a row of its space.
+inventory-plane = ["dep:permguard-inventory-plane", "dep:permguard-postgres"]
 control-plane = [
     "dep:permguard-control-plane",
     "dep:permguard-host",
@@ -57,7 +63,9 @@ anyhow = { workspace = true, optional = true }
 ring = { workspace = true, optional = true }
 rustls-native-certs = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
+permguard-audit-plane = { workspace = true, optional = true }
 permguard-authority-plane = { workspace = true, optional = true }
+permguard-inventory-plane = { workspace = true, optional = true }
 permguard-control-plane = { workspace = true, optional = true }
 permguard-host = { workspace = true, optional = true }
 permguard-notp = { workspace = true, optional = true }
@@ -112,4 +120,8 @@ required-features = ["backend"]
 
 [[test]]
 name = "prefix"
+required-features = ["backend"]
+
+[[test]]
+name = "profile"
 required-features = ["backend"]

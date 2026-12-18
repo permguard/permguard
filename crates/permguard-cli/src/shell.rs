@@ -130,6 +130,13 @@ fn run_command(args: Vec<std::ffi::OsString>) -> ExitCode {
     // The format the line asked for, read before clap: a line clap refuses never reaches the
     // parsed `-o`, and its refusal is still a document under `-o json` (BUG-0294).
     let asked = asked_format(&args);
+    // A removed setting is refused with what replaces it, never ignored or met with a generic
+    // parse error (`req1-iam-community.md`, CL Configuration).
+    if let Some(removed) = removed_setting(&args, |name| std::env::var_os(name).is_some())
+        .or_else(|| removed_form(&args))
+    {
+        return ExitCode::from(Failure::usage(removed).report(asked));
+    }
     // Parsed by hand so that a wrong command line exits `EX_USAGE` rather than clap's default of
     // 2 — which is a status this CLI has already given a meaning of its own.
     let matches = match args::command().try_get_matches_from(args) {
@@ -185,6 +192,144 @@ fn run_command(args: Vec<std::ffi::OsString>) -> ExitCode {
             ExitCode::from(failure.report(format))
         }
     }
+}
+
+/// The Authority Plane's address the target removed, `--authority-endpoint` on the command line
+/// or `PERMGUARD_AUTHORITY_ENDPOINT` in the environment (`is_set`): the message that names what
+/// replaces it, the Platform Plane's address, since the Platform Plane names the Authority Plane.
+fn removed_setting(args: &[std::ffi::OsString], is_set: impl Fn(&str) -> bool) -> Option<String> {
+    let named = args
+        .iter()
+        .skip(1)
+        .filter_map(|arg| arg.to_str())
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == "--authority-endpoint" || arg.starts_with("--authority-endpoint="));
+    let replaced = "the Platform Plane names the Authority Plane: give its address with \
+                    `--platform-endpoint`, `PERMGUARD_PLATFORM_ENDPOINT` or \
+                    `auth.client.platform_endpoint`";
+    if named {
+        return Some(format!("`--authority-endpoint` is removed: {replaced}"));
+    }
+    is_set("PERMGUARD_AUTHORITY_ENDPOINT")
+        .then(|| format!("`PERMGUARD_AUTHORITY_ENDPOINT` is removed: {replaced}"))
+}
+
+/// A form the target removed with the pins between Hosts and the invitations
+/// (`req1-iam-community.md` What goes away, Memberships, CL CLI): `host identity pin`,
+/// `--pin-fingerprint`, `--coordinator-address`, `host members invite` and `host members join`;
+/// and with the task `audit.checkpoints`, `host audit checkpoints --membership`: the message that
+/// names what replaces it.
+fn removed_form(args: &[std::ffi::OsString]) -> Option<String> {
+    let words: Vec<&str> = args
+        .iter()
+        .skip(1)
+        .filter_map(|arg| arg.to_str())
+        .take_while(|arg| *arg != "--")
+        .collect();
+    let follows = |command: &[&str]| {
+        words
+            .windows(command.len())
+            .position(|window| window == command)
+            .map(|at| &words[at + command.len()..])
+    };
+    if follows(&["host", "audit", "checkpoints"]).is_some_and(|rest| {
+        rest.iter()
+            .any(|arg| *arg == "--membership" || arg.starts_with("--membership="))
+    }) {
+        return Some(
+            "`host audit checkpoints --membership` is removed with the task `audit.checkpoints`: \
+             every Host ships its trails to the Audit Plane the Platform Plane names \
+             (`audit.ship`); `permguard audit trails --tenant <tenant>` and `permguard audit \
+             export` read them there"
+                .to_owned(),
+        );
+    }
+    let proved = "the Control Plane a space follows is the one `dataPlane.control` names, proved by \
+                  its attestation under the authorities the Authority Plane publishes, and each \
+                  session carries the space's token";
+    if follows(&["host", "identity", "pin"]).is_some() {
+        return Some(format!(
+            "`host identity pin` is removed: Hosts trust no pin, {proved}; \
+             `permguard host identity verify <url> --identifier <identifier>` proves one"
+        ));
+    }
+    if words
+        .iter()
+        .any(|arg| *arg == "--pin-fingerprint" || arg.starts_with("--pin-fingerprint="))
+    {
+        return Some(format!("`--pin-fingerprint` is removed: {proved}"));
+    }
+    let granted = "invitations are gone: a Control Plane's operator grants an identifier prefix, \
+                   `permguard host members grants create --space <Control Plane> --prefix \
+                   <prefix> --selector <selector> --tasks <file> --approval automatic|manual`, \
+                   and each Data Plane's Host joins at start, with its space's token, the Control \
+                   Plane `dataPlane.control` names";
+    if follows(&["host", "members", "invite"]).is_some() {
+        return Some(format!("`host members invite` is removed: {granted}"));
+    }
+    if follows(&["host", "members", "join"]).is_some() {
+        return Some(format!("`host members join` is removed: {granted}"));
+    }
+    if words
+        .iter()
+        .any(|arg| *arg == "--coordinator-address" || arg.starts_with("--coordinator-address="))
+    {
+        return Some(format!("`--coordinator-address` is removed: {proved}"));
+    }
+    removed_command(&words)
+}
+
+/// A command or a flag of today the target replaced (`req1-iam-community.md` CL CLI: "Every form
+/// of today the table changes is refused with the target form in the message"), and the message
+/// that names what replaces it.
+fn removed_command(words: &[&str]) -> Option<String> {
+    let follows = |command: &[&str]| {
+        words
+            .windows(command.len())
+            .position(|window| window == command)
+            .map(|at| &words[at + command.len()..])
+    };
+    let flag = |name: &str| {
+        words
+            .iter()
+            .any(|arg| *arg == name || arg.starts_with(&format!("{name}=")))
+    };
+    if let Some(rest) = follows(&["host", "authority", "trust"])
+        && let Some(step) = rest.first().filter(|step| matches!(**step, "plan" | "run"))
+    {
+        return Some(format!(
+            "`host authority trust {step}` is removed: the trust is one command, `permguard host \
+             authority trust --host <identifier> --identity <fingerprint>`, which under dual \
+             control waits for another operator's `permguard host plans approve <plan>`"
+        ));
+    }
+    if follows(&["authority", "scopes"]).is_some() {
+        return Some(
+            "`authority scopes` is removed: one table gives rights, `permguard authority rights \
+             get …/authority-plane/tenants/<tenant>/service-account/<account>` and `permguard \
+             authority rights set …/service-account/<account> --resource <destination> --scope \
+             <roles>@<selector>`"
+                .to_owned(),
+        );
+    }
+    if follows(&["authority", "service-accounts", "create"]).is_some() && flag("--scope") {
+        return Some(
+            "`authority service-accounts create --scope` is removed: an account is created with \
+             `--tenant <tenant>` alone, and its rights given by `permguard authority rights set \
+             …/authority-plane/tenants/<tenant>/service-account/<name> --resource <destination> \
+             --scope <roles>@<selector>`"
+                .to_owned(),
+        );
+    }
+    if flag("--endpoint") {
+        return Some(
+            "`--endpoint` is removed: the Control Plane is named by its identifier, \
+             `--control-plane <identifier>`, and `--control-endpoint <url>` overrides where it \
+             is reached"
+                .to_owned(),
+        );
+    }
+    None
 }
 
 /// What clap says, where the binary would have said it: help and version on the output, a wrong
@@ -354,6 +499,19 @@ fn dispatch(cli: Cli) -> Result<ExitCode, Failure> {
         }
     };
 
+    // `tenants fence exclude --data-plane` names the replica excluded, its own flag: never the
+    // Data Plane a command talks to, which the global flag of the same name would be.
+    let mut globals = globals;
+    if let Command::Tenants {
+        action:
+            crate::args::TenantsAction::Fence {
+                action: Some(crate::args::FenceAction::Exclude { .. }),
+                ..
+            },
+    } = &command
+    {
+        globals.data_plane = None;
+    }
     let (name, class) = target_of(&command);
     crate::target::check_class(name, class, &globals)?;
 
@@ -383,8 +541,16 @@ fn dispatch(cli: Cli) -> Result<ExitCode, Failure> {
         Command::Config { action } => config_command(&globals, action, &trace),
         Command::Host {
             server_config,
+            host,
+            space,
             action,
-        } => commands::host::host_command(&globals, server_config.as_deref(), action, &trace),
+        } => commands::host::host_command(
+            &globals,
+            server_config.as_deref(),
+            (host.as_deref(), space.as_deref()),
+            action,
+            &trace,
+        ),
         Command::Authority { action } => {
             commands::authority::authority_command(&globals, action, &trace)
         }
@@ -393,22 +559,36 @@ fn dispatch(cli: Cli) -> Result<ExitCode, Failure> {
             server_config,
             action,
         } => commands::restore::restore_command(&globals, server_config.as_deref(), action, &trace),
-        Command::Gc { action } => commands::host_ops::gc_command(&globals, action, &trace),
+        Command::Gc { space, action } => {
+            commands::host_ops::gc_command(&globals, space.as_deref(), action, &trace)
+        }
         Command::Reclaim {
+            space,
             action: crate::args::ReclaimAction::Run(args),
-        } => commands::reclaim::run(&globals, &trace, args),
+        } => commands::reclaim::run(&globals, space.as_deref(), &trace, args),
         Command::Evidence {
             action: crate::args::EvidenceAction::RotateCursorRoot { store },
             server_config,
+            space,
         } => {
+            commands::host::About::parse(None, space.as_deref())?.only(
+                "evidence rotate-cursor-root",
+                commands::host::Takes::Neither,
+            )?;
             commands::shared::rotate_cursor_root(&globals, server_config.as_deref(), &store, &trace)
         }
-        Command::Evidence { action, .. } => {
-            commands::host_ops::evidence_command(&globals, action, &trace)
+        Command::Evidence { action, space, .. } => {
+            commands::host_ops::evidence_command(&globals, space.as_deref(), action, &trace)
         }
-        Command::Backup { action } => {
-            commands::offline_ops::backup_command(&globals, action, &trace)
-        }
+        Command::Backup {
+            server_config,
+            action,
+        } => commands::offline_ops::backup_command(
+            &globals,
+            server_config.as_deref(),
+            action,
+            &trace,
+        ),
         Command::Migrate {
             server_config,
             action,
@@ -422,6 +602,13 @@ fn dispatch(cli: Cli) -> Result<ExitCode, Failure> {
         Command::Discover { url, timeout } => {
             commands::discover::discover_command(&globals, &url, timeout, &trace)
         }
+        Command::Audit { action } => commands::audit::audit_command(&globals, action, &trace),
+        Command::Platform { action } => {
+            commands::platform::platform_command(&globals, action, &trace)
+        }
+        Command::Inventory { action } => {
+            commands::inventory::inventory_command(&globals, action, &trace)
+        }
         Command::Init { name, language } => workspace_command(
             &globals,
             WorkspaceOp::Init {
@@ -433,9 +620,19 @@ fn dispatch(cli: Cli) -> Result<ExitCode, Failure> {
         Command::Remote { action } => {
             workspace_command(&globals, WorkspaceOp::Remote(action), &trace)
         }
-        Command::Clone { url, directory } => {
-            workspace_command(&globals, WorkspaceOp::Clone { url, directory }, &trace)
-        }
+        Command::Clone {
+            reference,
+            directory,
+            url,
+        } => workspace_command(
+            &globals,
+            WorkspaceOp::Clone {
+                reference,
+                directory,
+                url,
+            },
+            &trace,
+        ),
         Command::Checkout { reference } => {
             workspace_command(&globals, WorkspaceOp::Checkout { reference }, &trace)
         }
@@ -450,6 +647,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, Failure> {
             profile,
             list,
             remote,
+            tenant,
             zone,
             ledger,
         } => workspace_command(
@@ -460,6 +658,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, Failure> {
                 profile,
                 list,
                 remote,
+                tenant,
                 zone,
                 ledger,
             },
@@ -480,11 +679,20 @@ fn dispatch(cli: Cli) -> Result<ExitCode, Failure> {
         Command::Check(args) => commands::check::check(&globals, &args),
         Command::Decisions { action } => commands::decisions::decisions(&globals, &action),
         Command::Events { action } => commands::events::events(&globals, &action),
-        Command::Zones { action } => {
-            catalog_command(&globals, CatalogAction::Zones(action), &trace)
-        }
-        Command::Ledgers { action } => {
-            catalog_command(&globals, CatalogAction::Ledgers(action), &trace)
+        Command::Zones { tenant, action } => catalog_command(
+            &globals,
+            CatalogAction::Zones(action),
+            tenant.as_deref(),
+            &trace,
+        ),
+        Command::Ledgers { tenant, action } => catalog_command(
+            &globals,
+            CatalogAction::Ledgers(action),
+            tenant.as_deref(),
+            &trace,
+        ),
+        Command::Tenants { action } => {
+            catalog_command(&globals, CatalogAction::Tenants(action), None, &trace)
         }
     }
 }
@@ -509,6 +717,7 @@ fn target_of(command: &Command) -> (&'static str, crate::target::Class) {
         Command::Check(_) => ("check", Class::Data),
         Command::Zones { .. } => ("zones", Class::Control),
         Command::Ledgers { .. } => ("ledgers", Class::Control),
+        Command::Tenants { .. } => ("tenants", Class::Control),
         Command::Decisions { .. } => ("decisions", Class::Control),
         Command::Events { .. } => ("events", Class::Control),
         Command::Remote { .. } => ("remote", Class::Control),
@@ -530,8 +739,15 @@ fn target_of(command: &Command) -> (&'static str, crate::target::Class) {
         Command::Evidence { .. } => ("evidence", Class::Host),
         Command::Migrate { .. } => ("migrate", Class::Volume),
         Command::Discover { .. } => ("discover", Class::Local),
+        Command::Audit { .. } => ("audit", Class::Planes),
+        Command::Platform { .. } => ("platform", Class::Planes),
+        Command::Inventory { .. } => ("inventory", Class::Planes),
         Command::Authority {
-            action: crate::args::AuthorityAction::AdminKey { .. },
+            action:
+                crate::args::AuthorityAction::AdminKey { .. }
+                | crate::args::AuthorityAction::Rights {
+                    action: crate::args::RightsAction::Bootstrap { .. },
+                },
         } => ("authority", Class::Volume),
         Command::Authority { .. } => ("authority", Class::Host),
         Command::Host { action, .. } => {
@@ -541,12 +757,10 @@ fn target_of(command: &Command) -> (&'static str, crate::target::Class) {
                 }
                 | HostAction::Grants { .. }
                 | HostAction::Holds { .. }
+                | HostAction::Spaces { .. }
                 | HostAction::Audit {
                     action: crate::args::AuditAction::Copy { .. },
                 } => Class::Volume,
-                HostAction::Identity {
-                    action: IdentityAction::Pin { .. },
-                } => Class::Local,
                 HostAction::Identity { .. }
                 | HostAction::Members { .. }
                 | HostAction::Streams { .. }
@@ -556,7 +770,9 @@ fn target_of(command: &Command) -> (&'static str, crate::target::Class) {
                 | HostAction::Status
                 | HostAction::Plans { .. }
                 | HostAction::Backup { .. }
-                | HostAction::Imports { .. } => Class::Host,
+                | HostAction::Imports { .. }
+                | HostAction::Authority { .. }
+                | HostAction::Attestation { .. } => Class::Host,
             };
             ("host", class)
         }

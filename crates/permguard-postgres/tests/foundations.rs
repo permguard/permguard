@@ -355,6 +355,60 @@ fn a_scope_is_held_by_one_transaction_at_a_time() {
     assert_eq!(most.load(Ordering::SeqCst), 1);
 }
 
+/// BUG-0433, D-WP83-9: the units of one pool that wait for one scope wait in the process, holding
+/// no connection, and one of them on the database: however many wait, the pool's other work still
+/// gets a connection within the pool's own bound, and every one of them is taken in turn.
+#[test]
+fn units_waiting_for_one_scope_hold_one_connection_of_their_pool() {
+    let Some(server) = server("units_waiting_for_one_scope_hold_one_connection_of_their_pool")
+    else {
+        return;
+    };
+    let scratch = scratch(&server);
+    // Two connections, and a short wait for one: a pool exhausted shows at once.
+    let database = Database::connect(Config {
+        wait: Duration::from_secs(2),
+        ..config(&server, Some(scratch.schema.clone()), 2)
+    })
+    .expect("connected");
+    const WAITERS: usize = 4;
+    let (holding, release) = (Barrier::new(2), Barrier::new(2));
+    let taken = AtomicUsize::new(0);
+    let other = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            database
+                .under_scope::<(), ()>("one at a time", |_| {
+                    holding.wait();
+                    release.wait();
+                    taken.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                })
+                .expect("the database answered")
+                .expect("held and released");
+        });
+        holding.wait();
+        // The scope held, on one of the two connections: more units wait for it.
+        for _ in 0..WAITERS {
+            scope.spawn(|| {
+                database
+                    .under_scope::<(), ()>("one at a time", |_| {
+                        taken.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    })
+                    .expect("the database answered")
+                    .expect("taken in turn");
+            });
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        // The pool's other work: a connection is free, the waiting units hold none.
+        let other = database.write(|unit| unit.query_one("SELECT 1", &[]).map(|_| ()));
+        release.wait();
+        other
+    });
+    other.expect("the pool's other work gets a connection while the units wait for the scope");
+    assert_eq!(taken.load(Ordering::SeqCst), WAITERS + 1);
+}
+
 /// A lease is one holder's until it expires or is released; each new holding is a new
 /// generation; a write under a lease that was lost is refused in its own transaction (E27).
 #[test]
@@ -776,7 +830,10 @@ fn a_verified_connection_is_encrypted_and_an_unknown_authority_is_refused() {
         return;
     };
     let Ok(authority) = std::env::var("PERMGUARD_TEST_POSTGRES_CA") else {
-        eprintln!("{test}: skipped, PERMGUARD_TEST_POSTGRES_CA names no certificate authority");
+        permguard_postgres::testing::skipped(
+            test,
+            "PERMGUARD_TEST_POSTGRES_CA names no certificate authority",
+        );
         return;
     };
     use rustls::pki_types::CertificateDer;
@@ -1008,4 +1065,46 @@ fn a_transaction_scope_held_past_the_bound_is_refused() {
         })
         .expect("the database answered")
         .expect("let go, the scope is taken");
+}
+
+/// ARCH-010 on this backend: the resource profile is a namespace, never a storage dimension: no
+/// table and no column of the migrated schema names a profile. That the rows and objects which
+/// keep a selector or a resource keep it whole, `profile/native` inside it, is asserted where
+/// they are written: `permguard-s3` `tests/profile.rs`.
+#[test]
+fn arch_010_no_table_or_column_of_the_shared_backend_is_a_profile() {
+    let Some(server) = server("arch_010_no_table_or_column_of_the_shared_backend_is_a_profile")
+    else {
+        return;
+    };
+    let scratch = scratch(&server);
+    let named: Vec<String> = scratch
+        .database
+        .write(|transaction| {
+            Ok(transaction
+                .query(
+                    "SELECT table_name || '.' || column_name FROM information_schema.columns
+                     WHERE table_schema = current_schema()
+                       AND (table_name ILIKE '%profile%' OR column_name ILIKE '%profile%')",
+                    &[],
+                )?
+                .iter()
+                .map(|row| row.get(0))
+                .collect())
+        })
+        .expect("read");
+    assert!(named.is_empty(), "a profile dimension: {named:?}");
+    let tables: i64 = scratch
+        .database
+        .write(|transaction| {
+            Ok(transaction
+                .query_one(
+                    "SELECT count(*) FROM information_schema.tables
+                     WHERE table_schema = current_schema() AND table_name LIKE 'permguard_%'",
+                    &[],
+                )?
+                .get(0))
+        })
+        .expect("read");
+    assert!(tables > 0, "the schema was read where the backend keeps it");
 }

@@ -75,6 +75,7 @@ impl DecisionReader for GrpcSink {
 
     fn signers(
         &self,
+        tenant: permguard_core::identifier::Tenant,
         pdp_id: &str,
         instance: &str,
         from_seq: u64,
@@ -85,6 +86,7 @@ impl DecisionReader for GrpcSink {
             instance: instance.to_owned(),
             from_seq,
             until_seq,
+            tenant: tenant.to_string(),
         };
 
         let answer = self.endpoint.run(
@@ -142,14 +144,17 @@ impl DecisionReader for GrpcSink {
             limit_bytes: window.limit_bytes,
             proof: window.proof,
             wait_ms: window.wait_ms,
+            tenant: scope.tenant().to_string(),
             ..ReadRequest::default()
         };
         match scope {
-            crate::decisions::ReadScope::Tenant { zone, ledger } => {
+            crate::decisions::ReadScope::Tenant { zone, ledger, .. } => {
                 request.zone = zone.clone();
                 request.ledger = ledger.clone();
             }
-            crate::decisions::ReadScope::Stream { pdp_id, instance } => {
+            crate::decisions::ReadScope::Stream {
+                pdp_id, instance, ..
+            } => {
                 request.pdp = pdp_id.clone();
                 request.instance = instance.clone();
             }

@@ -256,22 +256,31 @@ pub mod labels {
         ]
     );
     label!(
-        /// Which issuer a key ring belongs to: the server itself, or a realm.
-        ISSUER, "issuer", ["realm", "server"]
-    );
-    label!(
         /// The schema version itself.
         VERSION, "version", ["2"]
     );
     label!(
+        /// The space a number is about, by its kind: the Host's own or one of its Planes'. Two
+        /// spaces of one kind share a series, so no label names a space by its identifier.
+        SPACE, "space", [
+            "host", "platform-plane", "authority-plane", "audit-plane", "inventory-plane",
+            "control-plane", "data-plane",
+        ]
+    );
+    label!(
+        /// A Host's liveness as an Audit or an Inventory Plane last heard from it
+        /// (`req1-iam-community.md` Audit Plane, Inventory Plane: Liveness).
+        LIVENESS, "liveness", ["live", "stale", "dead"]
+    );
+    label!(
         /// The label whose value a recording refused, for [`super::LABEL_VALUES_REFUSED`].
-        LABEL, "label", ["outcome", "reason", "op", "encoding", "action", "scope", "surface", "role", "method", "kind", "result", "status", "issuer", "version"]
+        LABEL, "label", ["outcome", "reason", "op", "encoding", "action", "scope", "surface", "role", "method", "kind", "result", "status", "version", "space", "liveness"]
     );
 
     /// Every registered label.
     pub const ALL: &[LabelName] = &[
         OUTCOME, REASON, OP, ENCODING, ACTION, SCOPE, SURFACE, ROLE, METHOD, KIND, RESULT, STATUS,
-        ISSUER, VERSION, LABEL,
+        VERSION, SPACE, LIVENESS, LABEL,
     ];
 }
 

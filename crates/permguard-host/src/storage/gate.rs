@@ -12,11 +12,11 @@
 //! emergency floor, is refused `storage_quota_exceeded` or `storage_below_floor` and writes
 //! nothing.
 //!
-//! | Path below the volume | Class                                                           |
-//! | --------------------- | --------------------------------------------------------------- |
-//! | `host/audit/`         | maintenance: the record of an action may use the floor down to   |
-//! |                       | its reserve, so an operator's clean-up is still audited          |
-//! | anything else         | ordinary                                                         |
+//! | Path below the volume       | Class                                                          |
+//! | --------------------------- | -------------------------------------------------------------- |
+//! | `host/audit/`               | maintenance: the record of an action may use the floor down to  |
+//! | `spaces/<plane_id>/audit/`  | its reserve, so an operator's clean-up is still audited         |
+//! | anything else               | ordinary                                                        |
 //!
 //! A store writing through `std::fs` is not charged; the quota's remeasure pass corrects that
 //! drift once a minute. A process composes one volume, a test process may compose several: each
@@ -55,10 +55,17 @@ pub fn scope_for(dir: &Path) -> Option<Scope> {
         .iter()
         .filter(|(root, _)| dir.starts_with(root))
         .max_by_key(|(root, _)| root.components().count())?;
-    let class = if dir
-        .strip_prefix(root)
-        .is_ok_and(|below| below.starts_with(Path::new("host").join("audit")))
-    {
+    let class = if dir.strip_prefix(root).is_ok_and(|below| {
+        below.starts_with(Path::new("host").join(crate::audit::DIRECTORY))
+            || below
+                .strip_prefix(crate::spaces::DIRECTORY)
+                .is_ok_and(|space| {
+                    space
+                        .components()
+                        .nth(1)
+                        .is_some_and(|area| area.as_os_str() == crate::audit::DIRECTORY)
+                })
+    }) {
         Class::Maintenance
     } else {
         Class::Ordinary
@@ -103,6 +110,17 @@ mod tests {
         let audit = scope_for(&root.join("host").join("audit").join("trails")).expect("a scope");
         let ordinary = scope_for(&root.join("host").join("state")).expect("a scope");
         assert_ne!(format!("{audit:?}"), format!("{ordinary:?}"), "two classes");
+        let space = root
+            .join("spaces")
+            .join("0198f2aa-0000-7000-8000-000000000001");
+        let space_audit = scope_for(&space.join("audit").join("trails")).expect("a scope");
+        assert_eq!(
+            format!("{space_audit:?}"),
+            format!("{audit:?}"),
+            "a space's audit too"
+        );
+        let space_data = scope_for(&space.join("data")).expect("a scope");
+        assert_eq!(format!("{space_data:?}"), format!("{ordinary:?}"));
         uninstall(&root);
         assert!(scope_for(&root.join("data")).is_none());
     }

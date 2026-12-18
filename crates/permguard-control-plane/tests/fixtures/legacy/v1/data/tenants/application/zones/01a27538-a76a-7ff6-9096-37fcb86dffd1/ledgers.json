@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "ledgers": [
+    {
+      "id": "01a27538-a783-74c6-9e6c-76e07286c2f7",
+      "zone_id": "01a27538-a76a-7ff6-9096-37fcb86dffd1",
+      "name": "invoices",
+      "default_ref": "main",
+      "created_at": 1797262976,
+      "updated_at": 1797262976,
+      "revision": 1,
+      "state": "active"
+    }
+  ]
+}

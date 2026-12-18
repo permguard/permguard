@@ -167,7 +167,11 @@ message GetKeyRingResponse {
   bytes jwks = 1;
 }
 
-message GetRingStatementRequest {}
+message GetRingStatementRequest {
+  // At a workspace's first contact, the caller's challenge, unpadded base64url
+  // of 16 to 64 bytes: the answer then carries `proof`.
+  string challenge = 1;
+}
 
 message GetRingStatementResponse {
   // The Host's presentation, canonical CBOR: its identity document, its
@@ -176,4 +180,9 @@ message GetRingStatementResponse {
   // The `control.attest` ring statement, canonical CBOR: the ring, its epoch,
   // its suite, its keys and their identity-signed binding.
   bytes statement = 2;
+  // With a challenge, the first-contact proof: a compact JWS of type
+  // `permguard-first-contact+jwt`, the Control Plane's attestation in `x5c`,
+  // signed by its key over the challenge, the identifier, the Host identity's
+  // fingerprint and the ring statement's digest.
+  string proof = 3;
 }

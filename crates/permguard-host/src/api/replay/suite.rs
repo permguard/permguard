@@ -51,6 +51,7 @@ fn plan(principal: &str, plan_id: &str) -> Plan {
         approvals_required: 1,
         approvals: Vec::new(),
         created_at: NOW,
+        issuer: None,
     }
 }
 
@@ -61,6 +62,7 @@ fn approval(principal: &str, applying: &Applying<'_>) -> PlanApproval {
         envelope: "ZW52ZWxvcGU".to_owned(),
         operation_id: applying.operation_id().to_string(),
         token: None,
+        issuer: None,
     }
 }
 

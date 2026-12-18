@@ -1,7 +1,7 @@
 ---
 pageClass: pg-page-concepts
 title: Server Operations
-description: Discover and inspect the Planes, operate a Server Host through its listener, and restore, migrate and verify a stopped Server's volume with the permguard CLI.
+description: Discover and inspect the Planes, read the Platform, Audit and Inventory Planes, operate a Server Host through its Operations API, fence a tenant, and restore, reconcile, migrate and verify a stopped Server's volume with the permguard CLI.
 ---
 
 <!-- Copyright (c) 2022 Nitro Agility S.r.l. -->
@@ -10,12 +10,13 @@ description: Discover and inspect the Planes, operate a Server Host through its 
 <div class="pgx-doc-hero pgx-cli-hero">
   <div class="pgx-kicker">Command Line</div>
   <h1>Run and repair the Servers.</h1>
-  <p>Find the Planes, operate a Server Host through its listener, and work on a stopped Server's volume offline.</p>
+  <p>Find the Planes, read the partition's shared Planes, operate a Server Host through its Operations API, and work on a stopped Server's volume offline.</p>
 </div>
 
 These are the operator's commands.
-`discover` and `inspect` find out what is running; the `host` family works on a Server Host through its listener at `--host-endpoint`, or offline on its volume at `--volume`.
-`restore`, `migrate` and `backup verify` work only on a stopped Server's volume, and `gc` and `reclaim` free storage through the Host listener.
+`discover` and `inspect` find out what is running; `platform`, `audit` and `inventory` read the partition's shared Planes, the ones the Platform Plane names.
+The `host` family works on a Server Host through its Operations API at `--host-endpoint`, or offline on its volume at `--volume`; `tenants fence` fences a tenant on a Control Plane.
+`migrate` works only on a stopped Server's volume, `backup verify` and `restore` on its volume or on its database and bucket, and `gc` and `reclaim` free storage through the Operations API.
 A Control Plane that keeps its state in PostgreSQL and S3 has no volume: its offline commands take its configuration instead, as [PostgreSQL and S3](#postgresql-and-s3) says.
 
 ## version
@@ -64,7 +65,8 @@ permguard discover https://control.example:6443 -o json
 ## inspect
 
 Reports what each Permguard Plane is, and whether it is willing to be sent work.
-It asks the Control Plane and the Data Plane the CLI is configured with.
+It asks each Plane the CLI is configured with, by its identifier and the address it resolves to: the Platform Plane first, then the Control Plane and the Data Plane.
+For each it reports the identifier it proves: its certificate's URI SAN over TLS, and for a Control Plane its first-contact proof too; one that proves another identifier is refused, `identity_mismatch`, and one reached in the clear is reported unproved.
 
 ```sh
 permguard inspect [OPTIONS]
@@ -78,31 +80,158 @@ permguard inspect [OPTIONS]
 permguard inspect
 ```
 
-`inspect` exits 0 when every Plane is ready, 2 when a Plane answered and is not ready, and 1 when none answered.
+`inspect` exits 0 when every Plane is ready, 2 when a Plane answered and is not ready, 64 when one refused this client or proved another identifier, and 69 when none answered.
+
+## platform
+
+Reads the Platform Plane's document: the Authority, Audit and Inventory Plane the partition uses, each with its identifier and address.
+Every Host and every client starts there; the document is served without a token, and the Platform Plane proves its identifier, `…/platform-plane`, by its attestation.
+
+```sh
+permguard platform show [OPTIONS]
+```
+
+```sh
+permguard --platform-endpoint https://platform.acme.com:11443 --platform-anchor ca.pem platform show -o json
+```
+
+A captured answer, from an all-in-one whose ports were moved:
+
+```json
+{
+  "audit": {
+    "history": [],
+    "identifier": "permguard://localhost/global/local/audit-plane",
+    "peer": "https://audit-plane.localhost:25445",
+    "url": "https://audit-plane.localhost:29443"
+  },
+  "authority": {
+    "identifier": "permguard://localhost/global/local/authority-plane",
+    "issuer": "https://localhost:28443",
+    "url": "https://localhost:28443"
+  },
+  "digest": "sha256:3de92e7e6f590fda65005534b4d1fc6144c5ff6cb2b40f746d773c9569e2d24d",
+  "inventory": {
+    "history": [],
+    "identifier": "permguard://localhost/global/local/inventory-plane",
+    "peer": "https://inventory-plane.localhost:25445",
+    "url": "https://inventory-plane.localhost:30543"
+  },
+  "org": "localhost",
+  "partition": "global",
+  "platform": "permguard://localhost/global/local/platform-plane",
+  "version": 1
+}
+```
+
+`url` is where readers reach a Plane, `peer` where Hosts ship and report, and `history` the Audit or Inventory Planes that came before, read only.
+
+## audit
+
+Reads the partition's Audit Plane, the one the Platform Plane names: a tenant's trails, the records in them, and each Host's liveness.
+Every read asks `audit.read`, toward `…/audit-plane`: on `plane/audit/tenant/<tenant>/*` for one tenant's trails, on `plane/audit/*` for `audit hosts`.
+
+```sh
+permguard audit trails [OPTIONS] --tenant <TENANT>
+permguard audit records [OPTIONS] --tenant <TENANT> --trail <TRAIL>
+permguard audit export [OPTIONS] --tenant <TENANT> --trail <TRAIL> --out <OUT>
+permguard audit query [OPTIONS] --tenant <TENANT>
+permguard audit hosts [OPTIONS] [HOST_ID]
+```
+
+| Command   | What it answers                                                                                              |
+| --------- | ------------------------------------------------------------------------------------------------------------ |
+| `trails`  | the tenant's trails: Host, space, class, resource, digest, last sequence and checkpoint                      |
+| `records` | one page of a trail, in order                                                                                |
+| `export`  | the whole trail with its checkpoints, which verifies on its own, written to a new file                       |
+| `query`   | the records of every trail of the tenant that match, by time, then trail and sequence                        |
+| `hosts`   | each Host that ships here, or one: its trails, last contact, state (`live`, `stale`, `dead`), gaps and forks |
+
+| Flag                        | Meaning                                                                                            |
+| --------------------------- | -------------------------------------------------------------------------------------------------- |
+| `--tenant <TENANT>`         | `administration`, the platform's records, `application` or a UUID                                  |
+| `--trail <TRAIL>`           | `records`, `export`: the trail's digest, as `audit trails` gives it                                |
+| `--zone <ZONE>`             | `records`, `query`: only the records that name this zone, by id: a view that does not verify alone |
+| `--host <HOST>`             | `query`: only the trails of this Host                                                              |
+| `--space <SPACE>`           | `query`: only the trails this space wrote, by its plane id                                         |
+| `--class <CLASS>`           | `query`: `security`, `operations` or `access`                                                      |
+| `--from`, `--to`            | `records`, `query`: the earliest and latest record time, seconds since the epoch, inclusive        |
+| `--cursor`, `--limit`       | `records`, `query`: where the page starts; records a page carries, 1 to 1000, 100 by default       |
+| `--page-token <PAGE_TOKEN>` | `trails`, `hosts`: the page after the one that answered this token                                 |
+
+```sh
+permguard audit trails --tenant application
+permguard audit query --tenant application --zone 0198f2aa-0000-7000-8000-000000000010 --from 1797096425
+permguard audit export --tenant administration --trail sha256:0123…cdef --out host-trail.json
+permguard audit hosts 01a26437-4af8-7cdf-a862-9ef8d58f9abf
+```
+
+A tenant's trails are read whole, with their seals, so what a reader gets verifies; a query across trails is a view, and each record it returns names its trail and sequence, which that trail's `export` verifies.
+A Host's own trails are `administration`'s.
+
+## inventory
+
+Reads the partition's Inventory Plane, the one the Platform Plane names: what every Host reports it runs.
+Every read asks `inventory.read`, a platform operation, toward `…/inventory-plane`: on `plane/inventory/*`, or on `plane/inventory/tenant/<tenant>/*` for one tenant.
+The Inventory is advisory: no authorization reads it.
+
+```sh
+permguard inventory show [OPTIONS]
+permguard inventory host [OPTIONS] <HOST_ID>
+```
+
+| Command                            | What it answers                                                                                  |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `inventory show`                   | the partition by region, cluster, Host and space; `--region` keeps one region                    |
+| `inventory show --tenant <TENANT>` | the Control and Data Planes that hold or serve the tenant's zones, their Hosts, and its usage    |
+| `inventory host`                   | one Host's last report, its endpoints, its last contact and its state: `live`, `stale` or `dead` |
+
+```sh
+permguard inventory show --region eu-west-1
+permguard inventory show --tenant application -o json
+permguard inventory host 01a26437-4af8-7cdf-a862-9ef8d58f9abf
+```
 
 ## host
 
 Works on a Server Host: its identity, keys, members, audit, streams and plans, and offline its volume.
-Most subcommands reach the Host listener; the ones marked volume work offline, on a stopped Server's volume named by `--volume`.
+Most subcommands reach the Host's Operations API at `--host-endpoint`; the ones marked volume work offline, on a stopped Server's volume named by `--volume`, or on its database and bucket named by `--server-config`.
 
-| Subcommand                             | Reaches       | What it governs                                                    |
-| -------------------------------------- | ------------- | ------------------------------------------------------------------ |
-| `host status`, `host config`           | Host listener | the phase of the Host, every Plane and service; its configuration  |
-| `host identity show` `verify` `rotate` | Host listener | the Host identity and its key                                      |
-| `host identity pin`                    | local         | the local pre-enrollment pin store                                 |
-| `host identity provision` `reset`      | volume        | provisioning and emergency reset                                   |
-| `host grants`                          | volume        | the Host's one recovery principal                                  |
-| `host members`                         | Host listener | membership enrollment, approval and lifecycle                      |
-| `host keys`                            | Host listener | key rings, rotation, revocation and the verification bundle        |
-| `host audit`                           | Host listener | audit trails, signed checkpoints and exports                       |
-| `host audit copy`                      | configuration | the trails a stopped server keeps in PostgreSQL and S3, copied     |
-| `host streams`                         | Host listener | the streams the Host produces and consumes                         |
-| `host plans`                           | Host listener | plan receipts and the countersignature dual control requires       |
-| `host backup`                          | Host listener | application-consistent backups                                     |
-| `host holds`                           | volume        | legal and incident holds that keep ledgers from garbage collection |
+| Subcommand                             | Reaches        | Token for | What it governs                                                    |
+| -------------------------------------- | -------------- | --------- | ------------------------------------------------------------------ |
+| `host status`, `host config`           | Operations API | `--host`  | the phase of the Host, every Plane and service; its configuration  |
+| `host identity show` `verify` `rotate` | Operations API | `--host`  | the Host identity and its key                                      |
+| `host identity provision` `reset`      | volume         |           | provisioning and emergency reset                                   |
+| `host grants bootstrap`                | volume         |           | the Host's one recovery principal                                  |
+| `host members`                         | Operations API | `--space` | grants, and the memberships' approval and lifecycle                |
+| `host keys`                            | Operations API | either    | key rings, rotation, revocation and the verification bundle        |
+| `host audit`                           | Operations API | `--space` | audit trails, signed checkpoints and exports                       |
+| `host audit copy`                      | configuration  |           | the trails a stopped server keeps in PostgreSQL and S3, copied     |
+| `host streams`                         | Operations API | `--space` | the streams the Host produces and consumes                         |
+| `host imports`                         | Operations API | `--space` | the gaps of the history a Data Plane imports                       |
+| `host plans`                           | Operations API | `--host`  | plan receipts and the countersignature dual control requires       |
+| `host backup`                          | Operations API | `--host`  | application-consistent backups                                     |
+| `host holds`                           | volume         |           | legal and incident holds that keep ledgers from garbage collection |
+| `host authority trust`                 | Operations API | `--host`  | the Authority Plane's Host identity this Host trusts               |
+| `host attestation show`                | Operations API | `--host`  | each space's attestation                                           |
+| `host spaces remove`                   | volume         |           | a space removed, every instance of the Host stopped                |
+
+Each section below names the operation its commands ask, on the Host or on the space the token is for.
 
 Every `host` subcommand also takes `--server-config <FILE>`: the server's configuration file, read with the environment as the server reads them, which says where the volume's keys are kept and how they are opened.
 Without it they are the `development` custody's plaintext files.
+
+A call through the Operations API carries a token for what it is about, named by an option of `host` given anywhere after it, one at most:
+
+| Option                 | Names                                                                    | Taken by                                                                                                    |
+| ---------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `--host <IDENTIFIER>`  | the Host itself, `permguard://<org>/<partition>/<region>/host/<host_id>` | `identity`, `keys`, `streams list`, `config`, `status`, `plans`, `backup`, `authority trust`, `attestation` |
+| `--space <IDENTIFIER>` | a space, by its Plane's identifier                                       | `members`, `streams` but `list`, `audit`, `imports`, `keys` but `list`                                      |
+
+The token is asked for that destination, and the operation's right is asked there; with neither, the Host's own material is used, the configured certificate of its recovery principal or a token file.
+A credential that obtains its tokens, an access key or an SVID, has no destination to ask one for there, and is refused before anything is sent, naming `--host` and `--space`.
+`keys list` and `streams list` list everything the Host keeps, its own: `--host`.
+A command about a space refuses `--host`, one about the Host refuses `--space`, and the offline subcommands refuse both; `host spaces remove` alone takes `--space` as a plane id.
 
 ## Plan, then run
 
@@ -114,7 +243,7 @@ What cannot be undone happens in two steps.
   <article class="pgx-cli-steps__accent"><b>03</b><strong>Run</strong><span><code>… run --confirm-file &lt;file&gt;</code></span></article>
 </div>
 
-`host identity reset`, `host members revoke`, `host keys revoke`, `restore`, `migrate` and `gc objects` work this way.
+`host identity reset`, `host members revoke`, `host keys revoke`, `restore`, `migrate`, `gc objects` and `gc tenant` work this way.
 The plan is written to a new file only its owner reads, and `restore`, `migrate` and `host identity reset` refuse a run when the volume moved since its plan.
 A principal never approves its own plan.
 
@@ -164,40 +293,45 @@ The commands that work on a stopped server take its configuration, `--server-con
 | move a volume into the backend           | `migrate import`, the server stopped                                                |
 | verify the audit trails apart            | `host audit copy --out <DIRECTORY>`, then the server's `audit verify` on the copy   |
 | rotate an evidence store's cursor root   | `evidence rotate-cursor-root --store decisions` or `events`, every instance stopped |
+| restore the database and the bucket      | `restore plan` and `restore run`, every instance stopped                            |
+| verify a restored database and bucket    | `backup verify --manifest <FILE> --bundle <FILE> --pin <PIN>`                       |
 
 Given with `--volume` too, they still act on the database: the server reads no volume.
-`host backup`, `restore`, `migrate`, `host holds`, `host identity reset` and the other commands that read or write a volume answer `storage_backend_unsupported`, and leave the volume they are given as it was.
+`migrate`, `host holds`, `host identity reset` and the other commands that read or write a volume answer `storage_backend_unsupported`, and leave the volume they are given as it was.
+`host backup` works on every instance alike: its barrier holds the changes of every instance, and its manifest binds every row of the database and every object of the bucket, and the recovery key.
+The database's and the bucket's own mechanisms take the snapshot between `prepare` and `finalize`, and a restore checks the recovery key the backup bound.
+After a `forensic` restore, the commands that write refuse the backend.
 
 A Data Plane reaches the instances of its Control Plane at the endpoints its configuration names, `host.coordinator_endpoints`, or `PERMGUARD_HOST_COORDINATOR_ENDPOINTS`: one line `<host_id> <endpoint> ...` per Control Plane, each endpoint `https://<host>:<port>`.
-A session opens on the endpoint that answered last, and on the next when its connection cannot be opened; whichever answers proves the same pinned identity.
-An endpoint where another Host answers is not passed over: the session is refused, and the refusal names that endpoint as one that did not prove the Control Plane's identity, so the entry is corrected or removed.
+A session opens on the endpoint that answered last, and on the next when its connection cannot be opened; whichever answers must prove the Control Plane's identifier.
+An endpoint where another Host answers is not passed over: the session is refused, and the refusal names that endpoint as one that did not prove the Control Plane's identifier, so the entry is corrected or removed.
 
 ## host status and config
 
 `host status` prints the phase of the Host, every Plane and every service, with reasons, and the assurance profile with its added controls and relaxations.
 `host config show --effective` prints the configuration the Host runs with, each value with the layer it came from, secrets masked.
+Both are about the Host, its token asked for `--host`, under `lifecycle.read` and `config.read`.
 
 ```sh
-permguard host status [OPTIONS]
-permguard host config show [OPTIONS] --effective
+permguard host --host <IDENTIFIER> status [OPTIONS]
+permguard host --host <IDENTIFIER> config show [OPTIONS] --effective
 ```
 
 ```sh
-permguard --host-endpoint grpcs://host.example:9443 host status -o json
+permguard --host-endpoint https://host.acme.internal:5444 host status \
+  --host permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf -o json
 permguard host config show --effective -o yaml
 ```
 
 ## host identity
 
 The Host identity: its id, subject, epoch and fingerprints.
+`show`, `verify` and `rotate` reach the Operations API, their token asked for `--host`, under `identity.read`, and `identity.admin` for `rotate`; `provision` and `reset` work offline, on the volume, and take neither `--host` nor `--space`.
 
 ```sh
 permguard host identity show [OPTIONS]
-permguard host identity verify [OPTIONS] --fingerprint <FINGERPRINT> <URL>
+permguard host identity verify [OPTIONS] --identifier <IDENTIFIER> <URL>
 permguard host identity rotate [OPTIONS] --expected-epoch <EXPECTED_EPOCH>
-permguard host identity pin add [OPTIONS] --host-id <HOST_ID> --fingerprint <FINGERPRINT> <URL>
-permguard host identity pin list [OPTIONS]
-permguard host identity pin remove [OPTIONS] --host-id <HOST_ID> <URL>
 permguard host identity provision [OPTIONS]
 permguard host identity reset plan [OPTIONS] --reason <REASON> --out <FILE>
 permguard host identity reset run [OPTIONS]
@@ -206,20 +340,17 @@ permguard host identity reset run [OPTIONS]
 | Command      | What it does                                                                                           |
 | ------------ | ------------------------------------------------------------------------------------------------------ |
 | `show`       | prints the identity; the witness is printed at provisioning only                                       |
-| `verify`     | proves a peer Host's identity and compares its first fingerprint with the one expected out of band     |
+| `verify`     | proves the Control Plane at a Peer API as the identifier named and prints the Host identity it binds   |
 | `rotate`     | rotates the identity key to the next epoch: the current key signs the succession                       |
-| `pin add`    | adds, or exactly replays, one endpoint and Host identity pin                                           |
-| `pin list`   | lists the local pins                                                                                   |
-| `pin remove` | removes one exact endpoint and Host identity pin                                                       |
 | `provision`  | offline: required before the first start from the `production` profile up; written once                |
 | `reset plan` | offline, in an emergency only: every live membership and what the reset does to it, written to `--out` |
 | `reset run`  | offline: runs the reset the plan in `--confirm-file` describes, refused when the volume moved since    |
 
 | Flag                          | Meaning                                                                                 |
 | ----------------------------- | --------------------------------------------------------------------------------------- |
-| `--fingerprint <FINGERPRINT>` | `verify`: the SHA-256 fingerprint expected; `pin add`: the pinned epoch-1 fingerprint   |
+| `--identifier <IDENTIFIER>`   | `verify`: the Control Plane expected at the address                                     |
+| `--fingerprint <FINGERPRINT>` | `verify`: the Host identity's first fingerprint, given out of band; another is refused  |
 | `--expected-epoch <N>`        | `rotate`: the epoch `show` printed; a rotation from another is refused                  |
-| `--host-id <HOST_ID>`         | `pin`: the peer Host identity UUID                                                      |
 | `--suite <SUITE>`             | `provision`: the identity key's suite; `pg-ed25519-sha256-v1` by default                |
 | `--if-missing`                | `provision`: provisions only a volume with no identity yet, what an init container runs |
 | `--reason <REASON>`           | `reset plan`: why, kept in the plan                                                     |
@@ -227,12 +358,13 @@ permguard host identity reset run [OPTIONS]
 ```sh
 permguard host identity show
 permguard host identity rotate --expected-epoch 1
-permguard host identity verify https://peer.example:9443 --fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+permguard host identity verify https://cp.billing.example:5445 --identifier permguard://acme.com/global/eu-west-1/control-plane/billing
 permguard host identity provision --volume /var/lib/permguard
 permguard host identity provision --if-missing --server-config /etc/permguard/server.yaml
 ```
 
 `provision` prints the witness to keep outside the volume and give the server as `host.identity.witness`.
+`verify` opens a `prove` session to the address with this Host's own token: the server's attestation and its first-contact proof must name the identifier, under the authorities the Authority Plane publishes, and nothing is pinned.
 
 ## host grants
 
@@ -253,114 +385,204 @@ permguard host grants bootstrap --volume /var/lib/permguard --fingerprint sha256
 
 It is written once: a second bootstrap naming the same fingerprint is the first, one naming another is refused.
 
+## host authority trust
+
+Gives, or confirms, the Authority Plane's Host identity a Host trusts: one command.
+A Host trusts the first Host identity of the Authority Plane it sees and follows a succession that identity signs; any other is refused, and so are its tokens, until it is confirmed here.
+A new installation of the Authority Plane needs it; a `dr` keeps the Host identity and does not.
+
+```sh
+permguard host --host <IDENTIFIER> authority trust [OPTIONS] --identity <FINGERPRINT>
+```
+
+| Flag                       | Meaning                                                                                                                       |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `--host <IDENTIFIER>`      | the Host whose trust changes, required: the Host the command reaches must be it                                               |
+| `--identity <FINGERPRINT>` | the first fingerprint of the Authority Plane's Host identity, as `host identity show` prints it on the Authority Plane's Host |
+| `--reason <REASON>`        | why, kept in the audit                                                                                                        |
+| `--wait <DURATION>`        | under dual control, how long to wait for the approval, such as `30s`, `15m` or `2h`; 15 minutes unless given                  |
+
+```sh
+permguard host authority trust --host permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf --identity sha256:21fe…
+```
+
+Under `identity.admin` on the Host, recorded in its trail.
+Without dual control it acts at once.
+Under `operations.dual_control` (`regulated`) it records a plan, names it, and waits, at most `--wait` and never past the plan's expiry, until another operator holding `identity.admin` approves it with `host plans approve <plan>`; then the trust takes effect.
+Out of time it exits 69, `plan_approvals_missing`, nothing trusted, and the same command run again resumes the same plan.
+
+## host spaces remove
+
+Removes a space of the Host by its plane id, with its files or rows: the only step that removes a space.
+
+```sh
+permguard host --space <PLANE_ID> spaces remove [OPTIONS] [--confirm <IDENTIFIER>]
+```
+
+| Flag                     | Meaning                                                                 |
+| ------------------------ | ----------------------------------------------------------------------- |
+| `--space <PLANE_ID>`     | the space removed, by its plane id, as `host attestation show` lists it |
+| `--confirm <IDENTIFIER>` | the space's identifier, the confirmation a terminal would ask for       |
+| `--volume <DIR>`         | the stopped Host's volume, held under its lock                          |
+| `--server-config <FILE>` | on `postgresql-s3`: the backend, held under the Host's lease            |
+
+```sh
+permguard host spaces remove --volume /var/lib/permguard --space 0198f2aa-0000-7000-8000-000000000002
+permguard host spaces remove --server-config /etc/permguard/config.yml --space 0198f2aa-0000-7000-8000-000000000002 \
+  --confirm permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01
+```
+
+Offline, every instance of the Host stopped: on `postgresql-s3` it is refused while an instance holds the Host's lease.
+The space is confirmed by its identifier, typed at the terminal or given with `--confirm`; without either it is refused.
+The removal is a security mutation recorded in the Host's trail, which `restore reconcile` replays.
+A space keeps its identifier for life: to change its kind or identifier, remove it, then name the new one in the configuration, and the next start adds it.
+A start whose configuration still names the space removed adds it again, as a new, empty space.
+
+What it answers under `-o json`, from a captured run, and the refusal of a second run:
+
+```json
+{
+  "plane_id": "01a28323-9d18-7d1f-81a6-dd825575e0d1",
+  "identifier": "permguard://localhost/global/local/data-plane/local"
+}
+```
+
+```json
+{"class":"validation","code":"usage","message":"the Host's registry holds no space 01a28323-9d18-7d1f-81a6-dd825575e0d1"}
+```
+
+## host attestation show
+
+Lists each space's attestation, the credential the Host and each Plane it runs prove who they are with: the Host's first, then each space by its plane id.
+
+```sh
+permguard host --host <IDENTIFIER> attestation show [OPTIONS]
+```
+
+For each it prints the identifier, the source, the authority, the expiry and the certificate's `x5t#S256`; the source is `files`, with the custody that holds the key when it is no file, or `svid`.
+It asks `identity.read` on the Host.
+
+```sh
+permguard --host-endpoint https://localhost:5444 host attestation show -o json
+```
+
 ## host members
 
-Membership enrollment, approval and lifecycle on the Host listener: a coordinator invites, a member joins, and the coordinator approves.
+Grants and the memberships' lifecycle on the Operations API: a Control Plane's operator grants an identifier prefix, each Data Plane under it joins by itself, and the coordinator approves.
+A Data Plane's Host joins at start the Control Plane its `dataPlane.control` names: the session shows the Data Plane's attestation and carries its token, the Control Plane proves its identifier by its attestation and first-contact proof, and the space gets one membership under each grant there that admits it.
+There is nothing to run on the member: the join is asked again every minute, so a grant made after the start is joined without a restart.
+Who may join is the Authority Plane's: the role `data-plane-member` in the Data Plane's own entry, toward that Control Plane (see [Authority](./authority#rights)); a grant narrows it, never widens it.
 
 ```sh
-permguard host members invite create [OPTIONS] --selector <SELECTOR> --tasks <FILE>
-permguard host members invite list [OPTIONS]
-permguard host members invite revoke [OPTIONS] <ID>
-permguard host members join [OPTIONS] <COORDINATOR_URL>
-permguard host members pending [OPTIONS]
-permguard host members approve [OPTIONS] --expected-revision <EXPECTED_REVISION> <ID>
-permguard host members reject [OPTIONS] --expected-revision <EXPECTED_REVISION> --reason <REASON> <ID>
-permguard host members record [OPTIONS] --expected-revision <EXPECTED_REVISION> <ID>
-permguard host members list [OPTIONS]
-permguard host members get [OPTIONS] <ID>
-permguard host members sync [OPTIONS] <ID>
-permguard host members suspend [OPTIONS] --expected-revision <EXPECTED_REVISION> --reason <REASON> <ID>
-permguard host members resume [OPTIONS] --expected-revision <EXPECTED_REVISION> --reason <REASON> <ID>
-permguard host members fence [OPTIONS] --expected-revision <EXPECTED_REVISION> --reason <REASON> <ID>
-permguard host members revoke plan [OPTIONS] --reason <REASON> --out <FILE> <ID>
-permguard host members revoke run [OPTIONS] --confirm-file <FILE> <ID>
-permguard host members sessions [OPTIONS] [ID]
-permguard host members verify [OPTIONS] <ID>
-permguard host members control replace [OPTIONS] --invitation <FILE> --reason <REASON>
-permguard host members control release [OPTIONS] --reason <REASON>
+permguard host --space <IDENTIFIER> members grants create [OPTIONS] --prefix <PREFIX> --selector <SELECTOR> --tasks <FILE> --approval <APPROVAL>
+permguard host --space <IDENTIFIER> members grants list [OPTIONS]
+permguard host --space <IDENTIFIER> members grants get [OPTIONS] <ID>
+permguard host --space <IDENTIFIER> members grants suspend [OPTIONS] <ID>
+permguard host --space <IDENTIFIER> members grants resume [OPTIONS] <ID>
+permguard host --space <IDENTIFIER> members grants revoke [OPTIONS] <ID>
+permguard host --space <IDENTIFIER> members pending [OPTIONS]
+permguard host --space <IDENTIFIER> members approve [OPTIONS] --expected-revision <EXPECTED_REVISION> <ID>
+permguard host --space <IDENTIFIER> members reject [OPTIONS] --expected-revision <EXPECTED_REVISION> --reason <REASON> <ID>
+permguard host --space <IDENTIFIER> members record [OPTIONS] --expected-revision <EXPECTED_REVISION> <ID>
+permguard host --space <IDENTIFIER> members list [OPTIONS]
+permguard host --space <IDENTIFIER> members get [OPTIONS] <ID>
+permguard host --space <IDENTIFIER> members sync [OPTIONS] <ID>
+permguard host --space <IDENTIFIER> members suspend [OPTIONS] --expected-revision <EXPECTED_REVISION> --reason <REASON> <ID>
+permguard host --space <IDENTIFIER> members resume [OPTIONS] --expected-revision <EXPECTED_REVISION> --reason <REASON> <ID>
+permguard host --space <IDENTIFIER> members fence [OPTIONS] --expected-revision <EXPECTED_REVISION> --reason <REASON> <ID>
+permguard host --space <IDENTIFIER> members revoke plan [OPTIONS] --reason <REASON> --out <FILE> <ID>
+permguard host --space <IDENTIFIER> members revoke run [OPTIONS] --confirm-file <FILE> <ID>
+permguard host --space <IDENTIFIER> members sessions [OPTIONS] [ID]
+permguard host --space <IDENTIFIER> members verify [OPTIONS] <ID>
+permguard host --space <IDENTIFIER> members control replace [OPTIONS] --reason <REASON>
+permguard host --space <IDENTIFIER> members control release [OPTIONS] --reason <REASON>
 ```
 
-| Command                        | What it does                                                                           |
-| ------------------------------ | -------------------------------------------------------------------------------------- |
-| `invite create`                | creates a one-time invitation and prints its private handoff once                      |
-| `invite list`, `invite revoke` | lists invitations without their tokens; revokes an unused one                          |
-| `join`                         | on the member: joins a coordinator with the invitation handoff file                    |
-| `pending`                      | lists pending enrollment requests                                                      |
-| `approve`, `reject`            | approves, and optionally narrows, or rejects a pending membership                      |
-| `record`                       | renames a member or changes its groups                                                 |
-| `list`, `get`                  | lists memberships; gets one                                                            |
-| `sync`                         | on the member: fetches the coordinator's manifests, activating an approved membership  |
-| `suspend`, `resume`, `fence`   | suspends or resumes a membership; fences it and all its sessions                       |
-| `revoke plan`, `revoke run`    | revokes a membership in two steps                                                      |
-| `sessions`                     | lists live task sessions, for one member or for all                                    |
-| `verify`                       | proves a member now, or schedules its next inbound proof                               |
-| `control replace`              | on the member: moves it to another `control` coordinator once its streams have shipped |
-| `control release`              | on the member: ends every `control` membership it holds, its coordinator asked         |
+| Command                              | What it does                                                                                    | Asks               |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------- | ------------------ |
+| `grants create`                      | makes a grant: the instances under a prefix may join, inside its selector, with its tasks       | `members.grant`    |
+| `grants list`, `grants get`          | lists the space's grants a page at a time; gets one                                             | `membership.read`  |
+| `grants suspend`, `resume`, `revoke` | stops a grant and everything under it until resumed; ends it for good, its memberships revoked  | `members.revoke`   |
+| `pending`                            | lists pending memberships                                                                       | `membership.read`  |
+| `approve`, `reject`                  | approves, and optionally narrows, or rejects a pending membership                               | `members.approve`  |
+| `record`                             | renames a member or changes its groups                                                          | `membership.admin` |
+| `list`, `get`                        | lists memberships, each with the grant it was made under; gets one                              | `membership.read`  |
+| `sync`                               | on the member: fetches the coordinator's manifests, activating an approved membership           | `membership.admin` |
+| `suspend`, `resume`, `fence`         | suspends or resumes a membership; fences it and all its sessions                                | `members.revoke`   |
+| `revoke plan`, `revoke run`          | revokes a membership in two steps                                                               | `members.revoke`   |
+| `sessions`                           | lists live task sessions, for one member or for all                                             | `membership.read`  |
+| `verify`                             | proves a member now, or schedules its next inbound proof                                        | `membership.read`  |
+| `control replace`                    | on the member: moves to the Control Plane its configuration names now, once its streams shipped | `membership.admin` |
+| `control release`                    | on the member: ends every `control` membership it holds, its coordinator asked                  | `membership.admin` |
 
-| Flag                               | Meaning                                                                         |
-| ---------------------------------- | ------------------------------------------------------------------------------- |
-| `--selector <SELECTOR>`            | `invite create`: the maximum resource selector the member may receive           |
-| `--tasks <FILE>`                   | `invite create`: a closed JSON array of membership tasks                        |
-| `--expires <EXPIRES>`              | `invite create`: the invitation's expiry, RFC 3339                              |
-| `--expect-fingerprint <FP>`        | `invite create`: the member's epoch-1 fingerprint expected out of band          |
-| `--min-assurance <PROFILE>`        | `invite create`: the minimum assurance profile the member must prove            |
-| `--coordinator-address <URL>`      | `invite create`: where members reach this Host, when not where this command did |
-| `--pin-fingerprint <FP>`           | `join`: the coordinator's epoch-1 fingerprint received out of band              |
-| `--name <NAME>`, `--group <GROUP>` | the member's name, `a-z`, `0-9`, `-`, `_`, `.`; a group, repeated for several   |
-| `--narrow <FILE>`                  | `approve`: a closed JSON `NarrowView` file                                      |
-| `--lease-policy <FILE>`            | `approve`: a closed JSON `LeasePolicy` file, the default policy without it      |
-| `--assurance-result <FILE>`        | `approve`: a closed JSON `AssuranceOffer` file                                  |
-| `--expected-revision <N>`          | the membership revision the operator read                                       |
-| `--reason <REASON>`                | the accountable reason for the transition                                       |
-| `--invitation <FILE>`              | `control replace`: the new coordinator's invitation handoff file                |
-| `--drain-timeout <SECONDS>`        | `control replace`: how long the streams may take to ship, 60 unless given       |
-| `--abandon-unshipped`              | `control replace`: revoke with a stream still behind, its records kept          |
+Each operation is asked on the space's selector, and the role `membership-manager` gives `members.grant`, `members.approve` and `members.revoke`.
+
+| Flag                               | Meaning                                                                                                   |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `--space <IDENTIFIER>`             | the space whose side answers, its token asked for it; required by `grants`                                |
+| `--prefix <PREFIX>`                | `grants create`: whom it admits, a prefix ending with `/` or one identifier                               |
+| `--selector <SELECTOR>`            | `grants create`: what its members may reach, in the native form, with the tenant                          |
+| `--tasks <FILE>`                   | `grants create`: a closed JSON array of membership tasks                                                  |
+| `--approval <APPROVAL>`            | `grants create`: `automatic`, within `--auto-approve-limit`, or `manual`                                  |
+| `--auto-approve-limit <N>`         | `grants create`: the joins approved at once, shared by every grant under it                               |
+| `--max-instances <N>`              | `grants create`: a join beyond it is refused outright                                                     |
+| `--max-depth <N>`                  | `grants create`: the levels of grants its lineage may hold, 1 by default: no grant of a grant             |
+| `--expires <EXPIRES>`              | `grants create`: its expiry, RFC 3339; required with `automatic`                                          |
+| `--min-assurance <PROFILE>`        | `grants create`: the least assurance a member's Host declares, `development`, `production` or `regulated` |
+| `--parent <ID>`                    | `grants create`: the grant it is made under, one of yours                                                 |
+| `--status <STATUS>`                | `grants list`: `active`, `suspended`, `revoked` or `expired`                                              |
+| `--page-size`, `--page-token`      | `grants list`: 100 grants a page unless given, at most 1 000; the page after `next_page_token`            |
+| `--name <NAME>`, `--group <GROUP>` | `approve`, `record`: the member's name; a group, repeated for several                                     |
+| `--narrow <FILE>`                  | `approve`: a closed JSON `NarrowView` file                                                                |
+| `--lease-policy <FILE>`            | `approve`: a closed JSON `LeasePolicy` file, the default policy without it                                |
+| `--assurance-result <FILE>`        | `approve`: a closed JSON `AssuranceOffer` file                                                            |
+| `--expected-revision <N>`          | the membership's, or the grant's, revision the operator read                                              |
+| `--reason <REASON>`                | the accountable reason for the transition                                                                 |
+| `--drain-timeout <SECONDS>`        | `control replace`: how long the streams may take to ship, 60 unless given, at most 3600                   |
+| `--abandon-unshipped`              | `control replace`: revoke with a stream still behind, its records kept                                    |
 
 ```sh
-permguard host members invite create --selector zone/acme/ledger/main --tasks tasks.json
-permguard --token-file invitation.json host members join https://coordinator.example:9443 --pin-fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-permguard host members pending
-permguard host members approve 0198f2aa-0000-7000-8000-000000000002 --expected-revision 1
-permguard host members revoke plan 0198f2aa-0000-7000-8000-000000000002 --reason retired --out revoke.json
-permguard host members revoke run 0198f2aa-0000-7000-8000-000000000002 --confirm-file revoke.json
-permguard host members control replace --invitation new-coordinator.json --pin-fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --reason "move to us-east"
+SPACE=permguard://acme.com/global/eu-west-1/control-plane/billing
+permguard host --space $SPACE members grants create --prefix permguard://acme.com/global/eu-west-1/data-plane/ \
+  --selector "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*" \
+  --tasks mirror.json --approval automatic --auto-approve-limit 4 --expires 2027-12-31T00:00:00Z
+permguard host --space $SPACE members grants create --prefix permguard://acme.com/global/eu-west-1/data-plane/ \
+  --selector "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*" \
+  --tasks ship.json --approval automatic --auto-approve-limit 4 --expires 2027-12-31T00:00:00Z
+permguard host --space $SPACE members list
+permguard host --space $SPACE members approve 0198f2aa-0000-7000-8000-000000000002 --expected-revision 1
+permguard host --space $SPACE members revoke plan 0198f2aa-0000-7000-8000-000000000002 --reason retired --out revoke.json
+permguard host --space $SPACE members revoke run 0198f2aa-0000-7000-8000-000000000002 --confirm-file revoke.json
+permguard host --space permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 members control replace --reason "move to us-east"
 ```
 
-Without `--pin-fingerprint`, `join` and `control replace` require an exact local pin for the coordinator's URL and Host id: see `host identity pin add`.
+A Data Plane holds two memberships with its Control Plane, one per tree: `policy.mirror` on the `plane/control/…` selector pulls the ledgers, `decisions.ship` on the `plane/data/…` selector pushes the decision logs.
+Every selector names the tenant and the profile, `plane/<plane>/tenant/<tenant>/profile/native/zone/<zone id>/*`, and so does each task's in the `--tasks` file.
 
-A `decisions.ship` or `events.ship` task needs a `max_body_bytes` of at least 372237 bytes, what one batch may take: the largest ring statement it travels with, its envelope and signature, and one record at the 256 KiB its stream allows.
-`invite create`, `join`, `control replace` and `approve` refuse a smaller one, exit `64`, naming the task, the value and that floor, before anything is signed.
+A grant with no parent lies inside the selector of its maker's own `members.grant`; one made under a parent keeps within it on every dimension: tasks, selector, prefix, expiry, approval, assurance, limits and depth, refused `grant_outside_lineage` otherwise.
+What a grant allows is the intersection of its whole lineage, read again at every join, lease and session: a grant suspended, revoked or expired stops every grant and membership under it at its next check.
 
-The tasks that mirror policies, ship decisions and events, import events and deliver zone keys are of the `control` kind: a member holds them with one coordinator, under the same Authority Plane, and a join that would add a second is refused `membership_conflict`.
-`control replace` checks the new invitation first, waits until every stream has shipped, revokes the coordinator in force and joins the new one; one that cannot ship in time is refused `control_not_drained` and changes nothing.
+`--space` names the space whose side answers, the coordinator's for its memberships and grants, the member's for `sync` and `control`; its token is asked for it.
+Moving a Data Plane to another cluster, the old cluster's administrator revokes the memberships of its identifier with `revoke plan` and `revoke run` under `--space <old Control Plane>`, and confirms with `sessions` under that space that none of its replicas holds a session there.
+
+A `decisions.ship` or `events.ship` task needs a `max_body_bytes` of at least 374643 bytes, what one batch may take: the largest ring statement it travels with, its envelope and signature, and one record at the 256 KiB its stream allows.
+`grants create` and `approve` refuse a smaller one, exit `64`, naming the task, the value and that floor, before anything is signed.
+
+The tasks that mirror policies, ship decisions and events, import events and deliver zone keys are of the `control` kind: a space holds them with one coordinator, the Control Plane its configuration names, and a join that would add a second is refused `membership_conflict`; two spaces of one Host may follow two Control Planes.
+`control replace` waits until every stream has shipped, revokes the coordinator in force and joins the one the configuration names now; one that cannot ship in time is refused `control_not_drained` and changes nothing.
 
 On a member, `list` and `get` show each task of a live membership in `task_leases`, as the last lease this Host kept for it stands, with `lease_expires_at` and `grace_until`.
 A task is `unleased` until a session leases it, `live` while its lease runs, `grace` once the lease expired and until the offline grace the coordinator signed (`offline_grace_seconds`) ends, then `offline`.
 What an `offline` `policy.mirror` task mirrors is not served, and `host status` names every required task that is `offline` under `degraded` until a session leases it again.
 
-A Host started with `PERMGUARD_HOST_JOIN_INVITATION_FILE` and `PERMGUARD_HOST_JOIN_PIN_FINGERPRINT` joins on its own when it starts, with `PERMGUARD_HOST_JOIN_NAME` and `PERMGUARD_HOST_JOIN_GROUPS` when the invitation leaves them open.
-The pinned fingerprint proves the coordinator's identity, and the Host listeners' TLS still has to hold beneath it: each Host checks the other's certificate.
-The member checks the coordinator's server certificate under its own `admin.tls.client_ca`, and the coordinator checks the member's client certificate under its own `admin.tls.client_ca`.
-With `autogenerate` each Host makes its own authority, so both need a bundle of the two:
-
-```sh
-cat coordinator/tls/ca.pem member/tls/ca.pem > hosts-ca.pem
-```
-
-```yaml
-admin:
-  tls:
-    cert: tls/server.pem
-    key: tls/server.key
-    client_ca: hosts-ca.pem
-```
-
-The autogenerated server certificate names only `localhost` and `127.0.0.1`: Hosts on other machines or containers present certificates issued for the names they are reached by.
-A join that fails on this trust logs `host.join_retry` with a `hint` naming the side whose authority is not trusted and the setting to change.
+The Host reports `join` degraded while a Data Plane it runs holds no membership at the Control Plane it follows, naming why.
+A join that fails on a certificate logs `host.join_retry` with a `hint` naming the side whose certificate was refused and what to renew.
 
 ## host keys
 
 The Host's key rings: their keys, epochs and bindings, rotation, revocation and the verification bundle.
+The Host's own ring, `host.operations`, is asked for `--host`; a space's key set, `<plane_id>.<kind>`, for that space, `--space <IDENTIFIER>`.
+Reading asks `keys.read`, rotating and revoking `keys.admin`.
 
 ```sh
 permguard host keys list [OPTIONS]
@@ -380,36 +602,39 @@ permguard host keys bundle export [OPTIONS] --resource <RESOURCE> --out <FILE>
 | `revoke run`    | runs a planned key revocation                                                                        |
 | `bundle export` | writes a resource's signed verification bundle, every page at one frontier, to a new owner-only file |
 
-| Flag                         | Meaning                                                          |
-| ---------------------------- | ---------------------------------------------------------------- |
-| `--expected-epoch <N>`       | the ring's epoch the operator read; a ring that moved is refused |
-| `--reason <REASON>`          | `revoke plan`: why the key is revoked                            |
-| `--compromised-at <INSTANT>` | `revoke plan`: since when the key is held compromised, RFC 3339  |
-| `--resource <RESOURCE>`      | `bundle export`: the resource, in the Host API's grammar         |
+| Flag                         | Meaning                                                                                   |
+| ---------------------------- | ----------------------------------------------------------------------------------------- |
+| `<RING>`                     | `host.operations`, or a space's set, `<plane_id>.<kind>`, such as `….control.attest`      |
+| `--expected-epoch <N>`       | `rotate`, `revoke plan`: the ring's epoch the operator read; a ring that moved is refused |
+| `--reason <REASON>`          | `revoke plan`: why the key is revoked                                                     |
+| `--compromised-at <INSTANT>` | `revoke plan`: since when the key is held compromised, RFC 3339                           |
+| `--resource <RESOURCE>`      | `bundle export`: the resource, in the Host API's grammar                                  |
 
 ```sh
 permguard host keys list
 permguard host keys show host.operations
 permguard host keys rotate host.operations --expected-epoch 3
-permguard host keys revoke plan data.attest 9f2c… --reason compromise --compromised-at 2026-10-01T00:00:00Z --out revoke.json
-permguard host keys bundle export --resource plane/control/zone/z1 --out bundle.json
+permguard host keys revoke plan 0198f2aa-0000-7000-8000-000000000002.data.attest 9f2c… --reason compromise --compromised-at 2026-10-01T00:00:00Z --out revoke.json
+permguard host keys bundle export --resource plane/control/tenant/application/profile/native/zone/z1 --out bundle.json
 ```
 
 The bundle is the shape `ledgers import --bundle` and `backup verify --bundle` read.
 
 `show` prints the published set as a peer reads it, its `keys` carrying no state, and beside it `states`, read under `keys.read`.
 `states` lists each key `prepublished`, `active`, `retired-public` or `revoked` with when it changed, and for a prepublished key `due_at`, when it falls due to take over; archived keys are counted.
-On `host.operations` and `control.attest`, a prepublished key past `due_at` waits until every active membership pins its epoch: `held_activation` names the epoch and the memberships it waits for, as `host status` does under `degraded`.
+A prepublished key takes over once `due_at` passes, and each space registers it again at the coordinators it registers at, as the next registration in its chain.
 A caller without `keys.read` gets the published set alone, `states` `null`, and a warning.
 
 ## host audit
 
-The Host's audit trails: records, signed checkpoints and fixed-frontier exports.
+The Host's audit trails: records, signed checkpoints and fixed-frontier exports, as the Host keeps them before and after it ships them to the Audit Plane.
+Online, the token is asked for the space `--space` names, under `audit.read`, and `audit.checkpoint` for `checkpoint`; `copy` works offline.
 
 ```sh
-permguard host audit query [OPTIONS] --class <CLASS> --resource <RESOURCE>
-permguard host audit checkpoints [OPTIONS] --class <CLASS> --resource <RESOURCE>
-permguard host audit export [OPTIONS] --class <CLASS> --resource <RESOURCE> --out <FILE>
+permguard host --space <IDENTIFIER> audit query [OPTIONS] --class <CLASS> --resource <RESOURCE>
+permguard host --space <IDENTIFIER> audit checkpoints [OPTIONS] --class <CLASS> --resource <RESOURCE>
+permguard host --space <IDENTIFIER> audit checkpoint [OPTIONS] --class <CLASS> --resource <RESOURCE>
+permguard host --space <IDENTIFIER> audit export [OPTIONS] --class <CLASS> --resource <RESOURCE> --out <FILE>
 permguard host audit copy [OPTIONS] --out <DIRECTORY>
 ```
 
@@ -417,40 +642,45 @@ permguard host audit copy [OPTIONS] --out <DIRECTORY>
 | ------------- | ---------------------------------------------------------------------------------------------------------- |
 | `query`       | prints one page of a trail's records, its gaps and the cursor of the next page                             |
 | `checkpoints` | prints a trail's signed checkpoints and the keys that cover them                                           |
+| `checkpoint`  | checkpoints a trail now, up to its last record, and prints the checkpoint                                  |
 | `export`      | writes a trail's export, every page at one frontier with its verification metadata, to a new file          |
 | `copy`        | offline: copies the trails a stopped server keeps in PostgreSQL and S3, and their keys, to a new directory |
 
-| Flag                    | Meaning                                                                     |
-| ----------------------- | --------------------------------------------------------------------------- |
-| `--class <CLASS>`       | the trail's class: `security`, `operations` or `access`                     |
-| `--resource <RESOURCE>` | the trail's resource, in the Host API's grammar, such as `host`             |
-| `--from`, `--to`        | `query`: the earliest and latest record time, RFC 3339, inclusive           |
-| `--cursor`, `--limit`   | `query`: where the page starts; how many records, 1 to 1000                 |
-| `--period <YYYY-MM-DD>` | `checkpoints`: one UTC day; every day when left out                         |
-| `--frontier <N>`        | `export`: the sequence the export stops before; the trail's next by default |
+| Flag                    | Meaning                                                                                              |
+| ----------------------- | ---------------------------------------------------------------------------------------------------- |
+| `--class <CLASS>`       | the trail's class: `security`, `operations` or `access`                                              |
+| `--resource <RESOURCE>` | the trail's resource, in the Host API's grammar, such as `host`                                      |
+| `--from`, `--to`        | `query`: the earliest and latest record time, RFC 3339, inclusive                                    |
+| `--cursor`, `--limit`   | `query`: where the page starts; how many records, 1 to 1000                                          |
+| `--period <YYYY-MM-DD>` | `checkpoints`: one UTC day; every day when left out                                                  |
+| `--out`                 | `checkpoints`: a new directory, one file per checkpoint; `checkpoint`: a new file, its COSE envelope |
+| `--frontier <N>`        | `export`: the sequence the export stops before; the trail's next by default                          |
 
 ```sh
 permguard host audit query --class security --resource host
 permguard host audit checkpoints --class security --resource host --period 2026-10-01 -o json
+permguard host audit checkpoint --class security --resource host --out held.cose
 permguard host audit export --class security --resource host --out audit.json
 permguard host audit copy --server-config /etc/permguard/server.yaml --out ./audit-copy
 ```
 
 `copy` is for a server with no volume: `permguard-control-plane audit verify --directory ./audit-copy/trails --keys ./audit-copy/host.operations.keys.json` then verifies the copy.
 The keys come from the database too, so an independent verification takes them from an export kept apart.
+A checkpoint kept apart is what `audit verify --checkpoint` proves the trail from.
+The partition's Audit Plane holds the same trails as shipped; [`audit`](#audit) reads them there.
 
 ## host streams
 
-The streams the Host produces and consumes, read through the Host listener.
+The streams the Host produces and consumes, read through the Operations API, the token asked for the space `--space` names, under `streams.read`.
 
 ```sh
-permguard host streams list [OPTIONS]
-permguard host streams frontier [OPTIONS] --resource <RESOURCE> <PLANE> <STREAM_TYPE>
-permguard host streams signers [OPTIONS] --resource <RESOURCE> <PLANE> <STREAM_TYPE>
-permguard host streams runs [OPTIONS] --resource <RESOURCE> <PLANE> <STREAM_TYPE>
-permguard host streams subscriptions [OPTIONS] --resource <RESOURCE> <PLANE> <STREAM_TYPE>
-permguard host streams gaps [OPTIONS] --resource <RESOURCE> <PLANE> <STREAM_TYPE>
-permguard host streams anchors [OPTIONS] --resource <RESOURCE> <PLANE> <STREAM_TYPE>
+permguard host --space <IDENTIFIER> streams list [OPTIONS]
+permguard host --space <IDENTIFIER> streams frontier [OPTIONS] --resource <RESOURCE> <PLANE> <STREAM_TYPE>
+permguard host --space <IDENTIFIER> streams signers [OPTIONS] --resource <RESOURCE> <PLANE> <STREAM_TYPE>
+permguard host --space <IDENTIFIER> streams runs [OPTIONS] --resource <RESOURCE> <PLANE> <STREAM_TYPE>
+permguard host --space <IDENTIFIER> streams subscriptions [OPTIONS] --resource <RESOURCE> <PLANE> <STREAM_TYPE>
+permguard host --space <IDENTIFIER> streams gaps [OPTIONS] --resource <RESOURCE> <PLANE> <STREAM_TYPE>
+permguard host --space <IDENTIFIER> streams anchors [OPTIONS] --resource <RESOURCE> <PLANE> <STREAM_TYPE>
 ```
 
 | Command         | What it prints                                                                           |
@@ -463,21 +693,45 @@ permguard host streams anchors [OPTIONS] --resource <RESOURCE> <PLANE> <STREAM_T
 | `gaps`          | the durable gaps: each run whose prefix retention deleted                                |
 | `anchors`       | the retained prefix anchors of one stream                                                |
 
-`<PLANE>` and `<STREAM_TYPE>` are named as `host streams list` names them, and `--resource` is in the Host API's grammar, such as `plane/data/zone/<zone>/ledger/<ledger>`.
+`<PLANE>` and `<STREAM_TYPE>` are named as `host streams list` names them, and `--resource` is in the Host API's grammar, such as `plane/data/tenant/<tenant>/profile/native/zone/<zone>/ledger/<ledger>`.
 
 ```sh
 permguard host streams list
-permguard host streams frontier data decisions --resource plane/data/zone/z1/ledger/l1
-permguard host streams gaps data events --resource plane/data/zone/z1/ledger/l1 -o json
+permguard host streams frontier data decisions --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1
+permguard host streams gaps data events --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1 -o json
+```
+
+## host imports
+
+The history a Host imports from its coordinator for `shared` consistency, and its gaps.
+
+```sh
+permguard host --space <IDENTIFIER> imports gaps accept [OPTIONS] --resource <RESOURCE> --origin <ORIGIN> --run <RUN> --reason <REASON>
+```
+
+| Flag                    | Meaning                                                                                   |
+| ----------------------- | ----------------------------------------------------------------------------------------- |
+| `--resource <RESOURCE>` | the ledger, `plane/data/tenant/<tenant>/profile/native/zone/<zone id>/ledger/<ledger id>` |
+| `--origin <ORIGIN>`     | the origin Host, its UUID as `host.membership.import_gap` logs it, or 32 hex digits       |
+| `--run <RUN>`           | the origin's run, 32 hex digits                                                           |
+| `--reason <REASON>`     | why the missing history may be decided without, recorded in the audit trail               |
+
+`gaps accept` accepts the open gaps of one origin's run over one ledger, under `membership.admin`: `shared-bounded` then decides again without the missing history.
+The gaps stay on the record, marked when and by whom, the acceptance is audited `host.imports.gap_accepted`, and the run is still not imported past them.
+
+```sh
+permguard host --space permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 imports gaps accept \
+  --resource plane/data/tenant/application/profile/native/zone/01a0…/ledger/01a1… \
+  --origin 0198… --run fb70… --reason "history before 2026-11 is not needed"
 ```
 
 ## host plans
 
-The plan receipts of two-step changes, and the countersignature dual control requires.
+The plan receipts of two-step changes, and the countersignature dual control requires, asked for `--host`.
 
 ```sh
-permguard host plans list [OPTIONS]
-permguard host plans approve [OPTIONS] <PLAN_ID>
+permguard host --host <IDENTIFIER> plans list [OPTIONS]
+permguard host --host <IDENTIFIER> plans approve [OPTIONS] <PLAN_ID>
 ```
 
 | Flag                | Meaning                                                        |
@@ -489,22 +743,23 @@ permguard host plans list --status pending -o json
 permguard host plans approve 0123456789abcdef0123456789abcdef
 ```
 
-`list` shows the plans whose operation the caller may do, with their approvals.
+`list` shows the plans whose operation the caller may do, with their approvals: `gc.manage`, `identity.admin`, `keys.admin` or `membership.admin`.
+`approve` asks the plan's own operation, and a principal never approves its own plan.
 
 ## host backup
 
-Application-consistent backups through the Host listener.
+Application-consistent backups through the Operations API, the token asked for `--host`: `prepare`, `finalize` and `abort` under `backup.manage`, `list` under `backup.read`.
 
 ```sh
-permguard host backup prepare [OPTIONS] --token-out <FILE>
-permguard host backup finalize [OPTIONS] --backup-token-file <FILE> --snapshot-id <SNAPSHOT_ID>
-permguard host backup abort [OPTIONS] --backup-token-file <FILE>
-permguard host backup list [OPTIONS]
+permguard host --host <IDENTIFIER> backup prepare [OPTIONS] --token-out <FILE>
+permguard host --host <IDENTIFIER> backup finalize [OPTIONS] --backup-token-file <FILE> --snapshot-id <SNAPSHOT_ID>
+permguard host --host <IDENTIFIER> backup abort [OPTIONS] --backup-token-file <FILE>
+permguard host --host <IDENTIFIER> backup list [OPTIONS]
 ```
 
 | Command    | What it does                                                                                                    |
 | ---------- | --------------------------------------------------------------------------------------------------------------- |
-| `prepare`  | mutations stop, the volume is flushed, the signed manifest is printed, the snapshot token written to a new file |
+| `prepare`  | mutations stop, the state is inventoried, the signed manifest printed, the snapshot token written to a new file |
 | `finalize` | records the storage driver's snapshot of a prepared backup, and resumes mutations                               |
 | `abort`    | aborts a prepared backup, and resumes mutations                                                                 |
 | `list`     | lists the backups this Host knows, each with its manifest                                                       |
@@ -516,12 +771,12 @@ permguard host backup finalize --backup-token-file backup.token --snapshot-id sn
 
 `--backup-token-file` is the file `prepare` wrote, not `--token-file`, the bearer the command line authenticates with.
 
-A prepared backup never holds a credential's cut-off: revoking a token, deleting an access key, suspending or deleting an account and changing its scopes still apply.
+A prepared backup never holds a credential's cut-off: revoking a token, deleting an access key, and suspending or deleting an account still apply.
 One that does makes `finalize` refuse the backup and abort it, since its snapshot may not hold the cut-off: prepare it again.
 
 ## host holds
 
-Legal and incident holds that keep a ledger, or every ledger of a zone, from garbage collection; offline, on a stopped server's volume.
+Legal and incident holds that keep a ledger, or every ledger of a zone, from garbage collection, or a batch the Audit Plane quarantined past its retention; offline, on a stopped server's volume.
 
 ```sh
 permguard host holds add [OPTIONS] --resource <RESOURCE> --owner <OWNER> --reason <REASON> <--expires-at <INSTANT>|--review-at <INSTANT>>
@@ -530,16 +785,16 @@ permguard host holds release [OPTIONS] <ID>
 permguard host holds verify [OPTIONS]
 ```
 
-| Flag                     | Meaning                                                                              |
-| ------------------------ | ------------------------------------------------------------------------------------ |
-| `--resource <RESOURCE>`  | `plane/control/zone/<id>/ledger/<id>`, or `plane/control/zone/<id>` for a whole zone |
-| `--owner <OWNER>`        | who answers for the hold                                                             |
-| `--reason <REASON>`      | why the hold is taken                                                                |
-| `--expires-at <INSTANT>` | when the hold stops keeping, RFC 3339                                                |
-| `--review-at <INSTANT>`  | when the hold is due for review, RFC 3339; it keeps past it                          |
+| Flag                     | Meaning                                                                                                                                                                                                                                                                |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--resource <RESOURCE>`  | `plane/control/tenant/<tenant>/profile/native/zone/<id>/ledger/<id>`, or `plane/control/tenant/<tenant>/profile/native/zone/<id>` for a whole zone, or `plane/audit/quarantine/<host_id>/sha256:<hex>` for a quarantined batch, as `permguard audit hosts` prints them |
+| `--owner <OWNER>`        | who answers for the hold                                                                                                                                                                                                                                               |
+| `--reason <REASON>`      | why the hold is taken                                                                                                                                                                                                                                                  |
+| `--expires-at <INSTANT>` | when the hold stops keeping, RFC 3339                                                                                                                                                                                                                                  |
+| `--review-at <INSTANT>`  | when the hold is due for review, RFC 3339; it keeps past it                                                                                                                                                                                                            |
 
 ```sh
-permguard host holds add --volume ./volume --resource plane/control/zone/01a0…/ledger/01a1… --owner legal@acme --reason "litigation 2026-17" --review-at 2027-01-01T00:00:00Z
+permguard host holds add --volume ./volume --resource plane/control/tenant/application/profile/native/zone/01a0…/ledger/01a1… --owner legal@acme --reason "litigation 2026-17" --review-at 2027-01-01T00:00:00Z
 permguard host holds list --volume ./volume
 ```
 
@@ -548,7 +803,7 @@ A hold removed or changed outside `add` and `release`, as its index and the secu
 
 ## backup verify
 
-Checks a snapshot at `--volume` against its signed manifest, offline.
+Checks a snapshot at `--volume`, or the database and the bucket a stopped Server's `--server-config` names, restored from a snapshot, against its signed manifest, offline.
 
 ```sh
 permguard backup verify [OPTIONS] --manifest <FILE> --bundle <FILE> --pin <PIN>
@@ -562,37 +817,109 @@ permguard backup verify [OPTIONS] --manifest <FILE> --bundle <FILE> --pin <PIN>
 
 ```sh
 permguard backup verify --volume /mnt/snapshot --manifest manifest.cose --bundle bundle.json --pin sha256:ab12…
+permguard backup verify --server-config restored.yml --manifest manifest.txt --bundle bundle.json --pin sha256:ab12…
 ```
 
-It reports `consistent` when every file is the one the manifest binds, and `crash_consistent`, exit 2, when any differs.
+It reports `consistent` when every file, row and object is the one the manifest binds, and `crash_consistent`, exit 2, when any differs.
 
 ## restore
 
-Restores a Server Host's volume from a snapshot, offline.
+Restores a Server Host's volume from a snapshot, offline, or the database and the bucket of a Server that keeps its state in PostgreSQL and S3.
 
 ```sh
 permguard restore plan [OPTIONS] --mode <MODE> --reason <REASON> --out <FILE>
 permguard restore run [OPTIONS] --mode <MODE>
+permguard restore reconcile [OPTIONS]
+permguard restore reconcile approve [OPTIONS] --operator <NAME> <PLAN>
 ```
 
-| Mode       | What it does                                |
-| ---------- | ------------------------------------------- |
-| `dr`       | keeps the Host and starts a new incarnation |
-| `forensic` | is never served                             |
-| `clone`    | makes a new Host of the snapshot's data     |
+| Mode       | What it does                                                                                                        |
+| ---------- | ------------------------------------------------------------------------------------------------------------------- |
+| `dr`       | keeps the Host and every space and starts a new incarnation; its Authority and Control Planes serve once reconciled |
+| `forensic` | is never served: no space serves                                                                                    |
+| `clone`    | makes a new Host, which starts none of the snapshot's spaces                                                        |
 
 ```sh
 permguard restore plan --volume /var/lib/permguard --mode dr --reason "region lost" --out restore.plan
 permguard restore run --volume /var/lib/permguard --mode dr --confirm-file restore.plan
 ```
 
-`plan` proves the fence, scans the volume and opens its keys; `run` is refused when the volume or its claim moved since, or when its `--mode` is not the plan's.
+`plan` proves the fence, scans the volume, every space under `spaces/` and each space's `tenants/` directories, lists the spaces the Host holds and opens its keys; `run` is refused when the volume or its claim moved since, or when its `--mode` is not the plan's.
 A server started on the volume after the plan, or an offline command that opened its identity, moves it: raise the claim again with `volume claim` and plan again.
-A `dr` restore revokes every key of `authority.tokens`: the Host lost may have issued tokens, or revoked some, after the snapshot, so every access token issued before the restore is refused and clients obtain new ones with their access keys.
+A `dr` restore revokes every key of `authority.tokens`: the Host lost may have issued tokens, or revoked some, after the snapshot, so every access token issued before the restore is refused and clients obtain new ones with their credentials.
+It also retires the Authority Plane's status lists, so no list entry is drawn twice, and leaves the Authority and Control Planes not ready, answering `restore_not_reconciled`, until `restore reconcile` has applied the security mutations past the snapshot.
+A `clone` restore removes the snapshot's spaces from the Host's registry and its volume, then resets the Host's identity: the new Host's Planes start in new spaces.
+It spends its plan before it changes anything, and records each step it completes.
+A `clone` stopped by a crash once its plan was spent is completed by `restore run --mode clone` with the same `--confirm-file`, which does only the steps left and is recorded as a resumption.
+Until then the server refuses to start, and every other restore is refused.
+
+On PostgreSQL and S3, `--server-config` names the restored database and bucket, and no `--volume` is given.
+The fence is the Host's lease: `plan` takes it, refused while an instance holds it, and keeps it until the run, for at most the plan's ten minutes.
+`run` is refused when an instance held the lease or started since the plan: stop every instance and plan again.
+A `dr` restore rolls no producer run over there, since a Data Plane keeps its runs on its own volume.
+A `clone` restore removes every row of the snapshot's spaces and their objects in the bucket.
+
+### restore reconcile
+
+After a `dr` restore, `reconcile` replays, for each space left awaiting it, the security mutations made past the snapshot, such as a rights change at the Authority Plane or a zone created at a Control Plane.
+It reads them, in order, from the space's trails at the Audit Plane the Platform Plane names, and at each one in its history, verified by their seals with the Host's keys, and applies each once.
+It runs with the server stopped, on the volume or, with `--server-config`, on the database and the bucket, where it holds the Host's lease as the fence while it runs.
+
+| Flag                     | Meaning                                                                                                    |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `--keys <FILE>`          | a `host.operations` key document kept apart from the volume, for seals signed after the snapshot; repeated |
+| `--accept-risk <REASON>` | settle a space whose completeness cannot be proved as `risk_accepted`, saying why                          |
+| `--operator <NAME>`      | who accepts the risk, recorded with it; `approve`: who approves it, never the operator who planned it      |
+
+| Outcome              | The space                                                                                                   |
+| -------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `reconciled`         | every number past the snapshot proved and applied: its Plane serves at its next start                       |
+| not ready            | a missing number, a fork, a trail without the snapshot's checkpoint, or a record no registered type decodes |
+| `recovery_uncertain` | the Audit Plane restored too, or gone: still not ready, unless `--accept-risk` and `--operator` settle it   |
+| `risk_accepted`      | serving on the operator's confirmation, recorded with the name, never shown as reconciled                   |
+
+The trails are read with the configured credential, which holds `audit.read` on `plane/audit/*`: a token of the Audit Plane, never one of the Plane being restored.
+A restored Authority Plane issues no token until it is reconciled, so its own trails are read with the recovery principal's certificate, which the Audit Plane admits for that read alone.
+Under `regulated`, `--accept-risk` records a plan instead, and another operator approves it with `restore reconcile approve <plan> --operator <name>` before the space is settled.
+
+```sh
+permguard restore reconcile --volume /var/lib/permguard
+permguard restore reconcile --volume ./volume --keys host-operations.json -o json
+permguard restore reconcile --volume ./volume --accept-risk "the Audit Plane was lost" --operator mario
+permguard restore reconcile approve 01a26437-4af8-7cdf-a862-9ef8d58f9abf --volume ./volume --operator lucia
+```
+
+A captured answer under `-o json`, after a `dr` of a Host with a change past the snapshot at its Control Plane:
+
+```json
+[
+  {
+    "plane_id": "00000000-0000-0000-0000-000000000000",
+    "identifier": "host/01a28323-9d18-714f-b2c8-f87866a768e0",
+    "state": "reconciled",
+    "replayed": 0
+  },
+  {
+    "plane_id": "01a28323-9d18-753e-87c2-42b5ab3f1201",
+    "identifier": "permguard://localhost/global/local/control-plane/local",
+    "state": "reconciled",
+    "watermark": "0.10",
+    "replayed": 1
+  },
+  {
+    "plane_id": "01a28323-9d18-7f58-8eb0-287edc65209c",
+    "identifier": "permguard://localhost/global/local/authority-plane",
+    "state": "reconciled",
+    "watermark": "0.9",
+    "replayed": 0
+  }
+]
+```
 
 ## migrate
 
 Migrates a stopped server's volume to the current layout, offline, one subsystem at a time.
+This release is a first setup: it reads nothing of before, so `plan` refuses every subsystem, saying it has nothing to migrate, and `status` shows the layouts the server declared.
 
 ```sh
 permguard migrate plan [OPTIONS] --subsystem <SUBSYSTEM> --backup <BACKUP> --out <FILE>
@@ -610,65 +937,177 @@ permguard migrate import [OPTIONS]
 | `rollback` | returns a committed migration to its old generation, when the new one is as the commit left it |
 | `import`   | moves a stopped server's volume into the PostgreSQL and S3 backend its `--server-config` names |
 
-| Flag                      | Meaning                                                                                                     |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `--subsystem <SUBSYSTEM>` | `plan`: `keys`, `audit`, `decisions` or `events`; `rollback`: as `migrate status` names it                  |
-| `--backup <BACKUP>`       | the external backup taken before the migration, as the operator names it                                    |
-| `--legacy <LOCATION>`     | where legacy data moved: `<ring>=<directory>` for `keys`, repeated; a directory for `audit` and `decisions` |
+| Flag                      | Meaning                                                                                                                        |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `--subsystem <SUBSYSTEM>` | `plan`: `keys`, `audit`, `decisions` or `events`, each refused, their stores of before not read; `rollback`: as `status` names |
+| `--backup <BACKUP>`       | the external backup taken before the migration, as the operator names it                                                       |
 
 ```sh
 permguard migrate status --volume /var/lib/permguard
-permguard migrate plan --volume /var/lib/permguard --subsystem audit --backup snap-2026-10-25 --out migrate.plan
-permguard migrate run --volume /var/lib/permguard --confirm-file migrate.plan
 permguard migrate import --volume /var/lib/permguard --server-config /etc/permguard/server.yaml
 ```
 
 The server that imported starts on the backend as the same Host: its identity, keys, memberships, catalog and ledgers come with it.
 
-## gc
+## tenants fence
 
-Runs the Control Plane's object sweep on demand, through the Host listener: what no ref, transfer, hold or grace keeps.
+Fences a tenant on the Control Plane `control-plane.identifier` names, and reads its fence; the Control Plane sends it to its Data Planes with their mirrors.
+Every command asks `tenants.fence` on `plane/control/tenant/<tenant>/*`, which `zone-manager` gives, and is served whatever state the tenant is in.
 
 ```sh
-permguard gc objects plan [OPTIONS] --out <FILE>
-permguard gc objects run [OPTIONS] --confirm-file <FILE>
+permguard tenants fence [OPTIONS] --state <STATE> <TENANT>
+permguard tenants fence status [OPTIONS] <TENANT>
+permguard tenants fence exclude [OPTIONS] --data-plane <IDENTIFIER> --barrier <BARRIER> <TENANT>
+permguard tenants fence approve [OPTIONS] <TENANT> <PLAN>
 ```
 
-| Flag                | Meaning                                     |
-| ------------------- | ------------------------------------------- |
-| `--zone <ZONE>`     | `plan`: only this zone, by id               |
-| `--ledger <LEDGER>` | `plan`: only this ledger of the zone, by id |
+| State       | What the Control Plane and its Data Planes serve of the tenant                                               |
+| ----------- | ------------------------------------------------------------------------------------------------------------ |
+| `open`      | what the tokens allow                                                                                        |
+| `suspended` | reads by `administration`, audit reads, `gc` and `tenants fence`; anything else is refused `tenant_fenced`   |
+| `deleting`  | the deletion sequence only: holds released, ledgers and zones deleted, the Data Planes' cleanup, `gc tenant` |
+
+`open` and `suspended` go to each other, and either to `deleting`, which is final; any other change is refused `fence_transition`.
+Each change raises the fence's generation, and `--expected-revision <N>` makes it against the generation read, refused `revision_conflict` when another came first.
+Each Data Plane replica acknowledges the generation in its next mirror round.
+
+| Command   | What it does                                                                                                        |
+| --------- | ------------------------------------------------------------------------------------------------------------------- |
+| `fence`   | sets the tenant's state: `open`, `suspended` or `deleting`                                                          |
+| `status`  | the state, the generation, whether it is in force, and each participant replica with the generation it acknowledged |
+| `exclude` | under `deleting` only: takes a replica that has not acknowledged its cleanup out of the deletion                    |
+| `approve` | approves another principal's planned `stopped` exclusion, under `operations.dual_control`, never one's own plan     |
+
+| Flag                        | Meaning                                                                                          |
+| --------------------------- | ------------------------------------------------------------------------------------------------ |
+| `--state <STATE>`           | `fence`: `open`, `suspended` or `deleting`                                                       |
+| `--expected-revision <N>`   | `fence`: the generation the change is made against                                               |
+| `--data-plane <IDENTIFIER>` | `exclude`: the Data Plane's identifier                                                           |
+| `--host <HOST_ID>`          | `exclude`: one replica's Host; every pending replica of the Data Plane when left out             |
+| `--barrier <BARRIER>`       | `exclude`: `stopped` or `expired`, the barrier that keeps the replica from serving the tenant    |
+| `--plan <PLAN>`             | `exclude --barrier stopped` under `operations.dual_control`: the plan another principal approved |
 
 ```sh
-permguard gc objects plan --zone 0198f3bb-0000-7000-8000-000000000002 --out gc.plan
-permguard gc objects run --confirm-file gc.plan
+permguard tenants fence 0198f2aa-0000-7000-8000-0000000000aa --state deleting
+permguard tenants fence status 0198f2aa-0000-7000-8000-0000000000aa -o json
+permguard tenants fence exclude 0198f2aa-0000-7000-8000-0000000000aa \
+  --data-plane permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --barrier expired
+```
+
+`status` under `-o json`, from a captured run, once the one replica of the tenant's Data Plane cleaned up after the zone was deleted:
+
+```json
+{
+  "fence": {
+    "tenant": "c959b9fc-f91c-485f-a277-870d80bb7c7f",
+    "state": "deleting",
+    "generation": 1,
+    "in_force": true,
+    "deletion": "out_of_service",
+    "participants": [
+      {
+        "data_plane": "permguard://localhost/global/local/data-plane/local",
+        "host_id": "01a28323-9d18-714f-b2c8-f87866a768e0",
+        "plane_id": "01a28323-9d18-7d1f-81a6-dd825575e0d1",
+        "acknowledged_generation": 1,
+        "cleanup": "cleaned"
+      }
+    ]
+  }
+}
+```
+
+A participant is every replica that has mirrored a zone of the tenant, or held a session of a membership that covers it; it stays listed until it is cleaned or excluded, whatever happens to its memberships.
+`stopped` is the replica stopped, as the operator states it, recorded with the name; `expired` holds once its last mirror round is older, on the Control Plane's clock, than the `expire_after` it reported plus `time.max_clock_skew`.
+An exclusion revokes no membership.
+Under `operations.dual_control` (`regulated`) a `stopped` exclusion asked without `--plan` is planned and refused `plan_approvals_missing`, naming the plan; another principal holding `tenants.fence` approves it with `tenants fence approve`, and the same exclusion runs again with `--plan`.
+
+Deleting a tenant runs in this order: fence it `deleting`, remove the rights that name it but the member scopes of the Data Planes' entries, release its holds, delete its ledgers and zones, wait until `status` shows every replica cleaned or excluded, revoke the grants and memberships that name it, then `gc tenant` on each Control Plane and, last, on the Authority Plane.
+
+## gc
+
+Runs garbage collection on demand, through a Host's Operations API: planned, then run from the plan.
+The token is asked for the space `--space` names, under `gc.manage`.
+
+```sh
+permguard gc --space <IDENTIFIER> objects plan [OPTIONS] --out <FILE>
+permguard gc --space <IDENTIFIER> objects run [OPTIONS] --confirm-file <FILE>
+permguard gc --space <IDENTIFIER> tenant plan [OPTIONS] --tenant <TENANT> --out <FILE>
+permguard gc --space <IDENTIFIER> tenant run [OPTIONS] --confirm-file <FILE>
+```
+
+`gc objects` is the Control Plane's object sweep: what no ref, transfer, hold or grace keeps.
+
+| Flag                   | Meaning                                                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `--space <IDENTIFIER>` | the Control Plane's space collected, its token asked for it                                                               |
+| `--tenant <TENANT>`    | `objects plan`: the tenant of `--zone`, `application` when left out, or a UUID; `tenant plan`: the tenant deleted, a UUID |
+| `--zone <ZONE>`        | `objects plan`: only this zone, by id                                                                                     |
+| `--ledger <LEDGER>`    | `objects plan`: only this ledger of the zone, by id                                                                       |
+
+```sh
+permguard gc --space permguard://acme.com/global/eu-west-1/control-plane/billing objects plan --zone 0198f3bb-0000-7000-8000-000000000002 --out gc.plan
+permguard gc --space permguard://acme.com/global/eu-west-1/control-plane/billing objects run --confirm-file gc.plan
 ```
 
 `plan` changes nothing and prints the candidates, their bytes, and what is kept and why.
 `run` is bounded, serialized with the background pass, and audited even when it removes nothing; it prints what was removed and kept, and the receipt.
+
+`gc tenant` deletes a tenant's data on the Control Plane, the last step of deleting a tenant, under `gc.manage` on `plane/control/tenant/<tenant>/*`.
+
+```sh
+permguard gc tenant plan --space permguard://acme.com/global/eu-west-1/control-plane/billing --tenant 0198f2aa-0000-7000-8000-000000000077 --out tenant.plan
+permguard gc tenant run --space permguard://acme.com/global/eu-west-1/control-plane/billing --confirm-file tenant.plan
+```
+
+Both are refused `deletion_incomplete` unless the tenant is fenced `deleting`, its fence is in force, every participant replica is cleaned or excluded (`tenants fence status`), and the tenant holds no zone and no hold.
+The fixed tenants `administration` and `application` are never deleted.
+`run` checks every condition again in the catalog's own transaction, leaves the tenant's tombstone, a security mutation that keeps the fence's last generation and every participant's record and refuses every zone created under the tenant from then, then removes what its deleted zones left and the runs it received.
+
+```json
+{"class":"conflict","code":"tenant_deleted","message":"the tenant `c959b9fc-f91c-485f-a277-870d80bb7c7f` was deleted on this Control Plane: no zone is created under it again"}
+```
+
+Toward the Authority Plane's space, `--space <authority-plane>` on both, under `gc.manage` on `plane/authority/tenant/<tenant>`, the same commands revoke every token of the tenant and delete its service accounts.
+They are refused `deletion_incomplete` while a rights entry still names the tenant, so they run last, once its grants and memberships are revoked and the member scopes that name it removed:
+
+```json
+{"class":"conflict","code":"deletion_incomplete","message":"the gc job `tenant` planned nothing: rights entries still name the tenant: permguard://localhost/global/local/data-plane/local; remove them, and the member scopes of the Data Planes' entries, first"}
+```
+
+```sh
+permguard gc tenant plan --tenant 0198f2aa-0000-7000-8000-000000000077 --space permguard://acme.com/global/eu-west-1/authority-plane --out credentials.plan
+permguard gc tenant run --space permguard://acme.com/global/eu-west-1/authority-plane --confirm-file credentials.plan
+```
 
 ## reclaim
 
 Reclaims the storage of Data Plane replicas removed from a group, once each is drained: one pass, on Kubernetes.
 
 ```sh
-permguard reclaim run [OPTIONS] --selector <SELECTOR> --job-template <FILE>
+permguard reclaim [--space <IDENTIFIER>] run [OPTIONS] --selector <SELECTOR> --job-template <FILE>
 ```
 
-| Flag                       | Meaning                                                                                |
-| -------------------------- | -------------------------------------------------------------------------------------- |
-| `--selector <SELECTOR>`    | the label selector of the group's workloads and their claims                           |
-| `--job-template <FILE>`    | the drain Job manifest, JSON, with `__CLAIM__`, `__JOB__` and `__ORDINAL__` to fill in |
-| `--namespace <NAMESPACE>`  | the namespace; the ServiceAccount's own when absent                                    |
-| `--kube-api <URL>`         | the Kubernetes API, when not the cluster this runs in                                  |
-| `--kube-token-file <FILE>` | the bearer token for `--kube-api`                                                      |
-| `--kube-ca <FILE>`         | the CA `--kube-api` is verified against                                                |
+| Flag                       | Meaning                                                                                 |
+| -------------------------- | --------------------------------------------------------------------------------------- |
+| `--space <IDENTIFIER>`     | the coordinator's space, the Control Plane the group follows: the token is asked for it |
+| `--selector <SELECTOR>`    | the label selector of the group's workloads and their claims                            |
+| `--job-template <FILE>`    | the drain Job manifest, JSON, with `__CLAIM__`, `__JOB__` and `__ORDINAL__` to fill in  |
+| `--namespace <NAMESPACE>`  | the namespace; the ServiceAccount's own when absent                                     |
+| `--kube-api <URL>`         | the Kubernetes API, when not the cluster this runs in                                   |
+| `--kube-token-file <FILE>` | the bearer token for `--kube-api`                                                       |
+| `--kube-ca <FILE>`         | the CA `--kube-api` is verified against                                                 |
 
 ```sh
-permguard --host-endpoint https://pg-permguard-control-plane-host:5444 reclaim run \
+permguard --host-endpoint https://pg-permguard-control-plane-host:5444 \
+  --tls-cert-file reclaim.crt --tls-key-file reclaim.key \
+  reclaim --space permguard://acme.com/global/eu-west-1/control-plane/main run \
   --selector app.kubernetes.io/instance=pg,app.kubernetes.io/component=data-plane,permguard.com/group=billing \
   --job-template /etc/permguard-reclaim/job.json
 ```
+
+The controller is an automated operator: a service account of `administration` proved by its certificate, never an access key.
+Its token is asked for the Control Plane the group follows, `--space`: it reads the group's memberships there under `membership.read`, and the frontier of their streams under `streams.read`, the operations its own rights entry names.
 
 Each removed replica's storage is drained first, and deleted only on proof.
 

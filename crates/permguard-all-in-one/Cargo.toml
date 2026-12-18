@@ -20,6 +20,8 @@ name = "permguard-all-in-one"
 path = "src/main.rs"
 
 [dependencies]
+# The Audit Plane, served when its section gives it a listener.
+permguard-audit-plane-server = { workspace = true, features = ["bin"] }
 permguard-authority-plane-server = { workspace = true, features = ["bin"] }
 permguard-control-plane-server = { workspace = true, features = ["bin"] }
 permguard-core.workspace = true
@@ -29,6 +31,10 @@ permguard-server = { workspace = true, features = ["cli", "signals", "authority-
 # The postgresql-s3 backend's adapter (iteration 03, WP-28.1): served when the Data Plane is not.
 permguard-s3 = { workspace = true, features = ["backend"] }
 permguard-data-plane-server = { workspace = true, features = ["bin"] }
+# The Platform Plane, first of the process's Planes.
+permguard-platform-plane-server = { workspace = true, features = ["bin"] }
+# The Inventory Plane, where every Host of the partition reports what it runs.
+permguard-inventory-plane-server = { workspace = true, features = ["bin"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
 
 # The allocator that returns idle memory to the system after a burst (BUG-0056).
@@ -39,6 +45,12 @@ tikv-jemallocator.workspace = true
 # Transport parity (owner decision of 2026-11-15): every plane's documents read through the client
 # library's facade, over REST and over gRPC.
 permguard-client = { workspace = true, features = ["full"] }
+# `gc tenant` through the Operations API (`tests/gc_tenant.rs`): the CLI's own library, the command
+# lines an operator types, run against the process.
+permguard-cli.workspace = true
+# The Audit and Inventory Planes' documents checked against `contracts/openapi/discovery.json`
+# (`tests/transport_parity.rs`).
+permguard-conformance.workspace = true
 zeroize.workspace = true
 # The baseline volume's recovery (WP-7.7): the example requests and answers read as JSON, and the
 # evaluation path the Data Plane serves them at.
@@ -49,7 +61,31 @@ serde_json.workspace = true
 base64.workspace = true
 permguard-core.workspace = true
 permguard-host = { workspace = true, features = ["test-support"] }
+# Several Control Planes of one Host on `postgresql-s3` (`tests/several_control_planes.rs`): the
+# test servers, a schema and a prefix of the test's own.
+permguard-postgres = { workspace = true, features = ["test-support"] }
+permguard-s3 = { workspace = true, features = ["backend", "test-support"] }
 # Certificate-bound tokens (iteration 06, D16): a PKI of the test's own, and the certificate's
-# thumbprint the token must name.
+# thumbprint the token must name; the rights table the attested workload's entry is seeded in,
+# offline, as `authority rights bootstrap` writes one.
+permguard-authority-plane.workspace = true
+# A Host whose shared Planes run in another process (`tests/shared_planes_elsewhere.rs`): what
+# the Audit and the Inventory Plane keep of it, read on their volume.
+permguard-audit-plane.workspace = true
+permguard-inventory-plane.workspace = true
 rcgen.workspace = true
 ring.workspace = true
+# A handshake with the Peer API, and the attestation it shows (`tests/peer_api.rs`).
+rustls.workspace = true
+x509-parser.workspace = true
+# A SPIFFE Workload API of the test's own, serving a Data Plane's X.509-SVID
+# (`tests/several_control_planes.rs`).
+async-stream.workspace = true
+# The Audit and Inventory Planes' reads over gRPC (`tests/partition_reads_end_to_end.rs`), beside
+# the REST answers the CLI reads.
+permguard-contracts = { workspace = true, features = ["audit-client", "inventory-client"] }
+futures-core.workspace = true
+http.workspace = true
+tonic.workspace = true
+tonic-prost.workspace = true
+tower.workspace = true

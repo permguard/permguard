@@ -9,13 +9,18 @@
 //! must be follows from the accounts alone, so a start reads the accounts and completes it,
 //! before the Authority Plane serves:
 //!
-//! | The accounts say                                    | Every live token of it is |
-//! | --------------------------------------------------- | ------------------------- |
-//! | the account is not held                             | `INVALID`                 |
-//! | the access key it was obtained with is not held     | `INVALID`                 |
-//! | it carries a scope the account's no longer grant    | `INVALID`                 |
-//! | the account is suspended, and the token is `VALID`  | `SUSPENDED`               |
-//! | the account is active, and the token is `SUSPENDED` | `INVALID`                 |
+//! | The accounts say, of a token an access key obtained      | It is       |
+//! | -------------------------------------------------------- | ----------- |
+//! | no account holds the access key it was obtained with     | `INVALID`   |
+//! | its account is suspended, and the token is `VALID`       | `SUSPENDED` |
+//! | its account is active, and the token is `SUSPENDED`      | `INVALID`   |
+//!
+//! A token an attestation obtained rests on no account: the authorities' changes and the
+//! revocations end it in their own change, and a start completes what a crash between the change
+//! and its tokens left, from the state alone ([`complete_revocations`]): every token whose Host is
+//! revoked, whose key is denied, whose certificate its authority's CRL revokes, or whose authority
+//! no longer attests it as it did, `INVALID` (`req1-iam-community.md` When the Authority Plane is
+//! unreachable).
 //!
 //! Each row is what the change itself writes, so on tokens that are as their accounts say the
 //! pass changes nothing, and running it twice is running it once.
@@ -31,7 +36,9 @@
 use std::collections::BTreeMap;
 
 use crate::accounts::{Account, AccountStore, Status};
-use crate::authority::granted_within;
+use crate::authorities::Trusted;
+use crate::revocations::{Revoked, Standing};
+use crate::state::Table;
 use crate::tokens::{IssuedToken, TokenStore, status};
 
 /// Who the transitions a start writes are made by.
@@ -60,27 +67,38 @@ pub fn complete_tokens(
     tokens: &dyn TokenStore,
     now: u64,
 ) -> Result<Completed, String> {
-    let held: BTreeMap<String, Account> = accounts
-        .list()
-        .map_err(|error| error.to_string())?
+    // Every access key, with the account that holds it, tenant by tenant.
+    let mut every = Vec::new();
+    for tenant in accounts.tenants().map_err(|error| error.to_string())? {
+        every.extend(accounts.list(tenant).map_err(|error| error.to_string())?);
+    }
+    let held: BTreeMap<String, Account> = every
         .into_iter()
-        .map(|account| (account.name.clone(), account))
+        .flat_map(|account| {
+            account
+                .keys
+                .iter()
+                .map(|key| (key.access_key.clone(), account.clone()))
+                .collect::<Vec<_>>()
+        })
         .collect();
-    let revoked = |token: &IssuedToken| match held.get(&token.account) {
-        None => true,
-        Some(account) => {
-            account.key(&token.access_key).is_none()
-                || !granted_within(&token.scopes, &account.scopes)
-                || (account.status == Status::Active && token.status == status::SUSPENDED)
-        }
+    let revoked = |token: &IssuedToken| {
+        !token.access_key.is_empty()
+            && match held.get(&token.access_key) {
+                None => true,
+                Some(account) => {
+                    account.status == Status::Active && token.status == status::SUSPENDED
+                }
+            }
     };
     let invalidated = tokens
         .set_status(None, &revoked, status::INVALID, BY, now)
         .map_err(|error| error.to_string())?;
     let suspended = |token: &IssuedToken| {
         token.status == status::VALID
+            && !token.access_key.is_empty()
             && held
-                .get(&token.account)
+                .get(&token.access_key)
                 .is_some_and(|account| account.status == Status::Suspended)
     };
     let suspended = tokens
@@ -92,13 +110,37 @@ pub fn complete_tokens(
     })
 }
 
+/// Completes the tokens from the authorities and the revocations at `now`: every token the state
+/// revokes `INVALID`. Answers how many changed; running it twice is running it once.
+pub fn complete_revocations(
+    tokens: &dyn TokenStore,
+    authorities: &dyn Table<Trusted>,
+    revocations: &dyn Table<Revoked>,
+    now: u64,
+) -> Result<usize, String> {
+    let standing = Standing::of(
+        &authorities.all().map_err(|error| error.to_string())?,
+        &revocations.all().map_err(|error| error.to_string())?,
+    );
+    tokens
+        .set_status(
+            None,
+            &|token: &IssuedToken| standing.revokes(token),
+            status::INVALID,
+            BY,
+            now,
+        )
+        .map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
 
     use std::sync::Arc;
 
-    use permguard_core::authz::{Selector, TokenScope};
+    use permguard_core::authz::{AuthorizationDetail, Selector};
+    use permguard_core::identifier::Tenant;
     use permguard_host::storage::Dir;
     use permguard_host::storage::journal::Options;
 
@@ -125,9 +167,9 @@ mod tests {
         (accounts, tokens)
     }
 
-    fn scope(operation: &str, selector: &str) -> TokenScope {
-        TokenScope {
-            operations: std::iter::once(operation.to_owned()).collect(),
+    fn scope(operation: &str, selector: &str) -> AuthorizationDetail {
+        AuthorizationDetail {
+            actions: std::iter::once(operation.to_owned()).collect(),
             selector: Selector::parse(selector).expect("a selector"),
         }
     }
@@ -141,30 +183,34 @@ mod tests {
         }
     }
 
-    /// An account with two keys and two scopes, and one token of each key, the second carrying
-    /// only the second scope.
+    const BILLING: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing";
+
+    /// A token `access_key` obtained.
+    fn issue(tokens: &FileTokens, subject: &str, access_key: &str) -> IssuedToken {
+        tokens
+            .issue(
+                TokenDraft {
+                    subject: subject.to_owned(),
+                    access_key: access_key.to_owned(),
+                    audience: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"
+                        .to_owned(),
+                    details: vec![scope("decision.evaluate", "plane/data/*")],
+                    expires_at: NOW + 3_600,
+                    ..TokenDraft::default()
+                },
+                NOW,
+            )
+            .expect("issued")
+    }
+
+    /// An account with two keys, and one token of each key.
     fn billing(accounts: &FileAccounts, tokens: &FileTokens) -> (IssuedToken, IssuedToken) {
-        let evaluate = scope("decision.evaluate", "plane/data/*");
-        let submit = scope("event.submit", "plane/data/*");
-        let mut account = Account::new("billing", "", vec![evaluate.clone(), submit.clone()], NOW);
+        let mut account = Account::new(Tenant::Application, "billing", "", NOW);
         account.keys = vec![key(FIRST), key(SECOND)];
         accounts.create(None, account, "t", NOW).expect("written");
-        let issue = |access_key: &str, scopes: Vec<TokenScope>| {
-            tokens
-                .issue(
-                    TokenDraft {
-                        account: "billing".to_owned(),
-                        access_key: access_key.to_owned(),
-                        scopes,
-                        expires_at: NOW + 3_600,
-                    },
-                    NOW,
-                )
-                .expect("issued")
-        };
         (
-            issue(FIRST, vec![evaluate, submit.clone()]),
-            issue(SECOND, vec![submit]),
+            issue(tokens, BILLING, FIRST),
+            issue(tokens, BILLING, SECOND),
         )
     }
 
@@ -180,6 +226,7 @@ mod tests {
         accounts
             .update(
                 None,
+                Tenant::Application,
                 "billing",
                 &|held| {
                     let mut changed = held.clone();
@@ -210,7 +257,14 @@ mod tests {
         let (accounts, tokens) = stores("deleted");
         let (first, second) = billing(&accounts, &tokens);
         accounts
-            .delete(None, "billing", &|_| Ok(()), "t", NOW + 1)
+            .delete(
+                None,
+                Tenant::Application,
+                "billing",
+                &|_| Ok(()),
+                "t",
+                NOW + 1,
+            )
             .expect("deleted");
         let completed = complete_tokens(&*accounts, &*tokens, NOW + 2).expect("completed");
         assert_eq!(
@@ -281,25 +335,21 @@ mod tests {
         assert_eq!(status_of(&tokens, &second), status::VALID);
     }
 
-    /// The scopes were narrowed: a token holding what they no longer grant ends, one within
-    /// them stays.
+    /// A token an attestation obtained rests on no account: a start leaves it.
     #[test]
-    fn a_narrowing_ends_the_tokens_that_hold_more() {
-        let (accounts, tokens) = stores("scopes");
-        let (first, second) = billing(&accounts, &tokens);
-        change(&accounts, &|account| {
-            account.scopes = vec![scope("event.submit", "plane/data/*")];
-        });
-        let completed = complete_tokens(&*accounts, &*tokens, NOW + 2).expect("completed");
-        assert_eq!(
-            completed,
-            Completed {
-                invalidated: 1,
-                suspended: 0
-            }
+    fn an_attested_token_rests_on_no_account() {
+        let (accounts, tokens) = stores("attested");
+        let attested = issue(
+            &tokens,
+            "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+            "",
         );
-        assert_eq!(status_of(&tokens, &first), status::INVALID);
-        assert_eq!(status_of(&tokens, &second), status::VALID);
+        assert!(
+            complete_tokens(&*accounts, &*tokens, NOW + 2)
+                .expect("completed")
+                .is_empty()
+        );
+        assert_eq!(status_of(&tokens, &attested), status::VALID);
     }
 
     /// `authority admin-key` removed `admin`'s oldest key offline, the tokens untouched: the
@@ -307,24 +357,14 @@ mod tests {
     #[test]
     fn a_key_removed_offline_ends_its_tokens_at_the_next_start() {
         let (accounts, tokens) = stores("offline");
-        let scopes = crate::accounts::admin_scopes();
-        let mut admin = Account::new(crate::accounts::ADMIN, "", scopes.clone(), NOW);
+        let mut admin = Account::new(Tenant::Administration, crate::accounts::ADMIN, "", NOW);
         admin.keys = vec![key(FIRST), key(SECOND)];
         accounts.create(None, admin, "t", NOW).expect("written");
-        let issue = |access_key: &str| {
-            tokens
-                .issue(
-                    TokenDraft {
-                        account: crate::accounts::ADMIN.to_owned(),
-                        access_key: access_key.to_owned(),
-                        scopes: scopes.clone(),
-                        expires_at: NOW + 3_600,
-                    },
-                    NOW,
-                )
-                .expect("issued")
-        };
-        let (oldest, kept) = (issue(FIRST), issue(SECOND));
+        let subject = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/admin";
+        let (oldest, kept) = (
+            issue(&tokens, subject, FIRST),
+            issue(&tokens, subject, SECOND),
+        );
         let root = std::env::temp_dir().join(format!(
             "pg-authority-completion-offline-out-{}",
             std::process::id()
@@ -334,7 +374,7 @@ mod tests {
         crate::admin::offline_key(&*accounts, &root, &root.join("new.key"), NOW + 1)
             .expect("a key made offline");
         let held = accounts
-            .get(crate::accounts::ADMIN)
+            .get(Tenant::Administration, crate::accounts::ADMIN)
             .expect("read")
             .expect("held");
         assert!(held.key(FIRST).is_none(), "the oldest key went");

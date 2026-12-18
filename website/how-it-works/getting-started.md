@@ -17,35 +17,79 @@ description: Create, test, publish and evaluate a Permguard policy in a few minu
   <span>Create</span><i></i><span>Test</span><i></i><span>Publish</span><i></i><span>Decide</span>
 </div>
 
-You need the [Permguard CLI](./install) and Docker.
+You need the [Permguard CLI](./install), Docker and `jq`.
 
 ## 1. Start Permguard
 
-Run the all-in-one image from GHCR with the configuration of the same release.
-Use the release your CLI reports with `permguard version`.
+Run the all-in-one image from GHCR with the TLS development configuration of the same release, the release your CLI reports.
 
 ```sh
-VERSION=0.1.33
+VERSION="$(permguard version -o json | jq -r .version)"
 curl -fsSLo permguard.yml \
-  "https://raw.githubusercontent.com/permguard/permguard/v${VERSION}/crates/permguard-all-in-one/config.docker.yml"
+  "https://raw.githubusercontent.com/permguard/permguard/v${VERSION}/crates/permguard-all-in-one/config.docker-tls.yml"
 
 docker run -d --name permguard \
-  -p 5443:5443 -p 6443:6443 -p 7443:7443 -p 8443:8443 \
+  -p 5443:5443 -p 6443:6443 -p 7443:7443 -p 8443:8443 -p 11443:11443 \
   -v "$PWD/permguard.yml:/etc/permguard/config.yml:ro" \
   ghcr.io/permguard/permguard/all-in-one:${VERSION}
 ```
 
-This starts one Server with the Host on `:5443`, the Authority Plane on `:8443`, the Control Plane on `:6443` and the Data Plane on `:7443`.
-Every plane reports `serving` when it is ready:
-
-```sh
-curl -s http://127.0.0.1:5443/.well-known/server-configuration | jq '.planes | map_values(.state)'
-```
-
-The configuration runs under the `development` profile, with the public grants this quickstart needs: never expose it.
+One process runs all six Planes: the Platform Plane on `:11443`, the Authority Plane on `:8443`, the Control Plane on `:6443`, the Data Plane on `:7443`, and the Audit and Inventory Planes inside it.
+At its first start it writes a local certificate authority, a certificate for each Plane, and the certificates of two people its Authority Plane trusts: an administrator of the tenant `administration` and a developer of the tenant `application`.
+The configuration runs under the `development` profile: never expose it.
 The same image is on Docker Hub as `permguard/all-in-one`; see [Containers](./container-images).
 
-## 2. Create a workspace
+## 2. Sign in as the administrator
+
+Copy the local authority and the administrator's certificate out of the container:
+
+```sh
+mkdir -p /tmp/permguard-tls
+for f in ca.pem administrator.pem administrator.key; do
+  docker cp "permguard:/var/lib/permguard/all-in-one/tls/$f" /tmp/permguard-tls/
+done
+chmod 600 /tmp/permguard-tls/administrator.key
+```
+
+Point the CLI at the Platform Plane, under that authority, and name the Control and Data Plane it talks to:
+
+```sh
+L=permguard://localhost/global/local
+T=/tmp/permguard-tls
+
+permguard config set auth.client.platform "$L/platform-plane"
+permguard config set auth.client.platform_endpoint https://localhost:11443
+permguard config set auth.client.platform_anchor "$T/ca.pem"
+permguard config set tls.ca_file "$T/ca.pem"
+permguard config set tls.cert_file "$T/administrator.pem"
+permguard config set tls.key_file "$T/administrator.key"
+permguard config set control-plane.identifier "$L/control-plane/local"
+permguard config set data-plane.identifier "$L/data-plane/local"
+```
+
+Every Plane is named by its [identifier](./glossary#identifier), and the CLI checks that the server it reaches proves it before it sends anything:
+
+```sh
+permguard inspect
+permguard authority whoami
+```
+
+`inspect` lists the Platform, Control and Data Planes, each ready and proving its identifier.
+`whoami` shows the administrator, of the tenant `administration`, with the rights the first start gave it: `authority-admin@plane/authority`, toward the Authority Plane only.
+Give it the [rights](./glossary#rights) this quickstart needs, on the Control and Data Plane:
+
+```sh
+ADMIN="$L/authority-plane/tenants/administration/identity/administrator"
+
+permguard authority rights set "$ADMIN" --resource "$L/control-plane/local" \
+  --scope "zone-manager@plane/control/*" \
+  --scope "ledger-manager,ledger-pusher,evidence-reader@plane/control/tenant/application/profile/native/*"
+
+permguard authority rights set "$ADMIN" --resource "$L/data-plane/local" \
+  --scope "evaluator@plane/data/tenant/application/profile/native/*"
+```
+
+## 3. Create a workspace
 
 ```sh
 mkdir -p /tmp/permguard-quickstart
@@ -91,7 +135,7 @@ YAML
 printf '/requests/\n/tests/\n' >> /tmp/permguard-quickstart/.permguardignore
 ```
 
-## 3. Prove it locally
+## 4. Prove it locally
 
 ```sh
 permguard -w /tmp/permguard-quickstart validate
@@ -100,45 +144,52 @@ permguard -w /tmp/permguard-quickstart test
 
 The test uses the same Cedar engine and decision algebra as the Data Plane. No server is involved yet.
 
-## 4. Publish it
+## 5. Publish it
+
+Create a zone of the tenant `application`, a ledger in it, and bind the workspace to that ledger:
 
 ```sh
 permguard zones create quickstart
-permguard ledgers create policies --zone quickstart
+permguard ledgers create policies --zone quickstart --tenant application
 
-permguard -w /tmp/permguard-quickstart remote add origin http://127.0.0.1:6443
-permguard -w /tmp/permguard-quickstart checkout origin/quickstart/policies
+permguard -w /tmp/permguard-quickstart remote add origin "$L/control-plane/local"
+permguard -w /tmp/permguard-quickstart checkout \
+  origin/tenants/application/profile/native/zones/quickstart/ledgers/policies
 permguard -w /tmp/permguard-quickstart plan
 permguard -w /tmp/permguard-quickstart apply -m "first policy"
 ```
 
+`remote add` checks the Control Plane's proof under the platform anchor, then asks you to pin its Host identity.
 `apply` uploads missing content-addressed objects and advances the signed ledger head.
 
-## 5. Ask the Data Plane
+## 6. Ask the Data Plane
 
-With the CLI:
+With the CLI, which takes the tenant, the zone and the ledger from the workspace:
 
 ```sh
 permguard -w /tmp/permguard-quickstart check \
   -f /tmp/permguard-quickstart/requests/permit.json
 ```
 
-Or call the discovered HTTP endpoint directly:
+Or call the HTTP endpoint directly, naming the tenant beside the zone:
 
 ```sh
-jq '. + {zone: "quickstart", ledger: "policies"}' \
+jq '. + {tenant: "application", zone: "quickstart", ledger: "policies"}' \
   /tmp/permguard-quickstart/requests/permit.json |
-curl -sS -X POST http://127.0.0.1:7443/access/v1/evaluation \
+curl -sS --cacert /tmp/permguard-tls/ca.pem \
+  -X POST https://localhost:7443/access/v1/evaluation \
   -H 'content-type: application/json' \
   -H 'x-request-id: quickstart-1' \
   --data-binary @- | jq
 ```
 
+The development configuration lets anyone ask for a decision without a token; a production Data Plane asks every caller for one.
+
 <div class="pgx-outcome"><span>permit</span><p>The answer names the policy version and carries a decision identity that can be joined to its evidence.</p></div>
 
 The Data Plane mirrors the new head within seconds: if `check` answers before the ledger has arrived, run it again.
 
-When you are done, `docker rm -f -v permguard` removes the server and its data.
+When you are done, `docker rm -f -v permguard` removes the server and its data, and `permguard config reset` takes the settings above out of the CLI's configuration.
 
 This quickstart uses the remote HTTP PDP to make the wire contract visible. Production placement is not constrained to a network service: the same decision capability can run embedded, as a sidecar or behind a remote API.
 

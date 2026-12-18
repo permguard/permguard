@@ -3,19 +3,17 @@
 
 //! The rings a Host composes, and the `host.identity` ring beside them (WP-3.1).
 //!
-//! | Ring              | Keys                                            | Binding                          |
-//! | ----------------- | ----------------------------------------------- | -------------------------------- |
-//! | `host.identity`   | the identity's current key, read from it        | none: the chain authenticates it |
-//! | `host.operations` | its own, below `host/keys/host.operations`      | identity-signed, every epoch     |
-//! | `control.attest`  | its own, below `host/keys/control.attest`       | identity-signed, every epoch     |
-//! | `data.attest`     | its own, below `host/keys/data.attest`          | identity-signed, every epoch     |
+//! | Ring                | Keys                                              | Binding                           |
+//! | ------------------- | ------------------------------------------------- | --------------------------------- |
+//! | `host.identity`     | the identity's current key, read from it          | none: the chain authenticates it  |
+//! | `host.operations`   | its own, below `host/keys/operations`             | identity-signed, every epoch      |
+//! | `<plane_id>.<kind>` | its space's, below `spaces/<plane_id>/keys/<set>` | identity-signed, naming the space |
 //!
 //! `host.identity` is a view: the identity's keys live in `host/identity/keys` through the key
 //! provider and nowhere else, its epoch is the identity epoch, and its documents keep the epoch
 //! as their COSE kid (owner decision of 2026-10-08). It is never in a Plane's key set.
 
 use std::fmt;
-use std::path::Path;
 use std::sync::Arc;
 
 use permguard_objects::crypto::suite::Suite;
@@ -34,10 +32,8 @@ use crate::time::TimeGuard;
 /// Why a ring could not be opened.
 #[derive(Debug)]
 pub enum OpenError {
-    /// Its layout could not be read, declared or migrated.
+    /// Its layout could not be read or declared.
     Layout(Box<dyn std::error::Error + Send + Sync>),
-    /// A legacy ring waits for the offline migration the profile requires.
-    Migration(String),
     Ring(RingError),
 }
 
@@ -45,7 +41,6 @@ impl fmt::Display for OpenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Layout(error) => write!(f, "laying the ring out: {error}"),
-            Self::Migration(detail) => f.write_str(detail),
             Self::Ring(error) => write!(f, "{error}"),
         }
     }
@@ -62,9 +57,15 @@ pub struct Stores {
 /// Where a Host's rings are kept: what an [`Opener`] asks for the stores of each. A composition
 /// root makes the one of the process's backend.
 pub trait Home {
-    /// The records of `ring` and the slots of its private keys, laid out and ready to open;
-    /// `legacy` is where a ring written before the registry may still be.
-    fn stores(&self, ring: &'static str, legacy: Option<&Path>) -> Result<Stores, OpenError>;
+    /// The records of `ring` and the slots of its private keys, laid out and ready to open.
+    fn stores(&self, ring: &'static str) -> Result<Stores, OpenError>;
+}
+
+/// A home shared by its owner, as a backend hands the rings it keeps to every opener of a process.
+impl<T: Home + ?Sized> Home for Arc<T> {
+    fn stores(&self, ring: &'static str) -> Result<Stores, OpenError> {
+        self.as_ref().stores(ring)
+    }
 }
 
 /// What opens a Host's rings: where they are kept, the Host they are of, each ring's custody, the
@@ -82,16 +83,14 @@ pub struct Opener<'a> {
 }
 
 impl Opener<'_> {
-    /// Opens `ring` where its home keeps it, a legacy ring at `legacy` taken over first, through
-    /// the custody its configuration names.
+    /// Opens `ring` where its home keeps it, through the custody its configuration names.
     pub fn open(
         &self,
         ring: &'static str,
         suite: Suite,
         policy: Policy,
-        legacy: Option<&Path>,
     ) -> Result<Arc<Ring>, OpenError> {
-        let Stores { ring: store, slots } = self.home.stores(ring, legacy)?;
+        let Stores { ring: store, slots } = self.home.stores(ring)?;
         let stored = super::ring::stored_public(Arc::clone(&store));
         let custodied = self
             .custodian
@@ -237,8 +236,8 @@ mod tests {
 
     use super::*;
     use crate::keys::FileKeyProvider;
-    use crate::keys::migration;
-    use crate::keys::ring::{DATA_ATTEST, Policy};
+    use crate::keys::ring::Policy;
+    use crate::keys::ring::testing::DATA_ATTEST;
     use crate::storage::volume::Volume;
     use crate::time::TimeGuard;
 
@@ -311,62 +310,6 @@ mod tests {
         assert!(registry.statement("nope").is_none());
         let _ = std::fs::remove_dir_all(root);
     }
-
-    #[test]
-    fn from_production_up_a_legacy_ring_waits_for_the_offline_migration() {
-        let root = std::env::temp_dir().join(format!(
-            "permguard-host-opener-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        let legacy = root.join("operations/keys/data");
-        std::fs::create_dir_all(&legacy).expect("created");
-        std::fs::write(legacy.join(migration::LEGACY_RING), b"{\"keys\":[]}").expect("written");
-        let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
-        let policy = Policy {
-            publish_ahead: Duration::from_secs(600),
-            rotate_every: Duration::from_secs(3600),
-            retain: Duration::from_secs(7200),
-        };
-        let opener = |profile| {
-            let time = Arc::new(TimeGuard::system(Duration::from_secs(30)));
-            Opener {
-                home: Box::new(migration::VolumeHome {
-                    volume: &volume,
-                    profile,
-                    time: Arc::clone(&time),
-                }),
-                host_id: [1; 16],
-                custodian: Arc::new(crate::keys::custody::Custodian::development()),
-                time,
-                binder: None,
-                recorder: None,
-            }
-        };
-        let refused = opener(AssuranceProfile::Production)
-            .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy, Some(&legacy))
-            .expect_err("a legacy ring under production");
-        assert!(
-            matches!(&refused, OpenError::Migration(detail) if detail.contains("permguard migrate keys")),
-            "{refused}"
-        );
-        assert!(
-            !root.join("host/keys/data.attest").exists(),
-            "nothing laid out or opened"
-        );
-        // Without a legacy ring, production opens as any profile does.
-        let fresh = opener(AssuranceProfile::Production)
-            .open(
-                crate::keys::ring::CONTROL_ATTEST,
-                Suite::Ed25519Sha256V1,
-                policy,
-                Some(&root.join("operations/keys/control")),
-            )
-            .expect("no legacy ring");
-        assert_eq!(fresh.epoch(), 0);
-        let _ = std::fs::remove_dir_all(root);
-    }
 }
 
 #[cfg(test)]
@@ -383,9 +326,10 @@ mod custody_tests {
     use super::*;
     use crate::keys::KeyProvider as _;
     use crate::keys::custody::{Custodian, Keks, SecretKek};
-    use crate::keys::migration;
+    use crate::keys::home;
     use crate::keys::record::Kind;
-    use crate::keys::ring::{DATA_ATTEST, journal_entries};
+    use crate::keys::ring::journal_entries;
+    use crate::keys::ring::testing::DATA_ATTEST;
     use crate::secrets::{KeyVersion, Root};
     use crate::storage::volume::Volume;
 
@@ -398,9 +342,8 @@ mod custody_tests {
     fn opener<'a>(volume: &'a Volume, custodian: Custodian) -> Opener<'a> {
         let time = Arc::new(TimeGuard::system(Duration::from_secs(30)));
         Opener {
-            home: Box::new(migration::VolumeHome {
+            home: Box::new(home::VolumeHome {
                 volume,
-                profile: AssuranceProfile::Development,
                 time: Arc::clone(&time),
             }),
             host_id: [4; 16],
@@ -429,13 +372,16 @@ mod custody_tests {
         let _ = std::fs::remove_dir_all(&root);
         let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
         let private = |slot: &str| {
-            std::fs::read(root.join(format!("host/keys/data.attest/private/{slot}.key")))
-                .expect("held")
+            std::fs::read(root.join(format!(
+                "{}/private/{slot}.key",
+                crate::keys::ring::files::relative(DATA_ATTEST)
+            )))
+            .expect("held")
         };
 
         // Development: plaintext.
         let ring = opener(&volume, Custodian::development())
-            .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy(), None)
+            .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy())
             .expect("opens");
         ring.maintain().expect("first");
         let kid = ring.active_key_id().expect("active").to_string();
@@ -453,7 +399,7 @@ mod custody_tests {
                 previous: None,
             }),
         )
-        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy(), None)
+        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy())
         .expect("opens sealed");
         assert_ne!(private(&slot).first(), Some(&0x30), "sealed at rest");
         let signature = ring.sign(b"after").expect("signs");
@@ -470,7 +416,7 @@ mod custody_tests {
                 previous: Some(old),
             }),
         )
-        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy(), None)
+        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy())
         .expect("opens rewrapped");
         ring.sign(b"rotated").expect("signs");
         drop(ring);
@@ -481,7 +427,7 @@ mod custody_tests {
                 previous: None,
             }),
         )
-        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy(), None)
+        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy())
         .expect("opens under the new KEK alone");
         ring.sign(b"settled").expect("signs");
 
@@ -500,7 +446,7 @@ mod custody_tests {
             &volume,
             Custodian::new(|_| KeyCustody::File, Err("no KEK resolved".to_owned())),
         )
-        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy(), None)
+        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy())
         .expect_err("no KEK");
         assert!(
             format!("{refused}").contains("no KEK resolved"),
@@ -516,7 +462,7 @@ mod custody_tests {
                 previous: None,
             }),
         )
-        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy(), None)
+        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy())
         .expect_err("another KEK");
         assert!(matches!(refused, OpenError::Ring(_)), "{refused}");
         let _ = std::fs::remove_dir_all(root);
@@ -540,7 +486,7 @@ mod custody_tests {
     fn a_crash_between_the_journal_and_the_sealing_seals_at_the_next_start() {
         let (root, volume) = scratch("crash");
         let ring = opener(&volume, Custodian::development())
-            .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy(), None)
+            .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy())
             .expect("opens");
         ring.maintain().expect("first");
         drop(ring);
@@ -596,14 +542,17 @@ mod custody_tests {
             &volume,
             Custodian::new(|_| KeyCustody::File, Ok(Some(keks()))),
         )
-        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy(), None)
+        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy())
         .expect("the next start seals");
         ring.sign(b"sealed").expect("signs");
         for slot in ring_slots(&root) {
             assert_ne!(
-                std::fs::read(root.join(format!("host/keys/data.attest/private/{slot}")))
-                    .expect("held")
-                    .first(),
+                std::fs::read(root.join(format!(
+                    "{}/private/{slot}",
+                    crate::keys::ring::files::relative(crate::keys::ring::testing::DATA_ATTEST)
+                )))
+                .expect("held")
+                .first(),
                 Some(&0x30),
                 "{slot} sealed at rest"
             );
@@ -658,7 +607,7 @@ mod custody_tests {
     fn the_opener_journals_the_sealing_before_it_seals() {
         let (root, volume) = scratch("order");
         let ring = opener(&volume, Custodian::development())
-            .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy(), None)
+            .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy())
             .expect("opens");
         ring.maintain().expect("first");
         drop(ring);
@@ -673,7 +622,7 @@ mod custody_tests {
                 })),
             ),
         )
-        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy(), None)
+        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy())
         .expect_err("the sealing fails");
         assert!(format!("{refused}").contains("refused"), "{refused}");
         let dir = crate::keys::ring::directory(&volume, DATA_ATTEST).expect("dir");
@@ -685,9 +634,12 @@ mod custody_tests {
         assert_eq!(sealed, 1, "journaled before the sealing");
         for slot in ring_slots(&root) {
             assert_eq!(
-                std::fs::read(root.join(format!("host/keys/data.attest/private/{slot}")))
-                    .expect("held")
-                    .first(),
+                std::fs::read(root.join(format!(
+                    "{}/private/{slot}",
+                    crate::keys::ring::files::relative(crate::keys::ring::testing::DATA_ATTEST)
+                )))
+                .expect("held")
+                .first(),
                 Some(&0x30),
                 "{slot} still plaintext"
             );
@@ -708,15 +660,23 @@ mod custody_tests {
                 previous: None,
             }),
         )
-        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy(), None)
+        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy())
         .expect("opens");
         ring.maintain().expect("first");
         drop(ring);
         // A sealed key generated before a crash, before its public half was stored.
-        let orphan = root.join("host/keys/data.attest/private/orphan.key");
+        let orphan = root
+            .join(crate::keys::ring::files::relative(
+                crate::keys::ring::testing::DATA_ATTEST,
+            ))
+            .join("private/orphan.key");
         let held = ring_slots(&root);
         std::fs::copy(
-            root.join(format!("host/keys/data.attest/private/{}", held[0])),
+            root.join(format!(
+                "{}/private/{}",
+                crate::keys::ring::files::relative(crate::keys::ring::testing::DATA_ATTEST),
+                held[0]
+            )),
             &orphan,
         )
         .expect("copied");
@@ -728,7 +688,7 @@ mod custody_tests {
                 previous: Some(kek("kek-a", 1, 1)),
             }),
         )
-        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy(), None)
+        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy())
         .expect("the rotation is not blocked");
         ring.sign(b"rotated").expect("signs");
         drop(ring);
@@ -739,23 +699,26 @@ mod custody_tests {
                 previous: None,
             }),
         )
-        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy(), None)
+        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy())
         .expect("nor is the start without the previous KEK");
         let _ = std::fs::remove_dir_all(root);
     }
 
     fn ring_slots(root: &std::path::Path) -> Vec<String> {
-        std::fs::read_dir(root.join("host/keys/data.attest/private"))
-            .expect("listed")
-            .map(|entry| {
-                entry
-                    .expect("an entry")
-                    .file_name()
-                    .into_string()
-                    .expect("utf-8")
-            })
-            .filter(|name| name.ends_with(".key"))
-            .collect()
+        std::fs::read_dir(
+            root.join(crate::keys::ring::files::relative(DATA_ATTEST))
+                .join("private"),
+        )
+        .expect("listed")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .into_string()
+                .expect("utf-8")
+        })
+        .filter(|name| name.ends_with(".key"))
+        .collect()
     }
 
     /// WP-3.2 review: a public key copied over another slot's, or a private half swapped for
@@ -764,7 +727,7 @@ mod custody_tests {
     fn a_substituted_public_or_private_half_fails_the_start() {
         let (root, volume) = scratch("swap");
         let ring = opener(&volume, Custodian::development())
-            .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy(), None)
+            .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy())
             .expect("opens");
         ring.maintain().expect("first");
         let slot = ring
@@ -776,7 +739,7 @@ mod custody_tests {
             .1
             .to_owned();
         drop(ring);
-        let keys = root.join("host/keys/data.attest");
+        let keys = root.join(crate::keys::ring::files::relative(DATA_ATTEST));
         let (stranger, _) =
             crate::keys::FileKeyProvider::new(crate::storage::Dir::open(&root).expect("opens"))
                 .generate_addressed(Suite::Ed25519Sha256V1)
@@ -790,7 +753,7 @@ mod custody_tests {
         )
         .expect("swapped");
         let refused = opener(&volume, Custodian::development())
-            .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy(), None)
+            .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy())
             .expect_err("another private half");
         assert!(format!("{refused}").contains("another key"), "{refused}");
         std::fs::write(keys.join(format!("private/{slot}.key")), &original).expect("restored");
@@ -814,7 +777,7 @@ mod custody_tests {
                 })),
             ),
         )
-        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy(), None)
+        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy())
         .expect_err("a forged public key");
         assert!(
             format!("{refused}").contains("another key than its name"),

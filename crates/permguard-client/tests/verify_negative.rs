@@ -36,7 +36,7 @@ fn kid(key: &Ed25519KeyPair) -> String {
         key.public_key().as_ref(),
     )
     .expect("a thumbprint");
-    format!("control.attest:{thumbprint}")
+    format!("0198f2aa-0000-7000-8000-000000000001.control.attest:{thumbprint}")
 }
 
 /// The JWK of `key` as the `control.attest` ring publishes it.
@@ -350,10 +350,10 @@ fn malformed_inputs_are_parse_errors_never_panics() {
     assert!(error.contains("checkpoint is corrupt"), "{error}");
 }
 
-/// WP-3.1: a statement signed under the bare thumbprint verifies against the ring published as
-/// `control.attest:<thumbprint>`, and only under the key that thumbprint names.
+/// D-1110: a statement selects its key by the kid the key is published under alone: one signed
+/// under the bare thumbprint of a key published as `control.attest:<thumbprint>` meets no key.
 #[test]
-fn a_bare_thumbprint_kid_selects_only_the_key_it_is_the_thumbprint_of() {
+fn a_kid_selects_only_the_key_published_under_it() {
     let key = keypair();
     let thumbprint = permguard_objects::crypto::thumbprint::jwk_thumbprint(
         permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
@@ -361,11 +361,7 @@ fn a_bare_thumbprint_kid_selects_only_the_key_it_is_the_thumbprint_of() {
     )
     .expect("a thumbprint");
     let envelope = signed(&statement(1, b"new"), thumbprint.as_bytes(), &key);
-    verify_statement(&jwks_for(&key), &envelope, ZONE, LEDGER, REF, None)
-        .expect("the legacy kid selects its key");
-
-    let other = keypair();
-    let error = refused(&jwks_for(&other), &envelope, None);
+    let error = refused(&jwks_for(&key), &envelope, None);
     assert!(error.contains("has no key"), "{error}");
 }
 
@@ -381,7 +377,7 @@ fn a_p256_ring_statement_verifies_against_its_ec_key() {
     let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
     let (x, y) = (encode(&point[1..33]), encode(&point[33..]));
     let p1 = format!(
-        "control.attest:{}",
+        "0198f2aa-0000-7000-8000-000000000001.control.attest:{}",
         permguard_objects::crypto::thumbprint::jwk_thumbprint(Suite::P256Sha256V1, &point)
             .expect("a thumbprint")
     );
@@ -437,6 +433,28 @@ fn a_ring_that_is_not_the_named_set_is_refused() {
         None,
     );
     assert!(error.contains("not the `control.attest` set"), "{error}");
+}
+
+/// D-612 (Keys: a key set is bound to the Host identity, naming the space): one `control.attest`
+/// set is one Control Plane's space. A ring that serves, beside the honest key, a key of another
+/// space of the same kind is no set at all: it digests to nothing, and a statement verified against
+/// it is refused, whatever set it names.
+#[test]
+fn a_set_mixing_two_spaces_keys_is_refused() {
+    let key = keypair();
+    let other = keypair();
+    let other_space = jwk(&other).replace(
+        "0198f2aa-0000-7000-8000-000000000001.control.attest:",
+        "0198f2aa-0000-7000-8000-000000000002.control.attest:",
+    );
+    let mixed = format!(r#"{{"keys":[{},{other_space}]}}"#, jwk(&key));
+
+    let error = permguard_client::verify::key_set_digest_of(mixed.as_bytes(), 1)
+        .expect_err("two spaces in one set");
+    assert!(error.contains("mixes two spaces' keys"), "{error}");
+    let envelope = signed(&statement(1, b"x"), kid(&key).as_bytes(), &key);
+    let error = refused(mixed.as_bytes(), &envelope, None);
+    assert!(error.contains("mixes two spaces' keys"), "{error}");
 }
 
 /// D7: a ring key published under another name than its thumbprint is no key of the set.

@@ -72,7 +72,7 @@ fn test_generating_material_is_refused_to_a_deployment_that_has_not_said_it_is_a
 
 /// The Host listener's TLS material, as real files: validation checks the material before it
 /// checks the policy, and these tests are about the policy.
-fn host_listener_tls(tag: &str, client_ca: bool) -> Vec<(&'static str, String)> {
+fn host_listener_tls(tag: &str, attestation: bool) -> Vec<(&'static str, String)> {
     let volume = std::env::temp_dir().join(format!(
         "permguard-refusals-admin-{tag}-{}-{:?}",
         std::process::id(),
@@ -87,8 +87,8 @@ fn host_listener_tls(tag: &str, client_ca: bool) -> Vec<(&'static str, String)> 
         (SETTING_ADMIN_TLS_CERT, "tls/server.pem".to_owned()),
         (SETTING_ADMIN_TLS_KEY, "tls/server.key".to_owned()),
     ];
-    if client_ca {
-        settings.push((SETTING_ADMIN_TLS_CLIENT_CA, "tls/ca.pem".to_owned()));
+    if attestation {
+        settings.push((SETTING_ADMIN_TLS_CLIENT_AUTH, "attestation".to_owned()));
     }
     settings
 }
@@ -119,41 +119,37 @@ fn test_a_host_listener_the_world_can_reach_must_demand_a_certificate() {
     let why = refusal(&serving(&settings));
 
     assert!(why.contains("0.0.0.0:5444"), "{why}");
-    assert!(why.contains("client_ca"), "{why}");
+    assert!(why.contains("client_auth: attestation"), "{why}");
 }
 
 #[test]
-fn test_the_host_listener_advertised_url_is_optional_and_https() {
+fn test_the_host_listener_public_url_is_optional_and_https() {
     let tls = host_listener_tls("advertised", true);
     let mut settings: Vec<(&str, &str)> = tls
         .iter()
         .map(|(key, value)| (*key, value.as_str()))
         .collect();
     settings.push((SETTING_ADMIN_ADDR, "0.0.0.0:5444"));
-    settings.push((SETTING_ADMIN_ALLOW, "cn:operator"));
     serving(&settings)
         .validate()
-        .expect("a mutual listener on every interface needs no advertised URL");
+        .expect("a mutual listener on every interface needs no public URL");
 
-    settings.push((SETTING_ADMIN_ADVERTISED_URL, "http://ops.example.com:5444"));
+    settings.push((SETTING_ADMIN_PUBLIC_URL, "http://ops.example.com:5444"));
     let why = refusal(&serving(&settings));
     assert!(why.contains("https"), "{why}");
     // Checked whether or not a listener is configured: a stated URL is a stated URL.
     let why = refusal(&serving(&[(
-        SETTING_ADMIN_ADVERTISED_URL,
+        SETTING_ADMIN_PUBLIC_URL,
         "http://ops.example.com:5444",
     )]));
     assert!(why.contains("https"), "{why}");
 
     settings.pop();
-    settings.push((
-        SETTING_ADMIN_ADVERTISED_URL,
-        "https://ops.example.com:5444/",
-    ));
+    settings.push((SETTING_ADMIN_PUBLIC_URL, "https://ops.example.com:5444/"));
     let config = serving(&settings);
     config.validate().expect("an https URL is accepted");
     assert_eq!(
-        config.admin_advertised_url(),
+        config.admin_public_url(),
         Some("https://ops.example.com:5444")
     );
 }
@@ -264,7 +260,7 @@ fn test_plain_tls_on_loopback_is_allowed_in_development_only() {
             .collect();
         settings.push((SETTING_ADMIN_ADDR, address));
         let why = refusal(&serving(&settings));
-        assert!(why.contains("client_ca"), "{address}: {why}");
+        assert!(why.contains("client_auth: attestation"), "{address}: {why}");
         settings.push((SETTING_DEVELOPMENT_MODE, "true"));
         serving(&settings)
             .validate()
@@ -294,60 +290,43 @@ fn test_mutual_tls_needs_no_list_of_peers_now_that_a_certificate_grants_nothing(
         (SETTING_ADMIN_ADDR, "0.0.0.0:6443"),
         (SETTING_ADMIN_TLS_CERT, "tls/server.pem"),
         (SETTING_ADMIN_TLS_KEY, "tls/server.key"),
-        (SETTING_ADMIN_TLS_CLIENT_CA, "tls/ca.pem"),
+        (SETTING_ADMIN_TLS_CLIENT_AUTH, "attestation"),
     ];
 
-    // A certificate answers "who is this" and grants nothing by itself: administration is decided
-    // by an access token's scopes, and only the bootstrap principal's own certificate acts. So a
-    // deployment outside development needs no list of peers, required or optional.
+    // A certificate proves a key and grants nothing by itself: administration is decided by an
+    // access token's `authorization_details` (`req1-iam-community.md` Transport). So a deployment
+    // outside development names no list of peers: there is none to name.
     serving(&mutual)
         .validate()
         .expect("a certificate alone administers nothing");
-    let mut optional = mutual.to_vec();
-    optional.push((SETTING_ADMIN_TLS_CLIENT_AUTH, "optional"));
-    serving(&optional)
-        .validate()
-        .expect("operators with tokens and no certificate reach the listener");
 
-    // A list of peers still gates the connection when a deployment names one.
-    let mut listed = mutual.to_vec();
-    listed.push((SETTING_ADMIN_ALLOW, "cn:local-operator"));
-    serving(&listed)
-        .validate()
-        .expect("naming a peer stays a deployment's choice");
-}
-
-#[test]
-fn test_a_list_of_peers_is_read_one_entry_per_line() {
-    let listed = serving(&[(
-        SETTING_ADMIN_ALLOW,
-        // A distinguished name contains commas, which is why lines separate the entries.
-        "cn:first\ndn:CN=second,O=Permguard\n\n",
-    )]);
-
-    assert_eq!(listed.admin_allow().len(), 2);
-    assert_eq!(listed.admin_allow()[0].to_string(), "cn:first");
-    assert_eq!(
-        listed.admin_allow()[1].to_string(),
-        "dn:CN=second,O=Permguard"
+    // Today's `optional` is no alias of the target's words: refused, naming them.
+    let refused = format!(
+        "{:#}",
+        Config::from_layers(
+            BuildSettings::new("1.2.3", "2026", "Build Holder"),
+            NO_DECLARED,
+            Layers::new().with_file(vec![
+                (
+                    SETTING_ADMIN_TLS_CERT.to_owned(),
+                    "tls/server.pem".to_owned()
+                ),
+                (
+                    SETTING_ADMIN_TLS_KEY.to_owned(),
+                    "tls/server.key".to_owned()
+                ),
+                (
+                    SETTING_ADMIN_TLS_CLIENT_AUTH.to_owned(),
+                    "optional".to_owned()
+                ),
+            ]),
+        )
+        .expect_err("a retired word")
     );
-}
-
-#[test]
-fn test_a_peer_that_cannot_be_read_stops_the_start_rather_than_being_skipped() {
-    // Silently dropping an unreadable entry would produce a shorter allowlist than the one written,
-    // which is a configuration that denies people for reasons nobody can see.
-    let error = Config::from_layers(
-        BuildSettings::new("1.2.3", "2026", "Build Holder"),
-        NO_DECLARED,
-        Layers::new().with_file(vec![(
-            SETTING_ADMIN_ALLOW.to_owned(),
-            "sha256:nonsense".to_owned(),
-        )]),
-    )
-    .expect_err("an unreadable entry is refused");
-
-    assert!(format!("{error:#}").contains("64 hexadecimal"));
+    assert!(
+        refused.contains("`none`") && refused.contains("`attestation`"),
+        "{refused}"
+    );
 }
 
 #[test]
@@ -473,19 +452,6 @@ fn test_a_sound_key_lifecycle_is_accepted() {
 }
 
 #[test]
-fn test_a_revocation_list_with_nothing_to_revoke_against_is_refused() {
-    // Naming a list without a client authority reads as stricter than it is: the file is configured,
-    // nobody is checked against it, and the deployment believes otherwise.
-    let pointless = serving(&[
-        (SETTING_PUBLIC_TLS_CERT, "tls/server.pem"),
-        (SETTING_PUBLIC_TLS_KEY, "tls/server.key"),
-        (SETTING_PUBLIC_TLS_CRL, "tls/ca.crl"),
-    ]);
-
-    assert!(refusal(&pointless).contains("no client authority"));
-}
-
-#[test]
 fn test_durations_are_read_in_the_units_a_deployment_writes_them_in() {
     let written = serving(&[
         (SETTING_KEYS_ENABLED, "true"),
@@ -529,19 +495,11 @@ fn test_the_volume_is_where_everything_the_configuration_names_resolves() {
     let deployed = serving(&[
         (SETTING_WORKING_DIR, "/var/lib/permguard"),
         (SETTING_KEYS_ENABLED, "true"),
-        (SETTING_AUDIT_SINK, "file"),
+        (SETTING_AUDIT_SINK, "tracing"),
         (SETTING_PUBLIC_TLS_CERT, "tls/server.pem"),
         (SETTING_PUBLIC_TLS_KEY, "tls/server.key"),
     ]);
 
-    assert_eq!(
-        deployed.keys_directory(),
-        std::path::Path::new("/var/lib/permguard/operations/keys")
-    );
-    assert_eq!(
-        deployed.audit_directory(),
-        std::path::Path::new("/var/lib/permguard/operations/audit")
-    );
     assert_eq!(
         deployed.secrets_directory(),
         std::path::Path::new("/var/lib/permguard/operations/secrets")
@@ -724,7 +682,7 @@ fn test_the_host_listener_takes_no_upstream_termination() {
         permguard_core::ConfigFile::parse("admin:\n  tls:\n    allow: [\"cn:operator\"]\n")
             .expect_err("read nowhere");
     assert!(
-        format!("{refused:#}").contains("admin.allow"),
+        format!("{refused:#}").contains("authorization_details"),
         "{refused:#}"
     );
     let file =
@@ -780,95 +738,6 @@ fn a_stated_authority_tokens_custody_is_read_and_held_to_the_profile() {
         plaintext
             .relaxations_in_force()
             .contains(&permguard_core::assurance::Relaxation::CustodyPlaintext)
-    );
-}
-
-/// TD-5: a join from an invitation names its file and its coordinator's pin, both or neither, and
-/// may take them from two layers: the pin in the file, each replica's invitation from its
-/// environment.
-#[test]
-fn a_join_names_its_invitation_and_its_pin_from_any_layer() {
-    let pin = format!("sha256:{}", "AB".repeat(32));
-    let layered = Config::from_layers(
-        BuildSettings::new("1.2.3", "2026", "Build Holder"),
-        NO_DECLARED,
-        Layers::new()
-            .with_file(vec![
-                (SETTING_HOST_JOIN_PIN_FINGERPRINT.to_owned(), pin.clone()),
-                (
-                    SETTING_HOST_JOIN_GROUPS.to_owned(),
-                    "payments, eu, payments".to_owned(),
-                ),
-            ])
-            .with_environment(vec![(
-                SETTING_HOST_JOIN_INVITATION_FILE.to_owned(),
-                "/var/run/permguard/join/control-2, /var/run/permguard/join/data-2".to_owned(),
-            )]),
-    )
-    .expect("a join from two layers");
-    let join = layered.host_join().expect("a join");
-    assert_eq!(
-        join.invitation_files,
-        [
-            std::path::PathBuf::from("/var/run/permguard/join/control-2"),
-            std::path::PathBuf::from("/var/run/permguard/join/data-2")
-        ]
-    );
-    assert_eq!(join.pin_fingerprint, pin.to_ascii_lowercase());
-    assert_eq!(join.groups, ["eu", "payments"]);
-    assert!(config(&[]).host_join().is_none(), "none unless configured");
-
-    let refused = |settings: &[(&str, &str)]| {
-        Config::from_layers(
-            BuildSettings::new("1.2.3", "2026", "Build Holder"),
-            NO_DECLARED,
-            Layers::new().with_file(
-                settings
-                    .iter()
-                    .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-                    .collect::<Vec<_>>(),
-            ),
-        )
-        .expect_err("refused")
-        .to_string()
-    };
-    assert!(
-        refused(&[(SETTING_HOST_JOIN_INVITATION_FILE, "/i")]).contains("pins its coordinator"),
-        "an invitation without its pin"
-    );
-    assert!(
-        refused(&[(SETTING_HOST_JOIN_PIN_FINGERPRINT, &pin)]).contains("name its invitation"),
-        "a pin without its invitation"
-    );
-    assert!(
-        refused(&[
-            (SETTING_HOST_JOIN_INVITATION_FILE, "/i"),
-            (SETTING_HOST_JOIN_PIN_FINGERPRINT, "sha256:short"),
-        ])
-        .contains("sha256:<64 hex>"),
-        "a pin that is no fingerprint"
-    );
-    assert!(
-        refused(&[
-            (SETTING_HOST_JOIN_INVITATION_FILE, "/i"),
-            (SETTING_HOST_JOIN_PIN_FINGERPRINT, &pin),
-            (SETTING_HOST_JOIN_GROUPS, "eu, Payments"),
-        ])
-        .contains("not a group name"),
-        "a group the membership would refuse, refused at start"
-    );
-    assert!(
-        refused(&[
-            (SETTING_HOST_JOIN_INVITATION_FILE, "/i"),
-            (SETTING_HOST_JOIN_PIN_FINGERPRINT, &pin),
-            (SETTING_HOST_JOIN_NAME, "billing 0"),
-        ])
-        .contains("not a member name"),
-        "a name the membership would refuse, refused at start"
-    );
-    assert!(
-        refused(&[(SETTING_HOST_JOIN_NAME, "dp-a")]).contains("are a join's"),
-        "a name with no join"
     );
 }
 

@@ -38,8 +38,19 @@ impl PlaneInfo {
             "token_endpoint": format!("{issuer}/authority/v1/token"),
             "status_lists_endpoint": format!("{issuer}/authority/v1/status-lists"),
             "service_accounts_endpoint": format!("{issuer}/authority/v1/service-accounts"),
+            "attestations_endpoint": format!("{issuer}/authority/v1/attestations"),
             "authorization_server_metadata": format!("{issuer}/.well-known/oauth-authorization-server"),
-            "capabilities": ["service_accounts", "access_keys", "tokens", "status_lists"],
+            "capabilities": [
+                "service_accounts",
+                "access_keys",
+                "tokens",
+                "status_lists",
+                "attestations",
+                "tls_client_auth",
+                "dpop",
+                "authorization_details",
+                "revocations",
+            ],
             "transports": {"http": true, "grpc": true},
         })
         .to_string();
@@ -150,9 +161,9 @@ impl PlaneModule for AuthorityPlaneModule {
         domain::dormant(config)
     }
 
-    /// The token endpoint on both transports: the caller authenticates in the request itself, so
-    /// a listener that refuses anonymous callers (optional mutual TLS) still lets it ask, with a
-    /// certificate to bind its token to or without one (iteration 06, D16).
+    /// The token endpoint on both transports: the caller authenticates in the request itself, or
+    /// with the attestation its connection presents, so the listener, which refuses anonymous
+    /// callers elsewhere, still lets it ask.
     fn client_authentication_paths(&self) -> Vec<String> {
         vec![
             crate::http::TOKEN_PATH.to_owned(),
@@ -160,17 +171,38 @@ impl PlaneModule for AuthorityPlaneModule {
         ]
     }
 
-    /// The key set and the status lists a Host verifying tokens in another process fetches with
-    /// no credential (BUG-0487).
+    /// The key sets, the published authorities and the status lists a Host verifying tokens in
+    /// another process fetches with no credential (BUG-0487), and the plane's own documents over
+    /// gRPC, as the discovery
+    /// documents and probes are over HTTP: the listener asks for a certificate without requiring
+    /// one, and refuses a caller with neither a certificate nor a token everywhere else.
     fn open_paths(&self) -> Vec<String> {
         vec![
             crate::http::KEYS_PATH.to_owned(),
+            crate::http::AUTHORITIES_PATH.to_owned(),
             crate::http::STATUS_LISTS_PATH.to_owned(),
             format!("{}/", crate::http::STATUS_LISTS_PATH),
             crate::grpc::GET_KEYS_PATH.to_owned(),
+            crate::grpc::GET_AUTHORITIES_PATH.to_owned(),
             crate::grpc::LIST_STATUS_LISTS_PATH.to_owned(),
             crate::grpc::GET_STATUS_LIST_PATH.to_owned(),
+            // The plane's own documents, its information, health and discovery document, every
+            // method of its service: they answer nobody in particular, as `/`, `/health` and
+            // `/.well-known/` do over HTTP.
+            format!("/{}/", crate::v1::authority_plane_server::SERVICE_NAME),
+            crate::grpc::GET_METADATA_PATH.to_owned(),
         ]
+    }
+
+    /// The token endpoint asks for a client certificate signed by any `x509` authority the
+    /// Authority Plane holds, followed on each change (`req1-iam-community.md` The listener
+    /// follows): `/token` then verifies it against the one authority of its prefix.
+    fn client_trust(
+        &self,
+        context: &PlaneContext<'_>,
+    ) -> Option<Arc<dyn permguard_core::tls::ClientTrust>> {
+        let (authority, _) = self.authority(context)?;
+        Some(authority.listener_trust() as Arc<dyn permguard_core::tls::ClientTrust>)
     }
 
     fn startup_check(&self, config: &permguard_core::Config) -> anyhow::Result<()> {
@@ -178,7 +210,12 @@ impl PlaneModule for AuthorityPlaneModule {
     }
 
     fn services(&self) -> Vec<Box<dyn PlaneTask>> {
-        domain::services(&self.composition)
+        domain::services(&self.composition, |egress| {
+            Ok(
+                Arc::new(crate::fetch::HttpFetch::with_platform_roots(egress))
+                    as Arc<dyn permguard_authority_plane::fetcher::Fetch>,
+            )
+        })
     }
 
     fn http_routes(&self, context: &PlaneContext<'_>) -> Router {
@@ -216,7 +253,21 @@ impl PlaneModule for AuthorityPlaneModule {
             served.clone(),
         ));
         grpc.add_service(
-            crate::v1::service_account_service_server::ServiceAccountServiceServer::new(served),
+            crate::v1::service_account_service_server::ServiceAccountServiceServer::new(
+                served.clone(),
+            ),
+        );
+        grpc.add_service(
+            crate::v1::attestation_service_server::AttestationServiceServer::new(served.clone()),
+        );
+        grpc.add_service(crate::v1::rights_service_server::RightsServiceServer::new(
+            served.clone(),
+        ));
+        grpc.add_service(crate::v1::roles_service_server::RolesServiceServer::new(
+            served.clone(),
+        ));
+        grpc.add_service(
+            crate::v1::revocation_service_server::RevocationServiceServer::new(served),
         );
         grpc.routes().into_axum_router()
     }

@@ -8,7 +8,6 @@
 
 use permguard_client::decisions::{DecisionLog, ReadError, ReadScope, ReadWindow};
 use permguard_core::Jwk;
-use permguard_decisions::envelope::Signed;
 use permguard_decisions::{chain, merkle, record};
 use serde::Serialize;
 use serde_json::Value;
@@ -412,10 +411,6 @@ pub struct Verified {
     /// each signs: what an archive's binding is checked against (BUG-0142).
     #[serde(skip)]
     pub resources: std::collections::BTreeSet<String>,
-    /// Whether some record of a tenant view was proven by a legacy envelope, which signs no
-    /// resource.
-    #[serde(skip)]
-    pub unresourced: bool,
 }
 
 impl Verified {
@@ -580,8 +575,16 @@ pub fn report(
 
     DecisionsReport {
         scope: match scope {
-            ReadScope::Tenant { zone, ledger } => format!("{zone}/{ledger}"),
-            ReadScope::Stream { pdp_id, instance } => format!("{pdp_id} · {instance}"),
+            ReadScope::Tenant {
+                tenant,
+                zone,
+                ledger,
+            } => format!("{tenant}/{zone}/{ledger}"),
+            ReadScope::Stream {
+                tenant,
+                pdp_id,
+                instance,
+            } => format!("{pdp_id} · {instance} ({tenant})"),
         },
         decisions,
         events,
@@ -646,7 +649,8 @@ pub fn verify_under(
                     None => failed += usize::from(keys.is_some()),
                 }
             }
-            None => {}
+            // An entry of no format a Host seals proves nothing, and the proof does not hold.
+            None => failed += 1,
         }
     }
     let screened = match document {
@@ -665,44 +669,13 @@ pub fn verify_under(
             run: batch.run.clone(),
             first_seq: batch.first_seq,
             last_seq: batch.last_seq,
-            resource: Some(batch.resource.clone()),
+            resource: batch.resource.clone(),
         });
         host_batches.push(batch);
     }
     let compromised = screened.compromised;
     // A decision a carry copied before copies named their original is held twice (BUG-0408).
     let duplicated = crate::duplicated::duplicated(records, &["stream"], "id", "decision");
-    let legacy: Vec<&Value> = proof
-        .iter()
-        .filter(|entry| {
-            entry.get("format").and_then(Value::as_str) != Some(crate::host_proof::HOST_FORMAT)
-        })
-        .collect();
-    if let Some(keys) = keys {
-        for &envelope in &legacy {
-            let signed = serde_json::from_value::<Signed>(envelope.clone())
-                .ok()
-                .map(|signed| signed.verify(keys));
-            match signed {
-                Some(Ok(attested)) => {
-                    verified += 1;
-                    roots.push(Root::legacy(attested));
-                }
-                Some(Err(_)) | None => failed += 1,
-            }
-        }
-    } else {
-        // Without a key set the roots are still usable for the arithmetic —
-        // they simply are not *attributed*, and the report says so.
-        for &envelope in &legacy {
-            if let Ok(signed) = serde_json::from_value::<Signed>(envelope.clone())
-                && let Ok(attested) = signed.envelope()
-            {
-                roots.push(Root::legacy(attested));
-            }
-        }
-    }
-
     match scope {
         ReadScope::Stream { .. } => {
             let (chain_ok, detail) = match chain::verify(records, None) {
@@ -716,7 +689,7 @@ pub fn verify_under(
                 // asked for, the chain result stands alone and the report says
                 // signatures were not checked.
                 Ok(_) if proof.is_empty() => (true, None),
-                Ok(verified) if attested(&verified, records, proof, &host_batches) => (true, None),
+                Ok(verified) if attested(&verified, records, &host_batches) => (true, None),
                 Ok(_) => (
                     false,
                     Some(
@@ -742,7 +715,6 @@ pub fn verify_under(
                 refused: Vec::new(),
                 duplicated,
                 resources: std::collections::BTreeSet::new(),
-                unresourced: false,
             }
         }
         ReadScope::Tenant { .. } => {
@@ -763,7 +735,6 @@ pub fn verify_under(
                 refused: inclusion.refused,
                 duplicated,
                 resources: inclusion.resources,
-                unresourced: inclusion.unresourced,
             }
         }
     }
@@ -785,7 +756,6 @@ pub fn verify_under(
 fn attested(
     verified: &permguard_decisions::Verified,
     records: &[Value],
-    proof: &[Value],
     host_batches: &[crate::host_proof::HostBatch],
 ) -> bool {
     let digests: std::collections::BTreeMap<u64, String> = records
@@ -796,27 +766,16 @@ fn attested(
             record::digest_of(record).ok().map(|digest| (seq, digest))
         })
         .collect();
-    // `(first, last, head)` of each batch of the verified stream: a legacy envelope naming it, or
-    // a Host batch naming its `host_id` and run.
-    let mut envelopes: Vec<(u64, u64, String)> = proof
+    // `(first, last, head)` of each Host batch of the verified stream, naming its `host_id` and
+    // run.
+    let envelopes: Vec<(u64, u64, String)> = host_batches
         .iter()
-        .filter_map(|signed| {
-            serde_json::from_value::<Signed>(signed.clone())
-                .ok()
-                .and_then(|signed| signed.envelope().ok())
+        .filter(|batch| {
+            crate::host_proof::same_id(&batch.producer, &verified.stream.id)
+                && crate::host_proof::same_id(&batch.run, &verified.stream.instance)
         })
-        .filter(|envelope| envelope.stream == verified.stream)
-        .map(|envelope| (envelope.first_seq, envelope.last_seq, envelope.head))
+        .map(|batch| (batch.first_seq, batch.last_seq, batch.head.clone()))
         .collect();
-    envelopes.extend(
-        host_batches
-            .iter()
-            .filter(|batch| {
-                crate::host_proof::same_id(&batch.producer, &verified.stream.id)
-                    && crate::host_proof::same_id(&batch.run, &verified.stream.instance)
-            })
-            .map(|batch| (batch.first_seq, batch.last_seq, batch.head.clone())),
-    );
 
     // Every attested head inside the run must be a digest the run reaches.
     // One that is not means the records and the signatures describe two
@@ -844,22 +803,10 @@ struct Root {
     run: String,
     first_seq: u64,
     last_seq: u64,
-    /// `None` for a legacy envelope, which signs no resource.
-    resource: Option<String>,
+    resource: String,
 }
 
 impl Root {
-    fn legacy(envelope: permguard_decisions::envelope::Envelope) -> Self {
-        Self {
-            merkle_root: envelope.merkle_root,
-            producer: envelope.stream.id,
-            run: envelope.stream.instance,
-            first_seq: envelope.first_seq,
-            last_seq: envelope.last_seq,
-            resource: None,
-        }
-    }
-
     /// Whether this root's batch is of `producer`'s run `run` and covers `seq`.
     fn covers(&self, producer: &str, run: &str, seq: u64) -> bool {
         same_id(&self.producer, producer)
@@ -880,7 +827,6 @@ struct Inclusion {
     missing: usize,
     refused: Vec<String>,
     resources: std::collections::BTreeSet<String>,
-    unresourced: bool,
 }
 
 /// How many records reach a root the producer attested, and how many do not.
@@ -903,7 +849,6 @@ fn included(
         missing: 0,
         refused: Vec::new(),
         resources: std::collections::BTreeSet::new(),
-        unresourced: false,
     };
     let mut seen = std::collections::BTreeSet::new();
     for record in records {
@@ -958,12 +903,7 @@ fn included(
         {
             Some(root) => {
                 outcome.proven += 1;
-                match &root.resource {
-                    Some(resource) => {
-                        outcome.resources.insert(resource.clone());
-                    }
-                    None => outcome.unresourced = true,
-                }
+                outcome.resources.insert(root.resource.clone());
             }
             None => match (
                 compromised

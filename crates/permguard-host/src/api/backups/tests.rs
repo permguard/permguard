@@ -24,10 +24,10 @@ fn backed(tag: &str, lifetime: Option<Duration>) -> (HostApi, std::path::PathBuf
     let trail = Arc::new(Recording::default());
     let (api, engine, volume) = reopen_with(
         &root,
-        vec![HOST_OPERATIONS, crate::keys::ring::DATA_ATTEST],
+        vec![HOST_OPERATIONS, crate::keys::ring::testing::DATA_ATTEST],
         Arc::clone(&trail),
     );
-    let backups = Backups::open(&volume).expect("the backups open");
+    let backups = backup::Backups::open(&volume).expect("the backups open");
     assert!(
         backups
             .cut(permguard_core::time::unix_now())
@@ -42,8 +42,7 @@ fn backed(tag: &str, lifetime: Option<Duration>) -> (HostApi, std::path::PathBuf
     std::mem::forget(volume);
     (
         api.with_backups(
-            Arc::new(backups),
-            engine,
+            Arc::new(backup::OnVolume::new(Arc::new(backups), engine)),
             Some("kms:backups/recovery-1".to_owned()),
             Some("aes-256-gcm".to_owned()),
         ),
@@ -52,23 +51,25 @@ fn backed(tag: &str, lifetime: Option<Duration>) -> (HostApi, std::path::PathBuf
     )
 }
 
-/// A membership invitation: a mutation of the Host.
+/// A membership grant: a mutation of the Host.
 async fn mutate(
     api: &HostApi,
     request_id: &str,
-) -> Result<crate::api::members::InviteCreated, Refusal> {
-    api.create_invite(
+) -> Result<crate::api::members::GrantChanged, Refusal> {
+    api.create_grant(
         &admin(),
-        crate::api::members::CreateInvite {
-            request_id: request_id.to_owned(),
+        crate::api::members::CreateGrant {
+            idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
+            parent: None,
+            prefix: "permguard://localhost/global/local/data-plane/".to_owned(),
             selector: "plane/data/*".to_owned(),
             tasks: vec![crate::api::members::tests::task_view()],
+            approval: "manual".to_owned(),
+            auto_approve_limit: None,
+            max_instances: None,
+            max_depth: None,
             expires: None,
-            expected_fingerprint: None,
             min_assurance: None,
-            max_uses: 1,
-            groups: None,
-            name: None,
         },
     )
     .await
@@ -98,17 +99,22 @@ fn recorded(trail: &Recording) -> Vec<(String, String, Option<&'static str>)> {
         .collect()
 }
 
-/// Iteration 03, E5: on a backend with no volume every backup operation is answered the one
-/// stable refusal, after the caller is admitted, and nothing is prepared.
+/// One semantics on both backends (`req1-iam-community.md`; Storage backends: backup as on a
+/// volume): a Host serves its backups whichever backend keeps its state, so no backup route
+/// answers `storage_backend_unsupported`, and the contract lists none; a process the server
+/// composed without backups answers `unavailable`, after the caller is admitted, and records
+/// nothing.
 #[tokio::test]
-async fn a_backend_with_no_volume_refuses_every_backup_operation() {
-    let (api, _root, trail) = backed("backup-no-volume", None);
-    let api = api.with_backend(permguard_core::volume::Backend::PostgresqlS3);
+async fn no_backup_route_is_refused_for_the_backend_and_a_host_without_backups_is_unavailable() {
+    let root = scratch("backup-none");
+    let trail = Arc::new(Recording::default());
+    let (api, _engine, volume) = reopen_with(&root, vec![HOST_OPERATIONS], Arc::clone(&trail));
+    std::mem::forget(volume);
     let token = URL_SAFE_NO_PAD.encode([7u8; 32]);
     let refusals = [
         api.prepare_backup(&admin(), PrepareBackup {})
             .map(|_| ())
-            .expect_err("no volume to snapshot"),
+            .expect_err("no backups composed"),
         api.finalize_backup(
             &admin(),
             FinalizeBackup {
@@ -117,22 +123,17 @@ async fn a_backend_with_no_volume_refuses_every_backup_operation() {
             },
         )
         .map(|_| ())
-        .expect_err("nothing was prepared"),
+        .expect_err("no backups composed"),
         api.abort_backup(&admin(), AbortBackup { token })
             .map(|_| ())
-            .expect_err("nothing was prepared"),
+            .expect_err("no backups composed"),
         api.list_backups(&admin())
             .map(|_| ())
-            .expect_err("no volume keeps a backup"),
+            .expect_err("no backups composed"),
     ];
     for refusal in &refusals {
-        assert_eq!(code(refusal), codes::storage::BACKEND_UNSUPPORTED);
-        assert_eq!(
-            refusal.error().expect("a domain refusal").http_status(),
-            409
-        );
+        assert_eq!(code(refusal), codes::common::UNAVAILABLE);
     }
-    // BUG-0384: the contract lists the refusal for each of the four routes, by its code.
     let contract: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -147,12 +148,10 @@ async fn a_backend_with_no_volume_refuses_every_backup_operation() {
         ("/host/v1/backup/abort", "post"),
         ("/host/v1/backups", "get"),
     ] {
-        let conflict = contract["paths"][route][method]["responses"]["409"]["description"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{method} {route} lists no 409"));
+        let answers = contract["paths"][route][method]["responses"].to_string();
         assert!(
-            conflict.contains(codes::storage::BACKEND_UNSUPPORTED),
-            "{method} {route}: {conflict}"
+            !answers.contains(codes::storage::BACKEND_UNSUPPORTED),
+            "{method} {route}: {answers}"
         );
     }
     assert!(
@@ -163,11 +162,12 @@ async fn a_backend_with_no_volume_refuses_every_backup_operation() {
     );
 }
 
-/// WP-7.8: a prepare raises the barrier and answers a manifest naming the backup, the volume, the
-/// Host, the roots and the recovery labels, and the token once; while it holds, a mutation is
-/// refused `unavailable`, a second prepare `conflict`, another token `not_found`; the finalize
-/// binds the snapshot id, spends the token and lowers the barrier; the list shows it; every step
-/// is audited.
+/// WP-7.8 and SEC-042 (its volume half; `permguard-cli` `backup_shared` proves the same on
+/// `postgresql-s3`): a prepare raises the barrier and answers a manifest naming the backup, the
+/// volume, the Host, the roots and the recovery labels, and the token once; while it holds, a
+/// mutation is refused `unavailable`, a second prepare `conflict`, another token `not_found`; the
+/// finalize binds the snapshot id, spends the token and lowers the barrier; the list shows it;
+/// every step is audited.
 #[tokio::test]
 async fn a_prepared_backup_holds_mutations_until_it_is_finalized() {
     let (api, _root, trail) = backed("backup-hold", None);
@@ -186,7 +186,7 @@ async fn a_prepared_backup_holds_mutations_until_it_is_finalized() {
             .iter()
             .map(|root| root.name.as_str())
             .collect::<Vec<_>>(),
-        vec!["host", "data", "operations", "planes"]
+        vec!["host", "operations", "spaces"]
     );
     assert!(manifest.roots[0].files > 0, "the Host's files are bound");
     assert!(manifest.revisions.contains_key("mutations"));
@@ -299,7 +299,9 @@ async fn a_prepared_backup_holds_mutations_until_it_is_finalized() {
                 records
                     .iter()
                     .any(|(held, subject, held_phase)| held == action
-                        && subject.ends_with(crate::api::testing::ADMIN)
+                        && subject.ends_with(
+                            &crate::api::testing::principal(crate::api::testing::ADMIN).to_string()
+                        )
                         && *held_phase == Some(phase)),
                 "{action} {phase}: {records:?}"
             );
@@ -331,7 +333,6 @@ async fn an_abandoned_backup_aborts_when_its_barrier_expires() {
         .backups
         .as_ref()
         .expect("backups")
-        .0
         .list()
         .expect("listed");
     assert_eq!(held[0].state, "aborted", "the timer aborted it");
@@ -404,7 +405,7 @@ async fn a_cut_off_passes_the_barrier_and_its_backup_is_not_finalized() {
         codes::common::UNAVAILABLE,
         "any other mutation waits"
     );
-    let mutations = &api.backups.as_ref().expect("backups").1;
+    let mutations = api.mutations.as_ref().expect("the engine");
     for operation in CUT_OFF_OPERATIONS {
         mutations
             .run(
@@ -523,7 +524,7 @@ fn bundle(api: &HostApi) -> (Vec<u8>, Vec<Vec<u8>>, String) {
 /// clock's high-water mark may be refreshed; the Authority Plane's accounts, tokens and first
 /// administrator's key are inventoried and verified.
 #[tokio::test]
-async fn a_snapshot_binds_the_barrier_held_stores_and_the_planes_exactly() {
+async fn a_snapshot_binds_the_barrier_held_stores_and_the_spaces_exactly() {
     let (api, root, _) = backed("backup-held", None);
     let segment = |bytes: &[u8]| {
         let mut held = permguard_core::domains::magic::JOURNAL_SEGMENT
@@ -540,16 +541,22 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_planes_exactly() {
             "host/authority/lists/0a1b.jwt",
             b"list-signed-at-1".to_vec(),
         ),
-        ("planes/authority/lists-signed.json", b"{\"at\":1}".to_vec()),
         (
-            "planes/authority/accounts/journal/seg-0.pgj",
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/lists/signed.json",
+            b"{\"at\":1}".to_vec(),
+        ),
+        (
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/accounts/journal/seg-0.pgj",
             segment(b"account-1"),
         ),
         (
-            "planes/authority/tokens/journal/seg-0.pgj",
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/tokens/journal/seg-0.pgj",
             segment(b"token-1"),
         ),
-        ("planes/authority/admin.key", b"secret".to_vec()),
+        (
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/admin.key",
+            b"secret".to_vec(),
+        ),
     ] {
         let path = root.join(path);
         std::fs::create_dir_all(path.parent().expect("a parent")).expect("dirs");
@@ -572,11 +579,13 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_planes_exactly() {
     let planes = decoded
         .roots
         .iter()
-        .find(|root| root.name == "planes")
-        .expect("the planes are a root");
+        .find(|root| root.name == "spaces")
+        .expect("the spaces are a root");
     assert_eq!(
-        planes.files, 4,
-        "the accounts, the tokens, the key and the lists' signing marks"
+        planes.files, 11,
+        "the accounts, the tokens, the key, the lists' signing marks, the layout of the \
+         membership side of a space and the Data Plane space's attest set: its journal, view, \
+         binding, kept binding, public and private key"
     );
     let (bundle_manifest, items, pin) = bundle(&api);
     let verify = |at: &std::path::Path| {
@@ -594,7 +603,7 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_planes_exactly() {
     append(&fine, "operations/streams/seg-x.pgj", b"record-2");
     append(
         &fine,
-        "planes/authority/tokens/journal/seg-0.pgj",
+        "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/tokens/journal/seg-0.pgj",
         b"token-2",
     );
     std::fs::write(fine.join("host/state/CLOCK"), b"1800000060").expect("refreshed");
@@ -606,7 +615,7 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_planes_exactly() {
     )
     .expect("re-signed");
     std::fs::write(
-        fine.join("planes/authority/lists-signed.json"),
+        fine.join("spaces/0198f2aa-0000-7000-8000-000000000004/data/lists/signed.json"),
         b"{\"at\":31}",
     )
     .expect("re-marked");
@@ -624,7 +633,7 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_planes_exactly() {
         vec![
             "host/authority/lists/0a1b.jwt".to_owned(),
             "host/state/CLOCK".to_owned(),
-            "planes/authority/lists-signed.json".to_owned(),
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/lists/signed.json".to_owned(),
         ]
     );
 
@@ -636,6 +645,8 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_planes_exactly() {
         "host/audit/index/access-feed.cbor",
         "host/audit/trails/access-feed/META.cbor",
         "host/audit/trails/access-feed/2026-11-20.cborseq",
+        "spaces/0198f2aa-0000-7000-8000-000000000004/audit/index/access-feed.cbor",
+        "spaces/0198f2aa-0000-7000-8000-000000000004/audit/trails/access-feed/META.cbor",
         "operations/streams/seg-y.pgj",
     ];
     for path in started {
@@ -655,7 +666,7 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_planes_exactly() {
     // differences, each named.
     for path in [
         "host/authz/journal/seg-y.pgj",
-        "planes/authority/accounts/journal/seg-1.pgj",
+        "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/accounts/journal/seg-1.pgj",
         "host/state/OTHER",
     ] {
         let added = scratch("backup-held-added");
@@ -692,9 +703,11 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_planes_exactly() {
     // The Authority Plane's state, changed, removed or missing (BUG-0335).
     for (what, change) in [
         (
-            "planes/authority/accounts/journal/seg-0.pgj",
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/accounts/journal/seg-0.pgj",
             Box::new(|at: &std::path::Path| {
-                let path = at.join("planes/authority/accounts/journal/seg-0.pgj");
+                let path = at.join(
+                    "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/accounts/journal/seg-0.pgj",
+                );
                 let mut bytes = std::fs::read(&path).expect("reads");
                 let last = bytes.len() - 1;
                 bytes[last] ^= 1;
@@ -702,15 +715,21 @@ async fn a_snapshot_binds_the_barrier_held_stores_and_the_planes_exactly() {
             }) as Box<dyn Fn(&std::path::Path)>,
         ),
         (
-            "planes/authority/tokens/journal/seg-0.pgj",
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/tokens/journal/seg-0.pgj",
             Box::new(|at: &std::path::Path| {
-                std::fs::remove_dir_all(at.join("planes/authority/tokens")).expect("removed");
+                std::fs::remove_dir_all(at.join(
+                    "spaces/0198f2aa-0000-7000-8000-000000000004/data/tenants/application/tokens",
+                ))
+                .expect("removed");
             }),
         ),
         (
-            "planes/authority/admin.key",
+            "spaces/0198f2aa-0000-7000-8000-000000000004/data/admin.key",
             Box::new(|at: &std::path::Path| {
-                std::fs::remove_file(at.join("planes/authority/admin.key")).expect("removed");
+                std::fs::remove_file(
+                    at.join("spaces/0198f2aa-0000-7000-8000-000000000004/data/admin.key"),
+                )
+                .expect("removed");
             }),
         ),
     ] {
@@ -811,9 +830,9 @@ async fn a_snapshot_inside_the_barrier_verifies_and_one_outside_is_crash_consist
     // A file the snapshot holds beyond the manifest is state past the barrier.
     let extra = scratch("backup-verify-extra");
     copy(&inside, &extra);
-    std::fs::write(extra.join("data").join("late"), b"after").unwrap_or_else(|_| {
-        std::fs::create_dir_all(extra.join("data")).expect("data");
-        std::fs::write(extra.join("data").join("late"), b"after").expect("written");
+    std::fs::write(extra.join("spaces").join("late"), b"after").unwrap_or_else(|_| {
+        std::fs::create_dir_all(extra.join("spaces")).expect("spaces");
+        std::fs::write(extra.join("spaces").join("late"), b"after").expect("written");
     });
     let Consistency::CrashConsistent(differences) =
         backup::verify(&extra, &manifest, &bundle_manifest, &items, &pin)
@@ -824,7 +843,7 @@ async fn a_snapshot_inside_the_barrier_verifies_and_one_outside_is_crash_consist
     };
     assert_eq!(
         differences,
-        vec!["data/late: not in the manifest".to_owned()]
+        vec!["spaces/late: not in the manifest".to_owned()]
     );
 
     // An inventory changed in the snapshot is refused, never read.
@@ -906,7 +925,7 @@ async fn a_snapshot_inside_the_barrier_verifies_and_one_outside_is_crash_consist
     // Only `host.operations` signs a manifest.
     let attest = api
         .keys
-        .ring(crate::keys::ring::DATA_ATTEST)
+        .ring(crate::keys::ring::testing::DATA_ATTEST)
         .expect("another ring");
     assert!(backup::sign(attest, &held).is_err());
 }
@@ -944,7 +963,7 @@ async fn a_manifest_under_a_revoked_key_is_refused() {
         &admin(),
         HOST_OPERATIONS,
         RotateRing {
-            request_id: "rotate".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("rotate".to_owned()),
             expected_epoch: epoch.expect("an epoch"),
         },
     )
@@ -955,7 +974,7 @@ async fn a_manifest_under_a_revoked_key_is_refused() {
             &admin(),
             HOST_OPERATIONS,
             PlanKeyRevoke {
-                request_id: "plan".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("plan".to_owned()),
                 kid: kid.clone(),
                 reason: "compromise".to_owned(),
                 compromised_at: Some("2026-10-08T10:00:00Z".to_owned()),
@@ -968,7 +987,7 @@ async fn a_manifest_under_a_revoked_key_is_refused() {
         &admin(),
         HOST_OPERATIONS,
         RunKeyRevoke {
-            request_id: "run".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("run".to_owned()),
             receipt: planned.receipt,
         },
     )
@@ -1064,7 +1083,7 @@ async fn an_export_manifest_verifies_from_the_sources_bundle_and_pin() {
         &admin(),
         HOST_OPERATIONS,
         RotateRing {
-            request_id: "rotate".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("rotate".to_owned()),
             expected_epoch: epoch.expect("an epoch"),
         },
     )
@@ -1075,7 +1094,7 @@ async fn an_export_manifest_verifies_from_the_sources_bundle_and_pin() {
             &admin(),
             HOST_OPERATIONS,
             PlanKeyRevoke {
-                request_id: "plan".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("plan".to_owned()),
                 kid,
                 reason: "compromise".to_owned(),
                 compromised_at: Some("2026-10-08T10:00:00Z".to_owned()),
@@ -1088,7 +1107,7 @@ async fn an_export_manifest_verifies_from_the_sources_bundle_and_pin() {
         &admin(),
         HOST_OPERATIONS,
         RunKeyRevoke {
-            request_id: "run".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("run".to_owned()),
             receipt: planned.receipt,
         },
     )
@@ -1122,7 +1141,7 @@ fn manifest_for(host_id: [u8; 16]) -> SnapshotManifest {
 #[tokio::test]
 async fn a_root_that_cannot_be_flushed_refuses_the_prepare() {
     let (api, root, _) = backed("backup-unflushed", None);
-    let deep = root.join("data").join("deep").join("deeper");
+    let deep = root.join("spaces").join("deep").join("deeper");
     std::fs::create_dir_all(&deep).expect("created");
     {
         let _failing =

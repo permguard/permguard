@@ -23,6 +23,7 @@
 // An import one transport alone uses is idle in a build that carries the other alone.
 #![cfg_attr(not(all(feature = "http", feature = "grpc")), allow(unused_imports))]
 
+use permguard_core::identifier::Tenant;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -67,9 +68,16 @@ impl HttpEventSink {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadScope {
     /// One tenant's records, merged from every producer that contributed.
-    Tenant { zone: String, ledger: String },
+    Tenant {
+        /// The tenant the zone belongs to: only its records are read.
+        tenant: Tenant,
+        zone: String,
+        ledger: String,
+    },
     /// One producer's whole stream — the administrative read.
     Stream {
+        /// The tenant the zone belongs to: only its records are read.
+        tenant: Tenant,
         zone: String,
         ledger: String,
         class: String,
@@ -201,15 +209,28 @@ pub trait EventReader {
         false
     }
 
-    /// Reads one occurrence, by the identifier its caller stated.
-    fn get(&self, zone: &str, ledger: &str, event_id: &str) -> Result<Option<Value>, ReadError>;
+    /// Reads one occurrence of the ledger `zone`/`ledger` of `tenant`, by the identifier its caller
+    /// stated.
+    fn get(
+        &self,
+        tenant: Tenant,
+        zone: &str,
+        ledger: &str,
+        event_id: &str,
+    ) -> Result<Option<Value>, ReadError>;
 
     /// Which key signed which stretch of each producer stream of one ledger, public keys
     /// included — what `verify --keys` wants, fetched once and kept.
     ///
     /// The shape is the signers document both transports serve: `{"streams": [...], "truncated"}`,
     /// each stream carrying its producer, its durable frontier and its spans.
-    fn signers(&self, zone: &str, ledger: &str, ask: &SignersAsk) -> Result<Value, ReadError>;
+    fn signers(
+        &self,
+        tenant: Tenant,
+        zone: &str,
+        ledger: &str,
+        ask: &SignersAsk,
+    ) -> Result<Value, ReadError>;
 }
 
 /// What narrows a signers read: an offset range, and optionally one producer or incarnation.
@@ -257,20 +278,25 @@ impl EventReader for HttpEventSink {
         // are names somebody chose, and a name carrying `/` or `&` would otherwise address a
         // different route or add a parameter nobody sent.
         let mut path = match scope {
-            ReadScope::Tenant { zone, ledger } => format!(
-                "/events/v1alpha1/zones/{}/ledgers/{}/records?",
+            ReadScope::Tenant {
+                tenant,
+                zone,
+                ledger,
+            } => format!(
+                "/events/v1alpha1/zones/{}/ledgers/{}/records?tenant={tenant}",
                 encode::value(zone),
                 encode::value(ledger)
             ),
             ReadScope::Stream {
+                tenant,
                 zone,
                 ledger,
                 class,
                 producer,
                 instance,
             } => format!(
-                "/events/v1alpha1/zones/{}/ledgers/{}/records?producer_class={}&producer={}\
-                 &instance={}",
+                "/events/v1alpha1/zones/{}/ledgers/{}/records?tenant={tenant}&producer_class={}\
+                 &producer={}&instance={}",
                 encode::value(zone),
                 encode::value(ledger),
                 encode::value(class),
@@ -333,9 +359,15 @@ impl EventReader for HttpEventSink {
         Err(read_refusal(&response.body, response.status))
     }
 
-    fn signers(&self, zone: &str, ledger: &str, ask: &SignersAsk) -> Result<Value, ReadError> {
+    fn signers(
+        &self,
+        tenant: Tenant,
+        zone: &str,
+        ledger: &str,
+        ask: &SignersAsk,
+    ) -> Result<Value, ReadError> {
         let mut path = format!(
-            "/events/v1alpha1/zones/{}/ledgers/{}/signers?",
+            "/events/v1alpha1/zones/{}/ledgers/{}/signers?tenant={tenant}",
             encode::value(zone),
             encode::value(ledger)
         );
@@ -376,13 +408,19 @@ impl EventReader for HttpEventSink {
         Err(read_refusal(&response.body, response.status))
     }
 
-    fn get(&self, zone: &str, ledger: &str, event_id: &str) -> Result<Option<Value>, ReadError> {
+    fn get(
+        &self,
+        tenant: Tenant,
+        zone: &str,
+        ledger: &str,
+        event_id: &str,
+    ) -> Result<Option<Value>, ReadError> {
         // The identifier is whatever the caller sent — the ingestion contract asks only that it is
         // not empty — so it is escaped rather than trusted to be a path segment. Unescaped, `a/b`
         // would address a different route and `a?x=1` would add a parameter, while the same record
         // stayed perfectly readable over gRPC: one ledger, two answers.
         let path = format!(
-            "/events/v1alpha1/zones/{}/ledgers/{}/records/{}",
+            "/events/v1alpha1/zones/{}/ledgers/{}/records/{}?tenant={tenant}",
             encode::value(zone),
             encode::value(ledger),
             encode::value(event_id)

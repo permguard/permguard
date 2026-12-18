@@ -154,13 +154,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "audit_legacy"
-path = "fuzz_targets/audit_legacy.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "operation_plan"
 path = "fuzz_targets/operation_plan.rs"
 test = false
@@ -217,6 +210,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "x509_chain"
+path = "fuzz_targets/x509_chain.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "spiffe_bundle"
+path = "fuzz_targets/spiffe_bundle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "token_transition"
 path = "fuzz_targets/token_transition.rs"
 test = false
@@ -231,6 +238,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "dpop_proof"
+path = "fuzz_targets/dpop_proof.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "first_contact_proof"
+path = "fuzz_targets/first_contact_proof.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "status_list_decode"
 path = "fuzz_targets/status_list_decode.rs"
 test = false
@@ -240,6 +261,20 @@ bench = false
 [[bin]]
 name = "access_key_verify"
 path = "fuzz_targets/access_key_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "platform_document"
+path = "fuzz_targets/platform_document.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "inventory_report"
+path = "fuzz_targets/inventory_report.rs"
 test = false
 doc = false
 bench = false

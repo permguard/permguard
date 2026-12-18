@@ -50,6 +50,7 @@ impl AuditSchema for ControlPlaneAudit {
         "notp.upload.refused",
         "notp.push.commit.refused",
         "store.swept",
+        crate::fences::UNACKNOWLEDGED,
     ];
 }
 
@@ -76,10 +77,24 @@ pub fn declaration() -> Declaration {
         .mutates(crate::store::REFS_DOMAIN)
         // Every catalog mutation is an operation of the transaction (WP-7.3a).
         .mutates(crate::catalog::CATALOG_DOMAIN)
+        // Every fence change is an operation of the transaction (Tenants).
+        .mutates(crate::fences::DOMAIN)
         // The garbage collection keeps what a hold names (WP-7.3c).
         .reads_holds()
         // The operator's object sweep on the Host API (WP-7.11b).
         .provides_gc_job(permguard_host::gc::OBJECTS)
+        // The deletion of a tenant's data (Tenants on the volume, step 6).
+        .provides_gc_job(permguard_host::gc::TENANT)
+        // Which stream runs the Host keeps of what the Data Planes ship (Tenants on the volume).
+        .receives_runs()
+        // The Host's memberships are held to this plane's fences (Tenants).
+        .fences_tenants()
+        // The Hosts the Authority Plane revoked, read for the Host's memberships (Revocation).
+        .learns_revoked_hosts()
+        // Key registration of the Hosts and spaces that follow it, on the Host's Peer API, each
+        // change an operation of the transaction (Memberships, step 3).
+        .mutates(permguard_host::membership::registration::registrar::DOMAIN)
+        .coordinates_registrations()
         .handles_task(TaskType::PolicyMirror, 1)
         .handles_task(TaskType::EventsImport, 1)
         .uses_task(TaskType::DecisionsShip, 1)
@@ -191,6 +206,16 @@ pub(crate) fn catalog_mutations(
 ) -> Option<permguard_host::composition::MutationHandle> {
     registration(context)?
         .mutations(crate::catalog::CATALOG_DOMAIN)
+        .ok()
+        .flatten()
+}
+
+/// The fences' mutation transaction, when the Host composes one.
+pub(crate) fn fence_mutations(
+    context: &PlaneContext<'_>,
+) -> Option<permguard_host::composition::MutationHandle> {
+    registration(context)?
+        .mutations(crate::fences::DOMAIN)
         .ok()
         .flatten()
 }
@@ -343,25 +368,12 @@ pub fn head_signer_for_tests(keys: TestRing) -> Signer<HeadStatementV1> {
         .unwrap_or_else(|| unreachable!("a declared signer over a composed ring"))
 }
 
-/// A ring on disk under `root`, published and active, for a test that signs with it.
+/// A ring, its key active, for a test that signs with it.
 #[cfg(test)]
-pub fn ring_for_tests(root: &std::path::Path) -> TestRing {
-    use permguard_core::keys::KeyManager as _;
-
-    let keys = Arc::new(permguard_std::keys::DirectoryKeyManager::new(
-        root.join("keys"),
-        permguard_std::keys::KeyPolicy {
-            publish_ahead: std::time::Duration::ZERO,
-            rotate_every: std::time::Duration::from_secs(3600),
-            retain: std::time::Duration::from_secs(3600),
-            verify_retain: std::time::Duration::from_secs(3600),
-        },
-    ));
-    keys.maintain()
-        .unwrap_or_else(|error| unreachable!("the ring publishes: {error}"));
-    keys.maintain()
-        .unwrap_or_else(|error| unreachable!("the ring activates: {error}"));
-    keys
+pub fn ring_for_tests() -> TestRing {
+    Arc::new(permguard_std::keys::testing::TestRing::new(
+        "control.attest",
+    ))
 }
 
 /// An export manifest signer over `keys`, composed as the Host's `host.operations`, for a test
@@ -505,7 +517,9 @@ mod task_contract_tests {
                 .provide_gc_job(permguard_host::gc::OBJECTS, std::sync::Arc::new(NoSweep))
                 .expect("declared")
         );
-        let (plane, _) = jobs.get(permguard_host::gc::OBJECTS).expect("provided");
+        let (plane, _) = jobs
+            .get(permguard_host::gc::OBJECTS, None, None)
+            .expect("provided");
         assert_eq!(plane, crate::PLANE);
     }
 }

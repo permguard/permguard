@@ -6,7 +6,7 @@
 //!
 //! | Class          | Minimum                                                       | Refused at Bootstrap, from `production`                          |
 //! | -------------- | ------------------------------------------------------------- | ---------------------------------------------------------------- |
-//! | `host`         | TLS; mTLS; Host proof for peers; Host grants for operators    | no TLS; no client CA beyond a development loopback (WP-2.5)      |
+//! | `host`         | TLS; mTLS; Host proof for peers; Host grants for operators    | no TLS; no `client_auth: attestation` beyond a development loopback (WP-2.5) |
 //! | `plane_public` | TLS; explicit deployment auth policy; deny by default         | the clear on a bind that is not loopback, unless `upstream_tls`  |
 //! | `telemetry`    | loopback or private bind; TLS outside that trust              | the clear on a public IP literal                                 |
 //!
@@ -53,9 +53,11 @@ pub enum ListenerAuthentication {
     None,
     /// TLS the process serves, no client certificate.
     Tls,
-    /// TLS the process serves, a client certificate demanded.
+    /// TLS the process serves, a client certificate demanded and its key proved, with no
+    /// authority: `client_auth: attestation`.
     MutualTls,
-    /// TLS the process serves, a client certificate verified when presented, a bearer otherwise.
+    /// TLS the process serves, a client certificate asked without being required, verified against
+    /// every authority the Authority Plane registered: the Authority Plane's own listener.
     MutualTlsOptional,
     /// The clear behind an ingress or a sidecar the deployment says terminates TLS.
     UpstreamTls,
@@ -81,8 +83,6 @@ pub struct ListenerReport {
     pub name: String,
     pub class: ListenerClass,
     pub authentication: ListenerAuthentication,
-    /// Whether an allow list names which authenticated clients it answers.
-    pub client_allow: bool,
     /// `1.2` or `1.3` when the process serves TLS on it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls_min_version: Option<&'static str>,
@@ -96,12 +96,8 @@ impl ListenerReport {
         class: ListenerClass,
         tls: Option<&TlsSettings>,
         terminated_upstream: bool,
-        client_allow: bool,
     ) -> Self {
         let authentication = match tls {
-            Some(tls) if tls.is_mutual() && tls.client_auth() == crate::ClientAuth::Optional => {
-                ListenerAuthentication::MutualTlsOptional
-            }
             Some(tls) if tls.is_mutual() => ListenerAuthentication::MutualTls,
             Some(_) => ListenerAuthentication::Tls,
             None if terminated_upstream => ListenerAuthentication::UpstreamTls,
@@ -111,9 +107,17 @@ impl ListenerReport {
             name: name.into(),
             class,
             authentication,
-            client_allow,
             tls_min_version: tls.map(|tls| tls.min_version().as_str()),
         }
+    }
+
+    /// The same listener asking a client certificate without requiring it, as the Authority
+    /// Plane's own does: a TLS listener only, since one that demands a certificate asks it already.
+    pub fn asking_client_certificate(mut self) -> Self {
+        if self.authentication == ListenerAuthentication::Tls {
+            self.authentication = ListenerAuthentication::MutualTlsOptional;
+        }
+        self
     }
 }
 
@@ -204,17 +208,27 @@ mod tests {
 
     #[test]
     fn a_report_says_what_the_listener_demands_and_never_where_it_is() {
-        let plain = ListenerReport::of("x", ListenerClass::PlanePublic, None, false, false);
+        let plain = ListenerReport::of("x", ListenerClass::PlanePublic, None, false);
         assert_eq!(plain.authentication, ListenerAuthentication::None);
         assert_eq!(plain.tls_min_version, None);
-        let upstream = ListenerReport::of("x", ListenerClass::PlanePublic, None, true, false);
+        let upstream = ListenerReport::of("x", ListenerClass::PlanePublic, None, true);
         assert_eq!(upstream.authentication, ListenerAuthentication::UpstreamTls);
         let tls = TlsSettings::new("c", "k");
-        let served = ListenerReport::of("x", ListenerClass::PlanePublic, Some(&tls), true, false);
+        let served = ListenerReport::of("x", ListenerClass::PlanePublic, Some(&tls), true);
         assert_eq!(served.authentication, ListenerAuthentication::Tls);
         assert_eq!(served.tls_min_version, Some("1.3"));
-        let mutual = tls.with_client_ca("ca");
-        let mutual = ListenerReport::of("x", ListenerClass::Host, Some(&mutual), false, true);
+        assert_eq!(
+            served.clone().asking_client_certificate().authentication,
+            ListenerAuthentication::MutualTlsOptional,
+            "the Authority Plane's own listener"
+        );
+        assert_eq!(
+            plain.clone().asking_client_certificate().authentication,
+            ListenerAuthentication::None,
+            "the clear asks no certificate"
+        );
+        let mutual = tls.with_client_auth(crate::ClientAuth::Attestation);
+        let mutual = ListenerReport::of("x", ListenerClass::Host, Some(&mutual), false);
         assert_eq!(mutual.authentication, ListenerAuthentication::MutualTls);
         let json = serde_json::to_value(&mutual).expect("serializes");
         assert_eq!(
@@ -223,7 +237,6 @@ mod tests {
                 "name": "x",
                 "class": "host",
                 "authentication": "mutual_tls",
-                "client_allow": true,
                 "tls_min_version": "1.3",
             })
         );

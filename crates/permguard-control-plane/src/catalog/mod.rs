@@ -66,6 +66,85 @@ impl ListWindow {
     }
 }
 
+/// One page of a management list (`req1-iam-community.md`, Management APIs, List): at most
+/// `page_size` items, 100 when absent and 1 000 at most, those after `page_token`, the key of the
+/// last item of the page before, in the order of their keys. Keyed, not counted: an item added or
+/// removed between two pages never shifts another out of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Page<'a> {
+    pub page_size: Option<u32>,
+    pub page_token: Option<&'a str>,
+}
+
+impl Page<'_> {
+    /// The page of `items` keyed by `key`, and the token of the next page, empty on the last; a
+    /// `page_size` of 0 or above 1 000 is refused `invalid_argument`.
+    pub fn apply<T>(
+        self,
+        mut items: Vec<T>,
+        key: impl Fn(&T) -> String,
+    ) -> Result<(Vec<T>, String), crate::refusal::Refusal> {
+        let size = self.page_size.unwrap_or(DEFAULT_PAGE_SIZE);
+        if size == 0 || size > MAX_PAGE_SIZE {
+            return Err(ApiError::new(
+                ErrorClass::Validation,
+                codes::common::INVALID_ARGUMENT,
+                format!("`page_size` is 1 to {MAX_PAGE_SIZE}, {DEFAULT_PAGE_SIZE} when absent"),
+            )
+            .into());
+        }
+        items.sort_by_key(|item| key(item));
+        if let Some(after) = self.page_token.filter(|token| !token.is_empty()) {
+            items.retain(|item| key(item).as_str() > after);
+        }
+        let size = size as usize;
+        let next = if items.len() > size {
+            items.truncate(size);
+            items.last().map(&key).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        Ok((items, next))
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::Page;
+
+    fn page(size: Option<u32>, token: Option<&str>) -> (Vec<u32>, String) {
+        Page {
+            page_size: size,
+            page_token: token,
+        }
+        .apply((1..=250).rev().collect(), |item| format!("{item:04}"))
+        .unwrap_or_else(|_| panic!("a page of {size:?}"))
+    }
+
+    /// ARCH-006, Management APIs: 100 by default, at most 1 000, after the token, in key order;
+    /// the last page answers no token.
+    #[test]
+    fn arch_006_a_list_is_paged_by_key_100_by_default_and_1000_at_most() {
+        let (first, token) = page(None, None);
+        assert_eq!(first.len(), 100);
+        assert_eq!((first[0], token.as_str()), (1, "0100"));
+        let (second, token) = page(Some(150), Some(&token));
+        assert_eq!((second[0], second.len(), token.as_str()), (101, 150, ""));
+        assert_eq!(page(Some(1_000), None).0.len(), 250);
+        for refused in [0, 1_001] {
+            assert!(
+                Page {
+                    page_size: Some(refused),
+                    page_token: None
+                }
+                .apply(vec![1], |item: &i32| item.to_string())
+                .is_err(),
+                "{refused}"
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod window_tests {
     use super::ListWindow;
@@ -112,14 +191,19 @@ mod window_tests {
 
 pub mod archives;
 pub mod exports;
+pub mod gate;
 pub mod imports;
 pub mod ledgers;
 pub mod serving;
+#[cfg(test)]
+mod tenants;
 pub mod zones;
 
+use permguard_core::idempotency::Idempotency;
 use std::sync::Arc;
 
 use permguard_core::catalog::{Catalog, CatalogError, Selector};
+use permguard_core::fence::FencedCall;
 use permguard_core::metrics::labels;
 use permguard_core::metrics::{Metric, Metrics};
 use permguard_core::{ApiError, Disclosure, ErrorClass, Ledger, Subject, Zone, codes};
@@ -165,111 +249,235 @@ pub struct CatalogFacade {
     /// Every ledger's store, from which a re-homed ledger its re-home has not filled is told
     /// (BUG-0390); `None` in a composition that holds no ledger, where none can be.
     pub ledgers: Option<Arc<dyn crate::store::Ledgers>>,
+    /// The tenants' fences, read at every call about a tenant (`req1-iam-community.md`, Tenants).
+    pub fences: Arc<crate::fences::Fences>,
+    /// What tells whether the Audit Plane witnessed a change of this space (`witnessed` under
+    /// `regulated`); `None` when the Host composes no shipper, and then nothing is witnessed.
+    pub witness: Option<permguard_host::audit::witness::SpaceWitness>,
 }
 
 /// The domain of the catalog's mutations (WP-7.3a): what recovery asks of zones and ledgers.
 pub const CATALOG_DOMAIN: &str = "catalog";
 
-/// One catalog mutation: its operation, the phased audit action the transaction writes, and the
-/// plain action its refusal is recorded under.
+/// One catalog mutation: its operation, the phased audit action the transaction writes, the
+/// plain action its refusal is recorded under, the operation the change, and so a repeat of it,
+/// is authorized under, and what it is to its tenant's fence, held to where it commits.
 #[derive(Debug, Clone, Copy)]
 pub struct Mutation {
     pub operation: &'static str,
     pub action: &'static str,
     pub refused: &'static str,
+    pub authorized: &'static str,
+    pub fenced: FencedCall,
+    /// A zone's change, a security mutation recorded whole (Restore and clone); `None` for a
+    /// ledger's.
+    pub zone: Option<ZoneChange>,
+}
+
+/// A change of a zone, as its security record names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoneChange {
+    Created,
+    Renamed,
+    Deleted,
 }
 
 pub(crate) const ZONE_CREATE: Mutation = Mutation {
     operation: "catalog.zone.create",
     action: "catalog.zone.created",
     refused: "zone.create.refused",
+    authorized: permguard_core::authz::operations::ZONES_WRITE,
+    fenced: FencedCall::Other,
+    zone: Some(ZoneChange::Created),
 };
 pub(crate) const ZONE_RENAME: Mutation = Mutation {
     operation: "catalog.zone.rename",
     action: "catalog.zone.renamed",
     refused: "zone.rename.refused",
+    authorized: permguard_core::authz::operations::ZONES_WRITE,
+    fenced: FencedCall::Other,
+    zone: Some(ZoneChange::Renamed),
 };
 pub(crate) const ZONE_DELETE: Mutation = Mutation {
     operation: "catalog.zone.delete",
     action: "catalog.zone.deleted",
     refused: "zone.delete.refused",
+    authorized: permguard_core::authz::operations::ZONES_WRITE,
+    // A step of a tenant's deletion, which a fence `deleting` serves.
+    fenced: FencedCall::Deletion,
+    zone: Some(ZoneChange::Deleted),
+};
+/// A ledger a re-home creates: journalled as a ledger's creation, authorized as the import that
+/// makes it, under `zones.write` on its zone (with `policy.push`, checked by the import first).
+pub(crate) const REHOME_LEDGER: Mutation = Mutation {
+    authorized: permguard_core::authz::operations::ZONES_WRITE,
+    ..LEDGER_CREATE
 };
 pub(crate) const LEDGER_CREATE: Mutation = Mutation {
     operation: "catalog.ledger.create",
     action: "catalog.ledger.created",
     refused: "ledger.create.refused",
+    authorized: permguard_core::authz::operations::CATALOG_WRITE,
+    fenced: FencedCall::Other,
+    zone: None,
 };
 pub(crate) const LEDGER_RENAME: Mutation = Mutation {
     operation: "catalog.ledger.rename",
     action: "catalog.ledger.renamed",
     refused: "ledger.rename.refused",
+    authorized: permguard_core::authz::operations::CATALOG_WRITE,
+    fenced: FencedCall::Other,
+    zone: None,
 };
 pub(crate) const LEDGER_DELETE: Mutation = Mutation {
     operation: "catalog.ledger.delete",
     action: "catalog.ledger.deleted",
     refused: "ledger.delete.refused",
+    authorized: permguard_core::authz::operations::CATALOG_WRITE,
+    // A step of a tenant's deletion, which a fence `deleting` serves.
+    fenced: FencedCall::Deletion,
+    zone: None,
 };
 pub(crate) const LEDGER_ARCHIVE: Mutation = Mutation {
     operation: "catalog.ledger.archive",
     action: "catalog.ledger.archived",
     refused: "ledger.archive.refused",
+    authorized: permguard_core::authz::operations::CATALOG_WRITE,
+    fenced: FencedCall::Other,
+    zone: None,
 };
 pub(crate) const LEDGER_RESTORE: Mutation = Mutation {
     operation: "catalog.ledger.restore",
     action: "catalog.ledger.restored",
     refused: "ledger.restore.refused",
+    authorized: permguard_core::authz::operations::CATALOG_WRITE,
+    fenced: FencedCall::Other,
+    zone: None,
 };
 
-/// What a caller asks of one catalog mutation (WP-7.3a): its request id, and the request as it
-/// was sent, the selectors as given and the body, which a retry repeats byte for byte; the name a
-/// create or a rename gives, validated before any intent.
+/// What a caller asks of one catalog mutation (WP-7.3a): its idempotency key, and the request as
+/// it was sent, the selectors as given and the body, its canonical body; the name a create or a
+/// rename gives, validated before any intent.
 pub struct Change<'a> {
-    pub request_id: &'a str,
+    pub idempotency: &'a Idempotency,
+    /// The tenant the call names, under which a repeat is authorized again.
+    pub tenant: permguard_core::identifier::Tenant,
     pub request: serde_json::Value,
     pub name: Option<&'a str>,
     /// The part of a request that makes several changes, a re-home's ledger by its index: the
-    /// journal keys it `{request_id}`, `PART`, `{index}`, which no caller's `request_id` can be.
+    /// journal keys it apart from the request's own key ([`part_key`]).
     pub part: Option<usize>,
 }
 
-/// What joins a request id and its part in the journal's key: a control character, which
-/// `CatalogFacade::begin` refuses in every `request_id` a caller names, so a part of one request
-/// is never another caller's change (BUG-0349).
-const PART: char = '\u{1f}';
+/// The key one part of a request is kept under: a digest of the request's key and the part's
+/// index, printable and bounded as every key is, so a part never answers for the request itself
+/// (BUG-0349).
+fn part_key(key: &str, part: usize) -> String {
+    let digest = permguard_objects::digest::Digest::compute(format!("{key}\n{part}").as_bytes());
+    format!("part-{digest}")
+}
 
 impl Change<'_> {
-    /// The key the journal holds this change under.
-    fn journal_key(&self) -> String {
+    /// The idempotency this change is kept under: the request's, or for a part its own key.
+    fn keyed(&self) -> Idempotency {
         match self.part {
-            None => self.request_id.to_owned(),
-            Some(part) => format!("{}{PART}{part}", self.request_id),
+            None => self.idempotency.clone(),
+            Some(part) => self.idempotency.derived(|key| part_key(key, part)),
         }
     }
 }
 
-/// The intent target of a catalog operation (WP-7.3a): a record by its ids, or, for a create
-/// whose id the store mints inside the operation, the place it is created in, so no tenant name
-/// reaches the trail (after the review).
+/// The intent target of a catalog operation (WP-7.3a): a record by its tenant and ids, or, for a
+/// create whose id the store mints inside the operation, the place it is created in, so no zone
+/// or ledger name reaches the trail (after the review). The tenant is in every target, since a
+/// catalog reads a record only in its tenant.
 pub mod target {
-    pub(crate) const NEW_ZONE: &str = "zone-new";
+    use permguard_core::identifier::Tenant;
 
-    pub fn zone(id: &str) -> String {
-        format!("zone/{id}")
+    pub fn zone(tenant: Tenant, id: &str) -> String {
+        format!("zone/{tenant}/{id}")
     }
-    pub fn ledger(zone_id: &str, id: &str) -> String {
-        format!("ledger/{zone_id}/{id}")
+    pub fn ledger(tenant: Tenant, zone_id: &str, id: &str) -> String {
+        format!("ledger/{tenant}/{zone_id}/{id}")
     }
-    pub(crate) fn new_ledger(zone_id: &str) -> String {
-        format!("ledger-new/{zone_id}")
+    pub(crate) fn new_zone(tenant: Tenant) -> String {
+        format!("zone-new/{tenant}")
     }
+    pub(crate) fn new_ledger(tenant: Tenant, zone_id: &str) -> String {
+        format!("ledger-new/{tenant}/{zone_id}")
+    }
+}
+
+/// The tenant a target names, when it is one.
+fn target_tenant(text: &str) -> Result<permguard_core::identifier::Tenant, CatalogError> {
+    permguard_core::identifier::Tenant::parse(text).ok_or_else(|| unnamed(text))
 }
 
 /// A record a catalog mutation answers: its revision, the target that names it, and how to read
 /// it again by that target.
 pub trait Record: Sized {
     fn revision(&self) -> u64;
-    fn target(&self) -> String;
+    /// The target that names it, a record of `tenant`.
+    fn target(&self, tenant: permguard_core::identifier::Tenant) -> String;
     fn at(catalog: &dyn Catalog, target: &str) -> Result<Self, CatalogError>;
+
+    /// The zone it is, when it is one: what a zone's security record carries.
+    fn zone(&self) -> Option<&Zone> {
+        None
+    }
+
+    /// The answer of a change recovery committed, the operation `operation_id`, read again by its
+    /// target.
+    fn reconciled(
+        catalog: &dyn Catalog,
+        target: &str,
+        _operation_id: &str,
+    ) -> Result<Self, CatalogError> {
+        Self::at(catalog, target)
+    }
+}
+
+/// A catalog change as it committed: the operation that made it, which correlates its answer with
+/// the audit and the logs (Management APIs), and the record it answers. A retry learns both.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Committed<T> {
+    pub operation_id: String,
+    pub value: T,
+}
+
+impl<T> Committed<T> {
+    /// `value` as the write `write` committed it.
+    pub fn of(write: &permguard_core::catalog::Write<'_>, value: T) -> Self {
+        Self {
+            operation_id: write.operation.unwrap_or_default().to_owned(),
+            value,
+        }
+    }
+}
+
+impl<T: Record> Record for Committed<T> {
+    fn revision(&self) -> u64 {
+        self.value.revision()
+    }
+    fn zone(&self) -> Option<&Zone> {
+        self.value.zone()
+    }
+    fn target(&self, tenant: permguard_core::identifier::Tenant) -> String {
+        self.value.target(tenant)
+    }
+    fn at(catalog: &dyn Catalog, target: &str) -> Result<Self, CatalogError> {
+        Self::reconciled(catalog, target, "")
+    }
+    fn reconciled(
+        catalog: &dyn Catalog,
+        target: &str,
+        operation_id: &str,
+    ) -> Result<Self, CatalogError> {
+        Ok(Self {
+            operation_id: operation_id.to_owned(),
+            value: T::at(catalog, target)?,
+        })
+    }
 }
 
 /// The record a target names that `target` does not: a malformed or foreign one.
@@ -281,12 +489,17 @@ impl Record for permguard_core::Zone {
     fn revision(&self) -> u64 {
         self.revision
     }
-    fn target(&self) -> String {
-        target::zone(&self.id)
+    fn zone(&self) -> Option<&Zone> {
+        Some(self)
+    }
+    fn target(&self, _tenant: permguard_core::identifier::Tenant) -> String {
+        target::zone(self.tenant, &self.id)
     }
     fn at(catalog: &dyn Catalog, at: &str) -> Result<Self, CatalogError> {
         match at.split('/').collect::<Vec<_>>().as_slice() {
-            ["zone", id] => catalog.get_zone(&Selector::Id((*id).to_owned())),
+            ["zone", tenant, id] => {
+                catalog.get_zone(target_tenant(tenant)?, &Selector::Id((*id).to_owned()))
+            }
             _ => Err(unnamed(at)),
         }
     }
@@ -296,12 +509,13 @@ impl Record for permguard_core::Ledger {
     fn revision(&self) -> u64 {
         self.revision
     }
-    fn target(&self) -> String {
-        target::ledger(&self.zone_id, &self.id)
+    fn target(&self, tenant: permguard_core::identifier::Tenant) -> String {
+        target::ledger(tenant, &self.zone_id, &self.id)
     }
     fn at(catalog: &dyn Catalog, at: &str) -> Result<Self, CatalogError> {
         match at.split('/').collect::<Vec<_>>().as_slice() {
-            ["ledger", zone, id] => catalog.get_ledger(
+            ["ledger", tenant, zone, id] => catalog.get_ledger(
+                target_tenant(tenant)?,
                 &Selector::Id((*zone).to_owned()),
                 &Selector::Id((*id).to_owned()),
             ),
@@ -348,47 +562,78 @@ impl permguard_host::operations::mutation::Domain for CatalogDomain {
         // only `NotFound` is an answer, and any other error stops the recovery.
         let unread = |error: CatalogError| error.to_string();
         Ok(match target.split('/').collect::<Vec<_>>().as_slice() {
-            ["zone", id] => match permguard_core::Zone::at(self.catalog.as_ref(), target) {
-                Ok(zone) => written(zone.revision, zone.operation.as_deref(), zone.target()),
-                Err(CatalogError::NotFound { .. }) => self
-                    .catalog
-                    .zone_tombstone(id)
-                    .map_err(unread)?
-                    .and_then(|gone| {
-                        written(gone.revision, gone.operation.as_deref(), target.to_owned())
-                    }),
-                Err(error) => return Err(unread(error)),
-            },
-            ["zone-new"] => self
-                .catalog
-                .list_zones()
-                .map_err(unread)?
-                .into_iter()
-                .find_map(|zone| written(zone.revision, zone.operation.as_deref(), zone.target())),
-            ["ledger", zone, id] => match permguard_core::Ledger::at(self.catalog.as_ref(), target)
-            {
-                Ok(ledger) => written(
-                    ledger.revision,
-                    ledger.operation.as_deref(),
-                    ledger.target(),
+            ["zone", tenant, id] => match permguard_core::Zone::at(self.catalog.as_ref(), target) {
+                Ok(zone) => written(
+                    zone.revision,
+                    zone.operation.as_deref(),
+                    zone.target(zone.tenant),
                 ),
                 Err(CatalogError::NotFound { .. }) => self
                     .catalog
-                    .ledger_tombstone(zone, id)
+                    .zone_tombstone(target_tenant(tenant).map_err(unread)?, id)
                     .map_err(unread)?
                     .and_then(|gone| {
                         written(gone.revision, gone.operation.as_deref(), target.to_owned())
                     }),
                 Err(error) => return Err(unread(error)),
             },
+            // A tenant's deletion (`gc tenant run`): its tombstone, when this operation wrote it.
+            ["tenant", tenant] => match permguard_core::identifier::Tenant::parse(tenant) {
+                Some(tenant) => self
+                    .catalog
+                    .tenant_tombstone(tenant)
+                    .map_err(unread)?
+                    .and_then(|gone| {
+                        written(
+                            gone.generation,
+                            gone.operation.as_deref(),
+                            target.to_owned(),
+                        )
+                    }),
+                None => None,
+            },
+            ["zone-new", tenant] => self
+                .catalog
+                .list_zones(target_tenant(tenant).map_err(unread)?)
+                .map_err(unread)?
+                .into_iter()
+                .find_map(|zone| {
+                    written(
+                        zone.revision,
+                        zone.operation.as_deref(),
+                        zone.target(zone.tenant),
+                    )
+                }),
+            ["ledger", tenant, zone, id] => {
+                let tenant = target_tenant(tenant).map_err(unread)?;
+                match permguard_core::Ledger::at(self.catalog.as_ref(), target) {
+                    Ok(ledger) => written(
+                        ledger.revision,
+                        ledger.operation.as_deref(),
+                        ledger.target(tenant),
+                    ),
+                    Err(CatalogError::NotFound { .. }) => self
+                        .catalog
+                        .ledger_tombstone(tenant, zone, id)
+                        .map_err(unread)?
+                        .and_then(|gone| {
+                            written(gone.revision, gone.operation.as_deref(), target.to_owned())
+                        }),
+                    Err(error) => return Err(unread(error)),
+                }
+            }
             // A zone that is gone holds no ledger the operation created: an answer, as above.
-            ["ledger-new", zone] => {
-                match self.catalog.list_ledgers(&Selector::Id((*zone).to_owned())) {
+            ["ledger-new", tenant, zone] => {
+                let tenant = target_tenant(tenant).map_err(unread)?;
+                match self
+                    .catalog
+                    .list_ledgers(tenant, &Selector::Id((*zone).to_owned()))
+                {
                     Ok(ledgers) => ledgers.into_iter().find_map(|ledger| {
                         written(
                             ledger.revision,
                             ledger.operation.as_deref(),
-                            ledger.target(),
+                            ledger.target(tenant),
                         )
                     }),
                     Err(CatalogError::NotFound { .. }) => None,
@@ -424,27 +669,34 @@ pub fn recovered(
     }
 }
 
-/// The resource of this plane, and of its zones and ledgers, in the Host's tree.
-pub(crate) fn plane_resource() -> permguard_core::authz::Resource {
-    permguard_core::authz::Resource::plane(crate::PLANE)
-}
+pub use crate::fences::tenant_of;
+pub use gate::{ZoneRef, ledger_resource, plane_resource, zone_resource};
 
-pub fn zone_resource(zone_id: &str) -> permguard_core::authz::Resource {
-    permguard_core::authz::Resource::zone(crate::PLANE, zone_id)
-}
-
-pub fn ledger_resource(zone_id: &str, ledger_id: &str) -> permguard_core::authz::Resource {
-    permguard_core::authz::Resource::ledger(crate::PLANE, zone_id, ledger_id)
+/// The resource of a record a change of `tenant` named by its target ([`target`]): a zone, or a
+/// ledger in one; anything else, the Plane.
+fn target_resource(
+    tenant: permguard_core::identifier::Tenant,
+    target: &str,
+) -> permguard_core::authz::Resource {
+    match target.split('/').collect::<Vec<_>>().as_slice() {
+        ["zone", _, zone] => zone_resource(tenant, zone),
+        ["ledger", _, zone, ledger] => ledger_resource(tenant, zone, ledger),
+        _ => plane_resource(),
+    }
 }
 
 impl CatalogFacade {
     /// `ledger` as `GetLedger` and `ListLedgers` answer it: without the operation that wrote it,
     /// and `import_incomplete` when its re-home has not filled it (BUG-0390), from one read of its
     /// roots. A store that cannot answer fails the read, never reads as a filled ledger.
-    pub(crate) fn answered(&self, ledger: Ledger) -> Result<Ledger, crate::refusal::Refusal> {
+    pub(crate) fn answered(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+        ledger: Ledger,
+    ) -> Result<Ledger, crate::refusal::Refusal> {
         let mut ledger = ledger.public();
         if let Some(ledgers) = &self.ledgers {
-            let store = ledgers.ledger(&ledger.zone_id, &ledger.id);
+            let store = ledgers.ledger(tenant, &ledger.zone_id, &ledger.id);
             ledger.import_incomplete =
                 imports::incomplete(store.as_ref(), &ledger).map_err(|error| {
                     ApiError::new(
@@ -476,27 +728,6 @@ impl CatalogFacade {
     > {
         use permguard_host::operations::journal::{Initiator, RequestKey};
 
-        if change.request_id.trim().is_empty() {
-            return Err(ApiError::new(
-                ErrorClass::Validation,
-                codes::common::INVALID_ARGUMENT,
-                "a catalog change names its `request_id`, which a retry repeats",
-            )
-            .into());
-        }
-        // Bounded as the Host API bounds it, before any intent: an id the journal could not
-        // keep is the caller's to shorten, never a storage fault to retry (BUG-0148).
-        let bound = permguard_host::api::MAX_REQUEST_ID_BYTES;
-        if change.request_id.len() > bound || change.request_id.chars().any(char::is_control) {
-            return Err(ApiError::new(
-                ErrorClass::Validation,
-                codes::common::INVALID_ARGUMENT,
-                format!(
-                    "a catalog change's `request_id` is printable text of at most {bound} bytes"
-                ),
-            )
-            .into());
-        }
         let Some(mutations) = &self.mutations else {
             return Err(ApiError::new(
                 ErrorClass::Unavailable,
@@ -506,25 +737,15 @@ impl CatalogFacade {
             .into());
         };
         let principal = actor.principal()?;
-        let digest = permguard_objects::digest::Digest::compute(
-            &serde_json::to_vec(&serde_json::json!({
-                "operation": mutation.operation,
-                "request": change.request,
-            }))
-            .unwrap_or_default(),
-        )
-        .to_string();
+        let request = RequestKey::of(&change.keyed(), mutation.operation, &change.request)?;
         Ok((
             mutations,
             permguard_host::operations::mutation::Begin {
                 domain: CATALOG_DOMAIN,
                 operation: mutation.operation,
                 action: mutation.action,
-                initiator: Initiator::Principal(principal.to_string()),
-                request: Some(RequestKey {
-                    request_id: change.journal_key(),
-                    digest,
-                }),
+                initiator: Initiator::of(&principal),
+                request,
                 target,
             },
         ))
@@ -546,22 +767,35 @@ impl CatalogFacade {
         use permguard_host::operations::mutation::Outcome;
 
         let (mutations, begin) = self.begin(actor, mutation, change, None)?;
-        match mutations.replayed::<T, CatalogError>(&begin) {
-            Ok(None) => Ok(None),
-            Ok(Some(Outcome::Applied(value) | Outcome::Replayed(value))) => Ok(Some(value)),
-            Ok(Some(Outcome::Reconciled { target, .. })) => {
-                T::at(self.catalog.as_ref(), target.as_deref().unwrap_or_default())
-                    .map(Some)
-                    .map_err(|error| api_error(error).into())
-            }
-            Err(error) => Err(self.failed(mutation, error).await),
-        }
+        let answered = match mutations.replayed::<T, CatalogError>(&begin) {
+            Ok(None) => return Ok(None),
+            Ok(Some(Outcome::Applied(value) | Outcome::Replayed(value))) => value,
+            Ok(Some(Outcome::Reconciled {
+                operation_id,
+                target,
+                ..
+            })) => T::reconciled(
+                self.catalog.as_ref(),
+                target.as_deref().unwrap_or_default(),
+                &operation_id.to_string(),
+            )
+            .map_err(catalog_refusal)?,
+            Err(error) => return Err(self.failed(mutation, error).await),
+        };
+        // A repeat is authorized again before its first answer is returned (Management APIs,
+        // Retry): on the record that answer names, as the change itself was.
+        self.authorize(
+            actor,
+            mutation.authorized,
+            &target_resource(change.tenant, &answered.target(change.tenant)),
+        )?;
+        Ok(Some(answered))
     }
 
     /// Runs one catalog mutation in the Host's security-mutation transaction (WP-7.3a): its
     /// intent, the store's write carrying the operation id, its commit and phased audit records.
-    /// A retry of the same `request_id` with the same request learns the first answer; the same
-    /// id with another request is `request_id_reused`. A name is validated before the intent;
+    /// A retry under the same idempotency key with the same request learns the first answer; the
+    /// same key with another request is `idempotency_conflict`. A name is validated before the intent;
     /// `apply` writes, held to the revision the caller expects.
     pub async fn mutate<T>(
         &self,
@@ -585,17 +819,44 @@ impl CatalogFacade {
                     .map_or(Ok(()), permguard_core::catalog::validate_name)
             },
             |applying| {
+                // Every change under `zones.write` is a security mutation: it takes the next
+                // number of the space's `security_seq` (Restore and clone).
+                if mutation.authorized == permguard_core::authz::operations::ZONES_WRITE {
+                    mutations
+                        .security_seq(applying)
+                        .map_err(|detail| Failure::Refused(CatalogError::Unavailable { detail }))?;
+                }
+                // Held from its read to the write's commit: no change of the fence commits in
+                // between (Tenants). Refused, nothing is written.
+                let _fence = self
+                    .fences
+                    .hold(change.tenant, mutation.fenced)
+                    .map_err(Failure::Refused)?;
                 let operation_id = applying.operation_id().to_string();
                 match apply(&permguard_core::catalog::Write {
                     expected_revision: None,
                     operation: Some(&operation_id),
                     provenance: None,
-                }) {
-                    Ok(value) => Ok(Applied {
-                        revision: value.revision(),
-                        target: Some(value.target()),
-                        value,
+                    // Held where it commits to the fence its gate read (Tenants).
+                    fence: Some(permguard_core::catalog::WriteFence {
+                        tenant: change.tenant,
+                        call: mutation.fenced,
                     }),
+                }) {
+                    Ok(value) => {
+                        // A zone's change recorded whole with its number, which reconcile replays.
+                        if let (Some(kind), Some(zone)) = (mutation.zone, value.zone()) {
+                            self.record_zone(mutations, applying, actor, kind, zone)
+                                .map_err(|detail| {
+                                    Failure::Indeterminate(CatalogError::Unavailable { detail })
+                                })?;
+                        }
+                        Ok(Applied {
+                            revision: value.revision(),
+                            target: Some(value.target(change.tenant)),
+                            value,
+                        })
+                    }
                     // A write that failed may have landed: recovery asks the record. One the
                     // storage refused before writing did not, and is closed as failed (BUG-0345).
                     Err(
@@ -614,12 +875,53 @@ impl CatalogFacade {
                 self.refresh_holdings();
                 Ok(value)
             }
-            Ok(Outcome::Reconciled { target, .. }) => {
-                T::at(self.catalog.as_ref(), target.as_deref().unwrap_or_default())
-                    .map_err(|error| api_error(error).into())
-            }
+            Ok(Outcome::Reconciled {
+                operation_id,
+                target,
+                ..
+            }) => T::reconciled(
+                self.catalog.as_ref(),
+                target.as_deref().unwrap_or_default(),
+                &operation_id.to_string(),
+            )
+            .map_err(catalog_refusal),
             Err(error) => Err(self.failed(mutation, error).await),
         }
+    }
+
+    /// Records the change `kind` of `zone`, a security mutation, whole: the zone as a creation or
+    /// a rename left it, the tombstone a deletion left.
+    fn record_zone(
+        &self,
+        mutations: &permguard_host::composition::MutationHandle,
+        applying: &permguard_host::operations::mutation::Applying<'_>,
+        actor: &permguard_core::authz::Actor,
+        kind: ZoneChange,
+        zone: &Zone,
+    ) -> Result<(), String> {
+        use permguard_core::catalog::ReplayedZone;
+
+        let change = match kind {
+            ZoneChange::Created => ReplayedZone::Created(zone.clone()),
+            ZoneChange::Renamed => ReplayedZone::Renamed(zone.clone()),
+            ZoneChange::Deleted => ReplayedZone::Deleted(
+                self.catalog
+                    .zone_tombstone(zone.tenant, &zone.id)
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| "the zone deleted left no tombstone".to_owned())?,
+            ),
+        };
+        let principal = actor
+            .principal()
+            .map_err(|refusal| format!("{refusal:?}"))?;
+        let name = principal.to_string();
+        crate::security::record(
+            mutations,
+            applying,
+            Subject::Principal(&name),
+            crate::security::zone_change(&change),
+            &crate::security::Mutation::Zone(change),
+        )
     }
 
     /// The refusal a transaction's error answers.
@@ -631,10 +933,13 @@ impl CatalogFacade {
         use permguard_host::operations::mutation::MutationError;
 
         match error {
-            MutationError::Refused(error) => self.refused(mutation.refused, error).await.into(),
-            MutationError::RequestIdReused(detail) => {
-                ApiError::new(ErrorClass::Conflict, codes::host::REQUEST_ID_REUSED, detail).into()
-            }
+            MutationError::Refused(error) => self.refused(mutation.refused, error).await,
+            MutationError::IdempotencyConflict(detail) => ApiError::new(
+                ErrorClass::Conflict,
+                codes::iam::IDEMPOTENCY_CONFLICT,
+                detail,
+            )
+            .into(),
             // The same change in flight (BUG-0169): retried once the first has answered, it
             // learns that answer.
             MutationError::InFlight(detail) => ApiError::new(
@@ -681,88 +986,130 @@ impl CatalogFacade {
             .map_err(Into::into)
     }
 
-    /// Resolves a zone named by id or name, authorization first (owner decision, 2026-10-06):
-    /// a caller with nothing for `operation` under this plane is refused before any lookup; the
-    /// resolved zone is then authorized exactly, and a name that resolves to nothing is answered
-    /// as out of scope unless the caller's grants cover the whole plane.
+    /// The gate every call of this catalog passes: the call's resource checked before the zone is
+    /// read ([`gate`]).
+    fn gate(&self) -> gate::Gate<'_> {
+        gate::Gate {
+            authorization: &self.authorization,
+            catalog: self.catalog.as_ref(),
+            fences: &self.fences,
+            step: gate::Step::Ordinary,
+        }
+    }
+
+    /// The zone `zone` names, by id or by name, once `actor` is authorized for `operation` on it.
     pub(crate) fn resolve_zone(
         &self,
         actor: &permguard_core::authz::Actor,
         operation: &str,
-        zone: &str,
+        zone: ZoneRef<'_>,
     ) -> Result<Zone, crate::refusal::Refusal> {
-        let plane = plane_resource();
-        self.authorization.may_act_under(actor, operation, &plane)?;
-        match self.catalog.get_zone(&Selector::parse(zone)) {
-            Ok(found) => {
-                self.authorize(actor, operation, &zone_resource(&found.id))?;
-                Ok(found)
-            }
-            Err(error @ CatalogError::NotFound { .. }) => {
-                self.authorization
-                    .not_found_or_forbidden(actor, operation, &plane)?;
-                Err(api_error(error).into())
-            }
-            Err(error) => Err(api_error(error).into()),
-        }
+        self.gate().zone(actor, operation, zone, gate::Reach::Zone)
     }
 
-    /// Resolves a zone whose children `actor` may reach for `operation`: the zone itself need
-    /// not be granted, a grant on one of its ledgers is enough to name it.
+    /// [`Self::resolve_zone`] for the zone's deletion, a step of a tenant's deletion sequence,
+    /// which a fence `deleting` serves.
+    pub(crate) fn resolve_zone_for_deletion(
+        &self,
+        actor: &permguard_core::authz::Actor,
+        operation: &str,
+        zone: ZoneRef<'_>,
+    ) -> Result<Zone, crate::refusal::Refusal> {
+        gate::Gate {
+            step: gate::Step::Deletion,
+            ..self.gate()
+        }
+        .zone(actor, operation, zone, gate::Reach::Zone)
+    }
+
+    /// [`Self::resolve_ledger`] for the ledger's deletion, a step of a tenant's deletion sequence.
+    pub(crate) fn resolve_ledger_for_deletion(
+        &self,
+        actor: &permguard_core::authz::Actor,
+        operation: &str,
+        zone: ZoneRef<'_>,
+        ledger: &str,
+    ) -> Result<(Zone, Ledger), crate::refusal::Refusal> {
+        gate::Gate {
+            step: gate::Step::Deletion,
+            ..self.gate()
+        }
+        .ledger(actor, operation, zone, ledger)
+    }
+
+    /// The zone `zone` names, once `actor` is authorized for `operation` on something in it, to
+    /// list its ledgers: the zone itself need not be granted, a grant on one of its ledgers is
+    /// enough to name it. A listing, which `deleting` serves as a step of the deletion sequence.
     pub(crate) fn resolve_zone_for_children(
         &self,
         actor: &permguard_core::authz::Actor,
         operation: &str,
-        zone: &str,
+        zone: ZoneRef<'_>,
     ) -> Result<Zone, crate::refusal::Refusal> {
-        let plane = plane_resource();
-        self.authorization.may_act_under(actor, operation, &plane)?;
-        match self.catalog.get_zone(&Selector::parse(zone)) {
-            Ok(found) => {
-                self.authorization
-                    .may_act_under(actor, operation, &zone_resource(&found.id))?;
-                Ok(found)
-            }
-            Err(error @ CatalogError::NotFound { .. }) => {
-                self.authorization
-                    .not_found_or_forbidden(actor, operation, &plane)?;
-                Err(api_error(error).into())
-            }
-            Err(error) => Err(api_error(error).into()),
+        gate::Gate {
+            step: gate::Step::Listing,
+            ..self.gate()
         }
+        .zone(actor, operation, zone, gate::Reach::Within)
     }
 
-    /// Resolves a ledger of a zone, both by id or name, the same way: the exact ledger is
-    /// authorized, and a ledger name that resolves to nothing is out of scope unless the caller
-    /// covers the whole zone.
+    /// [`Self::resolve_zone`] for a get of the zone, its names and ids: a listing, which `deleting`
+    /// serves as a step of the deletion sequence.
+    pub(crate) fn resolve_zone_listed(
+        &self,
+        actor: &permguard_core::authz::Actor,
+        operation: &str,
+        zone: ZoneRef<'_>,
+    ) -> Result<Zone, crate::refusal::Refusal> {
+        gate::Gate {
+            step: gate::Step::Listing,
+            ..self.gate()
+        }
+        .zone(actor, operation, zone, gate::Reach::Zone)
+    }
+
+    /// [`Self::resolve_ledger`] for a get of the ledger, its names and ids: a listing, which
+    /// `deleting` serves as a step of the deletion sequence.
+    pub(crate) fn resolve_ledger_listed(
+        &self,
+        actor: &permguard_core::authz::Actor,
+        operation: &str,
+        zone: ZoneRef<'_>,
+        ledger: &str,
+    ) -> Result<(Zone, Ledger), crate::refusal::Refusal> {
+        gate::Gate {
+            step: gate::Step::Listing,
+            ..self.gate()
+        }
+        .ledger(actor, operation, zone, ledger)
+    }
+
+    /// The zone and the ledger they name, by id or by name, once `actor` is authorized for
+    /// `operation` on that ledger exactly.
     pub(crate) fn resolve_ledger(
         &self,
         actor: &permguard_core::authz::Actor,
         operation: &str,
-        zone: &str,
+        zone: ZoneRef<'_>,
         ledger: &str,
     ) -> Result<(Zone, Ledger), crate::refusal::Refusal> {
-        let zone = self.resolve_zone_for_children(actor, operation, zone)?;
-        let scope = zone_resource(&zone.id);
-        match self
-            .catalog
-            .get_ledger(&Selector::Id(zone.id.clone()), &Selector::parse(ledger))
-        {
-            Ok(found) => {
-                self.authorize(actor, operation, &ledger_resource(&zone.id, &found.id))?;
-                Ok((zone, found))
-            }
-            Err(error @ CatalogError::NotFound { .. }) => {
-                self.authorization
-                    .not_found_or_forbidden(actor, operation, &scope)?;
-                Err(api_error(error).into())
-            }
-            Err(error) => Err(api_error(error).into()),
-        }
+        self.gate().ledger(actor, operation, zone, ledger)
     }
 }
 
 impl CatalogFacade {
+    /// The `witnessed` of a change this facade just committed (`req1-iam-community.md` Restore and
+    /// clone, `regulated`): `true` only once the Audit Plane, on another Host, acknowledged it;
+    /// waited for off the caller's task, at most `permguard_host::audit::witness::BOUND`.
+    pub async fn witnessed(&self) -> bool {
+        let Some(witness) = self.witness.clone() else {
+            return false;
+        };
+        tokio::task::spawn_blocking(move || witness.witnessed())
+            .await
+            .unwrap_or(false)
+    }
+
     /// Sets the holdings gauges from what the catalog actually holds — read
     /// back rather than incremented, so the gauges cannot drift from disk.
     /// Called at composition and after every mutation, so its cost is the
@@ -824,14 +1171,19 @@ impl CatalogFacade {
     /// Only the caller-caused classes are trail material even then: an `internal` failure is a
     /// fault of ours, already in the operational log at full fidelity, and a trail entry saying
     /// "we broke" attests to nothing about anybody's conduct.
-    pub async fn refused(&self, operation: &'static str, error: CatalogError) -> ApiError {
+    pub async fn refused(
+        &self,
+        operation: &'static str,
+        error: CatalogError,
+    ) -> crate::refusal::Refusal {
         self.metrics.count(
             &OPERATIONS,
             &[(labels::ACTION, operation), (labels::OUTCOME, "refused")],
         );
-        let error = api_error(error);
+        let refusal = catalog_refusal(error);
 
-        if self.audit_refusals
+        if let crate::refusal::Refusal::Api(error) = &refusal
+            && self.audit_refusals
             && matches!(
                 error.class(),
                 ErrorClass::Validation | ErrorClass::Conflict | ErrorClass::NotFound
@@ -841,7 +1193,7 @@ impl CatalogFacade {
             let _ = self.record(operation, error.code()).await;
         }
 
-        error
+        refusal
     }
 }
 
@@ -849,9 +1201,11 @@ impl CatalogFacade {
 ///
 /// The safe sentence and the internal detail are separated here: what the store said about paths
 /// and files is operator material, attached as internal detail and disclosed only where the
-/// deployment allows it.
-pub(crate) fn api_error(error: CatalogError) -> ApiError {
-    match &error {
+/// deployment allows it. A write the tenant's fence did not serve where it committed is refused as
+/// the fence refuses every call it does not serve, `tenant_fenced`.
+pub(crate) fn catalog_refusal(error: CatalogError) -> crate::refusal::Refusal {
+    let error = match &error {
+        CatalogError::Fenced(fenced) => return fenced.refusal().into(),
         CatalogError::NotFound { kind, selector } => ApiError::new(
             ErrorClass::NotFound,
             codes::common::NOT_FOUND,
@@ -861,6 +1215,20 @@ pub(crate) fn api_error(error: CatalogError) -> ApiError {
             ErrorClass::Conflict,
             codes::catalog::NAME_TAKEN,
             format!("the name `{name}` is already taken in {scope}"),
+        ),
+        // A deleted tenant's tombstone refuses every new zone of it (Tenants on the volume).
+        CatalogError::TenantDeleted { tenant } => ApiError::new(
+            ErrorClass::Conflict,
+            codes::iam::TENANT_DELETED,
+            format!(
+                "the tenant `{tenant}` was deleted on this Control Plane: no zone is created \
+                 under it again"
+            ),
+        ),
+        CatalogError::TenantHoldsZones { tenant, zones } => ApiError::new(
+            ErrorClass::Conflict,
+            codes::iam::DELETION_INCOMPLETE,
+            format!("the tenant `{tenant}` still holds {zones} zone(s): delete them first"),
         ),
         CatalogError::NotEmpty { zone, ledgers } => ApiError::new(
             ErrorClass::Conflict,
@@ -908,6 +1276,21 @@ pub(crate) fn api_error(error: CatalogError) -> ApiError {
             )
             .with_internal(detail.clone())
         }
+    };
+    error.into()
+}
+
+/// [`catalog_refusal`] for a read, answered as an API error: a read holds no fence, so the
+/// catalog never refuses one as fenced, and a store that did failed its contract.
+pub(crate) fn api_error(error: CatalogError) -> ApiError {
+    match catalog_refusal(error) {
+        crate::refusal::Refusal::Api(error) => error,
+        crate::refusal::Refusal::Denied(denial) => ApiError::new(
+            ErrorClass::Internal,
+            codes::catalog::CATALOG_FAILED,
+            "the catalog store failed",
+        )
+        .with_internal(denial.to_string()),
     }
 }
 
@@ -936,7 +1319,9 @@ mod recovery_tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let catalog: Arc<dyn Catalog> = Arc::new(FileCatalog::new(root.join("zones")));
-        let zone = catalog.create_zone("delivery").expect("a zone");
+        let zone = catalog
+            .create_zone("delivery", permguard_core::identifier::Tenant::Application)
+            .expect("a zone");
         let domain = CatalogDomain {
             catalog: Arc::clone(&catalog),
         };
@@ -948,7 +1333,10 @@ mod recovery_tests {
             "a zone that holds no ledger of the operation"
         );
         catalog
-            .delete_zone(&Selector::Id(zone.id.clone()))
+            .delete_zone(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(zone.id.clone()),
+            )
             .expect("deleted");
         assert_eq!(
             domain.observe(&operation, Some(&target)),

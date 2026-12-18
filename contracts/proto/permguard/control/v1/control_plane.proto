@@ -1,3 +1,6 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
 syntax = "proto3";
 
 package permguard.control.v1;
@@ -80,9 +83,11 @@ message Component {
 // ---------------------------------------------------------------------------------------------
 
 service ZoneCatalog {
+  // The zones keep the contract of every management API (Management APIs): a list paginated by
+  // `page_size` and `page_token`, every change answering how far it went, `complete` at commit.
   rpc CreateZone(CreateZoneRequest) returns (ZoneResponse);
   rpc ListZones(ListZonesRequest) returns (ListZonesResponse);
-  rpc GetZone(GetZoneRequest) returns (ZoneResponse);
+  rpc GetZone(GetZoneRequest) returns (GetZoneResponse);
   rpc RenameZone(RenameZoneRequest) returns (ZoneResponse);
   rpc DeleteZone(DeleteZoneRequest) returns (ZoneResponse);
 
@@ -98,7 +103,7 @@ service ZoneCatalog {
   // (WP-7.10): one message, refused `unavailable` past the transport's ceiling.
   rpc ExportLedger(ExportLedgerRequest) returns (ExportResponse);
   rpc ExportZone(ExportZoneRequest) returns (ExportResponse);
-  // An archive another Host exported, into an existing zone, under `catalog.write` and
+  // An archive another Host exported, into an existing zone, under `zones.write` and
   // `policy.push` (WP-7.10): `archive` keeps it as foreign evidence, never served; `re-home`
   // creates new ledgers with their provenance, serving once an operator pushes a head.
   rpc Import(ImportRequest) returns (ImportResponse);
@@ -111,6 +116,9 @@ message Zone {
   uint64 updated_at = 4;
   // 1 at creation, one more at each change: what a change's `expected_revision` names (WP-7.3a).
   uint64 revision = 5;
+  // The tenant the zone belongs to, given at its creation and never changed: `application`, or a
+  // UUID in lower case; never `administration`.
+  string tenant = 6;
 }
 
 message Ledger {
@@ -204,73 +212,104 @@ message ServingProgress {
   bool stale = 6;
 }
 
-// Every change names the `request_id` a retry repeats, printable text of 1 to 128 bytes, and a
-// change of a record the `expected_revision` it read the record at, 0 being none (WP-7.3a).
-message CreateZoneRequest { string name = 1; string request_id = 2; }
-// A page of the listing: 0-based `page`, at most `size` per page. Both absent
-// means everything — the shape a synchronizing mirror wants, and what every
-// caller sent before pagination existed. The fields carry presence so that
-// page 0, the first page, is told apart from no page at all; a `size` of 0 is
-// no size. A caller built against the earlier contract, which sent 0 for "not
-// asked", still gets everything: it sends no field at all.
+// Every change may name an `idempotency_key`, `Idempotency-Key` over REST, printable text of 1 to
+// 128 bytes, kept under the caller with the SHA-256 of the method, path, query and canonical body
+// for 24 hours (`idempotency_conflict`), and a change of a record the `expected_revision` it read
+// the record at, 0 being none (WP-7.3a).
+//
+// Every call that names a zone names its `tenant` too, `application` when left empty: the call's
+// resource, `plane/control/tenant/<tenant>/profile/native/zone/<zone id>`, is built from it and
+// checked before the zone is read, and a zone of another tenant answers as one that does not
+// exist. A zone is created under its tenant, never `administration` (`tenant_forbidden`).
+message CreateZoneRequest { string name = 1; string idempotency_key = 2; string tenant = 3; }
+// One page of the listing, in the order of the zones' ids: at most `page_size`, 100 when 0 and
+// 1 000 at most, the zones after `page_token`, the `next_page_token` of the page before.
+// `tenant`, when given, keeps that tenant's zones; a caller sees only the zones its scopes reach.
 message ListZonesRequest {
-  optional uint32 page = 1;
-  optional uint32 size = 2;
+  uint32 page_size = 1;
+  string page_token = 2;
+  string tenant = 3;
 }
-message GetZoneRequest { string zone = 1; }
+message GetZoneRequest { string zone = 1; string tenant = 2; }
 message RenameZoneRequest {
   string zone = 1;
   string name = 2;
-  string request_id = 3;
+  string idempotency_key = 3;
   uint64 expected_revision = 4;
+  string tenant = 5;
 }
-message DeleteZoneRequest { string zone = 1; string request_id = 2; uint64 expected_revision = 3; }
+message DeleteZoneRequest {
+  string zone = 1;
+  string idempotency_key = 2;
+  uint64 expected_revision = 3;
+  string tenant = 4;
+}
 
-message ZoneResponse { Zone zone = 1; }
-message ListZonesResponse { repeated Zone zones = 1; }
+// A change of a zone: how far it went, and the zone.
+message ZoneResponse {
+  Zone zone = 1;
+  ManagementAnswer answer = 2;
+}
+message GetZoneResponse { Zone zone = 1; }
+// `next_page_token` is empty on the last page.
+message ListZonesResponse {
+  repeated Zone zones = 1;
+  string next_page_token = 2;
+}
 
-message CreateLedgerRequest { string zone = 1; string name = 2; string request_id = 3; }
+message CreateLedgerRequest {
+  string zone = 1;
+  string name = 2;
+  string idempotency_key = 3;
+  string tenant = 4;
+}
 message ListLedgersRequest {
   string zone = 1;
   // Same paging contract as ListZonesRequest.
   optional uint32 page = 2;
   optional uint32 size = 3;
+  string tenant = 4;
 }
-message GetLedgerRequest { string zone = 1; string ledger = 2; }
+message GetLedgerRequest { string zone = 1; string ledger = 2; string tenant = 3; }
 message RenameLedgerRequest {
   string zone = 1;
   string ledger = 2;
   string name = 3;
-  string request_id = 4;
+  string idempotency_key = 4;
   uint64 expected_revision = 5;
+  string tenant = 6;
 }
 message DeleteLedgerRequest {
   string zone = 1;
   string ledger = 2;
-  string request_id = 3;
+  string idempotency_key = 3;
   uint64 expected_revision = 4;
+  string tenant = 5;
 }
 
 message ArchiveLedgerRequest {
   string zone = 1;
   string ledger = 2;
-  string request_id = 3;
+  string idempotency_key = 3;
   uint64 expected_revision = 4;
+  string tenant = 5;
 }
 
 message RestoreLedgerRequest {
   string zone = 1;
   string ledger = 2;
-  string request_id = 3;
+  string idempotency_key = 3;
   uint64 expected_revision = 4;
+  string tenant = 5;
 }
 
 message ExportLedgerRequest {
   string zone = 1;
   string ledger = 2;
+  string tenant = 3;
 }
 
-message ExportZoneRequest { string zone = 1; }
+message ExportZoneRequest { string zone = 1; string tenant = 2; }
 
 // One ledger an export holds.
 message ExportedLedger {
@@ -295,7 +334,7 @@ message ExportResponse {
 
 message ImportRequest {
   string zone = 1;
-  string request_id = 2;
+  string idempotency_key = 2;
   // `archive` or `re-home`.
   string mode = 3;
   // The archive's name, or the one ledger's of a one-ledger archive re-homed; empty for none.
@@ -306,6 +345,7 @@ message ImportRequest {
   repeated bytes bundle_items = 7;
   // The source Host's identity pin.
   string pin = 8;
+  string tenant = 9;
 }
 
 // An archive kept as foreign evidence.
@@ -333,3 +373,179 @@ message ImportResponse {
 
 message LedgerResponse { Ledger ledger = 1; }
 message ListLedgersResponse { repeated Ledger ledgers = 1; }
+
+
+// ---------------------------------------------------------------------------------------------
+// Tenant fences (`req1-iam-community.md`, Tenants): what the Control Plane and its Data Planes
+// serve of one tenant, `open`, `suspended` or `deleting`, under `tenants.fence` on
+// `plane/control/tenant/<tenant>/*`, always served whatever the state. A fence has a generation
+// that only rises, mirrored to the Data Planes with `policy.mirror` and acknowledged by replica,
+// (`host_id`, `plane_id`), never by Data Plane. The service keeps the contract of every management
+// API: a change takes `expected_revision`, the fence's generation, and an optional
+// `idempotency_key`, `Idempotency-Key` over REST, and answers a `ManagementAnswer` whose
+// `propagation` is `complete` once every participant replica has acknowledged the generation.
+// ---------------------------------------------------------------------------------------------
+
+service TenantFenceService {
+  // `PUT /catalog/v1/tenants/{tenant}/fence`, body `state`, `expected_revision`: `open` and
+  // `suspended` to each other, either to `deleting`, which is final (`fence_transition`); a
+  // generation that is no longer the live one is refused (`revision_conflict`).
+  rpc SetFence(SetFenceRequest) returns (FenceResponse);
+  // `GET /catalog/v1/tenants/{tenant}/fence`: the state, the generation and each participant.
+  rpc GetFence(GetFenceRequest) returns (GetFenceResponse);
+  // `POST /catalog/v1/tenants/{tenant}/fence/exclusions`, body `data_plane`, `host_id`, `barrier`:
+  // under `deleting`, a replica that has not acknowledged its cleanup excluded on its own barrier,
+  // revoking no membership (`barrier_unmet` without one that holds). Under
+  // `operations.dual_control` a `stopped` barrier asked without `plan` is planned, nothing
+  // excluded, and refused `plan_approvals_missing` naming the plan; asked again with the plan,
+  // once another principal approved it, it runs and consumes the plan.
+  rpc ExcludeDataPlane(ExcludeDataPlaneRequest) returns (FenceResponse);
+  // `POST /catalog/v1/tenants/{tenant}/fence/plans/{plan}:approve`: one approval of a planned
+  // `stopped` exclusion, by a principal other than its planner holding `tenants.fence` on the
+  // tenant, once each, by the Host's plan rules.
+  rpc ApprovePlan(ApproveFencePlanRequest) returns (FenceResponse);
+}
+
+// What every change of a management API answers (Management APIs): how far it went.
+message ManagementAnswer {
+  // A UUID that correlates the answer with the audit and the logs.
+  string operation_id = 1;
+  // `committed` once the change is durable, `dry_run` when nothing was applied.
+  string state = 2;
+  // The revision the change raised: the fence's generation.
+  uint64 revision = 3;
+  // The tokens the change revoked.
+  uint64 tokens_revoked = 4;
+  // What is proved of the change's reach, never inferred from time passed: `complete` once every
+  // enforcement point it reaches has acknowledged it, or at commit for what takes effect where it
+  // is committed; `pending` until then; `bounded` for what no Plane acknowledges, with
+  // `bounded_at`.
+  string propagation = 5;
+  // RFC 3339, with `bounded` only.
+  optional string bounded_at = 6;
+  // Whether the Audit Plane acknowledged the change, on another Host than the Plane's.
+  bool witnessed = 7;
+}
+
+// A tenant's fence on this Control Plane.
+message Fence {
+  // `administration`, `application` or a UUID in lower case.
+  string tenant = 1;
+  // `open`, `suspended` or `deleting`.
+  string state = 2;
+  // Rises with every change; a Data Plane acknowledges a generation, never a state.
+  uint64 generation = 3;
+  // Whether every participant replica has acknowledged this generation in a mirror round of its
+  // own session, or under `deleting` is excluded.
+  bool in_force = 4;
+  // Under `deleting`: `pending` until every participant replica is cleaned or excluded,
+  // `out_of_service` from then, `deleted` once `gc tenant run` left the tenant's tombstone.
+  optional string deletion = 5;
+  // Every replica that has mirrored a zone of the tenant, or held a session of a membership whose
+  // selector covers it: listed until cleaned or excluded, whatever happens to its memberships
+  // and sessions.
+  repeated FenceParticipant participants = 6;
+  // The `stopped` exclusions planned under `operations.dual_control`, each until it is run or
+  // expires: what an approver approves.
+  repeated FencePlan plans = 7;
+}
+
+// A `stopped` exclusion planned under `operations.dual_control`.
+message FencePlan {
+  string plan_id = 1;
+  // The exclusion planned: the Data Plane, the replica's Host when one is named, the barrier.
+  string data_plane = 2;
+  optional string host_id = 3;
+  string barrier = 4;
+  // The planner, who alone runs it.
+  string planned_by = 5;
+  // RFC 3339.
+  string expires = 6;
+  uint64 approvals_required = 7;
+  repeated FencePlanApproval approvals = 8;
+}
+
+message FencePlanApproval {
+  string principal = 1;
+  // RFC 3339.
+  string approved_at = 2;
+}
+
+// One replica of a Data Plane: one Host's space of it.
+message FenceParticipant {
+  // The Data Plane's identifier, `permguard://{org}/{partition}/{region}/data-plane/{name}`.
+  string data_plane = 1;
+  string host_id = 2;
+  string plane_id = 3;
+  // The highest generation it acknowledged; zero when none.
+  uint64 acknowledged_generation = 4;
+  // Under `deleting`: `cleaned` once its mirror round acknowledged the cleanup of every
+  // `tenants/<tenant>/` directory of its space, `excluded`, or `pending`.
+  optional string cleanup = 5;
+  // When it is excluded: its barrier, who stated it and when.
+  FenceExclusion exclusion = 6;
+}
+
+message FenceExclusion {
+  // `stopped`, the replica stopped as the caller states, or `expired`, its last mirror round
+  // older, on the Control Plane's clock, than the `expire_after` it reported in that round plus
+  // `time.max_clock_skew`.
+  string barrier = 1;
+  // The identifier of the caller that stated it.
+  string stated_by = 2;
+  // RFC 3339.
+  string at = 3;
+  // Under `operations.dual_control`, the plan a second principal approved, recorded whole.
+  FenceExclusionApproval approval = 4;
+}
+
+message FenceExclusionApproval {
+  string plan_id = 1;
+  string planned_by = 2;
+  // Every principal whose approval stood, in the order they approved.
+  repeated string approved_by = 3;
+  // RFC 3339: when the last of them approved.
+  string approved_at = 4;
+}
+
+message SetFenceRequest {
+  string tenant = 1;
+  // `open`, `suspended` or `deleting`.
+  string state = 2;
+  // The generation the caller read.
+  optional uint64 expected_revision = 3;
+  string idempotency_key = 4;
+}
+
+message GetFenceRequest {
+  string tenant = 1;
+}
+
+message GetFenceResponse {
+  Fence fence = 1;
+}
+
+message ExcludeDataPlaneRequest {
+  string tenant = 1;
+  // The Data Plane's identifier.
+  string data_plane = 2;
+  // One replica's Host; every pending replica of the Data Plane when absent.
+  optional string host_id = 3;
+  // `stopped` or `expired`.
+  string barrier = 4;
+  string idempotency_key = 5;
+  // With `stopped` while `operations.dual_control` is in force (`regulated`): the plan the
+  // refusal `plan_approvals_missing` named, approved by another principal.
+  optional string plan = 6;
+}
+
+message ApproveFencePlanRequest {
+  string tenant = 1;
+  string plan_id = 2;
+  string idempotency_key = 3;
+}
+
+message FenceResponse {
+  ManagementAnswer answer = 1;
+  Fence fence = 2;
+}

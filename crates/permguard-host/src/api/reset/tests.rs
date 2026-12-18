@@ -20,7 +20,7 @@ fn code(refusal: &Refusal) -> &str {
 
 fn plan(request_id: &str, mode: &str) -> PlanIdentityReset {
     PlanIdentityReset {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         mode: mode.to_owned(),
         reason: "the identity key is believed compromised".to_owned(),
     }
@@ -28,7 +28,7 @@ fn plan(request_id: &str, mode: &str) -> PlanIdentityReset {
 
 fn run(request_id: &str, planned: &IdentityResetPlan) -> RunIdentityReset {
     RunIdentityReset {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         receipt: planned.receipt.clone(),
     }
 }
@@ -42,7 +42,8 @@ fn joined(api: &HostApi, coordinator: &Host) -> [u8; 16] {
     membership_id[8] = 0x80 | (membership_id[8] & 0x3F);
     let _: TaskView = task_view();
     api.memberships
-        .as_deref()
+        .first()
+        .map(AsRef::as_ref)
         .expect("memberships")
         .store
         .join(
@@ -50,9 +51,13 @@ fn joined(api: &HostApi, coordinator: &Host) -> [u8; 16] {
             &Pending {
                 capabilities: crate::membership::tests::member_capabilities(),
                 membership_id,
-                invite_id: [0x6c; 16],
-                coordinator: coordinator.host_ref(),
-                member: crate::membership::record::HostRef {
+                grant_id: [0x6c; 16],
+                coordinator: coordinator.coordinator_ref(),
+                member: crate::membership::record::SpaceRef {
+                    identifier: crate::membership::sides::testing::space()
+                        .identifier()
+                        .clone(),
+                    plane_id: *crate::membership::sides::testing::SPACE.as_bytes(),
                     host_id: identity.host_id(),
                     epoch: identity.epoch(),
                     fingerprint: identity.first_fingerprint().to_owned(),
@@ -61,7 +66,6 @@ fn joined(api: &HostApi, coordinator: &Host) -> [u8; 16] {
                     .expect("a selector"),
                 tasks: vec![decisions("plane/data/*")],
                 member_assurance: permguard_core::assurance::AssuranceProfile::Production,
-                ring_statements: Vec::new(),
                 requested_at: permguard_core::time::unix_now(),
                 coordinator_address: Some("https://coordinator.invalid:7443".to_owned()),
                 identity: None,
@@ -90,7 +94,7 @@ async fn a_normal_reset_refuses_while_a_coordinator_is_unreached_and_an_emergenc
         &admin(),
         &active_id,
         ApproveMember {
-            request_id: "approve-1".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("approve-1".to_owned()),
             expected_revision: revision,
             narrow: None,
             lease_policy: None,
@@ -131,7 +135,8 @@ async fn a_normal_reset_refuses_while_a_coordinator_is_unreached_and_an_emergenc
     assert_eq!(code(&refused), codes::host::IDENTITY_RESET_INCOMPLETE);
     assert!(
         !api.memberships
-            .as_deref()
+            .first()
+            .map(AsRef::as_ref)
             .expect("memberships")
             .store
             .is_fenced(),
@@ -214,7 +219,7 @@ async fn a_normal_reset_refuses_while_a_coordinator_is_unreached_and_an_emergenc
         ),
         codes::host::IDENTITY_UNAVAILABLE
     );
-    let listed = api.members(&admin(), None).expect("listed");
+    let listed = api.members(&admin(), None, None, None).expect("listed");
     assert!(
         listed
             .members
@@ -249,7 +254,7 @@ async fn a_reset_plan_is_refused_without_its_grant_or_with_an_unknown_mode() {
         .run_identity_reset(
             &admin(),
             RunIdentityReset {
-                request_id: "r".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("r".to_owned()),
                 receipt: crate::api::testing::unknown_receipt(),
             },
         )
@@ -293,7 +298,7 @@ async fn under_dual_control_a_reset_runs_once_another_operator_approved_it() {
             &crate::api::testing::actor(SECOND),
             &planned.plan_id,
             ApprovePlan {
-                request_id: "a-1".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("a-1".to_owned()),
             },
         )
         .await
@@ -363,7 +368,9 @@ fn checkpoints(engine: &crate::audit::Engine) -> usize {
 #[tokio::test]
 async fn a_reset_checkpoints_the_audit_trails_before_its_rings_retire() {
     let root = scratch("reset-sealed");
-    let (mut api, _, volume) = reopen(&root, vec![HOST_OPERATIONS]);
+    let trail = Arc::new(crate::api::testing::Recording::default());
+    let (mut api, _, volume) =
+        crate::api::testing::reopen_with(&root, vec![HOST_OPERATIONS], Arc::clone(&trail));
     let engine = sealing(&mut api, &volume);
     assert_eq!(checkpoints(&engine), 0);
     let planned = api
@@ -378,6 +385,31 @@ async fn a_reset_checkpoints_the_audit_trails_before_its_rings_retire() {
         checkpoints(&engine),
         1,
         "sealed while the operations ring was active"
+    );
+    // SEC-027: the reset is a security mutation of the Host's space, its outcome record
+    // carrying the first number of its `security_seq`; its plan takes none.
+    let numbered: Vec<Vec<(String, String)>> = trail
+        .facts
+        .lock()
+        .expect("the trail")
+        .iter()
+        .filter(|(action, facts)| {
+            facts.iter().any(|(name, _)| name == "security_number")
+                && [AUDIT_RESET, AUDIT_RESET_PLANNED].contains(&action.as_str())
+        })
+        .map(|(action, facts)| {
+            assert_eq!(action, AUDIT_RESET, "a plan takes no number");
+            facts.clone()
+        })
+        .collect();
+    let host = crate::spaces::PlaneId::HOST.to_string();
+    assert_eq!(
+        numbered,
+        [vec![
+            ("plane_id".to_owned(), host),
+            ("security_epoch".to_owned(), "0".to_owned()),
+            ("security_number".to_owned(), "1".to_owned()),
+        ]]
     );
 }
 
@@ -408,7 +440,8 @@ async fn a_checkpoint_that_fails_refuses_the_reset_and_leaves_the_identity() {
     assert!(!api.identity.as_deref().expect("an identity").is_retired());
     assert!(
         api.memberships
-            .as_deref()
+            .first()
+            .map(AsRef::as_ref)
             .expect("memberships")
             .store
             .is_fenced(),
@@ -419,7 +452,9 @@ async fn a_checkpoint_that_fails_refuses_the_reset_and_leaves_the_identity() {
         .run_identity_reset(
             &admin(),
             RunIdentityReset {
-                request_id: "run-early".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "run-early".to_owned(),
+                ),
                 receipt: "AAAA".to_owned(),
             },
         )
@@ -428,7 +463,8 @@ async fn a_checkpoint_that_fails_refuses_the_reset_and_leaves_the_identity() {
     assert_ne!(code(&early), codes::host::AUDIT_UNAVAILABLE);
     assert!(
         api.memberships
-            .as_deref()
+            .first()
+            .map(AsRef::as_ref)
             .expect("memberships")
             .store
             .is_fenced(),
@@ -487,7 +523,8 @@ async fn a_process_that_seals_no_trail_refuses_the_reset_before_anything_changes
         );
         assert!(
             !api.memberships
-                .as_deref()
+                .first()
+                .map(AsRef::as_ref)
                 .expect("memberships")
                 .store
                 .is_fenced(),
@@ -551,9 +588,11 @@ impl crate::composition::StreamShipping for Closing {
 }
 
 fn with_streams(api: &mut HostApi, engine: &Arc<Closing>) {
-    let service = Arc::get_mut(api.memberships.as_mut().expect("memberships"))
+    let service = Arc::get_mut(api.memberships.first_mut().expect("memberships"))
         .expect("the test owns the membership service");
     service.shipping = Some(Arc::clone(engine) as Arc<dyn crate::composition::StreamShipping>);
+    // Every stream the Host ships, what a reset seals and closes.
+    api.shipping = Some(Arc::clone(engine) as Arc<dyn crate::composition::StreamShipping>);
 }
 
 /// BUG-0163: an online reset seals and closes the streams before the rings that sign them retire,
@@ -616,7 +655,9 @@ async fn a_member_ends_a_membership_its_coordinator_no_longer_acknowledges() {
             &admin(),
             &id,
             PlanMemberRevoke {
-                request_id: "orphan-plan".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "orphan-plan".to_owned(),
+                ),
                 reason: "the coordinator was reset".to_owned(),
                 expected_revision: None,
             },
@@ -628,7 +669,9 @@ async fn a_member_ends_a_membership_its_coordinator_no_longer_acknowledges() {
             &admin(),
             &id,
             RunMemberRevoke {
-                request_id: "orphan-run".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "orphan-run".to_owned(),
+                ),
                 receipt: planned.receipt.clone(),
             },
         )
@@ -641,7 +684,9 @@ async fn a_member_ends_a_membership_its_coordinator_no_longer_acknowledges() {
             &admin(),
             &id,
             PlanMemberRevoke {
-                request_id: "orphan-plan-2".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "orphan-plan-2".to_owned(),
+                ),
                 reason: "again".to_owned(),
                 expected_revision: None,
             },

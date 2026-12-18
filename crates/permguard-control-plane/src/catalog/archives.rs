@@ -19,6 +19,7 @@ pub mod files;
 #[cfg(any(test, feature = "test-support"))]
 pub mod suite;
 
+use permguard_core::identifier::Tenant;
 use serde::{Deserialize, Serialize};
 
 pub use files::FileArchives;
@@ -27,7 +28,7 @@ use super::imports::ArchiveRecord;
 
 /// What an archive keeps of the request that imported it: its id, and what the request asked,
 /// the name and the manifest. A retry naming the same id and asking the same is answered with the
-/// archive; the same id asking anything else is `request_id_reused`.
+/// archive; the same id asking anything else is `idempotency_conflict`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Requested {
@@ -69,23 +70,24 @@ impl std::fmt::Display for ArchiveError {
 
 impl std::error::Error for ArchiveError {}
 
-/// The archives the zones keep. `zone` is a catalog id.
+/// The archives the zones keep. `zone` is a catalog id, of `tenant`.
 pub trait ArchiveStore: Send + Sync {
     /// The record of every archive `zone` keeps. An archive whose record does not read is an
     /// error, never an archive that is not there.
-    fn archived(&self, zone: &str) -> Result<Vec<ArchiveRecord>, ArchiveError>;
+    fn archived(&self, tenant: Tenant, zone: &str) -> Result<Vec<ArchiveRecord>, ArchiveError>;
 
     /// The archive the request `request_id` kept in `zone`, with what that request asked.
     fn kept_by(
         &self,
+        tenant: Tenant,
         zone: &str,
         request_id: &str,
     ) -> Result<Option<(ArchiveRecord, Requested)>, ArchiveError>;
 
-    /// The zones that keep an archive under the request `request_id`, in the order of their ids:
-    /// what an import asks before it keeps an archive or creates a ledger, so one request id names
-    /// one import across the zones (BUG-0187).
-    fn zones_keeping(&self, request_id: &str) -> Result<Vec<String>, ArchiveError>;
+    /// `tenant`'s zones that keep an archive under the request `request_id`, in the order of their
+    /// ids: what an import asks before it keeps an archive or creates a ledger, so one request id
+    /// names one import across the tenant's zones (BUG-0187).
+    fn zones_keeping(&self, tenant: Tenant, request_id: &str) -> Result<Vec<String>, ArchiveError>;
 
     /// Keeps `archive` in `zone` under `record.id`, with the request that asks it, unless the
     /// zone already keeps one under `asked.request_id` or under `record.name`. The whole rule
@@ -94,6 +96,7 @@ pub trait ArchiveStore: Send + Sync {
     /// to a retry once all of it is kept, never part of it.
     fn keep(
         &self,
+        tenant: Tenant,
         zone: &str,
         archive: &[u8],
         asked: &Requested,
@@ -106,6 +109,7 @@ pub trait ArchiveStore: Send + Sync {
     /// none to remove (iteration 03, WP-28.2).
     fn sweep_unnamed(
         &self,
+        _tenant: Tenant,
         _zone: &str,
         _older_than: std::time::Duration,
     ) -> Result<usize, ArchiveError> {

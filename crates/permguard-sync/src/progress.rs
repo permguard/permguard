@@ -67,12 +67,12 @@ pub fn resources(
     };
     let mut resources: Vec<ProgressResource> = held
         .into_iter()
-        .filter(|mirror| mirror.authority.as_deref() == Some(authority.as_str()))
         .filter_map(|mirror| {
             let path = mirror.path(root);
             let identity = permguard_mirror::held::identity_of(&path)?;
-            (identity.task.as_deref() == Some(label.as_str()))
-                .then(|| one(&path, &mirror, &plane, stale_after))
+            (identity.authority.as_deref() == Some(authority.as_str())
+                && identity.task.as_deref() == Some(label.as_str()))
+            .then(|| one(&path, &mirror, &plane, stale_after))
         })
         .collect();
     resources.sort_by(|left, right| {
@@ -93,9 +93,13 @@ fn one(
     plane: &str,
     stale_after: Option<Duration>,
 ) -> ProgressResource {
-    let resource =
-        permguard_core::authz::Resource::ledger(plane, &mirror.zone_id, &mirror.ledger_id)
-            .to_string();
+    let resource = permguard_core::authz::Resource::ledger(
+        plane,
+        mirror.tenant,
+        &mirror.zone_id,
+        &mirror.ledger_id,
+    )
+    .to_string();
     // Read only: an abandoned switch may still be appending, and a reader must not cut it.
     let state = match super::state::peek(path) {
         Ok(Some(state)) => state,
@@ -219,7 +223,7 @@ mod tests {
         }
     }
 
-    /// A mirror of `ledger` under `coordinator`, listed by `label`, verified at `verified_at` when
+    /// A mirror of `ledger` of `coordinator`, listed by `label`, verified at `verified_at` when
     /// given; its path.
     fn mirror(
         root: &Path,
@@ -229,11 +233,17 @@ mod tests {
         verified_at: Option<u64>,
     ) -> std::path::PathBuf {
         let authority = layout::authority_name(&coordinator);
-        let path = root.join(&authority).join("zone").join(ledger);
+        let path = layout::Mirror {
+            tenant: permguard_core::identifier::Tenant::Application,
+            zone_id: "zone".to_owned(),
+            ledger_id: ledger.to_owned(),
+        }
+        .path(root);
         std::fs::create_dir_all(&path).expect("the mirror");
         record(
             &path,
             &Identity {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone_id: "zone".into(),
                 zone_name: "acme".into(),
                 ledger_id: ledger.into(),
@@ -265,7 +275,7 @@ mod tests {
                 },
             )
             .expect("switched");
-            permguard_mirror::held::touch_synced(&path);
+            permguard_mirror::held::touch_synced(&path, std::time::SystemTime::now());
         }
         path
     }
@@ -308,11 +318,26 @@ mod tests {
         assert_eq!(
             states,
             vec![
-                ("plane/control/zone/zone/ledger/unverified", UNVERIFIED),
-                ("plane/control/zone/zone/ledger/blocked", BLOCKED),
-                ("plane/control/zone/zone/ledger/tombstoned", TOMBSTONED),
-                ("plane/control/zone/zone/ledger/verified-old", VERIFIED),
-                ("plane/control/zone/zone/ledger/verified-new", VERIFIED),
+                (
+                    "plane/control/tenant/application/profile/native/zone/zone/ledger/unverified",
+                    UNVERIFIED
+                ),
+                (
+                    "plane/control/tenant/application/profile/native/zone/zone/ledger/blocked",
+                    BLOCKED
+                ),
+                (
+                    "plane/control/tenant/application/profile/native/zone/zone/ledger/tombstoned",
+                    TOMBSTONED
+                ),
+                (
+                    "plane/control/tenant/application/profile/native/zone/zone/ledger/verified-old",
+                    VERIFIED
+                ),
+                (
+                    "plane/control/tenant/application/profile/native/zone/zone/ledger/verified-new",
+                    VERIFIED
+                ),
             ]
         );
         let blocked = &reported[1];
@@ -331,11 +356,13 @@ mod tests {
         assert_eq!(reported[0].frontier, None, "nothing verified");
 
         // Past the staleness bound, a verified mirror is stale, and says how old.
-        let aged = root
-            .join(layout::authority_name(&[0x11; 16]))
-            .join("zone")
-            .join("verified-new")
-            .join(permguard_mirror::held::SYNCED_FILE);
+        let aged = layout::Mirror {
+            tenant: permguard_core::identifier::Tenant::Application,
+            zone_id: "zone".to_owned(),
+            ledger_id: "verified-new".to_owned(),
+        }
+        .path(&root)
+        .join(permguard_mirror::held::SYNCED_FILE);
         std::fs::File::options()
             .write(true)
             .open(&aged)
@@ -350,7 +377,7 @@ mod tests {
         assert_eq!(stale.len(), 1, "{reported:?}");
         assert_eq!(
             stale[0].resource,
-            "plane/control/zone/zone/ledger/verified-new"
+            "plane/control/tenant/application/profile/native/zone/zone/ledger/verified-new"
         );
         assert!(
             stale[0]
@@ -387,7 +414,7 @@ mod tests {
         assert!(
             reported.iter().all(|resource| resource.resource
                 != format!(
-                    "plane/control/zone/zone/ledger/verified-{:03}",
+                    "plane/control/tenant/application/profile/native/zone/zone/ledger/verified-{:03}",
                     MAX_PROGRESS_RESOURCES - 1
                 )),
             "the most recent verification is the one left out"

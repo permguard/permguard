@@ -18,14 +18,16 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_host::api::authority::{AuthorityTrusted, PlanAuthorityTrust, RunAuthorityTrust};
 use permguard_host::api::identity::{
-    IdentityRotated, IdentityVerified, IdentityView, RotateIdentity, VerifyIdentity,
+    AttestationView, AttestationsView, IdentityRotated, IdentityVerified, IdentityView,
+    RotateIdentity, VerifyIdentity,
 };
 use permguard_host::api::members::{
-    ApproveMember, ChangeMember, ChangeMemberRecord, ControlReleased, ControlReplaced,
-    CreateInvite, InviteCreated, InviteDeleted, Invites, JoinMembership, MemberChanged,
-    MemberSessions, MemberVerification, MemberView, Members, PlanMemberRevoke, ReleaseControl,
-    ReplaceControl, RunMemberRevoke, StreamAbandoned, SyncMembership, VerifyMember,
+    ApproveMember, ChangeGrant, ChangeMember, ChangeMemberRecord, ControlReleased, ControlReplaced,
+    CreateGrant, GrantChanged, GrantView, Grants, MemberChanged, MemberSessions,
+    MemberVerification, MemberView, Members, PlanMemberRevoke, ReleaseControl, ReplaceControl,
+    RunMemberRevoke, StreamAbandoned, SyncMembership, VerifyMember,
 };
 use permguard_host::api::sessions::PeerSessionsView;
 use permguard_host::api::status::{
@@ -101,19 +103,45 @@ pub trait Host: Operations {
     fn stream_anchors(&self, stream: &StreamName<'_>) -> Result<AnchorList, Failure>;
     /// `GET /host/v1/identity`, `IdentityService.GetIdentity`.
     fn identity(&self) -> Result<IdentityView, Failure>;
+    /// `GET /host/v1/attestations`, `IdentityService.ListAttestations`.
+    fn attestations(&self) -> Result<AttestationsView, Failure>;
     /// `POST /host/v1/identity/verify`, `IdentityService.VerifyIdentity`.
     fn verify_identity(&self, request: &VerifyIdentity) -> Result<IdentityVerified, Failure>;
     /// `POST /host/v1/identity/rotate`, `IdentityService.RotateIdentity`.
     fn rotate_identity(&self, request: &RotateIdentity) -> Result<IdentityRotated, Failure>;
+    /// `POST /host/v1/authority/trust/plan`, `IdentityService.PlanAuthorityTrust`.
+    fn plan_authority_trust(&self, request: &PlanAuthorityTrust) -> Result<Planned, Failure>;
+    /// `POST /host/v1/authority/trust/run`, `IdentityService.RunAuthorityTrust`.
+    fn run_authority_trust(&self, request: &RunAuthorityTrust)
+    -> Result<AuthorityTrusted, Failure>;
 
-    /// `POST /host/v1/members/invites`, `MembershipService.CreateInvite`.
-    fn create_invite(&self, request: &CreateInvite) -> Result<InviteCreated, Failure>;
-    /// `GET /host/v1/members/invites`, `MembershipService.ListInvites`.
-    fn invites(&self) -> Result<Invites, Failure>;
-    /// `DELETE /host/v1/members/invites/{id}`, `MembershipService.DeleteInvite`.
-    fn delete_invite(&self, invite_id: &str, request_id: &str) -> Result<InviteDeleted, Failure>;
-    /// `GET /host/v1/members?status=`, `MembershipService.ListMembers`.
-    fn members(&self, status: Option<&str>) -> Result<Members, Failure>;
+    /// `POST /host/v1/members/grants`, `GrantService.CreateGrant`.
+    fn create_grant(&self, request: &CreateGrant) -> Result<GrantChanged, Failure>;
+    /// `GET /host/v1/members/grants`, `GrantService.ListGrants`.
+    fn grants(
+        &self,
+        status: Option<&str>,
+        page_size: Option<u32>,
+        page_token: Option<&str>,
+    ) -> Result<Grants, Failure>;
+    /// `GET /host/v1/members/grants/{id}`, `GrantService.GetGrant`.
+    fn grant(&self, grant_id: &str) -> Result<GrantView, Failure>;
+    /// `POST /host/v1/members/grants/{id}/suspend`, `resume` or `revoke`,
+    /// `GrantService.SuspendGrant`, `ResumeGrant` or `RevokeGrant`.
+    fn change_grant(
+        &self,
+        grant_id: &str,
+        change: GrantChangeKind,
+        request: &ChangeGrant,
+    ) -> Result<GrantChanged, Failure>;
+    /// `GET /host/v1/members?status=&page_size=&page_token=`, `MembershipService.ListMembers`: one
+    /// page.
+    fn members(
+        &self,
+        status: Option<&str>,
+        page_size: Option<u32>,
+        page_token: Option<&str>,
+    ) -> Result<Members, Failure>;
     /// `GET /host/v1/members/{id}`, `MembershipService.GetMember`.
     fn member(&self, membership_id: &str) -> Result<MemberView, Failure>;
     /// `POST /host/v1/members/{id}/approve`, `MembershipService.ApproveMember`.
@@ -155,8 +183,6 @@ pub trait Host: Operations {
     ) -> Result<MemberChanged, Failure>;
     /// `GET /host/v1/members/{id}/sessions`, `MembershipService.ListMemberSessions`.
     fn member_sessions(&self, membership_id: &str) -> Result<MemberSessions, Failure>;
-    /// `POST /host/v1/memberships/join`, `MembershipService.JoinMembership`.
-    fn join(&self, request: &JoinMembership) -> Result<MemberView, Failure>;
     /// `POST /host/v1/memberships/{id}/sync`, `MembershipService.SyncMembership`.
     fn sync_membership(
         &self,
@@ -316,40 +342,113 @@ impl Host for RestHost {
         )
     }
 
+    fn attestations(&self) -> Result<AttestationsView, Failure> {
+        self.get("/host/v1/attestations")
+    }
+
     fn verify_identity(&self, request: &VerifyIdentity) -> Result<IdentityVerified, Failure> {
         self.post("/host/v1/identity/verify", &json(request)?)
     }
 
     fn rotate_identity(&self, request: &RotateIdentity) -> Result<IdentityRotated, Failure> {
-        self.post("/host/v1/identity/rotate", &json(request)?)
-    }
-
-    fn create_invite(&self, request: &CreateInvite) -> Result<InviteCreated, Failure> {
-        self.post("/host/v1/members/invites", &json(request)?)
-    }
-
-    fn invites(&self) -> Result<Invites, Failure> {
-        self.get("/host/v1/members/invites")
-    }
-
-    fn delete_invite(&self, invite_id: &str, request_id: &str) -> Result<InviteDeleted, Failure> {
-        crate::rest::call(
-            &self.client,
-            &self.endpoint,
-            "DELETE",
-            &format!(
-                "/host/v1/members/invites/{}?request_id={}",
-                segment(invite_id)?,
-                query_value(request_id)
-            ),
-            None,
+        self.post_keyed(
+            "/host/v1/identity/rotate",
+            &json(request)?,
+            request.idempotency.given(),
         )
     }
 
-    fn members(&self, status: Option<&str>) -> Result<Members, Failure> {
-        match status {
-            Some(status) => self.get(&format!("/host/v1/members?status={}", query_value(status))),
-            None => self.get("/host/v1/members"),
+    fn plan_authority_trust(&self, request: &PlanAuthorityTrust) -> Result<Planned, Failure> {
+        self.post_keyed(
+            "/host/v1/authority/trust/plan",
+            &json(request)?,
+            request.idempotency.given(),
+        )
+    }
+
+    fn run_authority_trust(
+        &self,
+        request: &RunAuthorityTrust,
+    ) -> Result<AuthorityTrusted, Failure> {
+        self.post_keyed(
+            "/host/v1/authority/trust/run",
+            &json(request)?,
+            request.idempotency.given(),
+        )
+    }
+
+    fn create_grant(&self, request: &CreateGrant) -> Result<GrantChanged, Failure> {
+        self.post_keyed(
+            "/host/v1/members/grants",
+            &json(request)?,
+            request.idempotency.given(),
+        )
+    }
+
+    fn grants(
+        &self,
+        status: Option<&str>,
+        page_size: Option<u32>,
+        page_token: Option<&str>,
+    ) -> Result<Grants, Failure> {
+        let mut query = Vec::new();
+        if let Some(status) = status {
+            query.push(format!("status={}", query_value(status)));
+        }
+        if let Some(size) = page_size {
+            query.push(format!("page_size={size}"));
+        }
+        if let Some(token) = page_token {
+            query.push(format!("page_token={}", query_value(token)));
+        }
+        if query.is_empty() {
+            self.get("/host/v1/members/grants")
+        } else {
+            self.get(&format!("/host/v1/members/grants?{}", query.join("&")))
+        }
+    }
+
+    fn grant(&self, grant_id: &str) -> Result<GrantView, Failure> {
+        self.get(&format!("/host/v1/members/grants/{}", segment(grant_id)?))
+    }
+
+    fn change_grant(
+        &self,
+        grant_id: &str,
+        change: GrantChangeKind,
+        request: &ChangeGrant,
+    ) -> Result<GrantChanged, Failure> {
+        self.post_keyed(
+            &format!(
+                "/host/v1/members/grants/{}/{}",
+                segment(grant_id)?,
+                change.as_str()
+            ),
+            &json(request)?,
+            request.idempotency.given(),
+        )
+    }
+
+    fn members(
+        &self,
+        status: Option<&str>,
+        page_size: Option<u32>,
+        page_token: Option<&str>,
+    ) -> Result<Members, Failure> {
+        let mut query = Vec::new();
+        if let Some(status) = status {
+            query.push(format!("status={}", query_value(status)));
+        }
+        if let Some(size) = page_size {
+            query.push(format!("page_size={size}"));
+        }
+        if let Some(token) = page_token {
+            query.push(format!("page_token={}", query_value(token)));
+        }
+        if query.is_empty() {
+            self.get("/host/v1/members")
+        } else {
+            self.get(&format!("/host/v1/members?{}", query.join("&")))
         }
     }
 
@@ -362,9 +461,10 @@ impl Host for RestHost {
         membership_id: &str,
         request: &ApproveMember,
     ) -> Result<MemberChanged, Failure> {
-        self.post(
+        self.post_keyed(
             &format!("/host/v1/members/{}/approve", segment(membership_id)?),
             &json(request)?,
+            request.idempotency.given(),
         )
     }
 
@@ -374,13 +474,14 @@ impl Host for RestHost {
         membership_id: &str,
         request: &ChangeMember,
     ) -> Result<MemberChanged, Failure> {
-        self.post(
+        self.post_keyed(
             &format!(
                 "/host/v1/members/{}/{}",
                 segment(membership_id)?,
                 change.verb()
             ),
             &json(request)?,
+            request.idempotency.given(),
         )
     }
 
@@ -389,9 +490,10 @@ impl Host for RestHost {
         membership_id: &str,
         request: &ChangeMemberRecord,
     ) -> Result<MemberChanged, Failure> {
-        self.post(
+        self.post_keyed(
             &format!("/host/v1/members/{}/record", segment(membership_id)?),
             &json(request)?,
+            request.idempotency.given(),
         )
     }
 
@@ -399,7 +501,11 @@ impl Host for RestHost {
         &self,
         request: &permguard_host::api::imports::AcceptImportGaps,
     ) -> Result<permguard_host::api::imports::ImportGapsAccepted, Failure> {
-        self.post("/host/v1/imports/gaps/accept", &json(request)?)
+        self.post_keyed(
+            "/host/v1/imports/gaps/accept",
+            &json(request)?,
+            request.idempotency.given(),
+        )
     }
 
     fn plan_member_revoke(
@@ -407,9 +513,10 @@ impl Host for RestHost {
         membership_id: &str,
         request: &PlanMemberRevoke,
     ) -> Result<Planned, Failure> {
-        self.post(
+        self.post_keyed(
             &format!("/host/v1/members/{}/revoke/plan", segment(membership_id)?),
             &json(request)?,
+            request.idempotency.given(),
         )
     }
 
@@ -418,9 +525,10 @@ impl Host for RestHost {
         membership_id: &str,
         request: &RunMemberRevoke,
     ) -> Result<MemberChanged, Failure> {
-        self.post(
+        self.post_keyed(
             &format!("/host/v1/members/{}/revoke/run", segment(membership_id)?),
             &json(request)?,
+            request.idempotency.given(),
         )
     }
 
@@ -431,16 +539,20 @@ impl Host for RestHost {
         ))
     }
 
-    fn join(&self, request: &JoinMembership) -> Result<MemberView, Failure> {
-        self.post("/host/v1/memberships/join", &json(request)?)
-    }
-
     fn replace_control(&self, request: &ReplaceControl) -> Result<ControlReplaced, Failure> {
-        self.post("/host/v1/memberships/control/replace", &json(request)?)
+        self.post_keyed(
+            "/host/v1/memberships/control/replace",
+            &json(request)?,
+            request.idempotency.given(),
+        )
     }
 
     fn release_control(&self, request: &ReleaseControl) -> Result<ControlReleased, Failure> {
-        self.post("/host/v1/memberships/control/release", &json(request)?)
+        self.post_keyed(
+            "/host/v1/memberships/control/release",
+            &json(request)?,
+            request.idempotency.given(),
+        )
     }
 
     fn sync_membership(
@@ -448,9 +560,10 @@ impl Host for RestHost {
         membership_id: &str,
         request: &SyncMembership,
     ) -> Result<MemberView, Failure> {
-        self.post(
+        self.post_keyed(
             &format!("/host/v1/memberships/{}/sync", segment(membership_id)?),
             &json(request)?,
+            request.idempotency.given(),
         )
     }
 
@@ -459,9 +572,10 @@ impl Host for RestHost {
         membership_id: &str,
         request: &VerifyMember,
     ) -> Result<MemberVerification, Failure> {
-        self.post(
+        self.post_keyed(
             &format!("/host/v1/members/{}/verify", segment(membership_id)?),
             &json(request)?,
+            request.idempotency.given(),
         )
     }
 }
@@ -478,6 +592,23 @@ impl RestHost {
         body: &str,
     ) -> Result<T, Failure> {
         crate::rest::call(&self.client, &self.endpoint, "POST", path, Some(body))
+    }
+
+    /// A change, under its idempotency key (`Idempotency-Key`).
+    fn post_keyed<T: for<'de> serde::Deserialize<'de>>(
+        &self,
+        path: &str,
+        body: &str,
+        idempotency_key: &str,
+    ) -> Result<T, Failure> {
+        crate::rest::call_keyed(
+            &self.client,
+            &self.endpoint,
+            "POST",
+            path,
+            Some(body),
+            idempotency_key,
+        )
     }
 }
 
@@ -732,6 +863,34 @@ impl Host for GrpcHost {
         })
     }
 
+    fn attestations(&self) -> Result<AttestationsView, Failure> {
+        let mut client =
+            proto::identity_service_client::IdentityServiceClient::new(self.0.channel());
+        let answer = self
+            .0
+            .run(
+                "ListAttestations",
+                client.list_attestations(proto::ListAttestationsRequest {}),
+            )
+            .map_err(crate::grpc::failure_of)?;
+        Ok(AttestationsView {
+            attestations: answer
+                .attestations
+                .into_iter()
+                .map(|held| AttestationView {
+                    space: held.space,
+                    identifier: held.identifier,
+                    source: held.source,
+                    key: held.key,
+                    authority: held.authority,
+                    expires: held.expires,
+                    x5t_s256: held.x5t_s256,
+                    spiffe_id: held.spiffe_id,
+                })
+                .collect(),
+        })
+    }
+
     fn verify_identity(&self, request: &VerifyIdentity) -> Result<IdentityVerified, Failure> {
         let mut client =
             proto::identity_service_client::IdentityServiceClient::new(self.0.channel());
@@ -741,12 +900,12 @@ impl Host for GrpcHost {
                 "VerifyIdentity",
                 client.verify_identity(proto::VerifyIdentityRequest {
                     address: request.address.clone(),
-                    host_id: request.host_id.clone(),
-                    fingerprint: request.fingerprint.clone(),
+                    identifier: request.identifier.clone(),
                 }),
             )
             .map_err(crate::grpc::failure_of)?;
         Ok(IdentityVerified {
+            identifier: answer.identifier,
             host_id: answer.host_id,
             epoch: answer.epoch,
             fingerprint: answer.fingerprint,
@@ -763,7 +922,7 @@ impl Host for GrpcHost {
             .run(
                 "RotateIdentity",
                 client.rotate_identity(proto::RotateIdentityRequest {
-                    request_id: request.request_id.clone(),
+                    idempotency_key: request.idempotency.given().to_owned(),
                     expected_epoch: request.expected_epoch,
                 }),
             )
@@ -774,74 +933,141 @@ impl Host for GrpcHost {
         })
     }
 
-    fn create_invite(&self, request: &CreateInvite) -> Result<InviteCreated, Failure> {
+    fn plan_authority_trust(&self, request: &PlanAuthorityTrust) -> Result<Planned, Failure> {
+        let mut client =
+            proto::identity_service_client::IdentityServiceClient::new(self.0.channel());
         let answer = self
             .0
             .run(
-                "CreateInvite",
-                self.members_client()
-                    .create_invite(proto::CreateInviteRequest {
-                        request_id: request.request_id.clone(),
+                "PlanAuthorityTrust",
+                client.plan_authority_trust(proto::PlanAuthorityTrustRequest {
+                    idempotency_key: request.idempotency.given().to_owned(),
+                    identity: request.identity.clone(),
+                    reason: request.reason.clone(),
+                }),
+            )
+            .map_err(crate::grpc::failure_of)?;
+        Ok(map::planned(
+            answer.plan_id,
+            answer.plan_digest,
+            answer.expires,
+            answer.revision,
+            &answer.receipt,
+            answer.approvals_required,
+        ))
+    }
+
+    fn run_authority_trust(
+        &self,
+        request: &RunAuthorityTrust,
+    ) -> Result<AuthorityTrusted, Failure> {
+        let receipt = map::raw(&request.receipt).map_err(usage)?;
+        let mut client =
+            proto::identity_service_client::IdentityServiceClient::new(self.0.channel());
+        let answer = self
+            .0
+            .run(
+                "RunAuthorityTrust",
+                client.run_authority_trust(proto::RunAuthorityTrustRequest {
+                    idempotency_key: request.idempotency.given().to_owned(),
+                    receipt,
+                }),
+            )
+            .map_err(crate::grpc::failure_of)?;
+        Ok(AuthorityTrusted {
+            receipt: map::receipt(answer.receipt),
+            identity: answer.identity,
+            previous: answer.previous,
+        })
+    }
+
+    fn create_grant(&self, request: &CreateGrant) -> Result<GrantChanged, Failure> {
+        let answer = self
+            .0
+            .run(
+                "CreateGrant",
+                self.grants_client()
+                    .create_grant(proto::CreateGrantRequest {
+                        parent: request.parent.clone(),
+                        prefix: request.prefix.clone(),
                         selector: request.selector.clone(),
                         tasks: request.tasks.iter().map(map::task_out).collect(),
+                        approval: request.approval.clone(),
+                        auto_approve_limit: request.auto_approve_limit,
+                        max_instances: request.max_instances,
+                        max_depth: request.max_depth,
                         expires: request.expires.clone(),
-                        expected_fingerprint: request.expected_fingerprint.clone(),
                         min_assurance: request.min_assurance.clone(),
-                        max_uses: Some(request.max_uses),
-                        name: request.name.clone(),
-                        groups: request
-                            .groups
-                            .clone()
-                            .map(|names| proto::MemberGroups { names }),
+                        idempotency_key: request.idempotency.given().to_owned(),
                     }),
             )
             .map_err(crate::grpc::failure_of)?;
-        Ok(InviteCreated {
-            receipt: map::receipt(answer.receipt),
-            invite_id: answer.invite_id,
-            token: map::b64(&answer.token),
-            expires: answer.expires,
-            authority: answer.authority.map(|authority| {
-                permguard_host::api::members::AuthorityView {
-                    issuer: authority.issuer,
-                    audience: authority.audience,
-                }
-            }),
-        })
+        Ok(grant_changed_in(answer))
     }
 
-    fn invites(&self) -> Result<Invites, Failure> {
+    fn grants(
+        &self,
+        status: Option<&str>,
+        page_size: Option<u32>,
+        page_token: Option<&str>,
+    ) -> Result<Grants, Failure> {
         let answer = self
             .0
             .run(
-                "ListInvites",
-                self.members_client()
-                    .list_invites(proto::ListInvitesRequest {}),
+                "ListGrants",
+                self.grants_client().list_grants(proto::ListGrantsRequest {
+                    status: status.unwrap_or_default().to_owned(),
+                    page_size: page_size.unwrap_or_default(),
+                    page_token: page_token.unwrap_or_default().to_owned(),
+                }),
             )
             .map_err(crate::grpc::failure_of)?;
-        Ok(Invites {
-            invites: answer.invites.into_iter().map(map::invite_in).collect(),
+        Ok(Grants {
+            grants: answer.grants.into_iter().map(grant_in).collect(),
+            next_page_token: answer.next_page_token,
         })
     }
 
-    fn delete_invite(&self, invite_id: &str, request_id: &str) -> Result<InviteDeleted, Failure> {
+    fn grant(&self, grant_id: &str) -> Result<GrantView, Failure> {
         let answer = self
             .0
             .run(
-                "DeleteInvite",
-                self.members_client()
-                    .delete_invite(proto::DeleteInviteRequest {
-                        invite_id: invite_id.to_owned(),
-                        request_id: request_id.to_owned(),
-                    }),
+                "GetGrant",
+                self.grants_client().get_grant(proto::GetGrantRequest {
+                    grant_id: grant_id.to_owned(),
+                }),
             )
             .map_err(crate::grpc::failure_of)?;
-        Ok(InviteDeleted {
-            receipt: map::receipt(answer.receipt),
-        })
+        Ok(grant_in(answer.grant.unwrap_or_default()))
     }
 
-    fn members(&self, status: Option<&str>) -> Result<Members, Failure> {
+    fn change_grant(
+        &self,
+        grant_id: &str,
+        change: GrantChangeKind,
+        request: &ChangeGrant,
+    ) -> Result<GrantChanged, Failure> {
+        let asked = proto::GrantChangeRequest {
+            grant_id: grant_id.to_owned(),
+            expected_revision: request.expected_revision,
+            idempotency_key: request.idempotency.given().to_owned(),
+        };
+        let mut client = self.grants_client();
+        let answer = match change {
+            GrantChangeKind::Suspend => self.0.run("SuspendGrant", client.suspend_grant(asked)),
+            GrantChangeKind::Resume => self.0.run("ResumeGrant", client.resume_grant(asked)),
+            GrantChangeKind::Revoke => self.0.run("RevokeGrant", client.revoke_grant(asked)),
+        }
+        .map_err(crate::grpc::failure_of)?;
+        Ok(grant_changed_in(answer))
+    }
+
+    fn members(
+        &self,
+        status: Option<&str>,
+        page_size: Option<u32>,
+        page_token: Option<&str>,
+    ) -> Result<Members, Failure> {
         let answer = self
             .0
             .run(
@@ -849,11 +1075,14 @@ impl Host for GrpcHost {
                 self.members_client()
                     .list_members(proto::ListMembersRequest {
                         status: status.unwrap_or_default().to_owned(),
+                        page_size: page_size.unwrap_or_default(),
+                        page_token: page_token.unwrap_or_default().to_owned(),
                     }),
             )
             .map_err(crate::grpc::failure_of)?;
         Ok(Members {
             members: answer.members.into_iter().map(map::member_in).collect(),
+            next_page_token: answer.next_page_token,
         })
     }
 
@@ -909,7 +1138,7 @@ impl Host for GrpcHost {
                 self.members_client()
                     .approve_member(proto::ApproveMemberRequest {
                         membership_id: membership_id.to_owned(),
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                         expected_revision: request.expected_revision,
                         narrow: request.narrow.as_ref().map(map::scope_out),
                         lease_policy: request.lease_policy.as_ref().map(map::lease_out),
@@ -923,7 +1152,7 @@ impl Host for GrpcHost {
             )
             .map_err(crate::grpc::failure_of)?;
         Ok(map::changed(
-            answer.receipt,
+            answer.answer,
             answer.status,
             answer.epoch,
             &answer.manifest,
@@ -937,9 +1166,9 @@ impl Host for GrpcHost {
         request: &ChangeMember,
     ) -> Result<MemberChanged, Failure> {
         let mut client = self.members_client();
-        let (id, request_id, revision, reason) = (
+        let (id, idempotency_key, revision, reason) = (
             membership_id.to_owned(),
-            request.request_id.clone(),
+            request.idempotency.given().to_owned(),
             request.expected_revision,
             request.reason.clone(),
         );
@@ -950,48 +1179,48 @@ impl Host for GrpcHost {
                     "RejectMember",
                     client.reject_member(proto::RejectMemberRequest {
                         membership_id: id,
-                        request_id,
+                        idempotency_key,
                         expected_revision: revision,
                         reason,
                     }),
                 )
-                .map(|a| (a.receipt, a.status, a.epoch, a.manifest)),
+                .map(|a| (a.answer, a.status, a.epoch, a.manifest)),
             Change::Suspend => self
                 .0
                 .run(
                     "SuspendMember",
                     client.suspend_member(proto::SuspendMemberRequest {
                         membership_id: id,
-                        request_id,
+                        idempotency_key,
                         expected_revision: revision,
                         reason,
                     }),
                 )
-                .map(|a| (a.receipt, a.status, a.epoch, a.manifest)),
+                .map(|a| (a.answer, a.status, a.epoch, a.manifest)),
             Change::Resume => self
                 .0
                 .run(
                     "ResumeMember",
                     client.resume_member(proto::ResumeMemberRequest {
                         membership_id: id,
-                        request_id,
+                        idempotency_key,
                         expected_revision: revision,
                         reason,
                     }),
                 )
-                .map(|a| (a.receipt, a.status, a.epoch, a.manifest)),
+                .map(|a| (a.answer, a.status, a.epoch, a.manifest)),
             Change::Fence => self
                 .0
                 .run(
                     "FenceMember",
                     client.fence_member(proto::FenceMemberRequest {
                         membership_id: id,
-                        request_id,
+                        idempotency_key,
                         expected_revision: revision,
                         reason,
                     }),
                 )
-                .map(|a| (a.receipt, a.status, a.epoch, a.manifest)),
+                .map(|a| (a.answer, a.status, a.epoch, a.manifest)),
         }
         .map_err(crate::grpc::failure_of)?;
         Ok(map::changed(answer.0, answer.1, answer.2, &answer.3))
@@ -1009,7 +1238,7 @@ impl Host for GrpcHost {
                 self.members_client()
                     .change_member_record(proto::ChangeMemberRecordRequest {
                         membership_id: membership_id.to_owned(),
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                         expected_revision: request.expected_revision,
                         name: request.name.clone(),
                         groups: request
@@ -1020,7 +1249,7 @@ impl Host for GrpcHost {
             )
             .map_err(crate::grpc::failure_of)?;
         Ok(map::changed(
-            answer.receipt,
+            answer.answer,
             answer.status,
             answer.epoch,
             &answer.manifest,
@@ -1037,7 +1266,7 @@ impl Host for GrpcHost {
                 "AcceptImportGaps",
                 self.members_client()
                     .accept_import_gaps(proto::AcceptImportGapsRequest {
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                         resource: request.resource.clone(),
                         origin: request.origin.clone(),
                         run: request.run.clone(),
@@ -1063,7 +1292,7 @@ impl Host for GrpcHost {
                 self.members_client()
                     .plan_member_revoke(proto::PlanMemberRevokeRequest {
                         membership_id: membership_id.to_owned(),
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                         reason: request.reason.clone(),
                         expected_revision: request.expected_revision,
                     }),
@@ -1092,13 +1321,13 @@ impl Host for GrpcHost {
                 self.members_client()
                     .run_member_revoke(proto::RunMemberRevokeRequest {
                         membership_id: membership_id.to_owned(),
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                         receipt,
                     }),
             )
             .map_err(crate::grpc::failure_of)?;
         Ok(map::changed(
-            answer.receipt,
+            answer.answer,
             answer.status,
             answer.epoch,
             &answer.manifest,
@@ -1121,69 +1350,15 @@ impl Host for GrpcHost {
         })
     }
 
-    fn join(&self, request: &JoinMembership) -> Result<MemberView, Failure> {
-        let token = map::raw(&request.token).map_err(usage)?;
-        let answer = self
-            .0
-            .run(
-                "JoinMembership",
-                self.members_client()
-                    .join_membership(proto::JoinMembershipRequest {
-                        request_id: request.request_id.clone(),
-                        coordinator: Some(proto::MembershipCoordinator {
-                            address: request.coordinator.address.clone(),
-                            host_id: request.coordinator.host_id.clone(),
-                            fingerprint: request.coordinator.fingerprint.clone(),
-                            authority: request.coordinator.authority.clone().map(|authority| {
-                                proto::MembershipAuthority {
-                                    issuer: authority.issuer,
-                                    audience: authority.audience,
-                                }
-                            }),
-                        }),
-                        invite_id: request.invite_id.clone(),
-                        token,
-                        requested: Some(map::scope_out(&request.requested)),
-                        name: request.name.clone(),
-                        groups: request
-                            .groups
-                            .clone()
-                            .map(|names| proto::MemberGroups { names }),
-                    }),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        Ok(map::member_in(answer.member.unwrap_or_default()))
-    }
-
     fn replace_control(&self, request: &ReplaceControl) -> Result<ControlReplaced, Failure> {
-        let token = map::raw(&request.token).map_err(usage)?;
         let answer = self
             .0
             .run(
                 "ReplaceControl",
                 self.members_client()
                     .replace_control(proto::ReplaceControlRequest {
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                         reason: request.reason.clone(),
-                        coordinator: Some(proto::MembershipCoordinator {
-                            address: request.coordinator.address.clone(),
-                            host_id: request.coordinator.host_id.clone(),
-                            fingerprint: request.coordinator.fingerprint.clone(),
-                            authority: request.coordinator.authority.clone().map(|authority| {
-                                proto::MembershipAuthority {
-                                    issuer: authority.issuer,
-                                    audience: authority.audience,
-                                }
-                            }),
-                        }),
-                        invite_id: request.invite_id.clone(),
-                        token,
-                        requested: Some(map::scope_out(&request.requested)),
-                        name: request.name.clone(),
-                        groups: request
-                            .groups
-                            .clone()
-                            .map(|names| proto::MemberGroups { names }),
                         drain_timeout_seconds: request.drain_timeout_seconds,
                         abandon_unshipped: request.abandon_unshipped,
                     }),
@@ -1201,7 +1376,7 @@ impl Host for GrpcHost {
                     acknowledged_through: stream.acknowledged_through,
                 })
                 .collect(),
-            joined: map::member_in(answer.joined.unwrap_or_default()),
+            joined: answer.joined.into_iter().map(map::member_in).collect(),
         })
     }
 
@@ -1212,7 +1387,7 @@ impl Host for GrpcHost {
                 "ReleaseControl",
                 self.members_client()
                     .release_control(proto::ReleaseControlRequest {
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                         reason: request.reason.clone(),
                     }),
             )
@@ -1234,7 +1409,7 @@ impl Host for GrpcHost {
                 self.members_client()
                     .sync_membership(proto::SyncMembershipRequest {
                         membership_id: membership_id.to_owned(),
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                     }),
             )
             .map_err(crate::grpc::failure_of)?;
@@ -1253,7 +1428,7 @@ impl Host for GrpcHost {
                 self.members_client()
                     .verify_member(proto::VerifyMemberRequest {
                         membership_id: membership_id.to_owned(),
-                        request_id: request.request_id.clone(),
+                        idempotency_key: request.idempotency.given().to_owned(),
                     }),
             )
             .map_err(crate::grpc::failure_of)?;
@@ -1273,6 +1448,12 @@ impl GrpcHost {
         &self,
     ) -> proto::membership_service_client::MembershipServiceClient<crate::grpc::AuthChannel> {
         proto::membership_service_client::MembershipServiceClient::new(self.0.channel())
+    }
+
+    fn grants_client(
+        &self,
+    ) -> proto::grant_service_client::GrantServiceClient<crate::grpc::AuthChannel> {
+        proto::grant_service_client::GrantServiceClient::new(self.0.channel())
     }
 
     fn evidence_client(
@@ -1330,7 +1511,6 @@ fn status_of(answer: proto::GetStatusResponse) -> StatusView {
                 name: listener.name,
                 class: listener.class,
                 authentication: listener.authentication,
-                client_allow: listener.client_allow,
                 tls_min_version: listener.tls_min_version,
             })
             .collect(),
@@ -1354,11 +1534,11 @@ mod tests {
         let stream = StreamName {
             plane: "data",
             stream_type: "decisions",
-            resource: "plane/data/zone/z%1/ledger/l#1?x=&y",
+            resource: "plane/data/tenant/application/profile/native/zone/z%1/ledger/l#1?x=&y",
         };
         assert_eq!(
             stream_path(&stream, "frontier").expect("a path"),
-            "/host/v1/streams/data/decisions/frontier?resource=plane%2Fdata%2Fzone%2Fz%251%2Fledger%2Fl%231%3Fx%3D%26y"
+            "/host/v1/streams/data/decisions/frontier?resource=plane%2Fdata%2Ftenant%2Fapplication%2Fprofile%2Fnative%2Fzone%2Fz%251%2Fledger%2Fl%231%3Fx%3D%26y"
         );
         for plane in ["a/b", "..", "", "a%2Fb", "a?b", "a b", "a\r\nX: y", "à"] {
             let bad = StreamName { plane, ..stream };
@@ -1372,5 +1552,75 @@ mod tests {
             })
             .is_err()
         );
+    }
+}
+
+/// Which change of a grant a call asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantChangeKind {
+    Suspend,
+    Resume,
+    Revoke,
+}
+
+impl GrantChangeKind {
+    /// The route's last segment.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Suspend => "suspend",
+            Self::Resume => "resume",
+            Self::Revoke => "revoke",
+        }
+    }
+}
+
+fn grant_in(grant: proto::Grant) -> GrantView {
+    GrantView {
+        grant_id: grant.grant_id,
+        parent: grant.parent,
+        prefix: grant.prefix,
+        selector: grant.selector,
+        tasks: grant.tasks.into_iter().map(map::task_in).collect(),
+        approval: grant.approval,
+        auto_approve_limit: grant.auto_approve_limit,
+        max_instances: grant.max_instances,
+        max_depth: grant.max_depth,
+        expires: grant.expires,
+        min_assurance: grant.min_assurance,
+        status: grant.status,
+        revision: grant.revision,
+        created_at: grant.created_at,
+        created_by: grant.created_by,
+        issuer: grant.issuer,
+    }
+}
+
+/// Every membership of `status`, every page of `GET /host/v1/members` read in turn.
+pub fn every_member(host: &dyn Host, status: Option<&str>) -> Result<Members, Failure> {
+    let mut members = Vec::new();
+    let mut page_token = String::new();
+    loop {
+        let page = host.members(
+            status,
+            None,
+            (!page_token.is_empty()).then_some(page_token.as_str()),
+        )?;
+        members.extend(page.members);
+        if page.next_page_token.is_empty() {
+            return Ok(Members {
+                members,
+                next_page_token: String::new(),
+            });
+        }
+        page_token = page.next_page_token;
+    }
+}
+
+fn grant_changed_in(answer: proto::GrantResponse) -> GrantChanged {
+    GrantChanged {
+        answer: map::answer_in(answer.answer),
+        grant: grant_in(answer.grant.unwrap_or_default()),
+        grants_affected: answer.grants_affected,
+        memberships_affected: answer.memberships_affected,
     }
 }

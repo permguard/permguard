@@ -24,18 +24,19 @@ impl Drop for Dormancy {
 }
 
 /// Runs the pass now and every [`PASS`] until the handle is dropped.
-pub fn drive(coordinating: Arc<Coordinating>, jobs: permguard_host::jobs::Jobs) -> Dormancy {
+pub fn drive(coordinating: Vec<Arc<Coordinating>>, jobs: permguard_host::jobs::Jobs) -> Dormancy {
     Dormancy(tokio::spawn(async move {
         let mut interval = tokio::time::interval(PASS);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
-            let (passing, jobs) = (Arc::clone(&coordinating), jobs.clone());
+            let (passing, jobs) = (coordinating.clone(), jobs.clone());
             // One instance applies dormancy a pass: the job's lease (WP-28.2).
             match tokio::task::spawn_blocking(move || {
                 let mut moved = 0;
                 jobs.run(JOB, PASS, &mut || {
-                    moved = passing.dormancy_due();
+                    // Each Control Plane's space, its own members.
+                    moved = passing.iter().map(|side| side.dormancy_due()).sum();
                     true
                 });
                 moved

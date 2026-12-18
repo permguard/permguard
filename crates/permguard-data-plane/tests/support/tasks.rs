@@ -40,8 +40,10 @@ pub struct Held {
     pub unpinned: Vec<String>,
     /// Every progress report a session carried, by task id (WP-7.2d).
     pub reported: Reported,
-    /// How long every read (not a listing) stalls before it is answered.
-    pub slow: Option<std::time::Duration>,
+    /// A gate every read (not a listing) waits at before it is answered, held shut until the test
+    /// closes it: a read stalls for as long as the test says, never for a time a loaded machine
+    /// might outlast.
+    pub stalled: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl MirrorTasks for Held {
@@ -91,7 +93,7 @@ impl MirrorTasks for Held {
                     incomplete: self.incomplete || self.partial.contains(&task.task_id),
                     unpinned: self.unpinned.contains(&task.task_id),
                     reported: Arc::clone(&self.reported),
-                    slow: self.slow,
+                    stalled: self.stalled.clone(),
                 }))
             };
         Box::pin(std::future::ready(opened))
@@ -106,7 +108,7 @@ struct Session {
     incomplete: bool,
     unpinned: bool,
     reported: Reported,
-    slow: Option<std::time::Duration>,
+    stalled: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl MirrorSession for Session {
@@ -121,9 +123,9 @@ impl MirrorSession for Session {
         Box::pin(std::future::ready(Ok(())))
     }
 
-    fn ring(&self) -> Option<permguard_host::composition::PinnedRing> {
+    fn ring(&self) -> Option<permguard_host::composition::VerifiedRing> {
         // The ledgers of these tests hold no history yet: nothing is verified under it.
-        (!self.unpinned).then(|| permguard_host::composition::PinnedRing {
+        (!self.unpinned).then(|| permguard_host::composition::VerifiedRing {
             epoch: 1,
             key_set_digest: [3; 32],
             binding: b"binding".to_vec(),
@@ -137,13 +139,14 @@ impl MirrorSession for Session {
         let asked = Arc::clone(&self.asked);
         let only = self.only.clone();
         let incomplete = self.incomplete;
-        let stall = self.slow.filter(|_| {
+        let stall = self.stalled.clone().filter(|_| {
             MirrorRequest::decode(&body)
                 .is_ok_and(|request| request.operation != MirrorOperation::ListLedgers)
         });
         Box::pin(async move {
-            if let Some(stall) = stall {
-                tokio::time::sleep(stall).await;
+            if let Some(gate) = stall {
+                // Shut until the test closes it: then every wait ends, at once.
+                let _ = gate.acquire().await;
             }
             tokio::task::spawn_blocking(move || {
                 answer(&url, &task, &asked, &body, only.as_deref(), incomplete)
@@ -181,16 +184,26 @@ fn answer(
             url,
             &TlsOptions::default(),
             Box::new(permguard_client::narrate::Silent),
+            None,
         )
         .map_err(failed)?;
         let mut ledgers = Vec::new();
         // Every ledger the catalog holds, by ids, whatever the cut: a mirrored ledger it no
         // longer holds was deleted (BUG-0192).
         let mut existing = std::collections::BTreeSet::new();
-        for zone in catalog
-            .list_zones(None, None)
-            .map_err(|f| failed(f.detail))?
-        {
+        let mut zones = Vec::new();
+        let mut token = String::new();
+        loop {
+            let page = catalog
+                .list_zones(None, Some(token.as_str()))
+                .map_err(|f| failed(f.detail))?;
+            zones.extend(page.zones);
+            if page.next_page_token.is_empty() {
+                break;
+            }
+            token = page.next_page_token;
+        }
+        for zone in zones {
             for ledger in catalog
                 .list_ledgers(&zone.id, None, None)
                 .map_err(|f| failed(f.detail))?
@@ -200,6 +213,7 @@ fn answer(
                     continue;
                 }
                 ledgers.push(ListedLedger {
+                    tenant: permguard_core::identifier::Tenant::Application,
                     zone_id: zone.id.clone(),
                     zone_name: zone.name.clone(),
                     ledger_id: ledger.id,
@@ -222,6 +236,7 @@ fn answer(
                     .collect()
             });
         return ListLedgersAnswer {
+            fences: None,
             ledgers,
             complete: !incomplete,
             deleted,

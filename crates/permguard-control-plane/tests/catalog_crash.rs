@@ -20,6 +20,7 @@
 
 #![allow(clippy::expect_used)]
 
+use permguard_core::idempotency::Idempotency;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -58,7 +59,11 @@ const HITS: u64 = 8;
 
 fn actor() -> Actor {
     Actor::Authenticated(ActorContext::new(
-        Principal::new("spiffe://acme/operator").expect("a principal"),
+        Principal::of_subject(
+            "https://authority.test",
+            "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/operator",
+        )
+        .expect("a principal"),
         Credential::Certificate,
         None,
     ))
@@ -89,6 +94,7 @@ impl Plane {
         .expect("the changes a crash left open are resolved");
         Self {
             facade: CatalogFacade {
+                fences: open_fences(),
                 catalog,
                 recorder: None,
                 disclosure: Disclosure::Full,
@@ -99,23 +105,37 @@ impl Plane {
                 mutations: Some(mutations),
                 exports: None,
                 ledgers: None,
+                witness: None,
             },
             engine,
         }
     }
 
-    /// The script, each change under a request id of its own: the zone as it ends, the id of
+    /// The script, each change under an idempotency key of its own: the zone as it ends, the id of
     /// the ledger it deleted, and whether the deletion was answered with the ledger. A `retry`
     /// accepts `not_found` for it: the first attempt's deletion landed and its answer was lost.
     async fn script(&self, retry: bool) -> Result<(Zone, String, bool), String> {
         let (facade, actor) = (&self.facade, actor());
         let said = |step: &str, refused: Refusal| format!("{step}: {refused:?}");
-        let zone = zones::create(facade, &actor, "delivery", "request-1")
-            .await
-            .map_err(|refused| said("the zone's creation", refused))?;
-        let ledger = ledgers::create(facade, &actor, &zone.id, "policies", "request-2")
-            .await
-            .map_err(|refused| said("the ledger's creation", refused))?;
+        let zone = zones::create(
+            facade,
+            &actor,
+            "delivery",
+            permguard_core::identifier::Tenant::Application,
+            &Idempotency::keyed("request-1"),
+        )
+        .await
+        .map_err(|refused| said("the zone's creation", refused))?
+        .zone;
+        let ledger = ledgers::create(
+            facade,
+            &actor,
+            &zone.id,
+            "policies",
+            &Idempotency::keyed("request-2"),
+        )
+        .await
+        .map_err(|refused| said("the ledger's creation", refused))?;
         let renamed = ledgers::rename(
             facade,
             &actor,
@@ -123,7 +143,7 @@ impl Plane {
             &ledger.id,
             "rules",
             ledger.revision,
-            "request-3",
+            &Idempotency::keyed("request-3"),
         )
         .await
         .map_err(|refused| said("the ledger's rename", refused))?;
@@ -133,7 +153,7 @@ impl Plane {
             &zone.id,
             &ledger.id,
             renamed.revision,
-            "request-4",
+            &Idempotency::keyed("request-4"),
         )
         .await
         {
@@ -152,10 +172,11 @@ impl Plane {
             &zone.id,
             "delivery-eu",
             zone.revision,
-            "request-5",
+            &Idempotency::keyed("request-5"),
         )
         .await
-        .map_err(|refused| said("the zone's rename", refused))?;
+        .map_err(|refused| said("the zone's rename", refused))?
+        .zone;
         Ok((zone, ledger.id, answered))
     }
 }
@@ -255,7 +276,9 @@ fn a_catalog_change_interrupted_at_every_step_recovers() {
                 lost += 1;
             }
             let catalog = &plane.facade.catalog;
-            let zones = catalog.list_zones().expect("the zones read");
+            let zones = catalog
+                .list_zones(permguard_core::identifier::Tenant::Application)
+                .expect("the zones read");
             assert_eq!(zones.len(), 1, "{point} pass {hit}: one zone");
             assert_eq!(
                 (zones[0].id.as_str(), zones[0].revision),
@@ -263,13 +286,20 @@ fn a_catalog_change_interrupted_at_every_step_recovers() {
             );
             assert!(
                 catalog
-                    .list_ledgers(&Selector::Id(zone.id.clone()))
+                    .list_ledgers(
+                        permguard_core::identifier::Tenant::Application,
+                        &Selector::Id(zone.id.clone())
+                    )
                     .expect("the ledgers read")
                     .is_empty(),
                 "{point} pass {hit}: the ledger was deleted"
             );
             let tombstone = catalog
-                .ledger_tombstone(&zone.id, &deleted)
+                .ledger_tombstone(
+                    permguard_core::identifier::Tenant::Application,
+                    &zone.id,
+                    &deleted,
+                )
                 .expect("the tombstone reads")
                 .unwrap_or_else(|| panic!("{point} pass {hit}: the deleted ledger left none"));
             assert_eq!(
@@ -297,4 +327,25 @@ fn a_catalog_change_interrupted_at_every_step_recovers() {
         answered > lost,
         "the deletion was answered {answered} times and refused {lost}"
     );
+}
+
+/// Every tenant open, on fences of a fresh directory of their own: this test is about something
+/// else than fences.
+fn open_fences() -> std::sync::Arc<permguard_control_plane::fences::Fences> {
+    let directory = std::env::temp_dir().join(format!(
+        "permguard-fences-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::sync::Arc::new(permguard_control_plane::fences::Fences {
+        store: std::sync::Arc::new(permguard_control_plane::fences::FileFences::new(directory)),
+        ack_timeout: std::time::Duration::from_secs(300),
+        max_clock_skew: std::time::Duration::from_secs(30),
+        dual_control: false,
+        metrics: permguard_core::metrics::Metrics::none(),
+        recorder: None,
+        mutations: None,
+        authorization: std::sync::Arc::new(permguard_host::composition::Authorization::permissive()),
+        catalog: None,
+    })
 }

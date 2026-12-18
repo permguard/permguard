@@ -17,6 +17,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_core::idempotency::Idempotency;
 use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::{Actor, Principal, Resource, operations};
@@ -59,7 +60,7 @@ pub struct ApprovalView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanView {
     pub plan_id: String,
-    /// `grant.revoke`, `keys.revoke`, `membership.revoke` or `identity.reset`.
+    /// `grant.revoke`, `keys.revoke`, `membership.revoke`, `identity.reset` or `authority.trust`.
     pub operation: String,
     pub target: String,
     pub revision: u64,
@@ -86,8 +87,10 @@ pub struct PlanList {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovePlan {
-    #[serde(default)]
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
 }
 
 /// What an approval answers.
@@ -164,18 +167,97 @@ impl Standing<'_> {
 
     /// How many distinct principals hold an approval of `plan` that stands at `now`.
     pub fn count(&self, plan: &Plan, now: u64) -> u64 {
-        let standing: std::collections::BTreeSet<&str> = plan
+        let standing: std::collections::BTreeSet<(&str, Option<&str>)> = plan
             .approvals
             .iter()
             .filter(|approval| self.stands(approval, now))
-            .map(|approval| approval.principal.as_str())
+            .map(|approval| (approval.principal.as_str(), approval.issuer.as_deref()))
             .collect();
         standing.len() as u64
     }
 }
 
+/// Whether `principal` may approve `plan` at `now`, as every approval of `operations.dual_control`
+/// is judged (WP-3.9): a plan neither run nor expired, never by its planner, once by each
+/// principal while its approval stands, and none past the approvals it requires. What the Host's
+/// plans and the Authority Plane's changes under dual control both decide an approval by.
+pub fn judge_approval(
+    plan: &Plan,
+    consumed: bool,
+    (name, issuer): (&str, Option<&str>),
+    now: u64,
+    standing: &Standing<'_>,
+) -> Result<(), Refusal> {
+    if consumed {
+        return Err(Refusal::new(
+            ErrorClass::Conflict,
+            codes::host::PLAN_EXPIRED,
+            "this plan was already run",
+        ));
+    }
+    if plan.expires <= now {
+        return Err(Refusal::new(
+            ErrorClass::Conflict,
+            codes::host::PLAN_EXPIRED,
+            "this plan has expired",
+        ));
+    }
+    if plan.principal == name && plan.issuer.as_deref() == issuer {
+        return Err(Refusal::new(
+            ErrorClass::Conflict,
+            codes::host::PLAN_SELF_APPROVAL,
+            "the planner cannot approve its own plan",
+        ));
+    }
+    // An approval that lapsed counts for nothing: its principal may approve again.
+    if plan.approvals.iter().any(|held| {
+        held.principal == name && held.issuer.as_deref() == issuer && standing.stands(held, now)
+    }) {
+        return Err(Refusal::new(
+            ErrorClass::Conflict,
+            codes::host::PLAN_APPROVAL_REFUSED,
+            "this principal approved the plan already",
+        ));
+    }
+    if standing.count(plan, now) >= plan.approvals_required {
+        return Err(Refusal::new(
+            ErrorClass::Conflict,
+            codes::host::PLAN_APPROVAL_REFUSED,
+            "the plan holds every approval it requires",
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses `plan` while it holds fewer approvals that stand at `now` than it requires: what a
+/// run reads before it changes anything (BUG-0099).
+pub fn approvals_stand(plan: &Plan, now: u64, standing: &Standing<'_>) -> Result<(), Refusal> {
+    let standing_now = standing.count(plan, now);
+    if standing_now >= plan.approvals_required {
+        return Ok(());
+    }
+    let lapsed = plan.approvals.len() as u64 - standing_now.min(plan.approvals.len() as u64);
+    Err(Refusal::new(
+        ErrorClass::Conflict,
+        codes::host::PLAN_APPROVALS_MISSING,
+        if lapsed > 0 {
+            format!(
+                "the plan requires {} approval(s) and holds {standing_now} that still stand: \
+                 {lapsed} lapsed, older than the approval ttl or made with an access token no \
+                 longer valid; ask for a fresh approval",
+                plan.approvals_required
+            )
+        } else {
+            format!(
+                "the plan requires {} approval(s) and holds {standing_now}",
+                plan.approvals_required
+            )
+        },
+    ))
+}
+
 /// The entry of `actor`'s access token in its status list, when it acted by one.
-fn token_entry(actor: &Actor) -> Option<TokenEntry> {
+pub fn token_entry(actor: &Actor) -> Option<TokenEntry> {
     match actor {
         Actor::Authenticated(context) => context.token().map(|token| TokenEntry {
             uri: token.list_uri.clone(),
@@ -190,8 +272,8 @@ fn grant_of(kind: &str) -> Option<&'static str> {
     match kind {
         KEYS_REVOKE => Some(operations::KEYS_ADMIN),
         MEMBERSHIP_REVOKE => Some(operations::MEMBERSHIP_ADMIN),
-        IDENTITY_RESET => Some(operations::IDENTITY_ADMIN),
-        plan::GC_OBJECTS => Some(operations::GC_MANAGE),
+        IDENTITY_RESET | plan::AUTHORITY_TRUST => Some(operations::IDENTITY_ADMIN),
+        plan::GC_OBJECTS | plan::GC_TENANT => Some(operations::GC_MANAGE),
         _ => None,
     }
 }
@@ -202,6 +284,7 @@ fn approval_of(kind: &str) -> Option<&'static str> {
         KEYS_REVOKE => Some("keys.revoke.approve"),
         MEMBERSHIP_REVOKE => Some("members.revoke.approve"),
         IDENTITY_RESET => Some("identity.reset.approve"),
+        plan::AUTHORITY_TRUST => Some("authority.trust.approve"),
         _ => None,
     }
 }
@@ -294,8 +377,7 @@ pub fn sign_plan(
     // An offline plan names no authenticated planner, so the planner counts for nobody: under
     // dual control it takes one approval more, each by a distinct principal (BUG-0100).
     let base = plan::approvals_required(issue.kind, dual_control);
-    let approvals_required =
-        base + u64::from(base > 0 && issue.principal.as_str() == plan::OFFLINE_PLANNER);
+    let approvals_required = base + u64::from(base > 0 && *issue.principal == Principal::Offline);
     let expires = now.saturating_add(plan::lifetime(approvals_required).as_secs());
     let plan_digest =
         plan::plan_digest(issue.kind, &issue.target, issue.revision, issue.parameters);
@@ -304,7 +386,8 @@ pub fn sign_plan(
         operation: issue.kind.to_owned(),
         target: issue.target.clone(),
         revision: issue.revision,
-        principal: issue.principal.as_str().to_owned(),
+        principal: issue.principal.to_string(),
+        issuer: issue.principal.issuer().map(str::to_owned),
         plan_digest: plan_digest.clone(),
         expires,
         nonce: bytes16(&nonce)?,
@@ -327,7 +410,8 @@ pub fn sign_plan(
         revision: issue.revision,
         digest: plan_digest.to_string(),
         expires,
-        principal: issue.principal.as_str().to_owned(),
+        principal: issue.principal.to_string(),
+        issuer: issue.principal.issuer().map(str::to_owned),
         kind: issue.kind.to_owned(),
         receipt: encoded.clone(),
         approvals_required,
@@ -388,27 +472,7 @@ pub fn held_plan(
             "the receipt presented is not the one the plan step answered",
         ));
     }
-    let standing_now = standing.count(&plan, now);
-    if standing_now < plan.approvals_required {
-        let lapsed = plan.approvals.len() as u64 - standing_now.min(plan.approvals.len() as u64);
-        return Err(Refusal::new(
-            ErrorClass::Conflict,
-            codes::host::PLAN_APPROVALS_MISSING,
-            if lapsed > 0 {
-                format!(
-                    "the plan requires {} approval(s) and holds {standing_now} that still stand: \
-                     {lapsed} lapsed, older than the approval ttl or made with an access token \
-                     no longer valid; ask for a fresh approval",
-                    plan.approvals_required
-                )
-            } else {
-                format!(
-                    "the plan requires {} approval(s) and holds {standing_now}",
-                    plan.approvals_required
-                )
-            },
-        ));
-    }
+    approvals_stand(&plan, now, standing)?;
     Ok(plan)
 }
 
@@ -429,7 +493,7 @@ pub fn consume_plan(
             domain: replay::DOMAIN,
             operation: "plan.consume",
             action: AUDIT_CONSUMED,
-            initiator: Initiator::System(principal.as_str().to_owned()),
+            initiator: Initiator::System(principal.to_string()),
             request: None,
             target: target.clone(),
         },
@@ -581,7 +645,13 @@ impl HostApi {
                 })
             })
             .map(|(plan, consumed)| {
-                view(&plan, consumed, now, principal.as_str(), &self.standing())
+                view(
+                    &plan,
+                    consumed,
+                    now,
+                    &principal.to_string(),
+                    &self.standing(),
+                )
             })
             .filter(|view| status.is_none_or(|status| view.status == status))
             .collect();
@@ -615,7 +685,7 @@ impl HostApi {
         };
         let grant = grant_of(&held.kind).ok_or_else(unknown)?;
         let operation = approval_of(&held.kind).ok_or_else(unknown)?;
-        let admitted = self.admit(actor, grant)?;
+        let admitted = self.admit_host(actor, grant)?;
         let signer = self.keys.ring(HOST_OPERATIONS).ok_or_else(|| {
             Refusal::new(
                 ErrorClass::Unavailable,
@@ -625,7 +695,7 @@ impl HostApi {
             )
         })?;
         let mutation = Mutation {
-            request_id: approve.request_id.clone(),
+            idempotency: approve.idempotency.clone(),
             expected_revision: None,
         };
         let now = self.time.now_secs();
@@ -633,48 +703,13 @@ impl HostApi {
         // Whether `principal` may approve `plan` as it stands: what the check reads before the
         // intent, and what the store reads again in the step that records the approval.
         let judge = |plan: &Plan, consumed: bool| -> Result<(), Refusal> {
-            if consumed {
-                return Err(Refusal::new(
-                    ErrorClass::Conflict,
-                    codes::host::PLAN_EXPIRED,
-                    "this plan was already run",
-                ));
-            }
-            if plan.expires <= now {
-                return Err(Refusal::new(
-                    ErrorClass::Conflict,
-                    codes::host::PLAN_EXPIRED,
-                    "this plan has expired",
-                ));
-            }
-            if plan.principal == principal.as_str() {
-                return Err(Refusal::new(
-                    ErrorClass::Conflict,
-                    codes::host::PLAN_SELF_APPROVAL,
-                    "the planner cannot approve its own plan",
-                ));
-            }
-            // An approval that lapsed counts for nothing: its principal may approve again.
-            let standing = self.standing();
-            if plan
-                .approvals
-                .iter()
-                .any(|held| held.principal == principal.as_str() && standing.stands(held, now))
-            {
-                return Err(Refusal::new(
-                    ErrorClass::Conflict,
-                    codes::host::PLAN_APPROVAL_REFUSED,
-                    "this principal approved the plan already",
-                ));
-            }
-            if standing.count(plan, now) >= plan.approvals_required {
-                return Err(Refusal::new(
-                    ErrorClass::Conflict,
-                    codes::host::PLAN_APPROVAL_REFUSED,
-                    "the plan holds every approval it requires",
-                ));
-            }
-            Ok(())
+            judge_approval(
+                plan,
+                consumed,
+                (&principal.to_string(), principal.issuer()),
+                now,
+                &self.standing(),
+            )
         };
         self.transact(
             replay::DOMAIN,
@@ -696,9 +731,10 @@ impl HostApi {
                     let approval = Approval {
                         plan_digest: permguard_objects::digest::Digest::parse(&plan.digest)
                             .map_err(|_| unreachable_reconciliation(operation))?,
-                        principal: admitted.principal.as_str().to_owned(),
+                        principal: admitted.principal.to_string(),
                         approved_at: now,
                         host_id: self.receipt_host_id()?,
+                        issuer: admitted.principal.issuer().map(str::to_owned),
                     };
                     let envelope = signer.sign_approval(&approval).map_err(|error| {
                         Refusal::new(
@@ -708,6 +744,7 @@ impl HostApi {
                         )
                     })?;
                     Ok(PlanApproval {
+                        issuer: approval.issuer,
                         principal: approval.principal,
                         approved_at: now,
                         envelope: URL_SAFE_NO_PAD.encode(envelope),
@@ -736,7 +773,7 @@ impl HostApi {
                             &plan,
                             false,
                             now,
-                            admitted.principal.as_str(),
+                            &admitted.principal.to_string(),
                             &self.standing(),
                         ),
                     },
@@ -751,7 +788,7 @@ impl HostApi {
                         &plan,
                         consumed,
                         now,
-                        admitted.principal.as_str(),
+                        &admitted.principal.to_string(),
                         &self.standing(),
                     ),
                 })

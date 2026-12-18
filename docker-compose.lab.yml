@@ -1,25 +1,32 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 #
-# The Compose lab (TD-3): five topologies, one per profile, each enrolled by the lab's own test
-# authority and each with the assertions it must pass (`scripts/compose-lab.sh`).
+# The Compose lab (TD-3): five topologies of one partition, `permguard://permguard.lab/global/local`,
+# one per profile, each with the assertions it must pass (`scripts/compose-lab.sh`).
 #
-#   all-in-one         one Server with the Control and Data Planes
-#   split-plane        one Control Plane Host and one Data Plane Host
-#   multi-data-plane   one Control Plane Host and two Data Plane Hosts on one ledger
-#   multi-group        two Data Plane groups with disjoint selectors, each its own service
-#   temporal-replicas  two temporal Data Plane Hosts, the coordinator's event store and imports
+#   all-in-one         one Host running every Plane, the development baseline
+#   split-plane        the partition's Planes each on its Host, one Control Plane, one Data Plane
+#   multi-data-plane   the same, two Data Planes on one ledger
+#   multi-group        the same, two Data Planes with disjoint zones
+#   temporal-replicas  the same, two temporal Data Planes, the Control Plane's event store and imports
 #
 # Start one with its name in COMPOSE_PROFILES — the lab's bootstrap reads it from there:
 #
 #   COMPOSE_PROFILES=split-plane docker compose -f docker-compose.lab.yml up -d --wait
 #   COMPOSE_PROFILES=split-plane,observability docker compose -f docker-compose.lab.yml up -d --wait
 #
+# Every split profile starts in the order of `req1-iam-community.md`: the lab's authority, the
+# Platform Plane, the Authority Plane and the rights its administrator gives, the Audit and Inventory
+# Planes, the Control Plane's Host, the catalog, then the Data Planes' Hosts. Each Host makes its identity and its keys on its own volume and gets its
+# certificates from the lab's authority: its own, `…/host/<host_id>`, and one per Plane it runs,
+# each naming that Plane's identifier; it names only the Platform Plane, and enrolls with its own
+# token at the Planes the Platform Plane names. The lab's administrator, bootstrapped offline at the
+# Authority Plane, gives the rights, makes the catalog and grants each Data Plane by its exact
+# identifier; each Data Plane joins its Control Plane at start.
+#
 # Every Host is reached by its service name inside the lab's network; nothing depends on a loopback
 # alias, the host's network or a fixed host port. The ports published on the host's loopback are
-# ephemeral (`docker compose port control-plane 6443` names them), and the certificates name the
-# service, so a client on the host passes `--tls-server-name control-plane` with the lab's
-# authority, which `lab-pki` writes to the `lab` volume.
+# ephemeral (`docker compose port control-plane 6443` names them).
 #
 # One image runs everything: `permguard/lab:local`, built from this checkout by
 # `lab/compose/Dockerfile`. The script and the examples are mounted, never baked in.
@@ -39,48 +46,69 @@ x-lab: &lab
   security_opt: ["no-new-privileges:true"]
 
 x-mounts:
-  # The lab's authority writes it; a Host only reads it. One volume holds every Host's listener key
-  # and the operator's: a lab's concession, which a deployment's secret per workload never makes.
+  # The lab's authority writes it, the lab's operator its state; a Host only reads the anchor.
   - &lab-volume lab:/lab
   - &lab-volume-ro lab:/lab:ro
+  # Where a Host and the lab's tools leave their certificate requests, and the lab's authority its
+  # certificates: the keys never leave the Host that made them.
+  - &lab-requests lab-requests:/lab-requests
   - &lab-scripts ./lab/compose:/opt/permguard/lab:ro
   - &lab-examples ./examples:/opt/permguard/examples:ro
-  # The coordinators' volumes, read-only, for the lab's tools: where the Authority Plane's first
-  # start wrote `admin`'s key, which the lab's operator acts with. Another lab's concession.
-  - &coordinator-all-in-one all-in-one-state:/coordinators/all-in-one:ro
-  - &coordinator-control-plane control-plane-state:/coordinators/control-plane:ro
 
 # A Host: healthy once it answers discovery on its Server Host listener.
 x-healthcheck: &healthcheck
   test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:5443/.well-known/server-configuration"]
   interval: 2s
   timeout: 2s
-  retries: 90
+  retries: 150
 
-x-after-pki: &after-pki
-  lab-pki: { condition: service_completed_successfully }
+x-split: &split [split-plane, multi-data-plane, multi-group, temporal-replicas]
+x-all: &all [all-in-one, split-plane, multi-data-plane, multi-group, temporal-replicas]
+
+x-after-ca: &after-ca
+  lab-ca: { condition: service_healthy }
 
 x-after-catalog: &after-catalog
-  lab-pki: { condition: service_completed_successfully }
+  lab-ca: { condition: service_healthy }
   lab-catalog: { condition: service_completed_successfully }
 
 services:
   # ---------------------------------------------------------------------------------------------
-  # The lab's authority: certificates once, then the catalog, then the enrollments.
+  # The lab's authority, then the catalog and the grants its administrator makes.
   # ---------------------------------------------------------------------------------------------
 
-  lab-pki:
+  # The domain's CA of the lab: its key in a volume of its own, owner-only, it signs the requests
+  # the Hosts and the lab's tools make, for as long as the lab runs.
+  lab-ca:
     <<: *lab
-    profiles: [all-in-one, split-plane, multi-data-plane, multi-group, temporal-replicas]
-    command: ["pki"]
-    volumes: [*lab-volume, *lab-scripts]
+    profiles: *all
+    command: ["ca"]
+    volumes: ["lab-ca:/var/lib/permguard", *lab-volume, *lab-requests, *lab-scripts]
+    healthcheck:
+      test: ["CMD", "test", "-f", "/lab/pki/ready"]
+      interval: 1s
+      timeout: 2s
+      retries: 60
+
+  # The rights every Host enrolls under, given once the Authority Plane serves and before any other
+  # Host starts.
+  lab-rights:
+    <<: *lab
+    profiles: *all
+    command: ["rights"]
+    volumes: [*lab-volume, *lab-requests, *lab-scripts]
+    depends_on:
+      lab-ca: { condition: service_healthy }
+      authority-plane: { condition: service_healthy, required: false }
+      all-in-one: { condition: service_healthy, required: false }
 
   lab-catalog:
     <<: *lab
-    profiles: [all-in-one, split-plane, multi-data-plane, multi-group, temporal-replicas]
+    profiles: *all
     command: ["catalog", "${COMPOSE_PROFILES:-}"]
-    volumes: [*lab-volume, *lab-scripts, *lab-examples, *coordinator-all-in-one, *coordinator-control-plane]
+    volumes: [*lab-volume, *lab-requests, *lab-scripts, *lab-examples]
     depends_on:
+      lab-rights: { condition: service_completed_successfully }
       control-plane: { condition: service_healthy, required: false }
       all-in-one: { condition: service_healthy, required: false }
 
@@ -88,8 +116,9 @@ services:
     <<: *lab
     profiles: [split-plane, multi-data-plane, multi-group, temporal-replicas]
     command: ["enroll", "${COMPOSE_PROFILES:-}"]
-    volumes: [*lab-volume, *lab-scripts, *coordinator-all-in-one, *coordinator-control-plane]
+    volumes: [*lab-volume, *lab-requests, *lab-scripts]
     depends_on:
+      lab-catalog: { condition: service_completed_successfully }
       data-plane: { condition: service_healthy, required: false }
       data-plane-a: { condition: service_healthy, required: false }
       data-plane-b: { condition: service_healthy, required: false }
@@ -103,53 +132,111 @@ services:
   lab:
     <<: *lab
     profiles: [tools]
-    volumes: [*lab-volume, *lab-scripts, *lab-examples, *coordinator-all-in-one, *coordinator-control-plane]
+    volumes: [*lab-volume, *lab-requests, *lab-scripts, *lab-examples]
 
   # ---------------------------------------------------------------------------------------------
-  # The Hosts. Each runs `permguard-lab serve`: its claim moved forward, the lab's operator granted
-  # on its volume, its listeners under the certificate issued to its service name.
+  # The partition's Planes, each on its Host, in the order every Host reads them: the Platform
+  # Plane first, then the Authority Plane, then the Audit and Inventory Planes.
   # ---------------------------------------------------------------------------------------------
 
+  platform-plane:
+    <<: *lab
+    profiles: *split
+    command: ["serve", "permguard-platform-plane", "/opt/permguard/lab/platform-plane.yml"]
+    environment: { LAB_HOST: platform-plane }
+    volumes: [*lab-volume-ro, *lab-requests, *lab-scripts, "platform-plane-state:/var/lib/permguard"]
+    ports: ["127.0.0.1::11443"]
+    healthcheck: *healthcheck
+    depends_on: *after-ca
+
+  authority-plane:
+    <<: *lab
+    profiles: *split
+    command: ["serve", "permguard-authority-plane", "/opt/permguard/lab/authority-plane.yml"]
+    environment: { LAB_HOST: authority-plane }
+    volumes: [*lab-volume-ro, *lab-requests, *lab-scripts, "authority-plane-state:/var/lib/permguard"]
+    ports: ["127.0.0.1::8443"]
+    healthcheck: *healthcheck
+    depends_on:
+      lab-ca: { condition: service_healthy }
+      platform-plane: { condition: service_healthy }
+
+  audit-plane:
+    <<: *lab
+    profiles: *split
+    command: ["serve", "permguard-audit-plane", "/opt/permguard/lab/audit-plane.yml"]
+    environment: { LAB_HOST: audit-plane }
+    volumes: [*lab-volume-ro, *lab-requests, *lab-scripts, "audit-plane-state:/var/lib/permguard"]
+    ports: ["127.0.0.1::9443"]
+    healthcheck: *healthcheck
+    depends_on:
+      lab-ca: { condition: service_healthy }
+      authority-plane: { condition: service_healthy }
+      lab-rights: { condition: service_completed_successfully }
+
+  inventory-plane:
+    <<: *lab
+    profiles: *split
+    command: ["serve", "permguard-inventory-plane", "/opt/permguard/lab/inventory-plane.yml"]
+    environment: { LAB_HOST: inventory-plane }
+    volumes: [*lab-volume-ro, *lab-requests, *lab-scripts, "inventory-plane-state:/var/lib/permguard"]
+    ports: ["127.0.0.1::10443"]
+    healthcheck: *healthcheck
+    depends_on:
+      lab-ca: { condition: service_healthy }
+      authority-plane: { condition: service_healthy }
+      lab-rights: { condition: service_completed_successfully }
+
+  # ---------------------------------------------------------------------------------------------
+  # The Hosts of the cluster: the Control Plane's, then the Data Planes', which join it at start.
+  # ---------------------------------------------------------------------------------------------
+
+  # Every Plane in one process, the Platform Plane first; the service answers to a name of each
+  # shared Plane, the addresses its Platform Plane publishes.
   all-in-one:
     <<: *lab
     profiles: [all-in-one]
     command: ["serve", "permguard-all-in-one", "/opt/permguard/lab/all-in-one.yml"]
     environment: { LAB_HOST: all-in-one }
-    volumes: [*lab-volume-ro, *lab-scripts, "all-in-one-state:/var/lib/permguard"]
-    # The Authority Plane's 8443 too: a client on the host takes its tokens there (BUG-0341).
-    ports: ["127.0.0.1::5443", "127.0.0.1::6443", "127.0.0.1::7443", "127.0.0.1::8443"]
+    volumes: [*lab-volume-ro, *lab-requests, *lab-scripts, "all-in-one-state:/var/lib/permguard"]
+    networks:
+      default:
+        aliases: [all-in-one-platform, all-in-one-authority, all-in-one-audit, all-in-one-inventory]
+    ports: ["127.0.0.1::5444", "127.0.0.1::6443", "127.0.0.1::7443", "127.0.0.1::8443", "127.0.0.1::11443"]
     healthcheck: *healthcheck
-    depends_on: *after-pki
+    depends_on: *after-ca
 
   control-plane:
     <<: *lab
-    profiles: [split-plane, multi-data-plane, multi-group, temporal-replicas]
+    profiles: *split
     command: ["serve", "permguard-control-plane", "/opt/permguard/lab/control-plane.yml"]
     environment: { LAB_HOST: control-plane }
-    volumes: [*lab-volume-ro, *lab-scripts, "control-plane-state:/var/lib/permguard"]
-    # The Authority Plane's 8443 too: a client on the host takes its tokens there (BUG-0341).
-    ports: ["127.0.0.1::5443", "127.0.0.1::6443", "127.0.0.1::8443"]
+    volumes: [*lab-volume-ro, *lab-requests, *lab-scripts, "control-plane-state:/var/lib/permguard"]
+    ports: ["127.0.0.1::5444", "127.0.0.1::6443"]
     healthcheck: *healthcheck
-    depends_on: *after-pki
+    depends_on:
+      lab-ca: { condition: service_healthy }
+      audit-plane: { condition: service_healthy }
+      inventory-plane: { condition: service_healthy }
 
   data-plane:
     <<: *lab
     profiles: [split-plane]
     command: ["serve", "permguard-data-plane", "/opt/permguard/lab/data-plane.yml"]
     environment: { LAB_HOST: data-plane }
-    volumes: [*lab-volume-ro, *lab-scripts, "data-plane-state:/var/lib/permguard"]
-    ports: ["127.0.0.1::5443", "127.0.0.1::7443"]
+    volumes: [*lab-volume-ro, *lab-requests, *lab-scripts, "data-plane-state:/var/lib/permguard"]
+    ports: ["127.0.0.1::7443"]
     healthcheck: *healthcheck
     depends_on: *after-catalog
 
-  # Two replicas of one static file: two Hosts, two identities, two producer streams.
+  # Two Data Planes of one zone, each a Host of its own, each its own entry and grants.
   data-plane-a:
     <<: *lab
     profiles: [multi-data-plane]
     command: ["serve", "permguard-data-plane", "/opt/permguard/lab/data-plane.yml"]
     environment: { LAB_HOST: data-plane-a }
-    volumes: [*lab-volume-ro, *lab-scripts, "data-plane-a-state:/var/lib/permguard"]
-    ports: ["127.0.0.1::5443", "127.0.0.1::7443"]
+    volumes: [*lab-volume-ro, *lab-requests, *lab-scripts, "data-plane-a-state:/var/lib/permguard"]
+    ports: ["127.0.0.1::7443"]
     healthcheck: *healthcheck
     depends_on: *after-catalog
 
@@ -158,19 +245,19 @@ services:
     profiles: [multi-data-plane]
     command: ["serve", "permguard-data-plane", "/opt/permguard/lab/data-plane.yml"]
     environment: { LAB_HOST: data-plane-b }
-    volumes: [*lab-volume-ro, *lab-scripts, "data-plane-b-state:/var/lib/permguard"]
-    ports: ["127.0.0.1::5443", "127.0.0.1::7443"]
+    volumes: [*lab-volume-ro, *lab-requests, *lab-scripts, "data-plane-b-state:/var/lib/permguard"]
+    ports: ["127.0.0.1::7443"]
     healthcheck: *healthcheck
     depends_on: *after-catalog
 
-  # Two groups: the same file, disjoint memberships — `acme` and `beta` — each its own service.
+  # Two Data Planes of one Control Plane, disjoint zones: `acme` and `beta`.
   data-plane-acme:
     <<: *lab
     profiles: [multi-group]
     command: ["serve", "permguard-data-plane", "/opt/permguard/lab/data-plane.yml"]
     environment: { LAB_HOST: data-plane-acme }
-    volumes: [*lab-volume-ro, *lab-scripts, "data-plane-acme-state:/var/lib/permguard"]
-    ports: ["127.0.0.1::5443", "127.0.0.1::7443"]
+    volumes: [*lab-volume-ro, *lab-requests, *lab-scripts, "data-plane-acme-state:/var/lib/permguard"]
+    ports: ["127.0.0.1::7443"]
     healthcheck: *healthcheck
     depends_on: *after-catalog
 
@@ -179,20 +266,20 @@ services:
     profiles: [multi-group]
     command: ["serve", "permguard-data-plane", "/opt/permguard/lab/data-plane.yml"]
     environment: { LAB_HOST: data-plane-beta }
-    volumes: [*lab-volume-ro, *lab-scripts, "data-plane-beta-state:/var/lib/permguard"]
-    ports: ["127.0.0.1::5443", "127.0.0.1::7443"]
+    volumes: [*lab-volume-ro, *lab-requests, *lab-scripts, "data-plane-beta-state:/var/lib/permguard"]
+    ports: ["127.0.0.1::7443"]
     healthcheck: *healthcheck
     depends_on: *after-catalog
 
-  # Two temporal replicas of the file `lab-catalog` rendered: each records, ships, and imports what
-  # the other recorded.
+  # Two temporal Data Planes of the file `lab-catalog` rendered: each records, ships, and imports
+  # what the other recorded.
   temporal-a:
     <<: *lab
     profiles: [temporal-replicas]
     command: ["serve", "permguard-data-plane", "/lab/state/data-plane-temporal.yml"]
     environment: { LAB_HOST: temporal-a }
-    volumes: [*lab-volume-ro, *lab-scripts, "temporal-a-state:/var/lib/permguard"]
-    ports: ["127.0.0.1::5443", "127.0.0.1::7443"]
+    volumes: [*lab-volume-ro, *lab-requests, *lab-scripts, "temporal-a-state:/var/lib/permguard"]
+    ports: ["127.0.0.1::7443"]
     healthcheck: *healthcheck
     depends_on: *after-catalog
 
@@ -201,8 +288,8 @@ services:
     profiles: [temporal-replicas]
     command: ["serve", "permguard-data-plane", "/lab/state/data-plane-temporal.yml"]
     environment: { LAB_HOST: temporal-b }
-    volumes: [*lab-volume-ro, *lab-scripts, "temporal-b-state:/var/lib/permguard"]
-    ports: ["127.0.0.1::5443", "127.0.0.1::7443"]
+    volumes: [*lab-volume-ro, *lab-requests, *lab-scripts, "temporal-b-state:/var/lib/permguard"]
+    ports: ["127.0.0.1::7443"]
     healthcheck: *healthcheck
     depends_on: *after-catalog
 
@@ -322,6 +409,12 @@ services:
 
 volumes:
   lab:
+  lab-ca:
+  lab-requests:
+  platform-plane-state:
+  authority-plane-state:
+  audit-plane-state:
+  inventory-plane-state:
   all-in-one-state:
   control-plane-state:
   data-plane-state:

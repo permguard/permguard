@@ -1,7 +1,7 @@
 ---
 pageClass: pg-page-concepts
 title: Server, Host and Planes
-description: One Permguard Server is one Host plus the planes you deploy, each plane with one job.
+description: One Permguard Server is one Host plus the Planes you deploy, each Plane with one job, each in a space of its own.
 ---
 
 <!-- Copyright (c) 2022 Nitro Agility S.r.l. -->
@@ -10,80 +10,140 @@ description: One Permguard Server is one Host plus the planes you deploy, each p
 <div class="pgx-doc-hero">
   <div class="pgx-kicker">Architecture</div>
   <h1>One Host. One job per plane.</h1>
-  <p>A Permguard Server is one Host and the planes you choose to run, together in one process or apart.</p>
+  <p>A Permguard Server is one Host and the Planes you choose to run, together in one process or apart.</p>
 </div>
 
 ## The idea
 
-A Permguard Server is one running program: one [Host](./glossary#host) and the planes you deploy.
-The Host owns what every part shares: identity, keys, audit and membership.
-A plane owns one job: the [Authority Plane](./glossary#authority-plane) admits callers, the [Control Plane](./glossary#control-plane) publishes policy, the [Data Plane](./glossary#data-plane) decides.
+A Permguard Server is one running program: one [Host](./glossary#host) and the Planes you deploy.
+The Host gives every Plane the same base functions, identity, keys, signing, audit and storage, and keeps them apart for each Plane in a [space](./glossary#space) of its own.
+A Plane owns one job, and six Planes make a partition.
+The [Platform Plane](./glossary#platform-plane) names the shared Planes, the [Authority Plane](./glossary#authority-plane) admits callers, the [Audit Plane](./glossary#audit-plane) keeps the audit trails and the [Inventory Plane](./glossary#inventory-plane) shows what runs where.
+The [Control Plane](./glossary#control-plane) publishes policy and the [Data Plane](./glossary#data-plane) decides.
 
-<div class="pgx-system-map" role="img" aria-label="One Permguard Server contains one Host, on port 5443, and the planes it composes: the Authority Plane on port 8443, the Control Plane on 6443 and the Data Plane on 7443.">
+<div class="pgx-system-map" role="img" aria-label="One Permguard Server contains one Host, with its discovery listener on port 5443, its Operations API on 5444 and its Peer API on 5445, and the Planes it runs, each in its own space: the shared Planes, one per partition, the Platform, Authority, Audit and Inventory Planes; the Control Plane on port 6443; and the Data Plane on 7443.">
   <div class="pgx-system-map__frame">
     <div class="pgx-system-map__label"><strong>Permguard Server</strong><span>one Host · the planes you deploy</span></div>
-    <div class="pgx-system-map__host"><small>HOST · :5443</small><strong>Identity · Keys · Audit · Membership</strong></div>
+    <div class="pgx-system-map__host"><small>HOST · :5443 · :5444 · :5445</small><strong>Identity · Keys · Spaces · Audit · Memberships</strong></div>
     <div class="pgx-system-map__bus" aria-hidden="true"></div>
     <div class="pgx-system-map__planes">
+      <article><small>SHARED PLANES</small><strong>Name · Admit · Record</strong><span>platform · authority · audit · inventory</span></article>
       <article><small>CONTROL PLANE · :6443</small><strong>Govern</strong><span>policies · decision logs · events</span></article>
       <article><small>DATA PLANE · :7443</small><strong>Decide</strong><span>beside the workload</span></article>
-      <article><small>AUTHORITY PLANE · :8443</small><strong>Admit</strong><span>identities · access tokens</span></article>
     </div>
   </div>
 </div>
 
-Each part keeps its own standard port.
+### Six Planes
 
-| Part            | Port   | Its job                                         |
-| --------------- | -----: | ----------------------------------------------- |
-| Server Host     | `5443` | discovery, health, readiness, version, metrics  |
-| Control Plane   | `6443` | policies, decision logs, events                 |
-| Data Plane      | `7443` | decisions, beside the workload                  |
-| Authority Plane | `8443` | identities, access keys, tokens                 |
+Every Plane has an identifier, the name it proves with its certificate, and its own standard port.
 
-Run every plane in one process, all-in-one, or split them so that each process runs one Host with one plane.
+| Plane           |    Port | Its job                                                    | Identifier                                                       |
+| --------------- | ------: | ---------------------------------------------------------- | ---------------------------------------------------------------- |
+| Platform Plane  | `11443` | names the partition's Authority, Audit and Inventory Plane | `permguard://acme.com/global/eu-west-1/platform-plane`           |
+| Authority Plane |  `8443` | turns a credential into a token; keeps the rights          | `permguard://acme.com/global/eu-west-1/authority-plane`          |
+| Audit Plane     |  `9443` | keeps the audit trails of every Host and space             | `permguard://acme.com/global/eu-west-1/audit-plane`              |
+| Inventory Plane | `10443` | shows what every Host runs                                 | `permguard://acme.com/global/eu-west-1/inventory-plane`          |
+| Control Plane   |  `6443` | policies, decision logs, events, memberships               | `permguard://acme.com/global/eu-west-1/control-plane/billing`    |
+| Data Plane      |  `7443` | decisions, beside the workload                             | `permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01` |
+
+The first four are shared: one of each serves the whole partition, every cluster and every region, so their kind is enough to name them.
+Every Host and every client starts at the Platform Plane, which says which Authority, Audit and Inventory Plane to use: no Host names them in its own configuration.
+Control and Data Planes take a name, as many as you need; a Control Plane and the Data Planes that follow it make a [cluster](./glossary#cluster).
+
+Run every Plane in one process, all-in-one, or split them so that each process runs one Host with the Planes you choose.
 The ports stay the same either way.
+
+### Spaces
+
+A Host runs each Plane in its own space: its keys, its audit trail and its streams, named by a plane id the Host assigns.
+Two Planes never share a key or a trail, even two Control Planes on one Host.
+The space `host` is the Host's own: its identity and operations keys and its own audit trail.
+
+Which spaces a Host runs comes from its configuration, read at start into its space registry, `host/spaces.cbor` on a volume.
+A start whose configuration names other spaces than the registry holds is refused, and a space is removed only offline, with [`permguard host spaces remove`](../command-line/operations#host-spaces-remove).
+
+### The Host's listeners
+
+| Listener                |   Port | Who reaches it                                                                          |
+| ----------------------- | -----: | --------------------------------------------------------------------------------------- |
+| Discovery               | `5443` | anyone: health, readiness, version, metrics                                             |
+| Operations API, `admin` | `5444` | operators, on a private network: configuration, keys, memberships, backups              |
+| Peer API, `peer`        | `5445` | other Hosts: joins, key registrations, task sessions, audit shipping, inventory reports |
+
+A call to the Operations API carries a token for what it is about: `--host` for the Host's own material, `--space` for one space's memberships and grants.
+A Host whose spaces only open connections, such as one that runs Data Planes, needs no Peer API reachable from outside.
+
+### How a Host takes part
+
+A Host [enrolls](./glossary#enrollment) at each Control Plane its Data Planes follow, and at the Audit and Inventory Planes, with its own token: it registers its identity key once.
+Each space then [registers its keys](./glossary#key-registration) there with its own token, so whatever it signs can be checked.
+A Data Plane joins its Control Plane at start, inside a [grant](./glossary#grant), and the [membership](./glossary#membership) that results pulls the policies and ships the decision logs.
+The Host is never a member of the Audit or Inventory Plane: shipping its trails, `audit.ship`, and reporting what it runs, `inventory.report`, are its own jobs.
+
+### Restore and clone
+
+A restore runs offline, from a snapshot, in one of three modes ([`permguard restore`](../command-line/operations#restore)).
+`dr` brings back the same Host, and its Authority and Control Planes serve again only once `permguard restore reconcile` has replayed, from the Audit Plane, every security change made after the snapshot.
+`clone` makes a new Host from the copy, which starts none of the copied spaces.
+`forensic` is never served: only the offline tools read the volume.
 
 ## In practice
 
-One address tells a client which planes a server runs.
-Ask the Host:
+Ask the Platform Plane which shared Planes the partition uses.
+It answers without a token, and the CLI checks that the answer comes from the identifier it named:
 
 ```sh
-curl -s http://127.0.0.1:5443/.well-known/server-configuration | jq
+permguard platform show -o json
 ```
 
 ```json
 {
-  "planes": {
-    "control-plane": {
-      "server_configuration": "http://127.0.0.1:6443/.well-known/server-configuration"
-    },
-    "data-plane": {
-      "server_configuration": "http://127.0.0.1:7443/.well-known/server-configuration"
-    }
-  }
+  "version": 1,
+  "platform": "permguard://localhost/global/local/platform-plane",
+  "org": "localhost",
+  "partition": "global",
+  "authority": {
+    "identifier": "permguard://localhost/global/local/authority-plane",
+    "url": "https://localhost:8443",
+    "issuer": "https://localhost:8443"
+  },
+  "audit": {
+    "identifier": "permguard://localhost/global/local/audit-plane",
+    "peer": "https://audit-plane.localhost:5445",
+    "url": "https://audit-plane.localhost:9443",
+    "history": []
+  },
+  "inventory": {
+    "identifier": "permguard://localhost/global/local/inventory-plane",
+    "peer": "https://inventory-plane.localhost:5445",
+    "url": "https://inventory-plane.localhost:10443",
+    "history": []
+  },
+  "digest": "sha256:…"
 }
 ```
 
-Each plane then describes itself at the address it names.
-To walk the whole chain from one address, run `permguard discover http://127.0.0.1:5443`.
+`peer` is where Hosts ship and report, `url` is where readers read.
+`permguard inspect` then reports, for each configured Plane, the identifier its certificate proves.
 
 ## Why it matters
 
 <div class="pgx-principles">
-  <article><span>Developers</span><h3>One address to start.</h3><p>Point a client at the Host and it learns which planes the server runs and where each one lives.</p></article>
-  <article><span>Platform &amp; IT</span><h3>Together or apart.</h3><p>Run every plane in one process or split them by plane, and each part keeps its standard port.</p></article>
-  <article><span>Security &amp; CISO</span><h3>One owner for keys and audit.</h3><p>The Host keeps identity, keys and audit for every plane: a plane never creates a second key manager or audit trail.</p></article>
+  <article><span>Developers</span><h3>One place to start.</h3><p>Name the Platform Plane once: it tells every client and every Host where the shared Planes are.</p></article>
+  <article><span>Platform &amp; IT</span><h3>Together or apart.</h3><p>Run every Plane in one process or split them by Plane, and each keeps its standard port and its own space.</p></article>
+  <article><span>Security &amp; CISO</span><h3>Every Plane apart, every trail shipped.</h3><p>Each Plane signs with its own keys, and every Host ships the trails of its spaces to the one Audit Plane of the partition.</p></article>
 </div>
 
 ## Go deeper
 
 <div class="pgx-link-grid">
+  <a href="../platform-plane"><strong>Platform Plane</strong><span>where every Host and client starts</span></a>
   <a href="../authority-plane"><strong>Authority Plane</strong><span>who may call Permguard itself</span></a>
+  <a href="../audit-plane"><strong>Audit Plane</strong><span>the trails of every Host</span></a>
+  <a href="../inventory-plane"><strong>Inventory Plane</strong><span>what every Host runs</span></a>
   <a href="../control-plane"><strong>Control Plane</strong><span>zones · ledgers · signed policy</span></a>
   <a href="../data-plane"><strong>Data Plane</strong><span>decides beside the workload</span></a>
-  <a href="./glossary"><strong>Glossary</strong><span>every term, in one line</span></a>
 </div>
 
 <nav class="pgx-pager" aria-label="Documentation pages">

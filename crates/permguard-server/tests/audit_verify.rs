@@ -56,8 +56,22 @@ fn operations(volume: &Volume, time: Arc<TimeGuard>) -> Arc<Ring> {
 /// A volume whose `security` and `operations` trails hold two days, the first sealed under the
 /// volume's `host.operations` key; answers the root and that key's export, written beside it.
 fn sealed_volume(tag: &str) -> (PathBuf, PathBuf) {
+    sealed_volume_with(tag, &[])
+}
+
+/// [`sealed_volume`] on a Host whose registry holds the spaces of `planes`.
+fn sealed_volume_with(
+    tag: &str,
+    planes: &[permguard_core::identifier::Identifier],
+) -> (PathBuf, PathBuf) {
     let root = scratch(tag);
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    permguard_host::spaces::open(
+        &permguard_host::spaces::VolumeSpaces::new(&volume),
+        planes,
+        1_800_000_000_000,
+    )
+    .expect("the registry");
     let wall = Arc::new(ManualClock::at(START));
     let time = Arc::new(TimeGuard::new(
         wall.clone(),
@@ -157,6 +171,32 @@ async fn verify_with_independent_keys_reports_every_trail() {
     let _ = std::fs::remove_file(&keys);
 }
 
+/// Host Space Capabilities: a Plane's trails live in its space, `spaces/<plane_id>/audit/`, and a
+/// volume's verification covers them beside the Host's own, with the same keys.
+#[tokio::test]
+async fn verify_reports_every_spaces_trails_beside_the_hosts() {
+    let control = permguard_core::identifier::Identifier::parse(
+        "permguard://localhost/global/local/control-plane/billing",
+    )
+    .expect("an identifier");
+    let (root, keys) = sealed_volume_with("spaces", std::slice::from_ref(&control));
+    assert!(
+        !root
+            .join("host/audit/trails/security")
+            .join(permguard_host::audit::trail::resource_digest(
+                "plane/control"
+            ))
+            .exists(),
+        "the Plane's trail is not the Host's"
+    );
+    let report = verify(&root, Some(&keys)).await.expect("the trails verify");
+    assert!(report.contains("security:plane/control ok"), "{report}");
+    assert!(report.contains("operations:host ok"), "{report}");
+    assert!(report.contains("2 trails verified, 0 failed"), "{report}");
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_file(&keys);
+}
+
 #[tokio::test]
 async fn a_checkpoint_signed_by_another_key_fails_with_independent_keys() {
     let (root, keys) = sealed_volume("another-key");
@@ -243,117 +283,41 @@ async fn a_directory_holding_no_trail_is_refused() {
     let _ = std::fs::remove_file(&keys);
 }
 
-/// The WP-0.5 fixture of the legacy JSON-lines chain, sealed by the directory key manager.
-const LEGACY_FIXTURE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../permguard-std/tests/fixtures/legacy/v1/audit"
-);
-
-/// The fixture's sealing key as `keys export` names it once WP-3.1 migrated it.
-fn legacy_key() -> serde_json::Value {
-    let ring: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(Path::new(LEGACY_FIXTURE).join("keys/ring.json")).expect("the ring"),
-    )
-    .expect("json");
-    let key = &ring["keys"][0];
-    serde_json::json!({
-        "kid": format!("host.operations:{}", key["kid"].as_str().expect("kid")),
-        "kty": "OKP",
-        "crv": "Ed25519",
-        "x": key["public_key"],
-        "alg": "EdDSA",
-        "use": "sig",
-    })
-}
-
-fn copy_legacy_trail(into: &Path) {
-    std::fs::create_dir_all(into).expect("created");
-    for entry in std::fs::read_dir(Path::new(LEGACY_FIXTURE).join("trail")).expect("the fixture") {
-        let entry = entry.expect("an entry");
-        std::fs::copy(entry.path(), into.join(entry.file_name())).expect("copied");
-    }
-}
-
+/// `req1-iam-community.md` A structural change (S-001): the JSON-lines chain of before is not
+/// read. A directory holding one is no Host trail, refused as holding no audit trail, and a volume
+/// keeping one where the old sink wrote it verifies its Host trails alone.
 #[tokio::test]
-async fn the_legacy_fixture_verifies_with_its_keys() {
-    let trail = scratch("legacy-fixture");
-    copy_legacy_trail(&trail);
-    let keys = trail.with_extension("keys.json");
+async fn s_001_the_json_lines_chain_of_before_is_not_read() {
+    let chain = scratch("chain-of-before");
+    std::fs::create_dir_all(&chain).expect("created");
     std::fs::write(
-        &keys,
-        serde_json::json!({ "keys": [legacy_key()] }).to_string(),
+        chain.join("audit-2026-10-02.jsonl"),
+        b"{\"body\":{\"seq\":1},\"digest\":\"00\"}\n",
     )
     .expect("written");
-    let report = verify(&trail, Some(&keys))
+    std::fs::write(chain.join("audit-2026-10-02.seal"), b"{}").expect("written");
+    let (root, keys) = sealed_volume("chain-of-before-on-a-volume");
+    let refused = verify(&chain, Some(&keys))
         .await
-        .expect("the legacy chain verifies");
-    assert!(report.contains("legacy chain"), "{report}");
-    assert!(report.contains("3 records over 1 days"), "{report}");
-    assert!(report.contains("1 with a verified signature"), "{report}");
-    // A checkpoint held names a Host trail, which a legacy directory is not.
-    let refused = verify_from(&trail, Some(&keys), Some(&keys))
-        .await
-        .expect_err("--checkpoint with the legacy chain");
+        .expect_err("no Host trail");
     assert!(
-        format!("{refused:#}").contains("--checkpoint"),
+        format!("{refused:#}").contains("holds no audit trail"),
         "{refused:#}"
     );
-    // Without `--keys` and outside any volume there is nothing to check its seal against.
-    let refused = verify(&trail, None).await.expect_err("no keys");
-    assert!(
-        format!("{refused:#}").contains("pass --keys"),
-        "{refused:#}"
-    );
-    let _ = std::fs::remove_dir_all(&trail);
-    let _ = std::fs::remove_file(&keys);
-}
 
-#[tokio::test]
-async fn a_migrated_legacy_trail_and_the_host_trails_verify_together() {
-    let (root, volume_keys) = sealed_volume("legacy-and-host");
-    let legacy = root.join("operations/audit");
-    copy_legacy_trail(&legacy);
-    {
-        let volume = permguard_host::storage::volume::hold(&root).expect("held");
-        permguard_host::audit::jsonl::lay_out(
-            &volume,
-            Some(&legacy),
-            AssuranceProfile::Development,
-            None,
-            1_800_000_000,
-        )
-        .expect("carried");
+    let before = root.join("operations/audit");
+    std::fs::create_dir_all(&before).expect("created");
+    for entry in std::fs::read_dir(&chain).expect("listed") {
+        let entry = entry.expect("an entry");
+        std::fs::copy(entry.path(), before.join(entry.file_name())).expect("copied");
     }
-    // The volume's operations keys sign its checkpoints; the legacy seal's key is the old ring's.
-    let mut document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&volume_keys).expect("read")).expect("json");
-    document["keys"]
-        .as_array_mut()
-        .expect("keys")
-        .push(legacy_key());
-    let keys = root.with_extension("all-keys.json");
-    std::fs::write(&keys, document.to_string()).expect("written");
-    let report = verify(&root, Some(&keys)).await.expect("both verify");
-    assert!(report.contains("2 trails verified, 0 failed"), "{report}");
-    // The report names the chain's directory as the platform writes paths.
-    let legacy_dir = std::path::Path::new("host").join("audit").join("legacy");
-    assert!(
-        report.contains(&format!("{} ok", legacy_dir.display())),
-        "{report}"
-    );
-    // A day of the migrated chain edited: the whole verification fails.
-    let day = root.join("host/audit/legacy/audit-2026-10-02.jsonl");
-    let text = std::fs::read_to_string(&day).expect("read");
-    std::fs::write(&day, text.replacen("fixture.created", "fixture.deleted", 1)).expect("edited");
-    let refused = verify(&root, Some(&keys))
+    let report = verify(&root, Some(&keys))
         .await
-        .expect_err("the legacy chain is altered");
-    assert!(
-        format!("{refused:#}").contains("legacy chain"),
-        "{refused:#}"
-    );
-    let _ = std::fs::remove_dir_all(&root);
-    for path in [&volume_keys, &keys] {
-        let _ = std::fs::remove_file(path);
+        .expect("the Host trails verify");
+    assert!(report.contains("2 trails verified, 0 failed"), "{report}");
+    assert!(!report.contains("legacy"), "{report}");
+    for path in [&chain, &root] {
+        let _ = std::fs::remove_dir_all(path);
     }
+    let _ = std::fs::remove_file(&keys);
 }

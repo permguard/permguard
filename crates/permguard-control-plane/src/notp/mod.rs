@@ -15,7 +15,9 @@ pub mod mirror;
 use permguard_core::keys::PublicSet as _;
 use std::sync::Arc;
 
-use permguard_core::catalog::{Catalog, CatalogError, Selector};
+use permguard_core::catalog::{Catalog, Selector};
+use permguard_core::fence::FencedCall;
+use permguard_core::identifier::Tenant;
 use permguard_core::metrics::labels;
 use permguard_core::metrics::{Metric, Metrics, SECONDS};
 use permguard_core::{ApiError, Disclosure, ErrorClass, Subject};
@@ -62,6 +64,9 @@ const WIRE_BYTES: Metric = Metric::counter(
 #[derive(Clone)]
 pub struct NotpFacade {
     pub catalog: Arc<dyn Catalog>,
+    /// The tenants' fences, read at every call about a tenant (`req1-iam-community.md`, Tenants),
+    /// and carried to the Data Planes with `policy.mirror`.
+    pub fences: Arc<crate::fences::Fences>,
     /// What hands out the store of each ledger: one a ledger, shared with everything else that
     /// reads and writes it, so that they meet in its holds.
     pub ledgers: Arc<dyn Ledgers>,
@@ -96,6 +101,10 @@ pub struct NotpFacade {
     /// `GetRingStatement` answers open, as the key ring (iteration 06, D9): `None` when the Host
     /// composes no identity to present them under.
     pub presentation: Option<permguard_host::composition::RingPresentation>,
+    /// The Control Plane's attestation, which proves its identifier at a workspace's first
+    /// contact (`req1-iam-community.md` Workspace remotes): `None` when it has none, and then it
+    /// proves nothing.
+    pub attesting: Option<permguard_host::first_contact::Attesting>,
 }
 
 /// A head statement's `signed_at` is the signing ring's time: the Host's time guard for the ring
@@ -110,6 +119,7 @@ impl NotpFacade {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         catalog: Arc<dyn Catalog>,
+        fences: Arc<crate::fences::Fences>,
         ledgers: Arc<dyn Ledgers>,
         keys: permguard_host::composition::Signer<permguard_host::composition::HeadStatementV1>,
         authority: [u8; 16],
@@ -127,6 +137,7 @@ impl NotpFacade {
     ) -> Self {
         Self {
             catalog,
+            fences,
             ledgers,
             keys,
             authority,
@@ -142,6 +153,7 @@ impl NotpFacade {
             metrics,
             authorization,
             presentation: None,
+            attesting: None,
         }
     }
 
@@ -153,7 +165,7 @@ impl NotpFacade {
         actor: &permguard_core::authz::Actor,
         zone: &str,
         ledger: &str,
-    ) -> Result<(), crate::refusal::Refusal> {
+    ) -> Result<Tenant, crate::refusal::Refusal> {
         self.authorize_as(
             actor,
             permguard_core::authz::operations::CATALOG_READ,
@@ -171,7 +183,7 @@ impl NotpFacade {
         actor: &permguard_core::authz::Actor,
         zone: &str,
         ledger: &str,
-    ) -> Result<(), crate::refusal::Refusal> {
+    ) -> Result<Tenant, crate::refusal::Refusal> {
         self.authorize_as(
             actor,
             permguard_core::authz::operations::POLICY_PUSH,
@@ -180,47 +192,24 @@ impl NotpFacade {
         )
     }
 
+    /// The two stages under `operation`, through the catalog's gate: the call's ledger resource
+    /// checked before the zone is read ([`crate::catalog::gate`]). Answers the zone's tenant, the
+    /// one the rest of the call reads in.
     fn authorize_as(
         &self,
         actor: &permguard_core::authz::Actor,
         operation: &str,
         zone: &str,
         ledger: &str,
-    ) -> Result<(), crate::refusal::Refusal> {
-        use permguard_core::authz::Resource;
-
-        let plane = Resource::plane(crate::PLANE);
-        self.authorization.may_act_under(actor, operation, &plane)?;
-        let zone = match self.catalog.get_zone(&Selector::parse(zone)) {
-            Ok(zone) => zone,
-            Err(error @ CatalogError::NotFound { .. }) => {
-                self.authorization
-                    .not_found_or_forbidden(actor, operation, &plane)?;
-                return Err(crate::catalog::api_error(error).into());
-            }
-            Err(error) => return Err(crate::catalog::api_error(error).into()),
-        };
-        let scope = Resource::zone(crate::PLANE, &zone.id);
-        self.authorization.may_act_under(actor, operation, &scope)?;
-        match self
-            .catalog
-            .get_ledger(&Selector::Id(zone.id.clone()), &Selector::parse(ledger))
-        {
-            Ok(found) => self
-                .authorization
-                .authorize(
-                    actor,
-                    operation,
-                    &Resource::ledger(crate::PLANE, &zone.id, &found.id),
-                )
-                .map_err(Into::into),
-            Err(error @ CatalogError::NotFound { .. }) => {
-                self.authorization
-                    .not_found_or_forbidden(actor, operation, &scope)?;
-                Err(crate::catalog::api_error(error).into())
-            }
-            Err(error) => Err(crate::catalog::api_error(error).into()),
+    ) -> Result<Tenant, crate::refusal::Refusal> {
+        crate::catalog::gate::Gate {
+            authorization: &self.authorization,
+            catalog: self.catalog.as_ref(),
+            fences: &self.fences,
+            step: crate::catalog::gate::Step::Ordinary,
         }
+        .ledger_in_its_tenant(actor, operation, zone, ledger)
+        .map(|(zone, _)| zone.tenant)
     }
 
     /// Counts one finished operation and observes how long it took. The
@@ -258,15 +247,24 @@ impl NotpFacade {
         );
     }
 
-    /// The ids of the zone and ledger a request names, by name or id.
-    pub fn ledger_ids(&self, zone: &str, ledger: &str) -> Result<(String, String), ApiError> {
+    /// The ids of the zone and ledger a request names, by name or id, in `tenant`, the zone's.
+    pub fn ledger_ids(
+        &self,
+        tenant: Tenant,
+        zone: &str,
+        ledger: &str,
+    ) -> Result<(String, String), ApiError> {
         let zone = self
             .catalog
-            .get_zone(&Selector::parse(zone))
+            .get_zone(tenant, &Selector::parse(zone))
             .map_err(crate::catalog::api_error)?;
         let ledger = self
             .catalog
-            .get_ledger(&Selector::Id(zone.id.clone()), &Selector::parse(ledger))
+            .get_ledger(
+                tenant,
+                &Selector::Id(zone.id.clone()),
+                &Selector::parse(ledger),
+            )
             .map_err(crate::catalog::api_error)?;
         Ok((zone.id, ledger.id))
     }
@@ -277,17 +275,24 @@ impl NotpFacade {
     /// re-homed ledger its re-home has not filled is refused `import_incomplete` (BUG-0390).
     fn resolve(
         &self,
+        tenant: Tenant,
         zone: &str,
         ledger: &str,
         access: Access,
     ) -> Result<(LedgerIdentity, Arc<dyn LedgerStore>), ApiError> {
+        // NOTP's routes name no tenant: the zone's own, which the call's gate found in the
+        // tenants its caller reaches, or the one its task session names; only that one is read.
         let zone = self
             .catalog
-            .get_zone(&Selector::parse(zone))
+            .get_zone(tenant, &Selector::parse(zone))
             .map_err(crate::catalog::api_error)?;
         let ledger = self
             .catalog
-            .get_ledger(&Selector::Id(zone.id.clone()), &Selector::parse(ledger))
+            .get_ledger(
+                zone.tenant,
+                &Selector::Id(zone.id.clone()),
+                &Selector::parse(ledger),
+            )
             .map_err(crate::catalog::api_error)?;
         if access == Access::Push && ledger.state == permguard_core::LedgerState::Archived {
             return Err(ApiError::new(
@@ -297,7 +302,7 @@ impl NotpFacade {
             ));
         }
 
-        let store = self.ledgers.ledger(&zone.id, &ledger.id);
+        let store = self.ledgers.ledger(zone.tenant, &zone.id, &ledger.id);
         // A re-homed ledger its re-home has not filled serves nothing and takes nothing: no part
         // of the imported history is answered as if it were whole, and no push starts a history
         // that leaves it behind (BUG-0390).
@@ -318,6 +323,7 @@ impl NotpFacade {
 
         Ok((
             LedgerIdentity {
+                tenant: zone.tenant,
                 zone_id: zone.id,
                 ledger_id: ledger.id,
             },
@@ -330,7 +336,7 @@ impl NotpFacade {
     fn caller_of(actor: &permguard_core::authz::Actor) -> String {
         actor
             .principal()
-            .map_or_else(|_| String::new(), |principal| principal.as_str().to_owned())
+            .map_or_else(|_| String::new(), |principal| principal.to_string())
     }
 
     /// The engine over one ledger, for `caller`: the principal its transfer sessions bind.
@@ -391,8 +397,8 @@ impl NotpFacade {
         ledger: &str,
         name: &str,
     ) -> Result<GetRefResponse, crate::refusal::Refusal> {
-        self.authorize_read(actor, zone, ledger)?;
-        self.get_ref_as(&Self::caller_of(actor), zone, ledger, name)
+        let tenant = self.authorize_read(actor, zone, ledger)?;
+        self.get_ref_as(&Self::caller_of(actor), tenant, zone, ledger, name)
             .map_err(Into::into)
     }
 
@@ -400,13 +406,14 @@ impl NotpFacade {
     pub(crate) fn get_ref_as(
         &self,
         caller: &str,
+        tenant: Tenant,
         zone: &str,
         ledger: &str,
         name: &str,
     ) -> Result<GetRefResponse, ApiError> {
         let started = std::time::Instant::now();
         let result = (|| {
-            let (identity, store) = self.resolve(zone, ledger, Access::Read)?;
+            let (identity, store) = self.resolve(tenant, zone, ledger, Access::Read)?;
             let signer = self.signer();
             let engine = self.engine(caller, identity, store.as_ref());
             let (state, statement) = engine.get_ref(name, &signer).map_err(api_error)?;
@@ -428,9 +435,9 @@ impl NotpFacade {
         ledger: &str,
         request: &NegotiatePushRequest,
     ) -> Result<NegotiatePushResponse, crate::refusal::Refusal> {
-        self.authorize_push(actor, zone, ledger)?;
+        let tenant = self.authorize_push(actor, zone, ledger)?;
         let started = std::time::Instant::now();
-        let result = match self.resolve(zone, ledger, Access::Push) {
+        let result = match self.resolve(tenant, zone, ledger, Access::Push) {
             Ok((identity, store)) => {
                 match self
                     .engine(&Self::caller_of(actor), identity, store.as_ref())
@@ -457,9 +464,9 @@ impl NotpFacade {
         ledger: &str,
         request: &UploadObjectsRequest,
     ) -> Result<UploadObjectsResponse, crate::refusal::Refusal> {
-        self.authorize_push(actor, zone, ledger)?;
+        let tenant = self.authorize_push(actor, zone, ledger)?;
         let started = std::time::Instant::now();
-        let result = match self.resolve(zone, ledger, Access::Push) {
+        let result = match self.resolve(tenant, zone, ledger, Access::Push) {
             Ok((identity, store)) => match self.decode_batch(request) {
                 Ok(raw) => match self
                     .engine(&Self::caller_of(actor), identity, store.as_ref())
@@ -492,21 +499,41 @@ impl NotpFacade {
         ledger: &str,
         request: &CommitPushRequest,
     ) -> Result<CommitPushResponse, crate::refusal::Refusal> {
-        self.authorize_push(actor, zone, ledger)?;
+        let tenant = self.authorize_push(actor, zone, ledger)?;
         let started = std::time::Instant::now();
-        let result = match self.resolve(zone, ledger, Access::Push) {
+        let result = match self.resolve(tenant, zone, ledger, Access::Push) {
             Ok((identity, store)) => {
                 // The ref update is recorded by the mutation transaction it runs in (WP-3.6).
                 let signer = self.signer();
-                let (zone_id, ledger_id) = (identity.zone_id.clone(), identity.ledger_id.clone());
-                match self
-                    .engine(&Self::caller_of(actor), identity, store.as_ref())
-                    .commit_push(request, &signer)
-                {
+                let (tenant, zone_id, ledger_id) = (
+                    identity.tenant,
+                    identity.zone_id.clone(),
+                    identity.ledger_id.clone(),
+                );
+                // The tenant's fence, held from its read to the ref update's commit: no change of
+                // it commits in between (Tenants). On `postgresql-s3` the ref update reads it in
+                // its own transaction.
+                let pushed = {
+                    let _fence = self
+                        .fences
+                        .hold(
+                            tenant,
+                            FencedCall::of(
+                                permguard_core::authz::operations::POLICY_PUSH,
+                                actor.tenant_type(),
+                            ),
+                        )
+                        .map_err(crate::catalog::catalog_refusal)?;
+                    self.engine(&Self::caller_of(actor), identity, store.as_ref())
+                        .commit_push(request, &signer)
+                };
+                match pushed {
                     Ok(response) => {
-                        self.hint(&zone_id, &ledger_id, &request.r#ref, &response);
+                        self.hint(tenant, &zone_id, &ledger_id, &request.r#ref, &response);
                         Ok(response)
                     }
+                    // The fence read where the ref update commits no longer serves the push.
+                    Err(EngineError::Fenced(fenced)) => return Err(fenced.refusal().into()),
                     Err(error) => Err(self.refused("notp.push.commit.refused", error).await),
                 }
             }
@@ -524,8 +551,8 @@ impl NotpFacade {
         ledger: &str,
         request: &NegotiatePullRequest,
     ) -> Result<NegotiatePullResponse, crate::refusal::Refusal> {
-        self.authorize_read(actor, zone, ledger)?;
-        self.negotiate_pull_as(&Self::caller_of(actor), zone, ledger, request)
+        let tenant = self.authorize_read(actor, zone, ledger)?;
+        self.negotiate_pull_as(&Self::caller_of(actor), tenant, zone, ledger, request)
             .map_err(Into::into)
     }
 
@@ -533,13 +560,14 @@ impl NotpFacade {
     pub(crate) fn negotiate_pull_as(
         &self,
         caller: &str,
+        tenant: Tenant,
         zone: &str,
         ledger: &str,
         request: &NegotiatePullRequest,
     ) -> Result<NegotiatePullResponse, ApiError> {
         let started = std::time::Instant::now();
         let result = (|| {
-            let (identity, store) = self.resolve(zone, ledger, Access::Read)?;
+            let (identity, store) = self.resolve(tenant, zone, ledger, Access::Read)?;
             let signer = self.signer();
             let engine = self.engine(caller, identity, store.as_ref());
             let mut response = engine.negotiate_pull(request, &signer).map_err(api_error)?;
@@ -557,8 +585,8 @@ impl NotpFacade {
         ledger: &str,
         request: &FetchObjectsRequest,
     ) -> Result<FetchObjectsResponse, crate::refusal::Refusal> {
-        self.authorize_read(actor, zone, ledger)?;
-        self.fetch_as(&Self::caller_of(actor), zone, ledger, request, None)
+        let tenant = self.authorize_read(actor, zone, ledger)?;
+        self.fetch_as(&Self::caller_of(actor), tenant, zone, ledger, request, None)
             .map_err(Into::into)
     }
 
@@ -567,6 +595,7 @@ impl NotpFacade {
     pub(crate) fn fetch_as(
         &self,
         caller: &str,
+        tenant: Tenant,
         zone: &str,
         ledger: &str,
         request: &FetchObjectsRequest,
@@ -574,7 +603,7 @@ impl NotpFacade {
     ) -> Result<FetchObjectsResponse, ApiError> {
         let started = std::time::Instant::now();
         let result = (|| {
-            let (identity, store) = self.resolve(zone, ledger, Access::Read)?;
+            let (identity, store) = self.resolve(tenant, zone, ledger, Access::Read)?;
             let engine = self.engine(caller, identity, store.as_ref());
             let mut response = engine.fetch_within(request, max_bytes).map_err(api_error)?;
             if self.compression && request.accept_compression.as_deref() == Some(compress::DEFLATE)
@@ -600,11 +629,18 @@ impl NotpFacade {
 
     /// Tells the watches of the ledger that a ref moved (`WatchRefs`, WP-7.12): coalesced by the
     /// Host per ref, the newest counter winning. A hint grants nothing: the member pulls.
-    fn hint(&self, zone_id: &str, ledger_id: &str, name: &str, committed: &CommitPushResponse) {
+    fn hint(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+        zone_id: &str,
+        ledger_id: &str,
+        name: &str,
+        committed: &CommitPushResponse,
+    ) {
         if let Some(hints) = &self.hints {
             hints.publish(
                 permguard_host::membership::record::TaskType::PolicyMirror,
-                &permguard_core::authz::Resource::ledger(crate::PLANE, zone_id, ledger_id),
+                &permguard_core::authz::Resource::ledger(crate::PLANE, tenant, zone_id, ledger_id),
                 &permguard_host::membership::record::WatchHint {
                     key: format!("{zone_id}/{ledger_id}/{name}"),
                     head: committed.head.to_string(),
@@ -713,6 +749,51 @@ impl NotpFacade {
             .ok_or_else(|| unavailable("no Host identity presents this plane's ring".to_owned()))?
             .present()
             .map_err(|error| unavailable(format!("the ring statement: {error}")))
+    }
+
+    /// The facade proving its identifier with `attesting` at first contact.
+    pub fn with_attesting(
+        mut self,
+        attesting: Option<permguard_host::first_contact::Attesting>,
+    ) -> Self {
+        self.attesting = attesting;
+        self
+    }
+
+    /// What a workspace's first contact is answered (`req1-iam-community.md` Workspace remotes):
+    /// the Host's presentation and ring statement, as [`Self::ring_statement`] gives them, and the
+    /// proof binding them to this Control Plane's identifier for the caller's `challenge`, signed
+    /// by its attestation's key. A malformed challenge is the caller's; a Control Plane without an
+    /// attestation proves nothing and says so.
+    pub fn first_contact(
+        &self,
+        challenge: &str,
+    ) -> Result<(permguard_host::composition::Presented, String), ApiError> {
+        permguard_host::first_contact::check_challenge(challenge).map_err(|detail| {
+            ApiError::new(
+                permguard_core::ErrorClass::Validation,
+                permguard_core::codes::common::INVALID_ARGUMENT,
+                detail,
+            )
+        })?;
+        let presented = self.ring_statement()?;
+        let unavailable = |detail: String| {
+            ApiError::new(
+                permguard_core::ErrorClass::Unavailable,
+                permguard_core::codes::host::IDENTITY_UNAVAILABLE,
+                detail,
+            )
+        };
+        let attesting = self.attesting.as_ref().ok_or_else(|| {
+            unavailable(
+                "this Control Plane has no attestation: it proves no identifier at first contact"
+                    .to_owned(),
+            )
+        })?;
+        let proof = attesting
+            .prove(challenge, &presented.presentation, &presented.statement)
+            .map_err(|error| unavailable(format!("the first-contact proof: {error}")))?;
+        Ok((presented, proof))
     }
 
     /// The key ring, as the JWKS document both surfaces serve.
@@ -870,6 +951,15 @@ pub(crate) fn api_error(error: EngineError) -> ApiError {
             "the ledger store failed",
         )
         .with_internal(detail),
+        // A fence's refusal is a denial, which `commit_push`, the one verb whose ref update reads
+        // the fence, answers as `tenant_fenced`; anywhere else it is a failure of the store, as
+        // the catalog's `api_error` says of one (Tenants).
+        fenced @ EngineError::Fenced(_) => ApiError::new(
+            ErrorClass::Internal,
+            permguard_core::codes::notp::NOTP_FAILED,
+            "the ledger store failed",
+        )
+        .with_internal(fenced.to_string()),
     }
 }
 
@@ -885,6 +975,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use permguard_core::catalog::CatalogError;
     use permguard_core::keys::{Jwk, KeyId, KeyManager, Maintenance, PublicSet, Sign, Signature};
     use permguard_core::time::Clock as _;
     use permguard_host::composition::{CONTROL_ATTEST, Declaration, HeadStatementV1, Host};
@@ -959,6 +1050,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let facade = NotpFacade::new(
             Arc::new(FileCatalog::new(root.join("zones"))),
+            crate::fences::Fences::open_for_tests(),
             Arc::new(crate::store::FileLedgers::new(root.join("zones"))),
             signer,
             [0x11; 16],

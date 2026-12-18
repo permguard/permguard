@@ -10,8 +10,8 @@
 //
 //   PERMGUARD_URL=https://127.0.0.1:6443 \
 //   BENCH_CA=.volume/control-plane-mtls/tls/ca.pem \
-//   BENCH_CERT=.volume/control-plane-mtls/tls/client.pem \
-//   BENCH_KEY=.volume/control-plane-mtls/tls/client.key \
+//   BENCH_CERT=.volume/control-plane-mtls/tls/server.pem \
+//   BENCH_KEY=.volume/control-plane-mtls/tls/server.key \
 //   k6 run bench/tls.js
 //
 // BENCH_CERT/BENCH_KEY are optional: leave them out against the plain-TLS profile. The generated

@@ -1,0 +1,127 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+# The Inventory Plane (`req1-iam-community.md` Inventory Plane): one per partition, the one its
+# Platform Plane names, `permguard://{org}/{partition}/{region}/inventory-plane`, or
+# `…/inventory-plane/<name>` for a successor. Every Host of the partition reports there what it
+# runs, with its own token (`inventory.report`); administrators read the partition by region,
+# cluster, Host and space under `inventory.read`, at `/inventory/v1` and `permguard.inventory.v1`.
+# It is not ready unless the Platform Plane names it, and one in the record's `history` serves reads
+# only. Advisory: nothing reads it to authorize, revoke or decide.
+development_mode: false
+autogenerate: false
+
+working_dir: /var/lib/permguard
+
+host:
+  addr: 0.0.0.0:5443
+
+# Contracts this build carries whose shapes have not yet proven stable: this Plane serves no ledger,
+# so nothing here is served either way; written out, as in every shipped configuration.
+experimental:
+  dogwood:
+    enabled: "false"
+
+runtime:
+  planes:
+    - inventory
+
+# Every Host names its Platform Plane, this one's included: never its Authority, Audit or Inventory
+# Plane, which the Platform Plane names.
+platform:
+  url: "https://platform.acme.com:11443"
+  identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
+  # The certificate of the authority that attests the Platform Plane and the Authority Plane.
+  anchor: /etc/permguard/attestation/chain.pem
+  # Read again every `refresh`, 5 minutes unless stated: a new address applies at once, a new
+  # Audit or Inventory Plane only as the succession its `history` declares.
+  # refresh: "5m"
+
+# The Host's own attestation.
+attestation:
+  cert: /etc/permguard/attestation/host.pem
+  # or a key the Host's custody holds, never a file: `pkcs11:<label>` or `kms:<name>`
+  key: /etc/permguard/attestation/host.key
+  chain: /etc/permguard/attestation/chain.pem
+  # or, in place of the files, the one X.509-SVID `spiffe.id` names, from the SPIFFE Workload API:
+  # spiffe:
+  #   socket: unix:///run/spire/sockets/agent.sock
+  #   id: spiffe://acme.com/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
+
+# The revocation and DPoP bounds this Host keeps: the status lists and keys read every `refresh`,
+# degraded mode past `max_staleness`, which is longer; a replica's DPoP nonce renewed every
+# `nonce_lifetime`, the proofs' `jti` it remembers, and one principal's share of them.
+# revocation:
+#   refresh: "30s"                     # the default
+#   max_staleness: "5m"                # the default
+# dpop:
+#   nonce_lifetime: "5m"               # the default
+#   jti_cache: 100000                  # the default
+#   jti_per_principal: 1000            # the default, at most jti_cache
+
+# The Host's clock guard: how far a Plane's clock may differ from another's.
+# time:
+#   max_clock_skew: "30s"              # the default
+
+# The Host's Operations API, for operators on a private network only, `5444` by convention; never
+# reached by other Hosts. None unless stated.
+# admin:
+#   addr: 0.0.0.0:5444
+#   tls:
+#     cert: /etc/permguard/tls/server.pem
+#     key: /etc/permguard/tls/server.key
+#     client_auth: attestation
+
+# The Host's Peer API, on `5445` unless its address names another port: where every Host of the partition reports what it runs (`inventory.report`) and enrolls,
+# each connection showing this Plane's attestation, picked by the DNS name the caller asks, so its
+# certificate names that DNS name beside its URI SAN. Its address is the `peer` the Platform Plane
+# publishes for it.
+peer:
+  addr: 0.0.0.0:5445
+  public_url: "https://inventory.acme.internal:5445"
+
+# This Host's own trail, shipped to the Audit Plane, a batch or a heartbeat every
+# `audit.ship_interval`, a checkpoint of each trail sealed every `audit.checkpoint_interval`.
+# audit:
+#   ship_interval: "60s"               # the default
+#   checkpoint_interval: "1h"          # the default
+
+# Where it keeps its Hosts: `files`, a volume with one writer, the default; or `postgresql-s3`, any
+# instance behind one address answering.
+# storage:
+#   backend: postgresql-s3
+
+# The Host of this process enrolls here in process, at start and every `audit.ship_interval`,
+# with its own token: give its rights at the Authority Plane, `…/host/` toward
+# `…/inventory-plane` as `host-member@plane/inventory/*`. Every `revocation.refresh` the Inventory
+# Plane reads the Hosts the Authority Plane revoked with its own token: give `…/inventory-plane`
+# `key-reporter@plane/authority` toward `…/authority-plane`, or past `revocation.max_staleness` it
+# accepts no report, heartbeat or enrollment.
+inventoryPlane:
+  # Its own attestation: its identifier, the one the Platform Plane names.
+  attestation:
+    cert: /etc/permguard/attestation/inventory-plane.pem
+    key: /etc/permguard/attestation/inventory-plane.key
+    chain: /etc/permguard/attestation/chain.pem
+  # Its public listener, `10443`, where readers read: the `url` the Platform Plane publishes. It
+  # serves its attestation, `…/inventory-plane`, which a reader proves under the platform anchor.
+  public:
+    http:
+      enabled: true
+      addr: 0.0.0.0:10443
+      public_url: "https://inventory.acme.com:10443"
+      tls:
+        cert: /etc/permguard/attestation/inventory-plane.pem
+        key: /etc/permguard/attestation/inventory-plane.key
+    grpc:
+      enabled: true
+      addr: 0.0.0.0:10443
+      tls:
+        cert: /etc/permguard/attestation/inventory-plane.pem
+        key: /etc/permguard/attestation/inventory-plane.key
+
+# Each Host's liveness, from its reports and heartbeats: `live`; `stale` after three
+# `report_interval` without one; `dead` after `host_dead_after`, which is longer.
+inventory:
+  report_interval: "60s"               # the default
+  host_dead_after: "15m"               # the default

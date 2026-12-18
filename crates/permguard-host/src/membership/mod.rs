@@ -1,14 +1,16 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Memberships (WP-4.1): direct, bilateral grants between two Host identities (owner decisions
-//! of 2026-10-09), kept by a [`store::MemberStore`] (`1-architecture/3` Stores): [`files`], the
-//! default, is `host/members/` on the volume.
+//! Memberships (`req1-iam-community.md` Memberships): a coordinating space's grants on identifier
+//! prefixes ([`grants`]), and the memberships the spaces they admit join with their own tokens,
+//! kept by a [`store::MemberStore`] (`1-architecture/3` Stores): [`files`], the
+//! default, is `spaces/<plane_id>/members/` on the volume, each space its own side
+//! ([`sides`]).
 //!
 //! | Transition                            | Who                     | Journal entry | Manifest               |
 //! | ------------------------------------- | ----------------------- | ------------- | ---------------------- |
-//! | invitation issued, revoked            | the coordinator         | `invited`, `invite_revoked` | none     |
-//! | enrollment: invitation consumed       | the member, in a proven session | `enrolled` | none, `pending` |
+//! | grant made, suspended, resumed, revoked | the coordinator       | `granted`, `grant_suspended`, `grant_resumed`, `grant_revoked` | none |
+//! | enrollment under each grant that admits the member | the member, in a session on its token | `enrolled` | none, `pending` |
 //! | approve, reject                       | the coordinator         | `manifest`    | epoch 1                |
 //! | suspend, resume, fence, revoke        | the coordinator         | `manifest`    | the successor          |
 //! | revoke asked by the member            | the member, in a session | `manifest`   | the successor, `revoked` |
@@ -24,18 +26,20 @@
 pub mod appraisal;
 pub mod contracts;
 pub mod dormancy;
-pub mod egress;
 pub mod files;
+pub mod grants;
 pub mod import;
 pub mod local;
 pub mod member;
 pub mod progress;
 pub mod record;
-pub mod repin;
+pub mod registration;
 pub mod replay;
 pub mod reset;
+pub mod security;
 pub mod service;
 pub mod shipping;
+pub mod sides;
 pub mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod suite;
@@ -48,13 +52,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
-use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use serde::{Serialize, de::DeserializeOwned};
-use sha2::{Digest as _, Sha256};
 
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::Selector;
-use permguard_core::domains::{digest as domain, protected};
+use permguard_core::domains::protected;
 use permguard_core::keys::{Jwk, Sign as _};
 use permguard_objects::cbor;
 use permguard_objects::cose::Sign1;
@@ -65,31 +67,35 @@ use permguard_objects::digest::Digest;
 use crate::identity::record::{RecordError, uuid_text, uuid_v7};
 use crate::identity::{self, Identity};
 use crate::keys::record::Binding;
-use crate::keys::ring::{
-    CONTROL_ATTEST, DATA_ATTEST, HOST_IDENTITY, HOST_OPERATIONS, REGISTERED, Ring, RingError,
-    verify_binding,
-};
+use crate::keys::ring::{HOST_OPERATIONS, Ring, RingError, verify_binding};
 use crate::operations::journal::OperationId;
 use crate::operations::mutation::{Applying, Domain, Observed};
-use crate::session::record::Operation as SessionOperation;
 
 use store::{Doc, MemberStore};
 
 use record::{
-    EnrollRequest, Entry, HostRef, Invitation, Kind, LeasePolicy, Manifest, OperatorApproval,
-    Pending, RingPin, RingStatement, Role, Status, Task, TaskType, chain, manifest_digest,
+    Entry, Kind, LeasePolicy, Manifest, OperatorApproval, Pending, RingStatement, Role, SpaceRef,
+    Status, Task, TaskType, chain, manifest_digest,
 };
 
+pub use sides::{Side, Sides, keeps_a_side};
+
 pub use files::{
-    CURRENT, DIRECTORY, FORMAT, HISTORY, INVITES, JOURNAL, LAYOUT_VERSION, LEASES, MANIFESTS,
-    SNAPSHOT, VERIFICATION_RESULTS, VERIFICATIONS,
+    CURRENT, DIRECTORY, FORMAT, HISTORY, JOURNAL, LAYOUT_VERSION, LEASES, MANIFESTS, SNAPSHOT,
+    VERIFICATION_RESULTS, VERIFICATIONS,
 };
 
 /// The mutation domain.
 pub const DOMAIN: &str = "memberships";
 /// The operations.
-pub const INVITE: &str = "members.invite";
-pub const INVITE_REVOKE: &str = "members.invite.revoke";
+/// A grant made, under `members.grant`.
+pub const GRANT: &str = "members.grant";
+/// A grant suspended, under `members.revoke`.
+pub const GRANT_SUSPEND: &str = "members.grant.suspend";
+/// A grant resumed, under `members.revoke`.
+pub const GRANT_RESUME: &str = "members.grant.resume";
+/// A grant revoked, with every grant and membership under it, under `members.revoke`.
+pub const GRANT_REVOKE: &str = "members.grant.revoke";
 pub const ENROLL: &str = "members.enroll";
 pub const APPROVE: &str = "members.approve";
 pub const REJECT: &str = "members.reject";
@@ -112,17 +118,27 @@ pub const APPRAISE: &str = "members.appraise";
 pub const DORMANT: &str = "members.dormant";
 /// A membership silent past its `revoke_after`, revoked by the coordinator (WP-4.6).
 pub const REVOKE_DORMANT: &str = "members.revoke.dormant";
+/// A membership of a Host the Authority Plane revoked, suspended by the coordinator
+/// (`req1-iam-community.md`, Revocation: Host compromised).
+pub const SUSPEND_REVOKED_HOST: &str = "members.suspend.revoked_host";
+/// A Host the Authority Plane revoked, recorded by the coordinator so it stays revoked across a
+/// restart (`req1-iam-community.md`, Revocation: Host compromised).
+pub const RECORD_REVOKED_HOST: &str = "members.host_revoked";
 /// A member renamed, or its groups changed: a successor for each of its live memberships
 /// (iteration 02, WP-10.3).
 pub const MEMBER_RECORD: &str = "members.record";
 
 /// The audit actions.
-pub const AUDIT_INVITED: &str = "host.membership.invited";
-pub const AUDIT_INVITE_REVOKED: &str = "host.membership.invite_revoked";
+pub const AUDIT_GRANTED: &str = "host.membership.granted";
+pub const AUDIT_GRANT_SUSPENDED: &str = "host.membership.grant_suspended";
+pub const AUDIT_GRANT_RESUMED: &str = "host.membership.grant_resumed";
+pub const AUDIT_GRANT_REVOKED: &str = "host.membership.grant_revoked";
 pub const AUDIT_ENROLLED: &str = "host.membership.enrolled";
 pub const AUDIT_APPROVED: &str = "host.membership.approved";
 pub const AUDIT_REJECTED: &str = "host.membership.rejected";
 pub const AUDIT_SUSPENDED: &str = "host.membership.suspended";
+/// A Host the Authority Plane revoked, recorded by the coordinator.
+pub const AUDIT_HOST_REVOKED: &str = "host.membership.host_revoked";
 /// A suspension for dormancy (WP-4.6, owner decision): the blueprint's `membership.dormant`.
 pub const AUDIT_DORMANT: &str = "host.membership.dormant";
 pub const AUDIT_RESUMED: &str = "host.membership.resumed";
@@ -154,10 +170,6 @@ pub const AUDIT_ASSURANCE_APPROVED: &str = "host.membership.assurance_approved";
 /// A binding an appraisal revoked, with its principal, reason and controls (WP-4.2).
 pub const AUDIT_ASSURANCE_REVOKED: &str = "host.membership.assurance_revoked";
 
-/// The longest an invitation lives, and how long when the request names no expiry (decided in
-/// the package, 2026-10-09).
-pub const INVITE_MAX_SECONDS: u64 = 7 * 86_400;
-pub const INVITE_DEFAULT_SECONDS: u64 = 86_400;
 /// How long a manifest is valid from its issue.
 pub const MANIFEST_LIFETIME_SECONDS: u64 = 365 * 86_400;
 /// The most journal entries one store reads: far beyond any real history.
@@ -193,8 +205,17 @@ pub const DEFAULT_LEASE_POLICY: LeasePolicy = LeasePolicy {
 pub enum MembershipError {
     /// A request this store never writes: malformed, out of its bounds or contradicting itself.
     Invalid(String),
-    /// No invitation or membership of that id.
+    /// No membership of that id.
     Unknown(String),
+    /// No grant of that id.
+    GrantUnknown(String),
+    /// The grant is revoked or expired: nothing changes it any more.
+    GrantTerminal(String),
+    /// A grant outside its parent on a dimension, or a join past a limit of its lineage.
+    OutsideLineage(String),
+    /// A grant above the membership does not serve now: suspended, revoked or expired, or the
+    /// member's Host is below its assurance.
+    GrantUnstanding(String),
     /// The revision named is not the current one.
     Conflict { expected: u64, current: u64 },
     /// The transition does not leave this status.
@@ -237,13 +258,27 @@ pub enum MembershipError {
     /// A `control` membership whose two Hosts trust different Authority Planes (iteration 05,
     /// decision C7).
     AuthorityMismatch(String),
+    /// A tenant the membership names is fenced, and its fence serves no new membership work of it
+    /// (Tenants): `tenant_fenced`.
+    Fenced(String),
+    /// What the change is held to could not be read now, the tenant fences or the Authority
+    /// Plane's revocations: nothing is taken unchecked.
+    Unavailable(String),
+    /// The member's Host is revoked at the Authority Plane: no membership of it becomes active.
+    HostRevoked(String),
 }
 
 impl fmt::Display for MembershipError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Invalid(detail) => write!(f, "{detail}"),
-            Self::Unknown(detail) => write!(f, "{detail}"),
+            Self::Unknown(detail)
+            | Self::GrantUnknown(detail)
+            | Self::GrantTerminal(detail)
+            | Self::GrantUnstanding(detail) => write!(f, "{detail}"),
+            Self::OutsideLineage(detail) => {
+                write!(f, "outside the grant's lineage: {detail}")
+            }
             Self::Conflict { expected, current } => write!(
                 f,
                 "the revision named is {expected}, and the membership is at {current}"
@@ -269,6 +304,9 @@ impl fmt::Display for MembershipError {
             Self::RecordConflict(detail) => write!(f, "member record conflict: {detail}"),
             Self::MembershipConflict(detail) => write!(f, "membership conflict: {detail}"),
             Self::AuthorityMismatch(detail) => write!(f, "authority mismatch: {detail}"),
+            Self::Fenced(detail) | Self::Unavailable(detail) | Self::HostRevoked(detail) => {
+                write!(f, "{detail}")
+            }
             Self::NameTaken(name) => write!(
                 f,
                 "the member name `{name}` is held by another member Host: revoke its memberships \
@@ -291,6 +329,16 @@ impl MembershipError {
     /// recovery.
     pub fn is_indeterminate(&self) -> bool {
         matches!(self, Self::Storage(_))
+    }
+}
+
+/// The tenant a selector names: the tenant of the resource an exact or `/*` selector names, or the
+/// tenant of `…/profile/native/*`; `None` for the Host, a Plane and every tenant, which name none.
+pub fn named_tenant(selector: &Selector) -> Option<permguard_core::identifier::Tenant> {
+    match selector {
+        Selector::Exactly(resource) | Selector::Under(resource) => resource.tenant(),
+        Selector::Native { tenant, .. } => Some(*tenant),
+        Selector::EveryTenant { .. } => None,
     }
 }
 
@@ -324,7 +372,7 @@ impl Capabilities {
     }
 
     /// The same contracts without the side `role` takes in `task`: a side this Host cannot serve,
-    /// as `zone.secrets` without a coordinator root (BUG-0096).
+    /// as `zone.secrets` on a Host that runs no Control Plane (BUG-0096).
     pub fn without(mut self, task: TaskType, role: Role) -> Self {
         self.0.retain(|held| {
             !(held.task_type == task && held.role == record::ContractRole::of(task, role))
@@ -341,23 +389,14 @@ impl Capabilities {
         })
     }
 
-    /// Whether a Plane of this Host provides `policy.mirror`: it runs a Control Plane, which is
-    /// its own `control` coordinator (iteration 05, decision C5).
-    pub fn runs_a_control_plane(&self) -> bool {
-        self.0.iter().any(|held| {
-            held.task_type == TaskType::PolicyMirror
-                && held.role == record::ContractRole::of(TaskType::PolicyMirror, Role::Coordinator)
-        })
-    }
-
     /// Every contract registered, in order.
     pub fn list(&self) -> Vec<record::Capability> {
         self.0.iter().copied().collect()
     }
 
     /// The contract sides the Host itself serves at version 1 (WP-4.4, owner decision): both
-    /// sides of `audit.checkpoints` and `zone.secrets`, whose provider is no Plane, and the
-    /// consumer side of `events.import`, the member's Host (WP-6.2c1).
+    /// sides of `zone.secrets`, whose provider is no Plane, and the consumer side of
+    /// `events.import`, the member's Host (WP-6.2c1).
     pub fn host() -> Self {
         contracts::CONTRACTS
             .iter()
@@ -384,25 +423,6 @@ impl Capabilities {
             .fold(self, |capabilities, contract| {
                 capabilities.register(*contract)
             })
-    }
-}
-
-/// An invitation's state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InviteState {
-    Issued,
-    Consumed,
-    Revoked,
-}
-
-impl InviteState {
-    pub fn as_str(self, expired: bool) -> &'static str {
-        match self {
-            Self::Issued if expired => "expired",
-            Self::Issued => "issued",
-            Self::Consumed => "consumed",
-            Self::Revoked => "revoked",
-        }
     }
 }
 
@@ -451,7 +471,8 @@ struct State {
     seq: u64,
     /// The bytes of the last entry: what the next one chains to.
     last: Option<Vec<u8>>,
-    invites: BTreeMap<[u8; 16], (Invitation, InviteState)>,
+    /// The grants this side coordinates, by id.
+    grants: BTreeMap<[u8; 16], grants::HeldGrant>,
     memberships: BTreeMap<[u8; 16], Held>,
     /// The manifests each membership issued or accepted, by epoch.
     history: BTreeMap<[u8; 16], Vec<Vec<u8>>>,
@@ -463,11 +484,12 @@ struct State {
     statements: BTreeMap<([u8; 16], u64), Vec<RingStatement>>,
     /// `(revision, target)` of every entry an operation made.
     operations: BTreeMap<[u8; 16], (u64, String)>,
-    /// The cutovers to re-pinned sets, by membership and ring (WP-4.5).
-    cutovers: BTreeMap<([u8; 16], String), repin::CutoverState>,
     /// When each membership last entered `active`, its approval or a resume: where its dormancy
     /// clock starts when no lease came since (WP-4.6).
     active_since: BTreeMap<[u8; 16], u64>,
+    /// The Hosts the Authority Plane revoked, by `host_id`, as this coordinator recorded them
+    /// (Revocation, Host compromised): kept across restarts, never undone.
+    revoked_hosts: BTreeSet<[u8; 16]>,
 }
 
 /// The `control` memberships this Host ignores, each with its coordinator (iteration 05, decision
@@ -491,12 +513,13 @@ fn ignored(state: &State, runs_a_control_plane: bool) -> BTreeMap<[u8; 16], [u8;
 }
 
 /// The live `control` membership a member's join of `coordinator` for `tasks` conflicts with
-/// (iteration 05, decision C3): one naming another coordinator Host, or one granting a task of the
+/// (iteration 05, decision C3; Memberships, Uniqueness): one naming another Control Plane, the
+/// one coordinator of the space, or one granting a task of the
 /// same type over a selector that overlaps, one containing the other's prefix. The answer names
 /// the membership and its coordinator. A join granting no `control` task conflicts with nothing.
 fn control_conflict(
     state: &State,
-    coordinator: &[u8; 16],
+    coordinator: &permguard_core::identifier::Identifier,
     tasks: &[Task],
     ending: &std::collections::BTreeSet<[u8; 16]>,
 ) -> Option<String> {
@@ -504,21 +527,19 @@ fn control_conflict(
     if MembershipKind::of(tasks) != Some(MembershipKind::Control) {
         return None;
     }
-    let overlap = |left: &Selector, right: &Selector| {
-        left.contains(right.prefix()) || right.contains(left.prefix())
-    };
+    let overlap = |left: &Selector, right: &Selector| left.overlaps(right);
     state.memberships.iter().find_map(|(id, held)| {
         if !held.live_control() || ending.contains(id) {
             return None;
         }
         let granted = held.granted();
-        let holder = held.request.coordinator.host_id;
-        if &holder != coordinator {
+        let holder = &held.request.coordinator.identifier;
+        if holder != coordinator {
             return Some(format!(
-                "this Host is the member of the `control` membership {} of the coordinator {}: a \
-                 Host has one `control` coordinator",
+                "this space is the member of the `control` membership {} of the coordinator {}: a \
+                 space has one `control` coordinator",
                 uuid_text(id),
-                uuid_text(&holder)
+                holder
             ));
         }
         granted
@@ -533,7 +554,7 @@ fn control_conflict(
                     "the `control` membership {} of the coordinator {} grants `{}` over `{}` \
                      already",
                     uuid_text(id),
-                    uuid_text(&holder),
+                    holder,
                     task.task_type.as_str(),
                     task.selector
                 )
@@ -551,15 +572,15 @@ pub struct Store {
     pending: Arc<Mutex<BTreeMap<u64, State>>>,
     /// Serializes appends: the chain is a function of the order.
     writing: Mutex<()>,
-    /// Set by an identity reset once it starts settling: no invitation, enrollment, approval or
+    /// Set by an identity reset once it starts settling: no grant, enrollment, approval or
     /// join is taken from then on in this process.
     fenced: std::sync::atomic::AtomicBool,
     /// What holds the fence every instance sees, on a store they share (X171).
     fence_held: Mutex<Option<Box<dyn store::Fence>>>,
     /// The replay windows read so far, by membership and task (WP-4.4).
     windows: Mutex<BTreeMap<([u8; 16], String), replay::Window>>,
-    /// The version of the coordinator root this Host delivers zone keys at, `0` without a root:
-    /// what a member's receipt is compared with to say it is behind (BUG-0097).
+    /// The version of the zone roots this side delivers zone keys at, `0` on a side that
+    /// delivers none: what a member's receipt is compared with to say it is behind (BUG-0097).
     root_version: std::sync::atomic::AtomicU64,
     /// The `dr` restore of this volume, when it was restored: what a coordinator's first revision
     /// of a membership it held before re-anchors the chain on (BUG-0199).
@@ -569,7 +590,7 @@ pub struct Store {
     /// Set while a thread reads the store's new entries for the bound: the others read the state
     /// as it is meanwhile, rather than all asking the store at once.
     following: std::sync::atomic::AtomicBool,
-    /// When a missing membership or invitation was last asked of the store, by what was missing:
+    /// When a missing membership or grant was last asked of the store, by what was missing:
     /// a peer naming ids nobody holds is not a query each.
     asked: Mutex<BTreeMap<Vec<u8>, std::time::Instant>>,
     /// Whether this Host runs a Control Plane: its own `control` coordinator, so every remote
@@ -600,10 +621,33 @@ pub struct Store {
     /// Host or under a key no pin names: kept in memory, found again at the next pass after a
     /// restart (BUG-0164).
     coordinator_changed: Mutex<BTreeSet<[u8; 16]>>,
+    /// The tenant fences a new grant, enrollment or approval is held to (Tenants): those of
+    /// the Control Plane whose side this is; none on a side that coordinates nothing.
+    fences: RwLock<Option<Arc<crate::composition::FenceGate>>>,
+    /// The Hosts the Authority Plane revoked, as this process's readings of its revocations found
+    /// them (Revocation, Host compromised): held at once, before each is recorded in the journal,
+    /// which keeps them across a restart.
+    revoked_hosts: RwLock<BTreeSet<[u8; 16]>>,
+    /// When the revocations this side's memberships are held to were last read, against
+    /// `revocation.max_staleness`: `None` on a side no Plane reads them for.
+    revocations: RwLock<Option<Arc<registration::revocations::Freshness>>>,
+    /// The `security_seq` of the space whose side this is, on a side that coordinates: each
+    /// operation that writes the journal takes its next number, and one record carries every
+    /// entry it wrote ([`security`]); `None` numbers nothing.
+    numbering: RwLock<Option<Numbering>>,
+    /// The entries an attempt wrote and has not recorded yet, by attempt.
+    unrecorded: Mutex<BTreeMap<u64, Vec<security::RecordedEntry>>>,
     /// Tests only: joins as a build before iteration 05 did, without the `control` rule, to
     /// hold the memberships such a build left behind.
     #[cfg(test)]
     before_the_rule: std::sync::atomic::AtomicBool,
+}
+
+/// What numbers a coordinating side's changes: the Host's mutation engine and the space.
+#[derive(Clone)]
+struct Numbering {
+    engine: Arc<dyn crate::operations::mutation::Engine>,
+    space: crate::spaces::PlaneId,
 }
 
 /// The leases a backup barrier deferred, by membership and task, each its envelope.
@@ -635,25 +679,39 @@ pub struct Coordinator<'a> {
 }
 
 impl Coordinator<'_> {
-    fn host_ref(&self) -> HostRef {
-        HostRef {
+    /// This Host as the coordinating party of a membership of its Control Plane space
+    /// `identifier`, `plane_id`: its identity's epoch now, and its first fingerprint.
+    fn party(
+        &self,
+        identifier: &permguard_core::identifier::Identifier,
+        plane_id: [u8; 16],
+    ) -> SpaceRef {
+        SpaceRef {
+            identifier: identifier.clone(),
             host_id: self.identity.host_id(),
+            plane_id,
             epoch: self.identity.epoch(),
             fingerprint: self.identity.first_fingerprint().to_owned(),
         }
     }
 
-    fn ring(&self, id: &str) -> Result<&Ring, MembershipError> {
-        self.rings
+    /// The ring of `kind` this Host composes: its own ring, or the set of the one space that
+    /// holds it. Several spaces holding it is no ring to guess between.
+    fn ring(&self, kind: &str) -> Result<&Ring, MembershipError> {
+        let mut held = self
+            .rings
             .iter()
-            .find(|ring| ring.id() == id)
-            .map(AsRef::as_ref)
-            .ok_or_else(|| MembershipError::Ring(format!("this Host composes no ring `{id}`")))
-    }
-
-    /// The statement of `ring` as a pin and as the keys that verify under it.
-    fn statement(&self, id: &str) -> Result<RingStatement, MembershipError> {
-        statement_of(self.ring(id)?)
+            .filter(|ring| crate::keys::ring::of_kind(ring.id(), kind));
+        let ring = held
+            .next()
+            .ok_or_else(|| MembershipError::Ring(format!("this Host composes no ring `{kind}`")))?;
+        if held.next().is_some() {
+            return Err(MembershipError::Ring(format!(
+                "several spaces of this Host hold `{kind}`: a membership names the space it is \
+                 about"
+            )));
+        }
+        Ok(ring)
     }
 }
 
@@ -684,26 +742,9 @@ pub fn statement_of(ring: &Ring) -> Result<RingStatement, MembershipError> {
     })
 }
 
-/// The rings a task needs pinned, by owner: the coordinator's operations ring always signs the
-/// manifest; each task adds the ring that signs what its provider sends.
-pub fn rings_needed(tasks: &[Task]) -> BTreeSet<(Role, &'static str)> {
-    let mut needed = BTreeSet::from([(Role::Coordinator, HOST_OPERATIONS)]);
-    for task in tasks {
-        needed.insert(match task.task_type {
-            TaskType::PolicyMirror | TaskType::EventsImport => (Role::Coordinator, CONTROL_ATTEST),
-            TaskType::DecisionsShip | TaskType::EventsShip => (Role::Member, DATA_ATTEST),
-            TaskType::AuditCheckpoints => (Role::Member, HOST_OPERATIONS),
-            TaskType::ZoneSecrets => (Role::Coordinator, HOST_OPERATIONS),
-        });
-    }
-    needed
-}
-
-/// Whether `inner` covers nothing `outer` does not: its prefix inside `outer`, and its
-/// descendants only when `outer` covers that prefix whole.
+/// Whether `inner` covers nothing `outer` does not, segment by segment.
 pub fn selector_within(inner: &Selector, outer: &Selector) -> bool {
-    outer.contains(inner.prefix())
-        && (!inner.covers_descendants() || outer.covers_whole(inner.prefix()))
+    outer.covers(inner)
 }
 
 /// Whether `asked` is a narrowing of `offered`: the same task and type, its selector, resource
@@ -795,75 +836,15 @@ fn random<const N: usize>() -> Result<[u8; N], MembershipError> {
     Ok(bytes)
 }
 
-/// The name a member gets when neither its invitation, its request nor its approval named one:
+/// The name a member gets when its approval named none:
 /// `member-` and the twelve hex digits of its Host id's random tail. Never its leading digits: a
 /// UUIDv7 begins with its time, which Hosts made in the same second share.
-fn default_member_name(member: &HostRef) -> String {
+fn default_member_name(member: &SpaceRef) -> String {
     format!("member-{}", hex(&member.host_id[10..]))
 }
 
 fn fresh_id(now: u64) -> Result<[u8; 16], MembershipError> {
     Ok(uuid_v7(now.saturating_mul(1000), random()?))
-}
-
-/// The Ed25519 key pair an invitation's token derives: its seed is SHA-256 of the registered
-/// domain and the token (owner decision of 2026-10-10). The coordinator keeps only the public key,
-/// so nothing it holds can sign a proof.
-fn token_key(token: &[u8]) -> Ed25519KeyPair {
-    let seed: [u8; 32] = Sha256::new()
-        .chain_update(domain::MEMBERSHIP_TOKEN_KEY.as_bytes())
-        .chain_update(token)
-        .finalize()
-        .into();
-    Ed25519KeyPair::from_seed_unchecked(&seed)
-        .unwrap_or_else(|_| unreachable!("every 32-byte seed is an Ed25519 key"))
-}
-
-/// The public key of the token's key pair: what the coordinator keeps of an invitation.
-pub fn token_public(token: &[u8]) -> [u8; 32] {
-    let mut public = [0u8; 32];
-    public.copy_from_slice(token_key(token).public_key().as_ref());
-    public
-}
-
-/// What an enrollment's token proof signs: the domain, both Host ids and the connection's RFC
-/// 9266 exporter.
-fn token_message(coordinator: &[u8; 16], member: &[u8; 16], exporter: &[u8; 32]) -> Vec<u8> {
-    let mut message = domain::MEMBERSHIP_ENROLL.as_bytes().to_vec();
-    message.extend_from_slice(coordinator);
-    message.extend_from_slice(member);
-    message.extend_from_slice(exporter);
-    message
-}
-
-/// The token proof a member computes: the token key's Ed25519 signature over the coordinator,
-/// itself and the connection's exporter, valid in that session only.
-pub fn token_proof(
-    token: &[u8],
-    coordinator: &[u8; 16],
-    member: &[u8; 16],
-    exporter: &[u8; 32],
-) -> [u8; 64] {
-    let mut proof = [0u8; 64];
-    proof.copy_from_slice(
-        token_key(token)
-            .sign(&token_message(coordinator, member, exporter))
-            .as_ref(),
-    );
-    proof
-}
-
-/// Whether `proof` is the token proof of the key `public` for that session.
-fn token_proof_verifies(
-    public: &[u8; 32],
-    coordinator: &[u8; 16],
-    member: &[u8; 16],
-    exporter: &[u8; 32],
-    proof: &[u8; 64],
-) -> bool {
-    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public)
-        .verify(&token_message(coordinator, member, exporter), proof)
-        .is_ok()
 }
 
 /// Verifies a ring statement presented by `owner` (a verified identity chain) at `now`: the
@@ -873,9 +854,9 @@ pub fn verify_statement(
     owner: &identity::Verified,
     now: Option<u64>,
 ) -> Result<Binding, MembershipError> {
-    if !REGISTERED.contains(&statement.ring.as_str()) || statement.ring == HOST_IDENTITY {
+    if !crate::keys::ring::has_keys(&statement.ring) {
         return Err(MembershipError::Unverified(format!(
-            "`{}` is not a ring a membership pins",
+            "`{}` is not a ring a membership verifies under",
             statement.ring
         )));
     }
@@ -966,82 +947,26 @@ fn keys_digest(statement: &RingStatement) -> Result<[u8; 32], MembershipError> {
         .map_err(|error| MembershipError::Unverified(error.to_string()))
 }
 
-/// Whether `statement` is the set `pin` fixes: the same ring, epoch and binding bytes, its keys
-/// digesting to the pinned set. What a stream consumer checks a batch's keys with (WP-5.3); the
-/// binding was verified when the pin was taken.
-pub fn statement_matches(statement: &RingStatement, pin: &RingPin) -> Result<(), MembershipError> {
-    if statement.ring != pin.ring
-        || statement.epoch != pin.epoch
-        || statement.binding != pin.binding
-    {
+/// `statement`, a key set of `kind` of the coordinator `coordinator`, its binding verified under
+/// that identity, the one a session just proved (`req1-iam-community.md` Memberships, Who the
+/// server is): the set, epoch and keys a mirror's head statements, an import's checkpoint or a
+/// zone's keys verify under, never a ring the coordinator hands over unbound.
+pub fn verified_ring(
+    statement: &RingStatement,
+    coordinator: &identity::Verified,
+    kind: &str,
+) -> Result<crate::composition::VerifiedRing, MembershipError> {
+    if !crate::keys::ring::of_kind(&statement.ring, kind) {
         return Err(MembershipError::Unverified(format!(
-            "the statement of `{}` at epoch {} is not the pinned one",
-            statement.ring, statement.epoch
-        )));
-    }
-    if keys_digest(statement)? != pin.key_set_digest {
-        return Err(MembershipError::Unverified(format!(
-            "the keys of `{}` do not digest to the pinned set",
+            "`{}` is not the coordinator's `{kind}`",
             statement.ring
         )));
     }
-    Ok(())
-}
-
-/// The coordinator `control.attest` set a manifest pins and the held statement of it (WP-7.2b):
-/// the pin in force, never a retiring one, and the statement that matches it, whatever else is
-/// held beside it.
-pub fn pinned_control_attest<'a>(
-    pins: &'a [RingPin],
-    statements: &'a [RingStatement],
-) -> Option<(&'a RingPin, &'a RingStatement)> {
-    let pin = pins.iter().find(|pin| {
-        pin.owner == Role::Coordinator && pin.ring == CONTROL_ATTEST && !pin.retiring
-    })?;
-    let statement = statements
-        .iter()
-        .find(|statement| statement_matches(statement, pin).is_ok())?;
-    Some((pin, statement))
-}
-
-/// The coordinator's `ring` set a manifest pins and the held statement of it: the pin in force,
-/// never a retiring one, its binding verified under `coordinator` (WP-12.1, `iam.tokens`).
-pub fn verified_coordinator_ring(
-    pins: &[RingPin],
-    statements: &[RingStatement],
-    coordinator: &identity::Verified,
-    ring: &str,
-) -> Option<crate::composition::PinnedRing> {
-    let pin = pins
-        .iter()
-        .find(|pin| pin.owner == Role::Coordinator && pin.ring == ring && !pin.retiring)?;
-    let statement = statements
-        .iter()
-        .find(|statement| statement_matches(statement, pin).is_ok())?;
-    verify_statement(statement, coordinator, None).ok()?;
-    Some(crate::composition::PinnedRing {
-        epoch: pin.epoch,
-        key_set_digest: pin.key_set_digest,
-        binding: pin.binding.clone(),
-        keys: statement.keys.clone(),
-    })
-}
-
-/// [`pinned_control_attest`], its binding verified under `coordinator`, the identity a session
-/// just proved (WP-7.2b): the set, epoch and keys a mirror's statements verify under, or `None`
-/// when the manifest pins none, its statement is not held, or the binding is not the
-/// coordinator's.
-pub fn verified_control_attest(
-    pins: &[RingPin],
-    statements: &[RingStatement],
-    coordinator: &identity::Verified,
-) -> Option<crate::composition::PinnedRing> {
-    let (pin, statement) = pinned_control_attest(pins, statements)?;
-    verify_statement(statement, coordinator, None).ok()?;
-    Some(crate::composition::PinnedRing {
-        epoch: pin.epoch,
-        key_set_digest: pin.key_set_digest,
-        binding: pin.binding.clone(),
+    let binding = verify_statement(statement, coordinator, None)?;
+    Ok(crate::composition::VerifiedRing {
+        epoch: binding.epoch,
+        key_set_digest: binding.key_set_digest,
+        binding: statement.binding.clone(),
         keys: statement.keys.clone(),
     })
 }
@@ -1060,10 +985,41 @@ fn public_of(text: &str) -> Option<(String, Suite, Vec<u8>)> {
     (bytes.len() == suite.public_key_len()).then_some((jwk.kid, suite, bytes))
 }
 
-/// Verifies a manifest in the blueprint's order (owner decisions of 2026-10-09): the
-/// coordinator's identity, already verified from its pin; the binding of its `host.operations`
-/// set under that identity; the operations keys digesting to that set; the manifest under the
-/// key its `kid` names. Answers the manifest and its digest.
+/// The key of the coordinator's `host.operations` that `envelope` names by its `kid`, among
+/// `statements`, its set's binding verified under `coordinator`: what a manifest or a lease is
+/// verified with.
+fn operations_key(
+    envelope: &Sign1,
+    coordinator: &identity::Verified,
+    statements: &[RingStatement],
+    what: &str,
+) -> Result<(Suite, Vec<u8>), MembershipError> {
+    let header = envelope
+        .header()
+        .map_err(|error| MembershipError::Unverified(error.to_string()))?;
+    for statement in statements
+        .iter()
+        .filter(|statement| statement.ring == HOST_OPERATIONS)
+    {
+        let Some((_, suite, public_key)) = statement
+            .keys
+            .iter()
+            .filter_map(|text| public_of(text))
+            .find(|(kid, ..)| kid.as_bytes() == header.kid.as_slice())
+        else {
+            continue;
+        };
+        verify_statement(statement, coordinator, None)?;
+        return Ok((suite, public_key));
+    }
+    Err(MembershipError::Unverified(format!(
+        "{what} is signed by no key of the coordinator's `host.operations` sets presented"
+    )))
+}
+
+/// Verifies a manifest under the coordinator's `host.operations` key its `kid` names, among
+/// `statements`, that set's binding verified under `coordinator`, the identity a session proved.
+/// Answers the manifest and its digest.
 pub fn verify_manifest(
     envelope: &[u8],
     coordinator: &identity::Verified,
@@ -1071,48 +1027,7 @@ pub fn verify_manifest(
 ) -> Result<(Manifest, Digest), MembershipError> {
     let sign1 =
         Sign1::decode(envelope).map_err(|error| MembershipError::Unverified(error.to_string()))?;
-    let claimed = Manifest::decode(sign1.payload_unverified())?;
-    let pin = claimed
-        .ring_pins
-        .iter()
-        .find(|pin| pin.owner == Role::Coordinator && pin.ring == HOST_OPERATIONS && !pin.retiring)
-        .ok_or_else(|| {
-            MembershipError::Unverified(
-                "the manifest pins no coordinator `host.operations`".to_owned(),
-            )
-        })?;
-    let statement = statements
-        .iter()
-        .find(|statement| {
-            statement.ring == HOST_OPERATIONS
-                && statement.epoch == pin.epoch
-                && statement.binding == pin.binding
-        })
-        .ok_or_else(|| {
-            MembershipError::Unverified(
-                "no statement of the coordinator's `host.operations` at the pinned epoch"
-                    .to_owned(),
-            )
-        })?;
-    let binding = verify_statement(statement, coordinator, None)?;
-    if binding.key_set_digest != pin.key_set_digest {
-        return Err(MembershipError::Unverified(
-            "the pinned `host.operations` digest is not the one its binding names".to_owned(),
-        ));
-    }
-    let header = sign1
-        .header()
-        .map_err(|error| MembershipError::Unverified(error.to_string()))?;
-    let (_, suite, public_key) = statement
-        .keys
-        .iter()
-        .filter_map(|text| public_of(text))
-        .find(|(kid, ..)| kid.as_bytes() == header.kid.as_slice())
-        .ok_or_else(|| {
-            MembershipError::Unverified(
-                "the manifest is signed by no key of the bound operations set".to_owned(),
-            )
-        })?;
+    let (suite, public_key) = operations_key(&sign1, coordinator, statements, "the manifest")?;
     let payload = sign1
         .verify(suite, &public_key, protected::MEMBERSHIP_MANIFEST)
         .map_err(|error| MembershipError::Unverified(error.to_string()))?;
@@ -1125,80 +1040,17 @@ pub fn verify_manifest(
     Ok((manifest, manifest_digest(envelope)))
 }
 
-/// The kids of the coordinator's `host.operations` set that `manifest` pins, as the statement
-/// journaled with it names them: the keys a lease may be signed with (WP-4.3).
-pub(crate) fn pinned_kids(manifest: &Manifest, statements: &[RingStatement]) -> Vec<String> {
-    let Some(pin) = manifest
-        .ring_pins
-        .iter()
-        .find(|pin| pin.owner == Role::Coordinator && pin.ring == HOST_OPERATIONS && !pin.retiring)
-    else {
-        return Vec::new();
-    };
-    statements
-        .iter()
-        .filter(|statement| {
-            statement.ring == HOST_OPERATIONS
-                && statement.epoch == pin.epoch
-                && statement.binding == pin.binding
-        })
-        .flat_map(|statement| statement.keys.iter().filter_map(|text| public_of(text)))
-        .map(|(kid, ..)| kid)
-        .collect()
-}
-
-/// Verifies a lease under the coordinator's `host.operations` key that `manifest` pins, bound
-/// by the statement journaled with it: the pinned identity, then its binding, then the key
-/// (WP-4.3). The lease's claims are its caller's to check.
+/// Verifies a lease under the coordinator's `host.operations` key its `kid` names, among
+/// `statements`, the session's: the identity a session proved, then the set's binding, then the
+/// key (WP-4.3). The lease's claims are its caller's to check.
 pub fn verify_lease(
     envelope: &[u8],
     coordinator: &identity::Verified,
-    manifest: &Manifest,
     statements: &[RingStatement],
 ) -> Result<record::Lease, MembershipError> {
     let sign1 =
         Sign1::decode(envelope).map_err(|error| MembershipError::Unverified(error.to_string()))?;
-    let pin = manifest
-        .ring_pins
-        .iter()
-        .find(|pin| pin.owner == Role::Coordinator && pin.ring == HOST_OPERATIONS && !pin.retiring)
-        .ok_or_else(|| {
-            MembershipError::Unverified(
-                "the manifest pins no coordinator `host.operations`".to_owned(),
-            )
-        })?;
-    let statement = statements
-        .iter()
-        .find(|statement| {
-            statement.ring == HOST_OPERATIONS
-                && statement.epoch == pin.epoch
-                && statement.binding == pin.binding
-        })
-        .ok_or_else(|| {
-            MembershipError::Unverified(
-                "no statement of the coordinator's `host.operations` at the pinned epoch"
-                    .to_owned(),
-            )
-        })?;
-    let binding = verify_statement(statement, coordinator, None)?;
-    if binding.key_set_digest != pin.key_set_digest {
-        return Err(MembershipError::Unverified(
-            "the pinned `host.operations` digest is not the one its binding names".to_owned(),
-        ));
-    }
-    let header = sign1
-        .header()
-        .map_err(|error| MembershipError::Unverified(error.to_string()))?;
-    let (_, suite, public_key) = statement
-        .keys
-        .iter()
-        .filter_map(|text| public_of(text))
-        .find(|(kid, ..)| kid.as_bytes() == header.kid.as_slice())
-        .ok_or_else(|| {
-            MembershipError::Unverified(
-                "the lease is signed by no key of the pinned operations set".to_owned(),
-            )
-        })?;
+    let (suite, public_key) = operations_key(&sign1, coordinator, statements, "the lease")?;
     let payload = sign1
         .verify(suite, &public_key, protected::MEMBERSHIP_LEASE)
         .map_err(|error| MembershipError::Unverified(error.to_string()))?;
@@ -1243,7 +1095,7 @@ pub fn succession(
         ))),
         // A restored coordinator's re-anchor (BUG-0199): its chain lost what the member holds, so
         // it names the restore and leaps past any epoch the member may hold; its signature was
-        // verified under the coordinator's pinned identity like any other.
+        // verified under the coordinator's proved identity like any other.
         Some((epoch, _)) if manifest.restore.is_some() && manifest.epoch > epoch => {
             Ok(Succession::Successor)
         }
@@ -1256,28 +1108,16 @@ pub fn succession(
     }
 }
 
-/// The new invitation an operator asks for.
-#[derive(Debug, Clone)]
-pub struct NewInvite {
-    pub selector: Selector,
-    pub tasks: Vec<Task>,
-    pub expires: Option<u64>,
-    pub expected_fingerprint: Option<String>,
-    pub min_assurance: Option<AssuranceProfile>,
-    /// The member name the invitation fixes (WP-10.1).
-    pub name: Option<String>,
-    /// The groups the invitation fixes (WP-10.1).
-    pub groups: Option<Vec<String>>,
-}
-
-/// What an enrolling peer brings: its verified chain, its declared profile and the connection's
-/// exporter, all from the proven session.
+/// What an enrolling member brings: the space its session's registration names, its Host's
+/// identity as its enrollment at this Control Plane proved it and its declared profile, all from
+/// the session; and the Control Plane's space it enrolls with.
 pub struct Enrolling<'a> {
+    pub member: &'a crate::session::Member,
+    pub space: &'a crate::spaces::Space,
     pub peer: &'a identity::Verified,
     /// The presentation `peer` was verified from, kept with the pending membership.
     pub presentation: &'a [u8],
     pub declared_assurance: AssuranceProfile,
-    pub exporter: &'a [u8; 32],
 }
 
 /// An approval's narrowing.
@@ -1299,6 +1139,8 @@ pub struct Offered<'a> {
     pub approvals: &'a [appraisal::Approval],
     pub evidence: &'a [appraisal::Evidence],
     pub principal: &'a str,
+    /// The Authority Plane that vouched for the principal; `None` for one no token names.
+    pub issuer: Option<&'a str>,
 }
 
 /// The state of the entries `store` keeps, their chain checked.
@@ -1349,12 +1191,276 @@ impl Store {
             hold: RwLock::new(None),
             deferred_leases: Mutex::new(BTreeMap::new()),
             coordinator_changed: Mutex::new(BTreeSet::new()),
+            fences: RwLock::new(None),
+            revoked_hosts: RwLock::new(BTreeSet::new()),
+            revocations: RwLock::new(None),
+            numbering: RwLock::new(None),
+            unrecorded: Mutex::new(BTreeMap::new()),
             #[cfg(test)]
             before_the_rule: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 
-    /// Records the coordinator root's version this Host delivers zone keys at (BUG-0097).
+    /// Holds `hosts`, the Hosts the Authority Plane revoked as its revocations read whole at `now`,
+    /// as those whose enrollments and leases are refused (Revocation, Host compromised), and the
+    /// read as fresh; answers how many it holds now that it did not before. A revocation is never
+    /// undone, so the Hosts held before stay held.
+    pub fn hold_revoked_hosts(&self, hosts: &BTreeSet<[u8; 16]>, now: u64) -> usize {
+        let mut held = self
+            .revoked_hosts
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let before = held.len();
+        held.extend(hosts.iter().copied());
+        let learnt = held.len() - before;
+        drop(held);
+        if let Some(freshness) = self
+            .revocations
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            freshness.read(now);
+        }
+        learnt
+    }
+
+    /// Holds every enrollment and lease to the revocations `freshness` says were read within
+    /// `revocation.max_staleness`: the Plane that reads them reads them at once after its start,
+    /// then every `revocation.refresh`; before the first successful read, and past the bound from
+    /// the last one, this coordinator admits nothing (Revocation, bounds; the one rule of
+    /// `registration::revocations`).
+    pub fn require_revocations(&self, freshness: Arc<registration::revocations::Freshness>) {
+        *self
+            .revocations
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(freshness);
+    }
+
+    /// Whether this side runs degraded at `now`: its revocations not read within their bound.
+    pub fn revocations_degraded(&self, now: u64) -> bool {
+        self.revocations
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|freshness| freshness.degraded(now))
+    }
+
+    /// Refused `unavailable`, retryably, while this side runs degraded at `now`.
+    pub fn revocations_stand(&self, now: u64) -> Result<(), MembershipError> {
+        match self
+            .revocations
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            Some(freshness) => freshness
+                .stands(now)
+                .map_err(|refusal| MembershipError::Unavailable(refusal.reason)),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether the Authority Plane revoked the Host `host_id`, as this coordinator learnt it: in
+    /// this process, or recorded before a restart.
+    pub fn host_revoked(&self, host_id: &[u8; 16]) -> bool {
+        self.host_recorded_revoked(host_id)
+            || self
+                .revoked_hosts
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(host_id)
+    }
+
+    /// Whether the journal records the Host `host_id` revoked.
+    pub fn host_recorded_revoked(&self, host_id: &[u8; 16]) -> bool {
+        self.read().revoked_hosts.contains(host_id)
+    }
+
+    /// Records the Host `host_id` revoked, one journal entry, so the coordinator holds it revoked
+    /// across a restart; answers whether it was not recorded before.
+    pub fn record_revoked_host(
+        &self,
+        applying: &Applying<'_>,
+        host_id: &[u8; 16],
+        now: u64,
+    ) -> Result<bool, MembershipError> {
+        let writing = self.begin();
+        if self.read().revoked_hosts.contains(host_id) {
+            return Ok(false);
+        }
+        self.recorded(applying, || {
+            self.commit(
+                &writing,
+                applying,
+                Kind::HostRevoked,
+                *host_id,
+                None,
+                now,
+                None,
+            )
+        })?;
+        Ok(true)
+    }
+
+    /// Refused unless the Host `host_id` may be admitted now: this side's revocations read within
+    /// their bound, `unavailable` otherwise, and the Host not revoked (Revocation, Host
+    /// compromised).
+    fn admits_host(&self, host_id: &[u8; 16], now: u64) -> Result<(), MembershipError> {
+        self.revocations_stand(now)?;
+        if self.host_revoked(host_id) {
+            return Err(MembershipError::HostRevoked(format!(
+                "the Authority Plane revoked the Host {}: none of its memberships is active again",
+                uuid_text(host_id)
+            )));
+        }
+        Ok(())
+    }
+
+    /// Holds every new grant, enrollment and approval to `gate`, the tenant fences the Control
+    /// Plane whose side this is keeps (Tenants).
+    /// Numbers this side's changes by the `security_seq` of `space`, the Control Plane's whose
+    /// side this is (`req1-iam-community.md` Restore and clone): from now on each operation that
+    /// writes the journal records every entry it wrote, whole, with the number it takes through
+    /// `engine`.
+    pub fn number_security(
+        &self,
+        engine: Arc<dyn crate::operations::mutation::Engine>,
+        space: crate::spaces::PlaneId,
+    ) {
+        *self
+            .numbering
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Numbering { engine, space });
+    }
+
+    /// Runs `write`, one change of this side in the operation `applying` names, and records every
+    /// entry it wrote ([`Self::record_security`]); a change that fails records nothing and
+    /// leaves nothing for the next.
+    fn recorded<T>(
+        &self,
+        applying: &Applying<'_>,
+        write: impl FnOnce() -> Result<T, MembershipError>,
+    ) -> Result<T, MembershipError> {
+        match write() {
+            Ok(value) => self.record_security(applying).map(|()| value),
+            Err(error) => {
+                self.unrecorded
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&applying.attempt());
+                Err(error)
+            }
+        }
+    }
+
+    /// Records every entry the attempt `applying` wrote and has not recorded, in one record of
+    /// the operation's number of the space's `security_seq` ([`security`]): what each change of
+    /// a coordinating side calls once its entries are written. A side numbered by no space, or an
+    /// attempt that wrote nothing, records nothing.
+    fn record_security(&self, applying: &Applying<'_>) -> Result<(), MembershipError> {
+        let entries = self
+            .unrecorded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&applying.attempt())
+            .unwrap_or_default();
+        let numbering = self
+            .numbering
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let (Some(numbering), Some(first)) = (numbering, entries.first()) else {
+            return Ok(());
+        };
+        let unavailable = |why: String| MembershipError::Storage(why);
+        let first = first.decoded().map_err(unavailable)?;
+        let change = first.kind.as_str();
+        let after = serde_json::to_string(&security::Recorded {
+            entries: entries.clone(),
+        })
+        .map_err(|error| unavailable(format!("the entries did not encode: {error}")))?;
+        if after.len() > security::MAX_AFTER_BYTES {
+            return Err(MembershipError::Invalid(format!(
+                "the change is {} bytes, past the {} its security record carries",
+                after.len(),
+                security::MAX_AFTER_BYTES
+            )));
+        }
+        let Some(taken) = numbering
+            .engine
+            .security_seq(applying, &numbering.space)
+            .map_err(unavailable)?
+        else {
+            return Ok(());
+        };
+        use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Fact, Subject};
+        let target = uuid_text(&first.subject);
+        let facts = [
+            ("change", Fact::Text(change)),
+            ("after", Fact::Text(&after)),
+            ("security_epoch", Fact::Uint(taken.epoch())),
+            ("security_number", Fact::Uint(taken.number())),
+        ];
+        numbering
+            .engine
+            .project(
+                &AuditEvent::new(security::AUDIT_RECORDED, Subject::System("host"))
+                    .in_operation(applying.operation_id().as_bytes(), AuditPhase::Intent)
+                    .with_outcome(AuditOutcome::Ok)
+                    .on(&target)
+                    // A coordinating side is a Control Plane's: its space's trail, under its root.
+                    .in_space(*numbering.space.as_bytes())
+                    .in_resource(crate::audit::CONTROL)
+                    .with_facts(&facts),
+            )
+            .map_err(|error| {
+                unavailable(format!(
+                    "the security trail did not take the membership's record: {error}"
+                ))
+            })
+    }
+
+    pub fn hold_fences(&self, gate: Arc<crate::composition::FenceGate>) {
+        *self.fences.write().unwrap_or_else(PoisonError::into_inner) = Some(gate);
+    }
+
+    /// Refused when `selector`, or the selector of one of `tasks`, names a tenant whose fence
+    /// serves no new `what` of it (Tenants: under `suspended` nothing but reads, audit, `gc` and
+    /// the fence itself; under `deleting` "no new grant, request, approval or membership naming the
+    /// tenant"). A selector that covers the tenant among others names none: each call it reaches
+    /// the tenant by meets the fence on its own resource.
+    fn tenants_take(
+        &self,
+        selector: &Selector,
+        tasks: &[Task],
+        what: &str,
+    ) -> Result<(), MembershipError> {
+        let Some(gate) = self
+            .fences
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        else {
+            return Ok(());
+        };
+        let named: BTreeSet<permguard_core::identifier::Tenant> = std::iter::once(selector)
+            .chain(tasks.iter().map(|task| &task.selector))
+            .filter_map(named_tenant)
+            .collect();
+        for tenant in named {
+            gate.serves(tenant, what).map_err(|refusal| {
+                if refusal.code == permguard_core::codes::iam::TENANT_FENCED {
+                    MembershipError::Fenced(refusal.reason)
+                } else {
+                    MembershipError::Unavailable(refusal.reason)
+                }
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Records the version of the zone roots this side delivers zone keys at (BUG-0097).
     pub fn hold_root_version(&self, version: u64) {
         self.root_version
             .store(version, std::sync::atomic::Ordering::SeqCst);
@@ -1424,7 +1530,7 @@ impl Store {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            .map(|trust| record::Authority::new(trust.issuer().as_deref(), trust.audience()))
+            .map(|trust| record::Authority::new(trust.issuer().as_deref()))
     }
 
     /// Why `theirs` is not the Authority Plane this Host trusts, if it is not.
@@ -1517,7 +1623,7 @@ impl Store {
             .collect()
     }
 
-    /// The coordinator root's version zone keys are delivered at; `None` without a root.
+    /// The version of the zone roots keys are delivered at; `None` on a side that delivers none.
     pub fn root_version(&self) -> Option<u64> {
         Some(self.root_version.load(std::sync::atomic::Ordering::SeqCst)).filter(|held| *held > 0)
     }
@@ -1562,7 +1668,7 @@ impl Store {
     }
 
     /// [`Store::catch_up`] for what a lookup did not find, `missing`, at most once every
-    /// [`ASK_MISSING_EVERY`] for the same: a membership or an invitation another instance made a
+    /// [`ASK_MISSING_EVERY`] for the same: a membership or a grant another instance made a
     /// moment ago is found at once, and ids nobody holds are not a query each.
     fn catch_up_missing(&self, missing: &[u8]) {
         if !self.store.shared() {
@@ -1862,6 +1968,20 @@ impl Store {
         }
         // Shown once the operation is kept; a later entry of this attempt follows it.
         let attempt = applying.attempt();
+        if self
+            .numbering
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+        {
+            let revision = security::revision_after(&next, &entry);
+            self.unrecorded
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(attempt)
+                .or_default()
+                .push(security::RecordedEntry::of(&bytes, revision));
+        }
         self.pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -2104,27 +2224,7 @@ impl Store {
         })
     }
 
-    /// The coordinator's ring statements journaled with `id`'s manifest of `epoch`.
-    pub fn statements_held(&self, id: &[u8; 16], epoch: u64) -> Vec<RingStatement> {
-        self.read()
-            .statements
-            .get(&(*id, epoch))
-            .cloned()
-            .unwrap_or_default()
-    }
-
     // ---- reads ----
-
-    /// Every invitation, with its state at `now`; never a token.
-    pub fn invitations(&self, now: u64) -> Vec<(Invitation, &'static str)> {
-        self.read()
-            .invites
-            .values()
-            .map(|(invitation, state)| {
-                (invitation.clone(), state.as_str(now >= invitation.expires))
-            })
-            .collect()
-    }
 
     /// Every membership, by id.
     pub fn memberships(&self) -> Vec<([u8; 16], Held)> {
@@ -2287,17 +2387,18 @@ impl Store {
         })
     }
 
-    /// Consumes a scheduled verification only after the exact member completed a proven session.
+    /// Consumes a scheduled verification only after the exact member, the space its session's
+    /// registration names, opened a session.
     pub fn satisfy_verification(
         &self,
         id: &[u8; 16],
-        peer: &[u8; 16],
+        member: &crate::session::Member,
     ) -> Result<bool, MembershipError> {
         let Some(_) = self.verification_scheduled(id)? else {
             return Ok(false);
         };
         let held = self.held(id)?;
-        if held.role != Role::Coordinator || &held.request.member.host_id != peer {
+        if held.role != Role::Coordinator || !held.request.member.is(member) {
             return Ok(false);
         }
         self.store.remove(&Doc::Verification { membership: id })
@@ -2311,23 +2412,6 @@ impl Store {
     /// The manifests of `id`, oldest first.
     pub fn history(&self, id: &[u8; 16]) -> Vec<Vec<u8>> {
         self.read().history.get(id).cloned().unwrap_or_default()
-    }
-
-    /// The pins memberships hold of their peers that are not terminal: `(host_id, first
-    /// fingerprint)`, what a session accepts a peer by.
-    pub fn pins(&self) -> Vec<([u8; 16], String)> {
-        self.read()
-            .memberships
-            .values()
-            .filter(|held| !held.status.is_terminal())
-            .map(|held| {
-                let peer = match held.role {
-                    Role::Coordinator => &held.request.member,
-                    Role::Member => &held.request.coordinator,
-                };
-                (peer.host_id, peer.fingerprint.clone())
-            })
-            .collect()
     }
 
     /// The sequence of the journal's last entry: where a bundle's frontier fixes the memberships.
@@ -2391,269 +2475,6 @@ impl Store {
 
     // ---- the coordinator ----
 
-    /// Issues an invitation: answers it and the token, which is never kept.
-    pub fn invite(
-        &self,
-        applying: &Applying<'_>,
-        new: NewInvite,
-        by: &str,
-        now: u64,
-    ) -> Result<(Invitation, [u8; 32]), MembershipError> {
-        let writing = self.begin();
-        self.unfenced()?;
-        check_tasks(&new.selector, &new.tasks, None)?;
-        let expires = new.expires.unwrap_or(now + INVITE_DEFAULT_SECONDS);
-        if expires <= now || expires > now + INVITE_MAX_SECONDS {
-            return Err(MembershipError::Invalid(format!(
-                "an invitation expires within {} days",
-                INVITE_MAX_SECONDS / 86_400
-            )));
-        }
-        if let Some(fingerprint) = &new.expected_fingerprint {
-            Digest::parse(fingerprint).map_err(|_| {
-                MembershipError::Invalid(
-                    "an expected fingerprint is `sha256:` and 64 hex digits".to_owned(),
-                )
-            })?;
-        }
-        let name = new.name.map(record::member_name).transpose()?;
-        let groups = new.groups.map(record::member_groups).transpose()?;
-        let token = random::<32>()?;
-        let invitation = Invitation {
-            invite_id: fresh_id(now)?,
-            token_key: token_public(&token),
-            selector: new.selector,
-            tasks: new.tasks,
-            expires,
-            expected_fingerprint: new.expected_fingerprint,
-            min_assurance: new.min_assurance,
-            max_uses: 1,
-            created_at: now,
-            created_by: by.to_owned(),
-            name,
-            groups,
-        };
-        let bytes = invitation.encode()?;
-        self.commit(
-            &writing,
-            applying,
-            Kind::Invited,
-            invitation.invite_id,
-            None,
-            now,
-            Some(bytes.clone()),
-        )?;
-        // The view follows the journal, best effort.
-        if let Err(error) = self.store.keep_invitation(&invitation.invite_id, &bytes) {
-            tracing::warn!(
-                event.name = "host.membership.view_unwritten",
-                component = "host",
-                error = %error,
-                "an invitation view was not written; the journal stays authoritative"
-            );
-        }
-        Ok((invitation, token))
-    }
-
-    /// Revokes an invitation not used yet.
-    pub fn revoke_invite(
-        &self,
-        applying: &Applying<'_>,
-        invite_id: &[u8; 16],
-        now: u64,
-    ) -> Result<Invitation, MembershipError> {
-        let writing = self.begin();
-        let (invitation, state) = self.read().invites.get(invite_id).cloned().ok_or_else(|| {
-            MembershipError::Unknown(format!("no invitation `{}`", uuid_text(invite_id)))
-        })?;
-        if state != InviteState::Issued {
-            return Err(MembershipError::Invalid(format!(
-                "the invitation is {}",
-                state.as_str(false)
-            )));
-        }
-        self.commit(
-            &writing,
-            applying,
-            Kind::InviteRevoked,
-            *invite_id,
-            None,
-            now,
-            None,
-        )?;
-        Ok(invitation)
-    }
-
-    /// Checks an enrollment without writing: the invitation, the proof, the peer, the request.
-    /// Answers the pending membership the enrollment would create. The invitation is read as the
-    /// store holds it: one another instance issued a moment ago is found (WP-28.6).
-    pub fn check_enroll(
-        &self,
-        coordinator: &Coordinator<'_>,
-        enrolling: &Enrolling<'_>,
-        request: &EnrollRequest,
-        now: u64,
-    ) -> Result<Pending, MembershipError> {
-        let refused = |detail: &str| MembershipError::Enrollment(detail.to_owned());
-        let held = self.read().invites.get(&request.invite_id).cloned();
-        let held = match held {
-            Some(held) => Some(held),
-            None => {
-                // One another instance issued a moment ago is read at once (WP-28.6).
-                self.catch_up_missing(&request.invite_id);
-                self.read().invites.get(&request.invite_id).cloned()
-            }
-        };
-        let (invitation, state) = held.ok_or_else(|| refused("no invitation of that id"))?;
-        if state != InviteState::Issued {
-            return Err(refused("the invitation was used or revoked"));
-        }
-        if now >= invitation.expires {
-            return Err(refused("the invitation expired"));
-        }
-        let coordinator_id = coordinator.identity.host_id();
-        if !token_proof_verifies(
-            &invitation.token_key,
-            &coordinator_id,
-            &enrolling.peer.host_id,
-            enrolling.exporter,
-            &request.token_proof,
-        ) {
-            return Err(refused("the token proof does not verify"));
-        }
-        let peer = enrolling.peer;
-        if request.member.host_id != peer.host_id
-            || request.member.epoch != peer.epoch
-            || request.member.fingerprint != peer.first_fingerprint()
-        {
-            return Err(refused("the request names another Host than the session's"));
-        }
-        if let Some(expected) = &invitation.expected_fingerprint
-            && !expected.eq_ignore_ascii_case(peer.first_fingerprint())
-        {
-            return Err(refused("the invitation expects another member"));
-        }
-        if let Some(min) = invitation.min_assurance
-            && rank(enrolling.declared_assurance) < rank(min)
-        {
-            return Err(refused(
-                "the declared profile is below the invitation's floor",
-            ));
-        }
-        check_tasks(
-            &request.selector,
-            &request.tasks,
-            Some((&invitation.selector, &invitation.tasks)),
-        )
-        .map_err(|error| MembershipError::Enrollment(error.to_string()))?;
-        // What the invitation fixes, the request may repeat but never change (WP-10.1).
-        if invitation.name.is_some() && request.name.is_some() && invitation.name != request.name {
-            return Err(refused("the invitation fixes another member name"));
-        }
-        if invitation.groups.is_some()
-            && request.groups.is_some()
-            && invitation.groups != request.groups
-        {
-            return Err(refused("the invitation fixes other groups"));
-        }
-        let mut rings = BTreeSet::new();
-        for statement in &request.ring_statements {
-            if !rings.insert(statement.ring.clone()) {
-                return Err(refused("a ring is presented twice"));
-            }
-            verify_statement(statement, peer, Some(now))
-                .map_err(|error| MembershipError::Enrollment(error.to_string()))?;
-        }
-        // Exactly the rings the requested tasks need the member's keys of: none missing, which
-        // would leave a pending membership no approval can sign, and none beyond.
-        let needed: BTreeSet<String> = rings_needed(&request.tasks)
-            .into_iter()
-            .filter(|(owner, _)| *owner == Role::Member)
-            .map(|(_, ring)| ring.to_owned())
-            .collect();
-        if rings != needed {
-            return Err(refused(
-                "the ring statements are not the rings the requested tasks need",
-            ));
-        }
-        // A name another live member Host holds is refused now, not left for the approval: the
-        // approving operator decides the name, never which of two Hosts keeps it.
-        // Refused under its own code, `member_name_taken`, as at approval and rename (BUG-0289):
-        // the joining Host is told why, not only the coordinator's log.
-        if let Some(name) = invitation.name.as_ref().or(request.name.as_ref()) {
-            self.check_name_free(name, &peer.host_id)?;
-        }
-        // One Authority Plane per `control` relationship (iteration 05, decision C7): the pair a
-        // member shows is compared; an older member shows none, and a membership of no kind is
-        // not compared.
-        if record::MembershipKind::of(&request.tasks) == Some(record::MembershipKind::Control)
-            && let Some(why) = request
-                .authority
-                .as_ref()
-                .and_then(|theirs| self.authority_mismatch(theirs))
-        {
-            return Err(MembershipError::AuthorityMismatch(why));
-        }
-        Ok(Pending {
-            membership_id: fresh_id(now)?,
-            invite_id: request.invite_id,
-            coordinator: coordinator.host_ref(),
-            member: request.member.clone(),
-            selector: request.selector.clone(),
-            tasks: request.tasks.clone(),
-            member_assurance: enrolling.declared_assurance,
-            ring_statements: request.ring_statements.clone(),
-            requested_at: now,
-            coordinator_address: None,
-            identity: Some(presented(enrolling)?),
-            capabilities: request.capabilities.clone(),
-            name: invitation.name.clone().or_else(|| request.name.clone()),
-            groups: invitation.groups.clone().or_else(|| request.groups.clone()),
-            authority: request.authority.clone(),
-        })
-        .and_then(|pending| {
-            // What the journal keeps stays within a record's bound, its entry's fields included.
-            if pending.encode()?.len() > record::MAX_RECORD_BYTES - 4096 {
-                return Err(refused(
-                    "the request and its presentation are too large to keep",
-                ));
-            }
-            Ok(pending)
-        })
-    }
-
-    /// Records an enrollment checked by [`Self::check_enroll`]: the invitation consumed and the
-    /// membership `pending`, one entry.
-    pub fn enroll(
-        &self,
-        applying: &Applying<'_>,
-        pending: &Pending,
-        now: u64,
-    ) -> Result<(), MembershipError> {
-        let writing = self.begin();
-        self.unfenced()?;
-        if self
-            .read()
-            .invites
-            .get(&pending.invite_id)
-            .is_none_or(|(_, state)| *state != InviteState::Issued)
-        {
-            return Err(MembershipError::Enrollment(
-                "the invitation was used or revoked".to_owned(),
-            ));
-        }
-        self.commit(
-            &writing,
-            applying,
-            Kind::Enrolled,
-            pending.membership_id,
-            None,
-            now,
-            Some(pending.encode()?),
-        )?;
-        Ok(())
-    }
-
     fn expect(held: &Held, expected_revision: Option<u64>) -> Result<(), MembershipError> {
         if let Some(expected) = expected_revision
             && expected != held.revision
@@ -2680,7 +2501,7 @@ impl Store {
     }
 
     /// Every live member this Host coordinates, once each.
-    pub fn live_members(&self) -> Vec<(record::MemberRecord, HostRef)> {
+    pub fn live_members(&self) -> Vec<(record::MemberRecord, SpaceRef)> {
         let mut seen = BTreeSet::new();
         self.read()
             .memberships
@@ -2696,8 +2517,7 @@ impl Store {
     /// The member record an approval of `pending` carries (WP-10.1, WP-10.2): the live record of
     /// its Host when it has one, which an approval neither renames nor regroups; otherwise a new
     /// member, its name from the approval, then the request, then a default, refused while another
-    /// live member Host holds the name; its groups from the approval, then the invitation, never
-    /// from the request alone.
+    /// live member Host holds the name; its groups from the approval alone.
     fn member_for(
         &self,
         pending: &Pending,
@@ -2722,14 +2542,8 @@ impl Store {
                 .unwrap_or_else(|| default_member_name(&pending.member)),
         )?;
         // Groups widen what a token addressed to a group reaches, so they are the coordinator's:
-        // the approval's, or those its invitation fixed. What the member asked for alone is shown
-        // to the approver and never taken unless the approval names it.
-        let fixed = self
-            .read()
-            .invites
-            .get(&pending.invite_id)
-            .and_then(|(invitation, _)| invitation.groups.clone());
-        let groups = record::member_groups(groups.or(fixed).unwrap_or_default())?;
+        // the approval's alone.
+        let groups = record::member_groups(groups.unwrap_or_default())?;
         self.check_name_free(&name, &pending.member.host_id)?;
         Ok(record::MemberRecord {
             member_id: fresh_id(now)?,
@@ -2813,7 +2627,7 @@ impl Store {
         offered: &Offered<'_>,
         expected_revision: Option<u64>,
         now: u64,
-    ) -> Result<(Manifest, Vec<RingStatement>, Vec<OperatorApproval>), MembershipError> {
+    ) -> Result<(Manifest, Vec<OperatorApproval>), MembershipError> {
         let held = self.held(id)?;
         Self::expect(&held, expected_revision)?;
         if held.role != Role::Coordinator || held.status != Status::Pending {
@@ -2822,6 +2636,7 @@ impl Store {
                 to: Status::Active,
             });
         }
+        self.admits_host(&held.request.member.host_id, now)?;
         let (selector, tasks) = match narrow {
             Some(narrow) => {
                 check_tasks(
@@ -2833,6 +2648,7 @@ impl Store {
             }
             None => (held.request.selector.clone(), held.request.tasks.clone()),
         };
+        self.tenants_take(&selector, &tasks, "approval")?;
         // Checked again at approval, against the pair this Host trusts now, for the tasks
         // approved (iteration 05, decision C7).
         if record::MembershipKind::of(&tasks) == Some(record::MembershipKind::Control)
@@ -2885,26 +2701,24 @@ impl Store {
             approvals: offered.approvals,
             evidence: offered.evidence,
             principal: offered.principal,
+            issuer: offered.issuer,
             nonce: &appraisal::nonce(&coordinator.identity.host_id(), id, &state),
             now,
         })?;
-        let (pins, statements) = self.pins_for(coordinator, &held.request, &tasks)?;
         let member_record = self.member_for(&held.request, narrow, now)?;
         Ok((
             Manifest {
                 membership_id: *id,
-                coordinator: coordinator.host_ref(),
+                coordinator: coordinator.party(
+                    &held.request.coordinator.identifier,
+                    held.request.coordinator.plane_id,
+                ),
                 member: held.request.member.clone(),
                 selector,
                 tasks,
                 member_assurance: held.request.member_assurance,
-                min_assurance: self
-                    .read()
-                    .invites
-                    .get(&held.request.invite_id)
-                    .and_then(|(invitation, _)| invitation.min_assurance),
+                min_assurance: self.floor_of(&held.request.grant_id, now),
                 assurance_binding: outcome.binding,
-                ring_pins: pins,
                 epoch: 1,
                 lease_policy,
                 previous: None,
@@ -2914,51 +2728,8 @@ impl Store {
                 member_record,
                 restore: None,
             },
-            statements,
             outcome.approvals,
         ))
-    }
-
-    /// The pins of a manifest granting `tasks`, and the coordinator's statements behind its own.
-    fn pins_for(
-        &self,
-        coordinator: &Coordinator<'_>,
-        request: &Pending,
-        tasks: &[Task],
-    ) -> Result<(Vec<RingPin>, Vec<RingStatement>), MembershipError> {
-        let mut pins = Vec::new();
-        let mut statements = Vec::new();
-        for (owner, ring) in rings_needed(tasks) {
-            let statement = match owner {
-                Role::Coordinator => {
-                    let statement = coordinator.statement(ring)?;
-                    statements.push(statement.clone());
-                    statement
-                }
-                Role::Member => request
-                    .ring_statements
-                    .iter()
-                    .find(|statement| statement.ring == ring)
-                    .cloned()
-                    .ok_or_else(|| {
-                        MembershipError::Invalid(format!(
-                            "the member presented no `{ring}`, which its tasks need pinned"
-                        ))
-                    })?,
-            };
-            let payload = Sign1::decode(&statement.binding)
-                .map_err(|error| MembershipError::Unverified(error.to_string()))?;
-            let binding = Binding::decode(payload.payload_unverified())?;
-            pins.push(RingPin {
-                owner,
-                ring: ring.to_owned(),
-                epoch: statement.epoch,
-                key_set_digest: binding.key_set_digest,
-                binding: statement.binding,
-                retiring: false,
-            });
-        }
-        Ok((pins, statements))
     }
 
     /// Signs and records `manifest` for a coordinator's transition.
@@ -2968,44 +2739,14 @@ impl Store {
         applying: &Applying<'_>,
         coordinator: &Coordinator<'_>,
         manifest: &Manifest,
-        presented: &[RingStatement],
         now: u64,
     ) -> Result<(Vec<u8>, Digest), MembershipError> {
-        // The coordinator's statements of the rings it pins, as they stand at this signature: a
-        // member verifies the manifest with them whatever the rings do after.
-        let mut statements = Vec::new();
-        for pin in manifest
-            .ring_pins
-            .iter()
-            .filter(|pin| pin.owner == Role::Coordinator)
-        {
-            let statement = coordinator.statement(&pin.ring)?;
-            if statement.epoch != pin.epoch || statement.binding != pin.binding {
-                return Err(MembershipError::Ring(format!(
-                    "`{}` moved since the manifest was checked: try again",
-                    pin.ring
-                )));
-            }
-            statements.push(statement);
-        }
-        // The member's statements of the sets it pins, so its keys stay readable whatever the
-        // pins become (WP-4.5): the one a re-pin brings, else one journaled before, else the one
-        // its enrollment presented.
-        for pin in manifest
-            .ring_pins
-            .iter()
-            .filter(|pin| pin.owner == Role::Member)
-        {
-            let statement = presented
-                .iter()
-                .find(|statement| statement.ring == pin.ring && statement.binding == pin.binding)
-                .cloned()
-                .or_else(|| self.member_statement(&manifest.membership_id, pin));
-            if let Some(statement) = statement {
-                statements.push(statement);
-            }
-        }
-        let envelope = sign_manifest(coordinator.ring(HOST_OPERATIONS)?, manifest)?;
+        // The statement of the `host.operations` set that signs, as it stands at this signature,
+        // journaled with the manifest: a member verifies the manifest under it, whatever the
+        // ring does after, its binding under the identity its session proves.
+        let operations = coordinator.ring(HOST_OPERATIONS)?;
+        let statements = vec![statement_of(operations)?];
+        let envelope = sign_manifest(operations, manifest)?;
         let digest = manifest_digest(&envelope);
         self.commit_with(
             writing,
@@ -3041,7 +2782,9 @@ impl Store {
             });
         }
         self.check_record_issuable(manifest)?;
-        self.issue(&writing, applying, coordinator, manifest, &[], now)
+        self.recorded(applying, || {
+            self.issue(&writing, applying, coordinator, manifest, now)
+        })
     }
 
     /// The successor of `id`'s manifest with `status`: for reject (a genesis in status
@@ -3061,6 +2804,11 @@ impl Store {
                 from: held.status,
                 to,
             });
+        }
+        // Nothing of a revoked Host becomes active again, a resume included (Revocation, Host
+        // compromised), nor while this side cannot say whether it is revoked.
+        if to == Status::Active {
+            self.admits_host(&held.request.member.host_id, now)?;
         }
         // Held for review: the manifests the member holds past this coordinator's are lost here,
         // so only a revocation ends it (owner decision of 2026-10-10) — or, on a coordinator
@@ -3091,17 +2839,18 @@ impl Store {
                         to,
                     });
                 }
-                let (pins, _) = self.pins_for(coordinator, &held.request, &[])?;
                 Ok(Manifest {
                     membership_id: *id,
-                    coordinator: coordinator.host_ref(),
+                    coordinator: coordinator.party(
+                        &held.request.coordinator.identifier,
+                        held.request.coordinator.plane_id,
+                    ),
                     member: held.request.member.clone(),
                     selector: held.request.selector.clone(),
                     tasks: held.request.tasks.clone(),
                     member_assurance: held.request.member_assurance,
                     min_assurance: None,
                     assurance_binding: None,
-                    ring_pins: pins,
                     epoch: 1,
                     lease_policy: DEFAULT_LEASE_POLICY,
                     previous: None,
@@ -3121,9 +2870,7 @@ impl Store {
                     },
                 })
             }
-            Some((manifest, _, digest)) => {
-                self.next_manifest(coordinator, &held, manifest, digest, to, now)
-            }
+            Some((manifest, _, digest)) => self.next_manifest(&held, manifest, digest, to, now),
         }
     }
 
@@ -3139,11 +2886,9 @@ impl Store {
             && manifest.restore.as_ref() != Some(restored)
     }
 
-    /// The successor of `manifest`, its `status` `to`: one more epoch, the coordinator's pins
-    /// as its rings are now and the member's as its last re-pin left them.
+    /// The successor of `manifest`, its `status` `to`: one more epoch.
     fn next_manifest(
         &self,
-        coordinator: &Coordinator<'_>,
         held: &Held,
         manifest: &Manifest,
         digest: &Digest,
@@ -3169,21 +2914,6 @@ impl Store {
                 next.issued_at = now;
                 next.not_after = now + MANIFEST_LIFETIME_SECONDS;
                 next.status = to;
-                // The coordinator's own pins follow its rings as they are now; the member's are
-                // what its last re-pin left, retiring sets included (WP-4.5).
-                let tasks = next.tasks.clone();
-                let (pins, _) = self.pins_for(coordinator, &held.request, &tasks)?;
-                next.ring_pins = pins
-                    .into_iter()
-                    .filter(|pin| pin.owner == Role::Coordinator)
-                    .chain(
-                        manifest
-                            .ring_pins
-                            .iter()
-                            .filter(|pin| pin.owner == Role::Member)
-                            .cloned(),
-                    )
-                    .collect();
                 Ok(next)
             }
         }
@@ -3195,7 +2925,6 @@ impl Store {
     /// when asked again.
     pub fn check_member_record(
         &self,
-        coordinator: &Coordinator<'_>,
         id: &[u8; 16],
         name: Option<String>,
         groups: Option<Vec<String>>,
@@ -3248,8 +2977,7 @@ impl Store {
                      first"
                 )));
             }
-            let mut next =
-                self.next_manifest(coordinator, &held, manifest, digest, held.status, now)?;
+            let mut next = self.next_manifest(&held, manifest, digest, held.status, now)?;
             next.member_record = record.clone();
             successors.push(next);
         }
@@ -3264,20 +2992,40 @@ impl Store {
         manifest: &Manifest,
         now: u64,
     ) -> Result<(Vec<u8>, Digest), MembershipError> {
-        self.transition_with(applying, coordinator, manifest, &[], now)
+        let writing = self.begin();
+        self.recorded(applying, || {
+            self.transition_with(&writing, applying, coordinator, manifest, now)
+        })
     }
 
-    /// [`Self::transition`], journaling beside the manifest the member's statements a re-pin
-    /// presented (WP-4.5).
-    pub fn transition_with(
+    /// [`Self::transition`] of each of `manifests`, in one operation: one security record of
+    /// them all.
+    pub fn transitions(
         &self,
         applying: &Applying<'_>,
         coordinator: &Coordinator<'_>,
+        manifests: &[Manifest],
+        now: u64,
+    ) -> Result<Vec<(Vec<u8>, Digest)>, MembershipError> {
+        let writing = self.begin();
+        self.recorded(applying, || {
+            manifests
+                .iter()
+                .map(|manifest| {
+                    self.transition_with(&writing, applying, coordinator, manifest, now)
+                })
+                .collect()
+        })
+    }
+
+    fn transition_with(
+        &self,
+        writing: &MutexGuard<'_, ()>,
+        applying: &Applying<'_>,
+        coordinator: &Coordinator<'_>,
         manifest: &Manifest,
-        presented: &[RingStatement],
         now: u64,
     ) -> Result<(Vec<u8>, Digest), MembershipError> {
-        let writing = self.begin();
         let held = self.held(&manifest.membership_id)?;
         // A re-anchor leaps its epoch past the chain the snapshot lost (BUG-0199).
         let reanchor = manifest.restore.is_some()
@@ -3304,7 +3052,7 @@ impl Store {
             )));
         }
         self.check_record_issuable(manifest)?;
-        self.issue(&writing, applying, coordinator, manifest, presented, now)
+        self.issue(writing, applying, coordinator, manifest, now)
     }
 
     /// Checks an appraisal of an active membership without writing: its successor, a new epoch,
@@ -3362,6 +3110,7 @@ impl Store {
             approvals: offered.approvals,
             evidence: offered.evidence,
             principal: offered.principal,
+            issuer: offered.issuer,
             nonce: &appraisal::nonce(&coordinator.identity.host_id(), id, digest),
             now,
         })?;
@@ -3374,15 +3123,16 @@ impl Store {
         Ok((next, outcome.approvals))
     }
 
-    /// What a `membership` session answers its member: the status, the manifests after
-    /// `held_epoch` and the coordinator's statements of its pinned rings. When the member showed
-    /// its Authority Plane, `shown`, it is compared and the answer shows this Host's (iteration
-    /// 05, decision C7).
+    /// What a `membership` session answers its member, the space its registration names: the
+    /// status, the manifests after `held_epoch` and the coordinator's `host.operations` statements
+    /// they were signed under. Another space's membership is never answered, even of the same Host, nor an orphaned
+    /// one. When the member showed its Authority Plane, `shown`, it is compared and the answer
+    /// shows this Host's (iteration 05, decision C7).
     pub fn answer(
         &self,
         coordinator: &Coordinator<'_>,
         id: &[u8; 16],
-        peer: &[u8; 16],
+        member: &crate::session::Member,
         held_epoch: Option<u64>,
         shown: Option<&record::Authority>,
     ) -> Result<record::MembershipAnswer, MembershipError> {
@@ -3397,7 +3147,10 @@ impl Store {
         let held = state.memberships.get(id).ok_or_else(|| {
             MembershipError::Unknown("no membership of that id names this member".to_owned())
         })?;
-        if held.role != Role::Coordinator || held.request.member.host_id != *peer {
+        if held.role != Role::Coordinator
+            || !held.request.member.is(member)
+            || held.status == Status::Orphaned
+        {
             return Err(MembershipError::Unknown(
                 "no membership of that id names this member".to_owned(),
             ));
@@ -3475,7 +3228,7 @@ impl Store {
         }
         if let Some(conflict) = self.conflict(
             &state,
-            &pending.coordinator.host_id,
+            &pending.coordinator.identifier,
             &pending.tasks,
             &std::collections::BTreeSet::new(),
         ) {
@@ -3496,7 +3249,11 @@ impl Store {
 
     /// Why this Host, as a member, cannot join `coordinator` for `tasks`, if it cannot: the
     /// `control` rule of iteration 05 (decision C3) against the memberships held now.
-    pub fn control_conflict(&self, coordinator: &[u8; 16], tasks: &[Task]) -> Option<String> {
+    pub fn control_conflict(
+        &self,
+        coordinator: &permguard_core::identifier::Identifier,
+        tasks: &[Task],
+    ) -> Option<String> {
         self.control_conflict_ending(coordinator, tasks, &std::collections::BTreeSet::new())
     }
 
@@ -3504,7 +3261,7 @@ impl Store {
     /// before it ends them (iteration 05, decision C10).
     pub fn control_conflict_ending(
         &self,
-        coordinator: &[u8; 16],
+        coordinator: &permguard_core::identifier::Identifier,
         tasks: &[Task],
         ending: &std::collections::BTreeSet<[u8; 16]>,
     ) -> Option<String> {
@@ -3515,7 +3272,7 @@ impl Store {
     fn conflict(
         &self,
         state: &State,
-        coordinator: &[u8; 16],
+        coordinator: &permguard_core::identifier::Identifier,
         tasks: &[Task],
         ending: &std::collections::BTreeSet<[u8; 16]>,
     ) -> Option<String> {
@@ -3527,6 +3284,33 @@ impl Store {
             return None;
         }
         control_conflict(state, coordinator, tasks, ending)
+    }
+
+    /// The live `control` membership the space `plane_id` holds as a member of another Control
+    /// Plane than `coordinator`, with that Control Plane: a space follows one (Memberships,
+    /// Uniqueness); a membership of no kind is not compared (iteration 05, C3).
+    pub fn follows_another(
+        &self,
+        coordinator: &permguard_core::identifier::Identifier,
+        plane_id: &[u8; 16],
+    ) -> Option<([u8; 16], permguard_core::identifier::Identifier)> {
+        #[cfg(test)]
+        if self
+            .before_the_rule
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return None;
+        }
+        self.catch_up();
+        self.read()
+            .memberships
+            .iter()
+            .find(|(_, held)| {
+                held.live_control()
+                    && held.request.member.plane_id == *plane_id
+                    && held.request.coordinator.identifier != *coordinator
+            })
+            .map(|(id, held)| (*id, held.request.coordinator.identifier.clone()))
     }
 
     /// Tests only: this store joins from now on as a build before iteration 05 did, without
@@ -3567,6 +3351,8 @@ impl Store {
             // The manifest pins the two Hosts the member enrolled as, byte for byte.
             if manifest.membership_id != *id
                 || manifest.member != held.request.member
+                || manifest.coordinator.identifier != held.request.coordinator.identifier
+                || manifest.coordinator.plane_id != held.request.coordinator.plane_id
                 || manifest.coordinator.host_id != held.request.coordinator.host_id
                 || manifest.coordinator.fingerprint != held.request.coordinator.fingerprint
             {
@@ -3622,32 +3408,6 @@ impl Store {
         digest: &Digest,
         now: u64,
     ) -> Result<(), MembershipError> {
-        self.accept_with(applying, manifest, envelope, digest, &[], now)
-    }
-
-    /// [`Self::accept`], journaling with the manifest the coordinator's statements of the rings
-    /// it pins, among `statements`: what a lease is later verified with (WP-4.3).
-    pub fn accept_with(
-        &self,
-        applying: &Applying<'_>,
-        manifest: &Manifest,
-        envelope: &[u8],
-        digest: &Digest,
-        statements: &[RingStatement],
-        now: u64,
-    ) -> Result<(), MembershipError> {
-        let pinned: Vec<RingStatement> = statements
-            .iter()
-            .filter(|statement| {
-                manifest.ring_pins.iter().any(|pin| {
-                    pin.owner == Role::Coordinator
-                        && pin.ring == statement.ring
-                        && pin.epoch == statement.epoch
-                        && pin.binding == statement.binding
-                })
-            })
-            .cloned()
-            .collect();
         let writing = self.begin();
         let held = self.held(&manifest.membership_id)?;
         let at = held
@@ -3664,7 +3424,7 @@ impl Store {
                 to: manifest.status,
             });
         }
-        self.commit_with(
+        self.commit(
             &writing,
             applying,
             Kind::Manifest,
@@ -3672,7 +3432,6 @@ impl Store {
             Some(manifest.epoch),
             now,
             Some(envelope.to_vec()),
-            pinned,
         )?;
         Ok(())
     }
@@ -3720,7 +3479,9 @@ impl Store {
                     .to_owned(),
             ));
         }
-        self.commit(&writing, applying, Kind::Held, *id, Some(seen), now, None)?;
+        self.recorded(applying, || {
+            self.commit(&writing, applying, Kind::Held, *id, Some(seen), now, None)
+        })?;
         Ok(())
     }
 }
@@ -3768,28 +3529,22 @@ fn apply(state: &mut State, entry: &Entry, bytes: &[u8]) -> Result<(), Membershi
             .as_deref()
             .ok_or_else(|| corrupt("carries no detail".to_owned()))
     };
-    let mut revision = 0;
+    let revision;
     match entry.kind {
-        Kind::Invited => {
-            let invitation = Invitation::decode(detail()?)?;
-            if invitation.invite_id != entry.subject || state.invites.contains_key(&entry.subject) {
-                return Err(corrupt("an invitation issued twice".to_owned()));
-            }
-            state
-                .invites
-                .insert(entry.subject, (invitation, InviteState::Issued));
+        Kind::Granted | Kind::GrantSuspended | Kind::GrantResumed | Kind::GrantRevoked => {
+            revision = grants::apply(
+                state,
+                entry.kind,
+                entry.subject,
+                entry.detail.as_deref(),
+                entry.at,
+            )
+            .map_err(corrupt)?;
         }
-        Kind::InviteRevoked => match state.invites.get_mut(&entry.subject) {
-            Some((_, invite_state @ InviteState::Issued)) => *invite_state = InviteState::Revoked,
-            _ => return Err(corrupt("revokes no issued invitation".to_owned())),
-        },
         Kind::Enrolled => {
             let pending = Pending::decode(detail()?)?;
-            match state.invites.get_mut(&pending.invite_id) {
-                Some((_, invite_state @ InviteState::Issued)) => {
-                    *invite_state = InviteState::Consumed
-                }
-                _ => return Err(corrupt("consumes no issued invitation".to_owned())),
+            if !state.grants.contains_key(&pending.grant_id) {
+                return Err(corrupt("enrolls under no grant held".to_owned()));
             }
             if pending.membership_id != entry.subject
                 || state.memberships.contains_key(&entry.subject)
@@ -3911,20 +3666,11 @@ fn apply(state: &mut State, entry: &Entry, bytes: &[u8]) -> Result<(), Membershi
             held.updated_at = entry.at;
             revision = held.revision;
         }
-        Kind::Cutover | Kind::Acknowledged => {
-            let held = state
-                .memberships
-                .get_mut(&entry.subject)
-                .ok_or_else(|| corrupt("a cutover of no membership".to_owned()))?;
-            let detail = entry
-                .detail
-                .as_deref()
-                .ok_or_else(|| corrupt("a cutover entry carries its record".to_owned()))?;
-            repin::apply(&mut state.cutovers, entry.subject, entry.kind, detail)
-                .map_err(|error| corrupt(error.to_string()))?;
-            held.revision += 1;
-            held.updated_at = entry.at;
-            revision = held.revision;
+        Kind::HostRevoked => {
+            if !state.revoked_hosts.insert(entry.subject) {
+                return Err(corrupt("a Host recorded revoked twice".to_owned()));
+            }
+            revision = 1;
         }
         Kind::Orphaned => {
             let held = state
@@ -3948,50 +3694,6 @@ fn apply(state: &mut State, entry: &Entry, bytes: &[u8]) -> Result<(), Membershi
     state.seq = entry.seq;
     state.last = Some(bytes.to_vec());
     Ok(())
-}
-
-/// The peers the memberships pin, for the sessions (WP-4.1): a membership that is not terminal
-/// pins its peer's first fingerprint.
-impl crate::session::peers::PinSource for Store {
-    /// An active membership pins its peer for every session; a pending or suspended one only for
-    /// a `membership` session; one that ended (revoked, rejected, expired) pins its member only
-    /// for a `membership` session, on which the coordinator answers the manifest that ended it:
-    /// the member's receipt. An orphaned membership pins nobody.
-    fn pin(&self, host_id: &[u8; 16], operation: Option<SessionOperation>) -> Option<String> {
-        let pinned = self.pinned(host_id, operation);
-        if pinned.is_some() {
-            return pinned;
-        }
-        // A membership another instance made or approved a moment ago pins its peer at once:
-        // asked of the store at most once a second for the same peer (WP-29.1).
-        self.catch_up_missing(host_id);
-        self.pinned(host_id, operation)
-    }
-}
-
-impl Store {
-    /// The pin of `host_id` the memberships held give for `operation`.
-    fn pinned(&self, host_id: &[u8; 16], operation: Option<SessionOperation>) -> Option<String> {
-        self.read().memberships.values().find_map(|held| {
-            let peer = match held.role {
-                Role::Coordinator => &held.request.member,
-                Role::Member => &held.request.coordinator,
-            };
-            let reading = operation == Some(SessionOperation::Membership);
-            let reachable = match held.status {
-                // An active membership pins its peer for every session.
-                Status::Active => true,
-                // One not yet approved, or suspended, only to read its manifests.
-                Status::Pending | Status::Suspended => reading,
-                // One that ended lets its member read how it ended, and nothing else.
-                Status::Revoked | Status::Rejected | Status::Expired => {
-                    reading && held.role == Role::Coordinator
-                }
-                Status::Orphaned => false,
-            };
-            (peer.host_id == *host_id && reachable).then(|| peer.fingerprint.clone())
-        })
-    }
 }
 
 /// Signs `manifest` under `operations`, the coordinator's `host.operations` ring.

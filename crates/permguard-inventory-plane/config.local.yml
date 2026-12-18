@@ -1,0 +1,72 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+# The Inventory Plane on its own: where every Host of the partition reports what it runs. It reads
+# its platform record from the Platform Plane, `task run:platform`, which names it at
+# `https://inventory-plane.localhost:10443`, and the tokens of its callers from the Authority Plane
+# that record names; its listener serves its development attestation, `…/inventory-plane`.
+development_mode: true
+autogenerate: true
+
+# A developer's machine: every relaxation this file amounts to is permitted and published
+# (WP-2.8). A deployment states nothing here, which means `production`.
+assurance:
+  profile: development
+
+working_dir: .volume/inventory-plane
+
+log:
+  level: debug
+  format: terminal
+
+experimental:
+  dogwood:
+    # The Inventory Plane serves no ledger; written out, as in every shipped configuration.
+    enabled: "false"
+
+host:
+  addr: 127.0.0.1:5443
+
+runtime:
+  planes:
+    - inventory
+
+# This Host reads its Platform Plane, as every Host does: its attestation proved under the
+# volume's local authority.
+platform:
+  url: "https://localhost:11443"
+  identifier: "permguard://localhost/global/local/platform-plane"
+  anchor: tls/ca.pem
+
+# Its own attestation is the development one `autogenerate` writes, `…/inventory-plane`, the
+# identifier the Platform Plane names.
+inventoryPlane:
+  public:
+    http:
+      enabled: true
+      addr: 127.0.0.1:10443
+      public_url: "https://inventory-plane.localhost:10443"
+      tls:
+        cert: tls/inventory-plane.pem
+        key: tls/inventory-plane.key
+    grpc:
+      enabled: true
+      addr: 127.0.0.1:10443
+      tls:
+        cert: tls/inventory-plane.pem
+        key: tls/inventory-plane.key
+
+# Each Host's liveness, from its reports and heartbeats: stale after three intervals without one,
+# dead after `host_dead_after`.
+inventory:
+  report_interval: "60s"
+  host_dead_after: "15m"
+
+operations:
+  keys:
+    enabled: true
+    publish_ahead: 5m
+    rotate_every: 1h
+    retain: 1d
+  audit:
+    retention: 7d

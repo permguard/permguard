@@ -54,11 +54,15 @@
 //     deciding request, 1 VU    72.47 /   83.29 /   91.68 ms
 //     deciding request, 16 VU    1.18 /    1.45 /    1.56 s
 //
-// Needs a data plane with the temporal interface on and the example applied:
+// Needs a data plane with the temporal interface on and the example applied, as the example's README
+// does with the development certificates:
 //
 //   task run:experimental
 //   permguard -w examples/dogwood-session-access apply -m bench
-//   k6 run bench/temporal.js
+//   k6 run -e PERMGUARD_PDP_URL=https://localhost:7443 bench/temporal.js
+//
+// The plane serves TLS under the development volume's own CA, which k6 reads only from the system's
+// trust store: trust `.volume/all-in-one-experimental-tls/tls/ca.pem` there for the run.
 //
 // For a comparable baseline, start from a fresh volume: retained history is part of the work and a
 // used volume intentionally measures a different state. Event identities include a per-run value,

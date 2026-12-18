@@ -14,7 +14,6 @@ use http::{Request, StatusCode};
 use http_body_util::BodyExt as _;
 use permguard_core::authz::{Selector, operations};
 use permguard_core::config::SETTING_WORKING_DIR;
-use permguard_core::keys::KeyManager as _;
 use permguard_core::{
     Catalog as _, Config, PeerIdentity, PlaneContext, ProductIdentity, ServerContext,
 };
@@ -23,7 +22,7 @@ use permguard_host::authz::{PrincipalMapper, PublicGrant};
 use permguard_host::composition::{Authorization, CONTROL_ATTEST, Host};
 use permguard_std::audit::RecordingAuditSink;
 use permguard_std::catalog::FileCatalog;
-use permguard_std::keys::{DirectoryKeyManager, KeyPolicy};
+use permguard_std::keys::testing::TestRing;
 use permguard_std::storage::MemoryStorage;
 use permguard_transport::ActorLayer;
 use tower::ServiceExt as _;
@@ -96,28 +95,36 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
     ));
     let storage: &'static MemoryStorage = Box::leak(Box::new(MemoryStorage::new()));
     let audit: &'static RecordingAuditSink = Box::leak(Box::new(RecordingAuditSink::new()));
-    let catalog = Arc::new(FileCatalog::new(config.zones_directory()));
-    let billing_zone = catalog.create_zone("billing").expect("billing");
-    let people_zone = catalog.create_zone("people").expect("people");
+    // The Control Plane's space: its catalog and ledgers are in its data, by tenant.
+    let space = permguard_host::spaces::Space::new(
+        permguard_host::spaces::PlaneId::from_bytes([0x01; 16]),
+        permguard_core::identifier::Identifier::parse(
+            "permguard://localhost/global/local/control-plane/test",
+        )
+        .expect("an identifier"),
+    )
+    .expect("a Plane's space");
+    let catalog = Arc::new(FileCatalog::new(
+        volume
+            .join(space.directory())
+            .join(permguard_host::spaces::DATA),
+    ));
+    let billing_zone = catalog
+        .create_zone("billing", permguard_core::identifier::Tenant::Application)
+        .expect("billing");
+    let people_zone = catalog
+        .create_zone("people", permguard_core::identifier::Tenant::Application)
+        .expect("people");
     for zone in [&billing_zone, &people_zone] {
         catalog
             .create_ledger(
+                permguard_core::identifier::Tenant::Application,
                 &permguard_core::catalog::Selector::Id(zone.id.clone()),
                 "main",
             )
             .expect("a ledger");
     }
-    let keys = Arc::new(DirectoryKeyManager::new(
-        volume.join("keys/control"),
-        KeyPolicy {
-            publish_ahead: std::time::Duration::ZERO,
-            rotate_every: std::time::Duration::from_secs(3600),
-            retain: std::time::Duration::from_secs(3600),
-            verify_retain: std::time::Duration::from_secs(3600),
-        },
-    ));
-    keys.maintain().expect("published");
-    keys.maintain().expect("activated");
+    let keys = Arc::new(TestRing::new("control.attest"));
 
     // Billing's token: billing within billing, nothing else.
     let authority = TestAuthority::new();
@@ -125,7 +132,10 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
         "billing",
         &[(
             &[operations::CATALOG_READ, operations::POLICY_PUSH],
-            &format!("plane/control/zone/{}/*", billing_zone.id),
+            &format!(
+                "plane/control/tenant/application/profile/native/zone/{}/*",
+                billing_zone.id
+            ),
         )],
     );
     let held = permguard_host::storage::volume::Volume::claim(
@@ -137,11 +147,11 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
         permguard_host::operations::mutation::Mutations::open_offline(&held, "test")
             .expect("the mutation journal opens"),
     );
-    std::mem::forget(held);
-
     let module = permguard_control_plane_server::module();
     let registration = Host::builder()
-        .ring(CONTROL_ATTEST, keys)
+        .volume(&held)
+        .space_ring(space.plane_id(), CONTROL_ATTEST, keys)
+        .space("control", space)
         // Every head statement names its Host (WP-7.1): NOTP is served only with one.
         .host_id([0x11; 16])
         // Every ref update runs in a mutation transaction (WP-7.12).
@@ -150,6 +160,7 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
         .build()
         .register(module.declaration(config))
         .expect("the control plane registers");
+    std::mem::forget(held);
     let server: &'static ServerContext<'static> = Box::leak(Box::new(
         ServerContext::new(identity(), config, storage, audit)
             .with_catalog(catalog)
@@ -157,9 +168,12 @@ fn deployment(tag: &str, public: &[PublicGrant]) -> Deployment {
     ));
     let router = module
         .http_routes(&PlaneContext::new(server, "control"))
-        .layer(ActorLayer::new(Arc::new(
-            authority.authenticator(Arc::new(PrincipalMapper::empty())),
-        )));
+        .layer(
+            ActorLayer::new(Arc::new(
+                authority.authenticator(Arc::new(PrincipalMapper::empty())),
+            ))
+            .serving([permguard_host::authz::testing::audience()]),
+        );
     Deployment {
         router,
         billing_zone: billing_zone.id,
@@ -348,9 +362,9 @@ async fn f22_billing_reads_billing_and_cannot_read_people_nor_tell_it_from_a_zon
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let listed: serde_json::Value = serde_json::from_str(&body).expect("JSON");
-    let names: Vec<&str> = listed
+    let names: Vec<&str> = listed["zones"]
         .as_array()
-        .expect("an array")
+        .expect("a page of zones")
         .iter()
         .filter_map(|zone| zone["name"].as_str())
         .collect();
@@ -362,7 +376,7 @@ async fn f22_billing_reads_billing_and_cannot_read_people_nor_tell_it_from_a_zon
         "PATCH",
         &format!("/catalog/v1/zones/{}", deployed.billing_zone),
         Some(billing.clone()),
-        Some(r#"{"name":"billing-2","request_id":"r-rename","expected_revision":1}"#),
+        Some(r#"{"name":"billing-2","expected_revision":1}"#),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
@@ -371,7 +385,7 @@ async fn f22_billing_reads_billing_and_cannot_read_people_nor_tell_it_from_a_zon
         "POST",
         "/catalog/v1/zones",
         Some(billing.clone()),
-        Some(r#"{"name":"finance","request_id":"r-create"}"#),
+        Some(r#"{"name":"finance"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
@@ -599,7 +613,7 @@ async fn an_explicit_public_grant_opens_exactly_what_it_names_to_anonymous() {
         "POST",
         "/catalog/v1/zones",
         None,
-        Some(r#"{"name":"finance","request_id":"r-create"}"#),
+        Some(r#"{"name":"finance"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");

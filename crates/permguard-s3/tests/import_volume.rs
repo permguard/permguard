@@ -19,9 +19,12 @@ use permguard_control_plane::decisions::cursorkey::files::FileCursorRoots;
 use permguard_control_plane::store::{FileLedgers, LedgerStore as _};
 use permguard_core::Config;
 use permguard_core::assurance::AssuranceProfile;
-use permguard_core::authz::{Selector, TokenScope};
+use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_core::catalog::{Catalog as _, Selector as Named};
 use permguard_host::audit::record::{AuditRecord, genesis};
+use permguard_host::audit::ship::{
+    Acked, Shipped, ShippedState, ShippedStore as _, Shipper, VolumeShipped,
+};
 use permguard_host::audit::store::{FileTrails, Trails as _};
 use permguard_host::audit::{Class, HOST, trail};
 use permguard_host::identity::files::FileIdentity;
@@ -32,6 +35,13 @@ use permguard_host::keys::ring::store::RingStore as _;
 use permguard_host::keys::slots::files::FileSlots;
 use permguard_host::keys::slots::{Kind, SlotStore};
 use permguard_host::membership::files::FileMembers;
+use permguard_host::membership::registration::host::{
+    AtCoordinator, Registered, RegisteredStore as _,
+};
+use permguard_host::membership::registration::registrar::{RegistrationStore as _, Registry};
+use permguard_host::membership::registration::store::{
+    SharedRegistrations, VolumeRegistered, VolumeRegistrations,
+};
 use permguard_host::membership::store::MemberStore as _;
 use permguard_host::storage::Dir;
 use permguard_host::storage::volume::Volume;
@@ -93,9 +103,11 @@ fn record(at: u64) -> AuditRecord {
         phase: None,
         host_id: [1; 16],
         boot_id: [2; 16],
+        plane_id: None,
         component: "host".to_owned(),
         action: "server.start".to_owned(),
         principal: "system:test".to_owned(),
+        issuer: None,
         resource: HOST.to_owned(),
         target: Some("the import".to_owned()),
         outcome: "ok".to_owned(),
@@ -105,6 +117,8 @@ fn record(at: u64) -> AuditRecord {
         at,
         monotonic_offset: 0,
         previous: genesis(),
+        audit_plane: None,
+        key: None,
     }
 }
 
@@ -154,9 +168,6 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         .fill(Kind::Reference, "named", b"a KMS key's name")
         .expect("kept");
 
-    let members = FileMembers::open(&volume).expect("opens");
-    members.append(1, &item("entry", 1)).expect("kept");
-    members.replace_summary(b"summary").expect("kept");
     let mark = i64::try_from(NOW).expect("a mark");
     permguard_host::time::files::FileClockMark::open(&volume)
         .expect("opens")
@@ -174,12 +185,47 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         }
     }
 
-    let catalog = permguard_std::catalog::FileCatalog::new(config.zones_directory());
-    let zone = catalog.create_zone("payments").expect("created");
-    let ledger = catalog
-        .create_ledger(&Named::Id(zone.id.clone()), "orders")
+    // The Control Plane's and the Authority Plane's spaces, in the Host's registry.
+    let control = permguard_core::identifier::Identifier::parse(
+        "permguard://acme.com/global/eu-west-1/control-plane/billing",
+    )
+    .expect("an identifier");
+    let identifier = permguard_core::identifier::Identifier::parse(
+        "permguard://acme.com/global/eu-west-1/authority-plane",
+    )
+    .expect("an identifier");
+    let opened = permguard_host::spaces::open(
+        &permguard_host::spaces::VolumeSpaces::new(&volume),
+        &[control.clone(), identifier.clone()],
+        1_797_096_425_000,
+    )
+    .expect("the spaces open");
+    // The Control Plane's side of its memberships, in its space.
+    let billing = opened.spaces.of(&control).expect("its space").plane_id();
+    let members = FileMembers::open(&volume, billing).expect("opens");
+    members.append(1, &item("entry", 1)).expect("kept");
+    members.replace_summary(b"summary").expect("kept");
+    let zones =
+        permguard_host::spaces::state_dir(&root, opened.spaces.of(&control).expect("its space"))
+            .expect("a directory")
+            .path()
+            .to_path_buf();
+    let catalog = permguard_std::catalog::FileCatalog::new(&zones);
+    let zone = catalog
+        .create_zone("payments", permguard_core::identifier::Tenant::Application)
         .expect("created");
-    let files = FileLedgers::new(config.zones_directory()).file(&zone.id, &ledger.id);
+    let ledger = catalog
+        .create_ledger(
+            permguard_core::identifier::Tenant::Application,
+            &Named::Id(zone.id.clone()),
+            "orders",
+        )
+        .expect("created");
+    let files = FileLedgers::new(&zones).file(
+        permguard_core::identifier::Tenant::Application,
+        &zone.id,
+        &ledger.id,
+    );
     let digest = files
         .put_object(
             &Blob {
@@ -201,50 +247,101 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
             .update_ref(applying, "main", None, &digest)
             .expect("created");
     });
-    let decisions =
-        FileCursorRoots::new(config.working_dir().join(config.decision_store_directory()))
-            .roots()
-            .expect("minted");
+    let decisions = FileCursorRoots::new(permguard_control_plane::plane::cursor_directory(
+        &zones,
+        permguard_control_plane::plane::DECISIONS_API,
+    ))
+    .roots()
+    .expect("minted");
 
-    let authority = root
-        .join(permguard_host::composition::PLANES)
-        .join(permguard_authority_plane::PLANE);
+    // The Authority Plane's state, in its space of the Host's registry.
+    let authority =
+        permguard_host::spaces::state_dir(&root, opened.spaces.of(&identifier).expect("its space"))
+            .expect("a directory");
     let (tokens, _) = FileTokens::open(
-        &Dir::create_root(&authority).expect("a directory"),
+        &authority,
         permguard_host::storage::journal::Options::default(),
     )
     .expect("opens");
     let issued = tokens
         .issue(
             TokenDraft {
-                account: "billing".to_owned(),
+                subject: "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing".to_owned(),
                 access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
-                scopes: vec![TokenScope {
-                    operations: std::iter::once("decision.evaluate".to_owned()).collect(),
+                audience: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned(),
+                details: vec![AuthorizationDetail {
+                    actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                     selector: Selector::parse("plane/data/*").expect("a selector"),
                 }],
+                authority: None,
+                anchor: None,
+                certificate: None,
+                key: None,
+                serial: None,
+                spiffe_id: None,
                 expires_at: NOW + 3_600,
             },
             NOW,
         )
         .expect("issued");
 
-    let consumer = volume
-        .host()
-        .subdir(permguard_stream::engine::STREAMS, true)
-        .and_then(|streams| streams.subdir("control-plane", true))
-        .and_then(|plane| plane.subdir("decisions", true))
-        .and_then(|stream| stream.subdir("1", true))
-        .and_then(|version| version.subdir("consumer", true))
-        .expect("a directory");
+    // The Control Plane's consumer, in its space, a run filed under its tenant.
+    let control_space = opened.spaces.of(&control).expect("its space").plane_id();
+    let consumer =
+        permguard_host::storage::Dir::create_root(&root.join(format!("spaces/{control_space}")))
+            .and_then(|space| space.subdir(permguard_stream::engine::STREAMS, true))
+            .and_then(|plane| plane.subdir("decisions", true))
+            .and_then(|stream| stream.subdir("1", true))
+            .and_then(|version| version.subdir("consumer", true))
+            .expect("a directory");
     let runs = FileRuns::new(consumer, volume.generation(), 64 * 1024);
     let mut held = runs
-        .open(&"a1".repeat(32), &"b2".repeat(16), &"c3".repeat(16), true)
+        .open(
+            &format!("tenants/application/{}", "a1".repeat(32)),
+            &"b2".repeat(16),
+            &"c3".repeat(16),
+            true,
+        )
         .expect("opened")
         .expect("created");
     held.append(1, &[7; 40]).expect("appended");
     drop(held);
     let mut kept_runs = export(&runs).expect("exported");
+
+    // The registrations, on both sides: the Control Plane's space coordinates Hosts, the Host
+    // registered with a coordinator, and the Audit Plane acknowledged a trail.
+    let registry = Registry {
+        revision: 3,
+        ..Registry::default()
+    };
+    VolumeRegistrations::new(&root, billing)
+        .store(0, &registry)
+        .expect("kept");
+    let registered = Registered {
+        coordinators: std::iter::once((
+            "permguard://acme.com/global/eu-west-1/platform-plane".to_owned(),
+            AtCoordinator {
+                enrolled_epoch: Some(1),
+                ..AtCoordinator::default()
+            },
+        ))
+        .collect(),
+    };
+    VolumeRegistered::new(&root)
+        .store(&registered)
+        .expect("kept");
+    let shipped = Shipped(
+        std::iter::once((
+            (Shipper::Host, "security/host".to_owned()),
+            Acked {
+                audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                through: Some(2),
+                seal: None,
+            },
+        ))
+        .collect(),
+    );
+    VolumeShipped::new(&root).store(&shipped).expect("kept");
 
     let cases = Cases::new(server);
     let connected = Connected {
@@ -282,6 +379,9 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         ("cursor roots", 1),
         ("tokens", 1),
         ("stream consumers", 1),
+        ("registries", 1),
+        ("host registrations", 1),
+        ("audit acknowledgements", 1),
     ] {
         assert_eq!(carried.get(store), Some(&records), "{store}");
     }
@@ -298,7 +398,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         shared.identity_slots.read(Kind::Key, "1").expect("read"),
         Some(SEALED.to_vec())
     );
-    let stores = shared.rings.stores(HOST_OPERATIONS, None).expect("opens");
+    let stores = shared.rings.stores(HOST_OPERATIONS).expect("opens");
     assert_eq!(
         stores.ring.entries().expect("read"),
         ring.entries().expect("read")
@@ -312,10 +412,32 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         Some(b"a KMS key's name".to_vec())
     );
     assert_eq!(
-        shared.members.entries().expect("read"),
+        (shared.members)(billing).entries().expect("read"),
         members.entries().expect("read")
     );
     assert_eq!(shared.clock_mark.read().expect("read"), Some(mark));
+    // A coordinator served from the backend holds the registrations it held on the volume, and the
+    // Host what it registered and what the Audit Plane acknowledged.
+    let registrations = shared
+        .handle::<SharedRegistrations>()
+        .expect("the registrations");
+    assert_eq!(
+        (registrations.space)(billing)
+            .expect("its registry")
+            .load()
+            .expect("read"),
+        registry
+    );
+    assert_eq!(registrations.host.load().expect("read"), registered);
+    assert_eq!(
+        shared
+            .handle::<ShippedState>()
+            .expect("the acknowledgements")
+            .0
+            .load()
+            .expect("read"),
+        shipped
+    );
     let trail = shared
         .trails
         .view(Class::Security, HOST)
@@ -326,13 +448,22 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         3
     );
     assert_eq!(
-        shared.catalog.list_zones().expect("listed"),
-        catalog.list_zones().expect("listed")
+        (shared.catalog)(control_space)
+            .list_zones(permguard_core::identifier::Tenant::Application)
+            .expect("listed"),
+        catalog
+            .list_zones(permguard_core::identifier::Tenant::Application)
+            .expect("listed")
     );
-    let zones = shared
-        .handle::<permguard_control_plane::plane::ZoneStores>()
-        .expect("the zones' stores");
-    let served = zones.ledgers.ledger(&zone.id, &ledger.id);
+    let zones = (shared
+        .handle::<permguard_control_plane::plane::SharedZoneStores>()
+        .expect("the zones' stores")
+        .0)(control_space);
+    let served = zones.ledgers.ledger(
+        permguard_core::identifier::Tenant::Application,
+        &zone.id,
+        &ledger.id,
+    );
     assert_eq!(
         served.read_ref("main").expect("read"),
         files.read_ref("main").expect("read")
@@ -346,22 +477,51 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         .expect("the evidence");
     let roots = (evidence.cursor_roots)(
         permguard_postgres::testing::sealer(),
+        control_space,
         permguard_control_plane::plane::DECISIONS_API,
     )
     .roots()
     .expect("read");
     assert_eq!(roots.issuing, decisions.issuing);
+    // The Authority Plane's state, kept under the plane id of its space, as on the volume.
     let authority = shared
         .handle::<permguard_authority_plane::plane::AuthorityStores>()
         .expect("the Authority Plane's stores");
+    let authority = (authority.space)(opened.spaces.of(&identifier).expect("its space").plane_id())
+        .expect("its space's stores");
     assert_eq!(
         authority.tokens.token(&issued.jti).expect("read"),
         tokens.token(&issued.jti).expect("read")
     );
+    let kept: (Vec<u8>, String) = connected
+        .database
+        .write(|unit| {
+            let row = unit.query_one(
+                "SELECT plane_id, tenant FROM permguard_authority_tokens WHERE jti = $1",
+                &[&issued.jti.as_slice()],
+            )?;
+            Ok((row.get(0), row.get(1)))
+        })
+        .expect("read");
+    assert_eq!(
+        kept,
+        (
+            opened
+                .spaces
+                .of(&identifier)
+                .expect("its space")
+                .plane_id()
+                .as_bytes()
+                .to_vec(),
+            "application".to_owned()
+        ),
+        "the token is kept under its space and the tenant its sub names"
+    );
     let mut read_runs = export(&permguard_s3::streams::PostgresRuns::new(
         connected.database.clone(),
         connected.bucket.clone(),
-        "control-plane/decisions/1",
+        control_space,
+        "decisions/1",
     ))
     .expect("read back");
     // A frame's claim is the writer's on files; the database keeps none.

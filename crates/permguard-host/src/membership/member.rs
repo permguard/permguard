@@ -1,44 +1,47 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The member's side (WP-4.1, owner decisions of 2026-10-09): every session is the member's to
-//! open, so a join, a sync of the manifest and a revocation asked of the coordinator all go
-//! through a [`Connector`] the server composes, its outbound TLS the Host listener's own.
+//! The member's side (WP-4.1; `req1-iam-community.md` Memberships): every session is the member's
+//! to open, so a join, a sync of the manifest and a revocation asked of the coordinator all go
+//! through a [`Connector`] the server composes: TLS 1.3 to the Control Plane's Peer API, the
+//! member space's attestation as client certificate and its token toward the Control Plane, the
+//! server and the first-contact proof checked as [`crate::session::check_proved`] says. Nothing is
+//! pinned: the coordinator Host the proof bound to the Control Plane's identifier is checked
+//! against the membership it acts for.
 //!
 //! ```text
-//! join    ─▶ session `enroll` (request digest in the hello) ─▶ answer {membership_id, pending}
-//!         ─▶ `members.join`: the coordinator pinned, the token never kept
+//! join    ─▶ session `enroll` ─▶ answer {membership_id, pending, coordinator}
+//!         ─▶ `members.join`: the token never kept
 //! sync    ─▶ session `membership` {fetch, held_epoch} ─▶ manifests verified in order
 //!         ─▶ `members.sync`: one transaction per manifest accepted
 //! revoke  ─▶ session `membership` {revoke} ─▶ the successor in status `revoked`, the receipt
 //! task    ─▶ session `task` (membership and task in the hello) ─▶ lease request {epoch, boot id}
-//!         ─▶ the lease verified under the pinned operations key, bound to the connection, kept
+//!         ─▶ the lease verified under the operations key the session's proof presented, bound
+//!            to the connection, kept
 //!         ─▶ task messages on the same connection, each naming the lease's epoch (WP-4.3)
 //! ```
 
-use std::sync::Arc;
-
 use permguard_core::BoxFuture;
 use permguard_core::assurance::AssuranceProfile;
-use permguard_core::authz::Selector;
 
 use super::record::{
-    Action, Cutover, EnrollAnswer, EnrollRequest, HostRef, Lease, LeaseAnswer, LeaseRequest,
-    MembershipAnswer, MembershipRequest, MessageKind, Pending, ProgressAnswer, Role, Status, Task,
-    TaskAnswer, TaskMessage, TaskProgress, WatchEvent, WatchRequest, channel_binding,
+    Action, EnrollAnswer, EnrollRequest, Lease, LeaseAnswer, LeaseRequest, MembershipAnswer,
+    MembershipRequest, MessageKind, Pending, ProgressAnswer, Role, SpaceRef, Status, TaskAnswer,
+    TaskMessage, TaskProgress, WatchEvent, WatchRequest, channel_binding,
 };
 use super::{
     AUDIT_JOINED, AUDIT_REANCHORED, AUDIT_SYNCED, Capabilities, DOMAIN, Held, JOIN,
-    MembershipError, SYNC, Store, rings_needed, statement_of, token_proof,
+    MembershipError, SYNC, Store,
 };
 use crate::identity::record::uuid_text;
 use crate::identity::{Identity, Verified};
-use crate::keys::ring::Ring;
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Begin, Failure, MutationError, Outcome};
 use crate::session::Refusal;
 use crate::session::record::Operation;
+use crate::spaces::{PlaneId, Space};
 use crate::time::TimeGuard;
+use permguard_core::identifier::Identifier;
 
 /// The progress state of a stream an incomplete drain left behind (WP-5.8).
 pub const UNSHIPPED: &str = "unshipped";
@@ -56,19 +59,26 @@ pub(crate) fn next_report_seq() -> u64 {
 
 pub mod import;
 
-/// The coordinator a member reaches: where, and the pin it is accepted by.
+/// The coordinator a member reaches: where, which Control Plane must answer there, and whose
+/// token the session carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
-    /// `https://<host>:<port>`.
+    /// The Control Plane's Peer API, `https://<host>:<port>`.
     pub address: String,
-    pub host_id: [u8; 16],
-    /// The coordinator's first fingerprint.
-    pub fingerprint: String,
+    /// The Control Plane, `control.identifier`: what the server's attestation and its
+    /// first-contact proof must name.
+    pub identifier: Identifier,
+    /// The member's space, whose token and attestation the session carries; `None` for the Host's
+    /// own, only for `prove`.
+    pub space: Option<PlaneId>,
+    /// The coordinator Host the membership names, for its endpoints only: never what proves who
+    /// answers.
+    pub coordinator: Option<[u8; 16]>,
 }
 
-/// Builds the one request of a session from the connection's exporter: an enrollment's token
-/// proof is bound to it.
-pub type Build = Box<dyn FnOnce(&[u8; 32]) -> Result<Vec<u8>, Refusal> + Send>;
+/// Builds the one request of a session from the coordinator Host the session proved and the
+/// connection's exporter: an enrollment's token proof is bound to both.
+pub type Build = Box<dyn FnOnce(&Verified, &[u8; 32]) -> Result<Vec<u8>, Refusal> + Send>;
 
 /// One exchange: a session of `operation` naming `membership_id`, carrying the request `build`
 /// makes.
@@ -78,37 +88,45 @@ pub struct Exchange {
     pub build: Build,
 }
 
-/// What an exchange answered: the coordinator as its pin verified it, and its answer.
+/// What an exchange answered: the coordinator Host the session's proof bound to the target's
+/// identifier, and its answer.
 pub struct Exchanged {
     pub peer: Verified,
+    /// The coordinator's key sets the proof presented, bound to `peer`.
+    pub rings: crate::session::ProvedRings,
     pub answer: Vec<u8>,
 }
 
-/// The first frame of a task session: the lease request, on a session naming the membership and
-/// the task.
+/// The first frame of a task session: the lease request `build` makes, on a session naming the
+/// membership and the task.
 pub struct TaskOpen {
     pub membership_id: [u8; 16],
     pub task_id: String,
-    pub request: Vec<u8>,
+    pub build: Build,
 }
 
-/// An open task session: the coordinator as its pin verified it, the connection's exporter, the
-/// lease answer, and the connection itself for the messages that follow.
+/// An open task session: the coordinator Host the session's proof bound to the target's
+/// identifier, the connection's exporter, the lease answer, and the connection itself for the
+/// messages that follow.
 pub struct TaskOpened {
     pub peer: Verified,
+    /// The coordinator's key sets the proof presented, bound to `peer`.
+    pub rings: crate::session::ProvedRings,
     pub exporter: [u8; 32],
     pub answer: Vec<u8>,
     pub channel: Box<dyn TaskChannel>,
 }
 
-/// A peer whose identity and connection-bound proof were verified on one live PeerChannel.
+/// The Control Plane that answered a `prove` session: the identifier its proof named, and the Host
+/// identity the proof bound to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProvedPeer {
+    pub identifier: Identifier,
     pub host_id: [u8; 16],
     pub epoch: u64,
     /// The current epoch's key fingerprint.
     pub fingerprint: String,
-    /// The epoch-1 key's fingerprint: what a pin names.
+    /// The epoch-1 key's fingerprint.
     pub first_fingerprint: String,
 }
 
@@ -124,16 +142,11 @@ pub trait TaskChannel: Send {
 
 /// Opens one session to a coordinator, sends one request, reads one answer.
 pub trait Connector: Send + Sync {
-    /// Opens a PeerChannel, completes both connection-bound proofs, then closes it without
-    /// sending a membership or task request.
-    fn prove(&self, target: Target) -> BoxFuture<'_, Result<ProvedPeer, Refusal>> {
-        let _ = target;
-        Box::pin(std::future::ready(Err(Refusal {
-            code: permguard_core::codes::host::PEER_CLIENT_UNCONFIGURED,
-            reason: "this connector proves no peer session".to_owned(),
-        })))
-    }
+    /// Opens a `prove` session to `target`, checks the coordinator's proof, then closes it
+    /// without sending a request.
+    fn prove(&self, target: Target) -> BoxFuture<'_, Result<ProvedPeer, Refusal>>;
 
+    /// Opens a session of `exchange`'s operation, sends its one request, reads one answer.
     fn exchange(
         &self,
         target: Target,
@@ -145,13 +158,7 @@ pub trait Connector: Send + Sync {
         &self,
         target: Target,
         open: TaskOpen,
-    ) -> BoxFuture<'_, Result<TaskOpened, Refusal>> {
-        let _ = (target, open);
-        Box::pin(std::future::ready(Err(Refusal {
-            code: permguard_core::codes::host::PEER_CLIENT_UNCONFIGURED,
-            reason: "this connector opens no task session".to_owned(),
-        })))
-    }
+    ) -> BoxFuture<'_, Result<TaskOpened, Refusal>>;
 }
 
 /// Where a member's task stands (owner decision of 2026-10-10): what the task handlers (WP-4.4)
@@ -217,8 +224,11 @@ impl LeaseBounds {
 pub struct MemberTask {
     pub lease: Lease,
     channel: Box<dyn TaskChannel>,
-    /// The coordinator as the session proved it: what a re-pin's manifest and lease verify under.
+    /// The coordinator as the session proved it.
     peer: crate::identity::Verified,
+    /// The coordinator's key sets the session's proof presented: what its leases, its head
+    /// statements, its checkpoints and its zone keys verify under.
+    rings: crate::session::ProvedRings,
     /// The request id of the watch this session became (WP-4.4).
     watch: Option<String>,
 }
@@ -227,6 +237,11 @@ impl MemberTask {
     /// The coordinator as the session proved it.
     pub fn peer(&self) -> &crate::identity::Verified {
         &self.peer
+    }
+
+    /// The coordinator's key sets the session's proof presented, bound to [`MemberTask::peer`].
+    pub fn rings(&self) -> &crate::session::ProvedRings {
+        &self.rings
     }
 
     /// The session's connection, for tests that send what a member never would.
@@ -256,28 +271,6 @@ impl MemberTask {
             .exchange(MessageKind::Progress, &request_id, progress.encode()?)
             .await?;
         Ok(ProgressAnswer::decode(&answer)?)
-    }
-
-    /// Sends `body` as a message of `kind`, for tests that send what a member never would.
-    #[cfg(test)]
-    pub(crate) async fn exchange_for_tests(
-        &mut self,
-        kind: MessageKind,
-        body: Vec<u8>,
-    ) -> Result<Vec<u8>, MembershipError> {
-        self.exchange(kind, "test", body).await
-    }
-
-    /// Sends `cutover`, the first sequence of each stream under a re-pinned set (WP-4.5): answered
-    /// once the coordinator journaled it.
-    pub async fn cutover(&mut self, cutover: &Cutover) -> Result<(), MembershipError> {
-        self.exchange(
-            MessageKind::Cutover,
-            &format!("cutover-{}-{}", cutover.ring, cutover.epoch),
-            cutover.encode()?,
-        )
-        .await
-        .map(|_| ())
     }
 
     /// Turns this session into a watch from `positions`, the counter held per key (WP-4.4): the
@@ -340,34 +333,6 @@ impl MemberTask {
     }
 }
 
-/// What a join names.
-#[derive(Clone)]
-pub struct Join {
-    pub coordinator: Target,
-    pub invite_id: [u8; 16],
-    /// The token, from the coordinator's operator out of band; never kept.
-    pub token: Vec<u8>,
-    pub selector: Selector,
-    pub tasks: Vec<Task>,
-    /// The member name to ask for; the coordinator's approval decides (WP-10.1).
-    pub name: Option<String>,
-    /// The groups to ask for; the coordinator's approval decides (WP-10.1).
-    pub groups: Option<Vec<String>>,
-    /// The Authority Plane the coordinator trusts, as its invitation names it (iteration 05,
-    /// decision C7); none from an older coordinator.
-    pub authority: Option<super::record::Authority>,
-}
-
-/// Never the token: a `{:?}` must not put an invitation's secret in a log.
-impl std::fmt::Debug for Join {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Join")
-            .field("invite_id", &self.invite_id)
-            .field("token", &"[redacted]")
-            .finish_non_exhaustive()
-    }
-}
-
 /// The member's memberships, and what reaching their coordinators takes.
 /// The answers that end a session for the membership's state, after which the member syncs the
 /// membership before it opens another (`1-architecture/3`, Sessions, leases and fencing).
@@ -384,6 +349,8 @@ const SESSION_ENDED_BY_STATE: [&str; 5] = [
 pub struct ShipRound {
     /// The batches the coordinators answered.
     pub shipped: usize,
+    /// The batches refused `ledger_not_held`, whose runs were dropped: never sent again.
+    pub dropped: usize,
     /// Something due was left: a bucket empty, a deferral, a session that failed, a stream in
     /// another round's hands. The shipper comes back soon rather than at the next wake.
     pub behind: bool,
@@ -395,24 +362,59 @@ pub struct ShipRound {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct StreamRound {
     shipped: usize,
+    dropped: usize,
     behind: bool,
 }
 
 pub struct Member<'a> {
+    /// The space whose side this is: a Data Plane's, which follows its Control Plane.
+    pub space: &'a Space,
     pub store: &'a Store,
     pub mutations: &'a dyn crate::operations::mutation::Engine,
     pub identity: &'a Identity,
-    pub rings: &'a [Arc<Ring>],
     pub capabilities: &'a Capabilities,
     pub connector: &'a dyn Connector,
     pub declared_assurance: AssuranceProfile,
     pub time: &'a TimeGuard,
-    /// The streams this Host signs, as a re-pin cuts them over (WP-5.2); without an engine it
-    /// signs none.
-    pub streams: Option<&'a dyn crate::composition::StreamCutovers>,
     /// The streams this Host ships, as its ship tasks deliver them (WP-5.4); without an engine
     /// it ships none.
     pub shipping: Option<&'a dyn crate::composition::StreamShipping>,
+}
+
+/// The action a run dropped on `ledger_not_held` is recorded under, in the Host's trail.
+pub const AUDIT_STREAM_DROPPED: &str = "host.stream.dropped";
+
+/// Records `AUDIT_STREAM_DROPPED` for the run `run` of `resource`, dropped through `through` under
+/// the task `task_id` of `membership_id`; a record refused is logged.
+pub(crate) fn record_dropped(
+    mutations: &dyn crate::operations::mutation::Engine,
+    membership_id: &[u8; 16],
+    task_id: &str,
+    resource: &str,
+    run: &str,
+    through: u64,
+) {
+    use permguard_core::{AuditEvent, AuditOutcome, Fact, Subject};
+
+    let target = uuid_text(membership_id);
+    let facts = [
+        ("task", Fact::Text(task_id)),
+        ("stream", Fact::Text(resource)),
+        ("run", Fact::Text(run)),
+        ("through", Fact::Uint(through)),
+    ];
+    let event = AuditEvent::new(AUDIT_STREAM_DROPPED, Subject::System("host"))
+        .on(&target)
+        .with_outcome(AuditOutcome::Ok)
+        .with_facts(&facts);
+    if let Err(error) = mutations.project(&event) {
+        tracing::error!(
+            event.name = "host.stream.drop_unrecorded",
+            component = "host",
+            error = %error,
+            "a dropped run could not be recorded in the Host's trail"
+        );
+    }
 }
 
 fn remote(refusal: Refusal) -> MembershipError {
@@ -438,170 +440,111 @@ fn engine(error: MutationError<MembershipError>) -> MembershipError {
 }
 
 impl Member<'_> {
-    fn host_ref(&self) -> HostRef {
-        HostRef {
+    /// This space as a membership's member: its identifier and plane id, on this Host at its
+    /// identity's epoch now.
+    fn party(&self) -> SpaceRef {
+        SpaceRef {
+            identifier: self.space.identifier().clone(),
             host_id: self.identity.host_id(),
+            plane_id: *self.space.plane_id().as_bytes(),
             epoch: self.identity.epoch(),
             fingerprint: self.identity.first_fingerprint().to_owned(),
         }
     }
 
-    /// Joins a coordinator: enrolls on a session to it, then records the membership `pending`.
-    /// What this Host checks of `join` before anything is sent, as if the memberships `ending`
-    /// had ended: tasks, the one `control` coordinator (iteration 05, decisions C3 to C5, checked
-    /// again where the join is recorded), the Authority Plane (decision C7), the Planes acting in
-    /// each task and the rings they need. A replace checks its invitation so before it ends
-    /// anything (decision C10).
-    pub fn admissible(
-        &self,
-        join: &Join,
-        ending: &std::collections::BTreeSet<[u8; 16]>,
-    ) -> Result<(), MembershipError> {
-        if join.tasks.is_empty() {
-            return Err(MembershipError::Invalid(
-                "a membership grants at least one task".to_owned(),
-            ));
-        }
-        let control = super::record::MembershipKind::of(&join.tasks)
-            == Some(super::record::MembershipKind::Control);
-        if control && self.capabilities.runs_a_control_plane() {
-            return Err(MembershipError::MembershipConflict(
-                "this Host runs a Control Plane, its own `control` coordinator: it joins no other"
-                    .to_owned(),
-            ));
-        }
-        if let Some(conflict) =
-            self.store
-                .control_conflict_ending(&join.coordinator.host_id, &join.tasks, ending)
+    /// The coordinator the membership `held` names: the party of the manifest held, else of its
+    /// request.
+    fn named_coordinator(held: &Held) -> SpaceRef {
+        held.manifest
+            .as_ref()
+            .map_or(&held.request.coordinator, |(manifest, ..)| {
+                &manifest.coordinator
+            })
+            .clone()
+    }
+
+    /// Refuses `peer`, the coordinator Host a session's proof bound to the Control Plane `named`
+    /// is, unless it is that coordinator: its Host and first fingerprint, at an epoch never below
+    /// the one named. Another one is a coordinator whose identity was reset, or another Host
+    /// altogether (BUG-0164). Checked before anything is sent on the session.
+    fn proved_coordinator(named: &SpaceRef, peer: &Verified) -> Result<(), Refusal> {
+        if peer.host_id != named.host_id
+            || peer.first_fingerprint() != named.fingerprint
+            || peer.epoch < named.epoch
         {
-            return Err(MembershipError::MembershipConflict(conflict));
-        }
-        // A membership of no kind is not compared.
-        if control
-            && let Some(why) = join
-                .authority
-                .as_ref()
-                .and_then(|theirs| self.store.authority_mismatch(theirs))
-        {
-            return Err(MembershipError::AuthorityMismatch(why));
-        }
-        for task in &join.tasks {
-            if !self
-                .capabilities
-                .acts(task.task_type, task.version, Role::Member)
-            {
-                return Err(MembershipError::TaskUnserved(format!(
-                    "no Plane of this Host registered the {} of `{}` version {}",
-                    super::record::ContractRole::of(task.task_type, Role::Member).as_str(),
-                    task.task_type.as_str(),
-                    task.version
-                )));
-            }
-        }
-        for (owner, ring) in rings_needed(&join.tasks) {
-            if owner == Role::Member && !self.rings.iter().any(|held| held.id() == ring) {
-                return Err(MembershipError::Ring(format!(
-                    "this Host composes no ring `{ring}`"
-                )));
-            }
+            return Err(Refusal {
+                code: permguard_core::codes::host::SESSION_REFUSED,
+                reason: format!(
+                    "{}: `{}` proved the Host {} at epoch {}, the membership names {} at epoch {}",
+                    crate::session::ANOTHER_HOST,
+                    named.identifier,
+                    uuid_text(&peer.host_id),
+                    peer.epoch,
+                    uuid_text(&named.host_id),
+                    named.epoch
+                ),
+            });
         }
         Ok(())
     }
 
-    pub async fn join(&self, initiator: Initiator, join: Join) -> Result<Held, MembershipError> {
-        // A join retried after it was recorded answers what it recorded: the token is spent, and
-        // the coordinator would refuse it. Only this identity's: after a reset the membership an
-        // old identity joined is never the new one's (WP-4.9).
-        if let Some((_, held)) = self.store.memberships().into_iter().find(|(_, held)| {
-            held.role == Role::Member
-                && held.request.invite_id == join.invite_id
-                && held.request.coordinator.host_id == join.coordinator.host_id
-                && held.request.member.host_id == self.identity.host_id()
-        }) {
-            let same = held.request.coordinator.fingerprint == join.coordinator.fingerprint
-                && held.request.coordinator_address.as_deref()
-                    == Some(join.coordinator.address.as_str())
-                && held.request.selector == join.selector
-                && held.request.tasks == join.tasks;
-            if !same {
-                return Err(MembershipError::Invalid(
-                    "this invitation was joined with another request: its membership is held"
-                        .to_owned(),
-                ));
-            }
-            return Ok(held);
+    /// What this space checks before it joins `coordinator` (Memberships, Uniqueness): a
+    /// Control Plane's space follows none, and a space follows one Control Plane, the one its
+    /// configuration names. Another space of a Host that runs a Control Plane follows the one it
+    /// names, that one included (CL Memberships, D-606).
+    pub fn may_join(&self, coordinator: &Identifier) -> Result<(), MembershipError> {
+        if self.space.kind() == permguard_core::identifier::Kind::ControlPlane {
+            return Err(MembershipError::MembershipConflict(
+                "this space runs a Control Plane: a Control Plane's space follows no Control Plane"
+                    .to_owned(),
+            ));
         }
-        self.admissible(&join, &std::collections::BTreeSet::new())?;
-        // This Host's pair, shown only to a coordinator that named its own: an older one reads
-        // no such label.
-        let shown = join.authority.as_ref().and(self.store.authority());
-        // Where this Host is reached, reported only to a coordinator that named its pair: one
-        // that reads the label (iteration 05, decisions C8 and I5).
-        let endpoints = join.authority.as_ref().map(|_| self.store.endpoints());
-        // The rings the member's tasks need pinned, presented with their bindings.
-        let mut statements = Vec::new();
-        for (owner, ring) in rings_needed(&join.tasks) {
-            if owner != Role::Member {
-                continue;
-            }
-            let held = self
-                .rings
-                .iter()
-                .find(|held| held.id() == ring)
-                .ok_or_else(|| {
-                    MembershipError::Ring(format!("this Host composes no ring `{ring}`"))
-                })?;
-            statements.push(statement_of(held)?);
+        if let Some((id, other)) = self
+            .store
+            .follows_another(coordinator, self.space.plane_id().as_bytes())
+        {
+            return Err(MembershipError::MembershipConflict(format!(
+                "this space is the member of the membership {} of the Control Plane {other}: a \
+                 space follows one Control Plane",
+                uuid_text(&id)
+            )));
         }
-        let token = join.token.clone();
-        let member = self.host_ref();
-        let coordinator_id = join.coordinator.host_id;
-        let (selector, tasks, invite_id) =
-            (join.selector.clone(), join.tasks.clone(), join.invite_id);
-        let request_member = member.clone();
-        let request_statements = statements.clone();
-        let capabilities = self.capabilities.list();
-        let request_capabilities = capabilities.clone();
-        let name = join
-            .name
-            .clone()
-            .map(super::record::member_name)
-            .transpose()?;
-        let groups = join
-            .groups
-            .clone()
-            .map(super::record::member_groups)
-            .transpose()?;
-        let (request_name, request_groups) = (name.clone(), groups.clone());
-        let build: super::member::Build = Box::new(move |exporter| {
-            EnrollRequest {
-                invite_id,
-                token_proof: token_proof(
-                    &token,
-                    &coordinator_id,
-                    &request_member.host_id,
-                    exporter,
-                ),
-                selector,
-                tasks,
-                member: request_member,
-                ring_statements: request_statements,
-                capabilities: request_capabilities.clone(),
-                name: request_name.clone(),
-                groups: request_groups.clone(),
-                authority: shown.clone(),
-                endpoints: endpoints.clone(),
-            }
-            .encode()
-            .map_err(|error| Refusal {
+        Ok(())
+    }
+
+    /// Joins `coordinator`, the Control Plane this space follows (Memberships, step 2): enrolls
+    /// on a session carrying the space's token, then records `pending` every membership the
+    /// coordinator answers that this side does not hold yet, one under each grant that admits
+    /// the space. A join made again records only what is new: a grant made since, or an answer
+    /// an earlier attempt lost. Answers every membership the coordinator named.
+    pub async fn join(
+        &self,
+        initiator: Initiator,
+        coordinator: Target,
+    ) -> Result<Vec<Held>, MembershipError> {
+        self.may_join(&coordinator.identifier)?;
+        let me = self.party();
+        let request = EnrollRequest {
+            member: me.clone(),
+            capabilities: self.capabilities.list(),
+            authority: self.store.authority(),
+            endpoints: Some(self.store.endpoints()),
+        };
+        let build: super::member::Build = Box::new(move |_, _| {
+            request.encode().map_err(|error| Refusal {
                 code: permguard_core::codes::common::INVALID_ARGUMENT,
                 reason: error.0,
             })
         });
+        // The session carries this space's token, whatever the target named.
+        let target = Target {
+            space: Some(self.space.plane_id()),
+            ..coordinator.clone()
+        };
         let exchanged = self
             .connector
             .exchange(
-                join.coordinator.clone(),
+                target,
                 Exchange {
                     operation: Operation::Enroll,
                     membership_id: None,
@@ -611,35 +554,72 @@ impl Member<'_> {
             .await
             .map_err(remote)?;
         let answer = EnrollAnswer::decode(&exchanged.answer)?;
-        if exchanged.peer.host_id != join.coordinator.host_id
-            || exchanged.peer.first_fingerprint() != join.coordinator.fingerprint
+        // A join has no membership yet: the coordinator is whichever Host proved the Control Plane
+        // the space follows, and the party it records is that Host in that Control Plane's space.
+        if answer.coordinator.identifier != coordinator.identifier
+            || answer.coordinator.host_id != exchanged.peer.host_id
+            || answer.coordinator.epoch != exchanged.peer.epoch
+            || answer.coordinator.fingerprint != exchanged.peer.first_fingerprint()
         {
             return Err(MembershipError::Unverified(
-                "the coordinator is another Host than the one pinned".to_owned(),
+                "the coordinator answered another party than the Control Plane and Host the \
+                 session proved"
+                    .to_owned(),
             ));
         }
         let now = self.time.now_secs();
-        let pending = Pending {
-            membership_id: answer.membership_id,
-            invite_id: join.invite_id,
-            coordinator: HostRef {
-                host_id: exchanged.peer.host_id,
-                epoch: exchanged.peer.epoch,
-                fingerprint: exchanged.peer.first_fingerprint().to_owned(),
-            },
-            member,
-            selector: join.selector,
-            tasks: join.tasks,
-            member_assurance: self.declared_assurance,
-            ring_statements: statements,
-            requested_at: now,
-            coordinator_address: Some(join.coordinator.address),
-            identity: None,
-            capabilities,
-            name,
-            groups,
-            authority: join.authority,
-        };
+        let mut held = Vec::new();
+        let mut refused = None;
+        for joined in answer.joined {
+            let id = joined.membership_id;
+            if let Some(known) = self.store.membership(&id) {
+                held.push(known);
+                continue;
+            }
+            let pending = Pending {
+                membership_id: id,
+                grant_id: joined.grant_id,
+                coordinator: answer.coordinator.clone(),
+                member: me.clone(),
+                selector: joined.selector,
+                tasks: joined.tasks,
+                member_assurance: self.declared_assurance,
+                requested_at: now,
+                coordinator_address: Some(coordinator.address.clone()),
+                identity: None,
+                capabilities: self.capabilities.list(),
+                name: None,
+                groups: None,
+                // The coordinator's pair, as its answers to this membership name it.
+                authority: None,
+            };
+            match self.record_joined(initiator.clone(), &pending, now) {
+                Ok(recorded) => held.push(recorded),
+                Err(error) => {
+                    tracing::warn!(
+                        event.name = "host.membership.join_unrecorded",
+                        component = "host",
+                        membership = %uuid_text(&id),
+                        reason = %error,
+                        "the coordinator made a membership this space does not take"
+                    );
+                    refused.get_or_insert(error);
+                }
+            }
+        }
+        match refused {
+            Some(error) if held.is_empty() => Err(error),
+            _ => Ok(held),
+        }
+    }
+
+    /// Records `pending` as this side's copy of a membership its coordinator made.
+    fn record_joined(
+        &self,
+        initiator: Initiator,
+        pending: &Pending,
+        now: u64,
+    ) -> Result<Held, MembershipError> {
         let id = pending.membership_id;
         let outcome = self
             .mutations
@@ -653,7 +633,7 @@ impl Member<'_> {
                     target: Some(uuid_text(&id)),
                 },
                 |applying| {
-                    self.store.join(applying, &pending, now).map_err(failure)?;
+                    self.store.join(applying, pending, now).map_err(failure)?;
                     Ok(Applied {
                         revision: 1,
                         target: Some(uuid_text(&id)),
@@ -672,13 +652,16 @@ impl Member<'_> {
             .ok_or_else(|| MembershipError::Storage("the joined membership is not held".to_owned()))
     }
 
+    /// Where the membership `held` reaches its coordinator: the Control Plane it names, with the
+    /// token of the member space it names.
     fn target(held: &Held) -> Result<Target, MembershipError> {
         Ok(Target {
             address: held.request.coordinator_address.clone().ok_or_else(|| {
                 MembershipError::Invalid("the membership names no coordinator address".to_owned())
             })?,
-            host_id: held.request.coordinator.host_id,
-            fingerprint: held.request.coordinator.fingerprint.clone(),
+            identifier: held.request.coordinator.identifier.clone(),
+            space: Some(PlaneId::from_bytes(held.request.member.plane_id)),
+            coordinator: Some(held.request.coordinator.host_id),
         })
     }
 
@@ -698,18 +681,14 @@ impl Member<'_> {
                 "this Host is the coordinator of that membership".to_owned(),
             ));
         }
-        // This Host's pair, shown only to a coordinator whose own it holds (iteration 05,
-        // decision C7): an older one reads no such label.
+        // This Host's pair and where it is reached, compared and noted by the coordinator
+        // (iteration 05, decisions C7 and C8).
         let request = MembershipRequest {
             action,
             membership_id: *id,
             held_epoch: Some(held.epoch()),
-            authority: held.request.authority.as_ref().and(self.store.authority()),
-            endpoints: held
-                .request
-                .authority
-                .as_ref()
-                .map(|_| self.store.endpoints()),
+            authority: self.store.authority(),
+            endpoints: Some(self.store.endpoints()),
         }
         .encode()?;
         let exchanged = self
@@ -719,7 +698,13 @@ impl Member<'_> {
                 Exchange {
                     operation: Operation::Membership,
                     membership_id: Some(*id),
-                    build: Box::new(move |_| Ok(request)),
+                    build: {
+                        let named = Self::named_coordinator(&held);
+                        Box::new(move |peer, _| {
+                            Self::proved_coordinator(&named, peer)?;
+                            Ok(request)
+                        })
+                    },
                 },
             )
             .await
@@ -760,14 +745,7 @@ impl Member<'_> {
                     },
                     |applying| {
                         self.store
-                            .accept_with(
-                                applying,
-                                &manifest,
-                                &envelope,
-                                &digest,
-                                &answer.ring_statements,
-                                now,
-                            )
+                            .accept(applying, &manifest, &envelope, &digest, now)
                             .map_err(failure)?;
                         Ok(Applied {
                             revision: self.store.membership(id).map_or(0, |held| held.revision),
@@ -874,26 +852,24 @@ impl Member<'_> {
     }
 
     /// Accepts `envelope`, a revision the coordinator answered on a task session, as the exact
-    /// successor of the manifest held.
+    /// successor of the manifest held: verified under the `host.operations` set the session's
+    /// proof presented, `rings`.
     fn accept_revision(
         &self,
         initiator: Initiator,
         id: &[u8; 16],
         peer: &crate::identity::Verified,
+        rings: &crate::session::ProvedRings,
         envelope: Vec<u8>,
         now: u64,
     ) -> Result<(), MembershipError> {
-        let held = self.store.membership(id).ok_or_else(|| {
-            MembershipError::Unknown(format!("no membership `{}`", uuid_text(id)))
-        })?;
-        let statements = self.store.statements_held(id, held.epoch());
         let accepted = self.store.check_sync(
             id,
             peer,
             &MembershipAnswer {
                 status: Status::Active,
                 manifests: vec![envelope],
-                ring_statements: statements.clone(),
+                ring_statements: vec![rings.operations.clone()],
                 authority: None,
             },
             now,
@@ -911,7 +887,7 @@ impl Member<'_> {
                     },
                     |applying| {
                         self.store
-                            .accept_with(applying, &manifest, &envelope, &digest, &statements, now)
+                            .accept(applying, &manifest, &envelope, &digest, now)
                             .map_err(failure)?;
                         Ok(Applied {
                             revision: 0,
@@ -940,212 +916,6 @@ impl Member<'_> {
                 "the ship tasks of an accepted manifest could not be registered: the next pass does"
             );
         }
-    }
-
-    /// Re-pins this Host's `ring` on the membership of `task` (WP-4.5): the statement of the
-    /// ring's current set, the manifest the coordinator answers accepted as the exact successor
-    /// carrying it, and the new lease on the same connection, which the session goes on under.
-    /// Only once this returns may the ring's prepublished key take over.
-    pub async fn repin(
-        &self,
-        initiator: Initiator,
-        task: &mut MemberTask,
-        ring: &str,
-    ) -> Result<(), MembershipError> {
-        let id = task.lease.membership_id;
-        let statement = super::statement_of(
-            self.rings
-                .iter()
-                .find(|held| held.id() == ring)
-                .ok_or_else(|| MembershipError::Ring(format!("this Host composes no `{ring}`")))?,
-        )?;
-        let answer = task
-            .exchange(
-                MessageKind::Repin,
-                &format!("repin-{ring}-{}", statement.epoch),
-                statement.encode()?,
-            )
-            .await?;
-        let answer = LeaseAnswer::decode(&answer)?;
-        let envelope = answer.manifest.ok_or_else(|| {
-            MembershipError::Unverified("the re-pin answered no manifest".to_owned())
-        })?;
-        let now = self.time.now_secs();
-        let peer = task.peer.clone();
-        // A revision this Host cannot verify with the statements it holds (the coordinator's own
-        // rings moved since) is fetched with them by a sync (after the review).
-        if let Err(MembershipError::Unverified(_)) =
-            self.accept_revision(initiator.clone(), &id, &peer, envelope, now)
-        {
-            self.sync(initiator, &id).await?;
-        }
-        let held = self.store.membership(&id).ok_or_else(|| {
-            MembershipError::Storage("the membership is no longer held".to_owned())
-        })?;
-        let Some((manifest, ..)) = &held.manifest else {
-            return Err(MembershipError::Storage("no manifest held".to_owned()));
-        };
-        // The manifest pins the set this Host presented, and keeps the one it replaced retiring.
-        let pinned = manifest.ring_pins.iter().any(|pin| {
-            pin.owner == Role::Member
-                && pin.ring == ring
-                && !pin.retiring
-                && pin.epoch == statement.epoch
-                && pin.binding == statement.binding
-        });
-        if !pinned {
-            return Err(MembershipError::Unverified(format!(
-                "the manifest does not pin the `{ring}` set this Host presented"
-            )));
-        }
-        let statements = self.store.statements_held(&id, manifest.epoch);
-        let lease = super::verify_lease(&answer.lease, &peer, manifest, &statements)?;
-        let skew = manifest.lease_policy.clock_skew_seconds;
-        let same = Lease {
-            epoch: task.lease.epoch,
-            issued_at: task.lease.issued_at,
-            ..lease.clone()
-        } == task.lease;
-        if !same || lease.epoch != manifest.epoch || lease.issued_at > now.saturating_add(skew) {
-            return Err(MembershipError::Unverified(
-                "the re-pin's lease is not this session's at the manifest's epoch".to_owned(),
-            ));
-        }
-        self.store.keep_lease(&id, &lease.task_id, &answer.lease)?;
-        task.lease = lease;
-        Ok(())
-    }
-
-    /// A task session of `id` on the first of `tasks` that takes one, over its selector's prefix.
-    async fn any_session(
-        &self,
-        initiator: &Initiator,
-        id: &[u8; 16],
-        tasks: &[Task],
-    ) -> Result<MemberTask, MembershipError> {
-        let mut last = MembershipError::Invalid("the membership grants no task".to_owned());
-        for task in tasks {
-            match self
-                .open_task(
-                    initiator.clone(),
-                    id,
-                    &task.task_id,
-                    &task.selector.prefix().to_string(),
-                    Vec::new(),
-                )
-                .await
-            {
-                Ok(session) => return Ok(session),
-                Err(error) => last = error,
-            }
-        }
-        Err(last)
-    }
-
-    /// Ends the grace of every ring of this Host that an active membership it is a member of keeps
-    /// retiring, once the ring activated its new key: the cutover names each stream the
-    /// membership fences under the ring from the first sequence the new key seals, and is
-    /// stream-less only when this Host signs none (WP-5.2, owner decision). A stream engine that
-    /// cannot say which streams it signs sends nothing. Answers how many rings were cut over.
-    pub async fn cutover_due(&self, initiator: Initiator) -> usize {
-        let mut done = 0;
-        for (id, held) in self.store.memberships() {
-            if held.role != Role::Member || held.status != Status::Active {
-                continue;
-            }
-            let Some((manifest, ..)) = &held.manifest else {
-                continue;
-            };
-            for pin in manifest
-                .ring_pins
-                .iter()
-                .filter(|pin| pin.owner == Role::Member && !pin.retiring)
-            {
-                let retiring = manifest
-                    .ring_pins
-                    .iter()
-                    .filter(|other| {
-                        other.owner == Role::Member && other.ring == pin.ring && other.retiring
-                    })
-                    .map(|other| other.epoch)
-                    .max();
-                let Some(ring) = self.rings.iter().find(|ring| ring.id() == pin.ring) else {
-                    continue;
-                };
-                // Activated: the active key is one the current pin's set published and the
-                // retiring one did not. A key a later rotation prepublished meanwhile waits for
-                // its own re-pin, which this cutover's grace holds back: it never holds the
-                // cutover back in turn (BUG-0104).
-                let activated = retiring.is_some_and(|retired| {
-                    ring.active_published_epoch()
-                        .ok()
-                        .flatten()
-                        .is_some_and(|published| published > retired && published <= pin.epoch)
-                });
-                if !activated {
-                    continue;
-                }
-                let streams = match self.due_streams(&id, ring) {
-                    Ok(streams) => streams,
-                    Err(error) => {
-                        tracing::warn!(
-                            event.name = "host.membership.cutover_failed",
-                            component = "host",
-                            membership_id = %uuid_text(&id),
-                            ring = %pin.ring,
-                            error = %error,
-                            "a ring's streams are unknown: no cutover is sent, the next pass tries again"
-                        );
-                        continue;
-                    }
-                };
-                let sent = async {
-                    let mut session = self.any_session(&initiator, &id, &manifest.tasks).await?;
-                    let mut chunks: Vec<&[(String, u64)]> =
-                        streams.1.chunks(super::record::MAX_STREAMS).collect();
-                    if chunks.is_empty() {
-                        chunks.push(&[]);
-                    }
-                    for chunk in chunks {
-                        session
-                            .cutover(&Cutover {
-                                ring: pin.ring.clone(),
-                                epoch: pin.epoch,
-                                streams: chunk.to_vec(),
-                            })
-                            .await?;
-                    }
-                    Ok::<_, MembershipError>(())
-                }
-                .await;
-                match sent {
-                    Ok(()) => {
-                        done += 1;
-                        if let (Some(engine), false) = (self.streams, streams.1.is_empty())
-                            && let Err(error) = engine.journaled(&pin.ring, &streams.0, &streams.1)
-                        {
-                            tracing::warn!(
-                                event.name = "host.membership.cutover_failed",
-                                component = "host",
-                                membership_id = %uuid_text(&id),
-                                ring = %pin.ring,
-                                error = %error,
-                                "a journaled cutover could not be recorded: the next pass sends it again"
-                            );
-                        }
-                    }
-                    Err(error) => tracing::warn!(
-                        event.name = "host.membership.cutover_failed",
-                        component = "host",
-                        membership_id = %uuid_text(&id),
-                        ring = %pin.ring,
-                        error = %error,
-                        "a ring's cutover could not be sent: the next pass tries again"
-                    ),
-                }
-            }
-        }
-        done
     }
 
     /// Ships what every active ship task of this Host's memberships has due (WP-5.4, owner
@@ -1215,12 +985,6 @@ impl Member<'_> {
         let Some(engine) = self.shipping else {
             return round;
         };
-        // A ring moved since the coordinator last saw it is re-pinned, and a key activated since
-        // cut over, before anything is shipped: a batch shipped under a set the coordinator does
-        // not pin yet is answered `unverifiable`, and its subscription would wait for the
-        // membership pass (BUG-0409). Nothing is sent when nothing moved.
-        self.repin_due(initiator.clone()).await;
-        self.cutover_due(initiator.clone()).await;
         let mut live = std::collections::BTreeSet::new();
         let ignored = self.store.ignored();
         for (id, held) in self.store.memberships() {
@@ -1318,6 +1082,7 @@ impl Member<'_> {
                     {
                         Ok(stream) => {
                             round.shipped += stream.shipped;
+                            round.dropped += stream.dropped;
                             round.behind |= stream.behind;
                         }
                         Err(error) => {
@@ -1566,8 +1331,23 @@ impl Member<'_> {
                             break;
                         }
                     }
+                    // A zone or a ledger the coordinator does not hold, deleted or never created,
+                    // or a tenant it fences `deleting` (Tenants on the volume, Refused, dropped):
+                    // the run is dropped, recorded and counted, never sent again; what follows of
+                    // it is refused and dropped likewise, so the spool drains.
                     Err(MembershipError::Remote { code, .. })
-                        if code == permguard_core::codes::stream::STORE_UNAVAILABLE =>
+                        if code == permguard_core::codes::stream::LEDGER_NOT_HELD =>
+                    {
+                        let through = engine
+                            .dropped(subscription, resource, &shipment)
+                            .map_err(storage)?;
+                        stream.dropped += 1;
+                        self.record_dropped(subscription, resource, &shipment, through);
+                    }
+                    // Not kept now, or a tenant fenced `suspended`: sent again later.
+                    Err(MembershipError::Remote { code, .. })
+                        if code == permguard_core::codes::stream::STORE_UNAVAILABLE
+                            || code == permguard_core::codes::iam::TENANT_FENCED =>
                     {
                         engine.deferred(subscription, resource).map_err(storage)?;
                         stream.behind = true;
@@ -1596,6 +1376,36 @@ impl Member<'_> {
                 .await;
         }
         shipped.map(|()| (stream, Some(held)))
+    }
+
+    /// Records in the Host's trail a run its coordinator refused `ledger_not_held` and that was
+    /// dropped through `through`: said in the log whatever the trail answers.
+    fn record_dropped(
+        &self,
+        subscription: &crate::composition::Subscribed<'_>,
+        resource: &str,
+        shipment: &crate::composition::Shipment,
+        through: u64,
+    ) {
+        let run = permguard_core::encoding::hex(&shipment.run);
+        tracing::warn!(
+            event.name = "host.stream.dropped",
+            component = "host",
+            code = permguard_core::codes::stream::LEDGER_NOT_HELD,
+            stream = %resource,
+            run = %run,
+            through,
+            "the coordinator holds no zone or ledger of this run: it is dropped and never sent \
+             again"
+        );
+        record_dropped(
+            self.mutations,
+            &subscription.membership_id,
+            subscription.task_id,
+            resource,
+            &run,
+            through,
+        );
     }
 
     /// Reports a marked stream on its ship task's session (WP-5.8, interpretation of
@@ -1647,90 +1457,12 @@ impl Member<'_> {
         }
     }
 
-    /// The active key of `ring` and the streams of membership `id` it cuts over, in order.
-    fn due_streams(
-        &self,
-        id: &[u8; 16],
-        ring: &Ring,
-    ) -> Result<(String, Vec<(String, u64)>), String> {
-        use permguard_core::keys::Sign as _;
-        let kid = ring
-            .active_key_id()
-            .map_err(|error| error.to_string())?
-            .as_str()
-            .to_owned();
-        let mut streams = match self.streams {
-            Some(engine) => engine.due(id, ring.id(), &kid)?,
-            None => Vec::new(),
-        };
-        streams.sort();
-        streams.dedup();
-        if streams.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-            return Err("a stream is due from two sequences".to_owned());
-        }
-        Ok((kid, streams))
-    }
-
-    /// Re-pins every ring of this Host that an active membership it is a member of pins at an
-    /// older epoch, or under a binding the ring has since issued again (WP-4.5, BUG-0442): one
-    /// task session per ring and membership, on the first task that takes one. A failure is
-    /// logged and the next one tried; answers how many were re-pinned.
-    pub async fn repin_due(&self, initiator: Initiator) -> usize {
-        let mut done = 0;
-        for (id, held) in self.store.memberships() {
-            if held.role != Role::Member || held.status != Status::Active {
-                continue;
-            }
-            let Some((manifest, ..)) = &held.manifest else {
-                continue;
-            };
-            for pin in manifest
-                .ring_pins
-                .iter()
-                .filter(|pin| pin.owner == Role::Member && !pin.retiring)
-            {
-                // A set at a later epoch, or the pinned set bound again: an identity rotation,
-                // or a renewal, has the ring issue the binding of the same set anew, which the
-                // coordinator's pin must carry before it verifies a batch again (BUG-0442).
-                let lagging = self
-                    .rings
-                    .iter()
-                    .find(|ring| ring.id() == pin.ring)
-                    .and_then(|ring| super::statement_of(ring).ok())
-                    .is_some_and(|statement| {
-                        statement.epoch > pin.epoch
-                            || (statement.epoch == pin.epoch && statement.binding != pin.binding)
-                    });
-                if !lagging {
-                    continue;
-                }
-                let repinned = async {
-                    let mut session = self.any_session(&initiator, &id, &manifest.tasks).await?;
-                    self.repin(initiator.clone(), &mut session, &pin.ring).await
-                }
-                .await;
-                match repinned {
-                    Ok(()) => done += 1,
-                    Err(error) => tracing::warn!(
-                        event.name = "host.membership.repin_failed",
-                        component = "host",
-                        membership_id = %uuid_text(&id),
-                        ring = %pin.ring,
-                        error = %error,
-                        "a ring could not be re-pinned: the next pass tries again, and its key waits"
-                    ),
-                }
-            }
-        }
-        done
-    }
-
     /// Opens a task session of `id` over `resource` (WP-4.3): only the member opens one. The
-    /// lease is verified under the coordinator's pinned operations key, bound to this
-    /// connection and this incarnation, and kept; evidence, when given, is appraised first and
-    /// the revised manifest accepted as the exact successor.
+    /// lease is verified under the `host.operations` key the session's proof presented, bound to
+    /// this connection and this incarnation, and kept; evidence, when given, is appraised first
+    /// and the revised manifest accepted as the exact successor.
     /// A coordinator that moved past the epoch held is synced with once, and the session asked
-    /// for again (WP-4.5, after the review: its own rings re-pinned).
+    /// for again.
     pub async fn open_task(
         &self,
         initiator: Initiator,
@@ -1811,7 +1543,13 @@ impl Member<'_> {
                 TaskOpen {
                     membership_id: *id,
                     task_id: task_id.to_owned(),
-                    request,
+                    build: {
+                        let named = Self::named_coordinator(&held);
+                        Box::new(move |peer, _| {
+                            Self::proved_coordinator(&named, peer)?;
+                            Ok(request)
+                        })
+                    },
                 },
             )
             .await
@@ -1820,7 +1558,14 @@ impl Member<'_> {
         let now = self.time.now_secs();
         // A revision the appraisal at the session issued: the exact successor, accepted first.
         if let Some(envelope) = answer.manifest {
-            self.accept_revision(initiator.clone(), id, &opened.peer, envelope, now)?;
+            self.accept_revision(
+                initiator.clone(),
+                id,
+                &opened.peer,
+                &opened.rings,
+                envelope,
+                now,
+            )?;
         }
         let held = self.store.membership(id).ok_or_else(|| {
             MembershipError::Storage("the membership is no longer held".to_owned())
@@ -1828,8 +1573,21 @@ impl Member<'_> {
         let Some((manifest, ..)) = &held.manifest else {
             return Err(MembershipError::Storage("no manifest held".to_owned()));
         };
-        let statements = self.store.statements_held(id, manifest.epoch);
-        let lease = super::verify_lease(&answer.lease, &opened.peer, manifest, &statements)?;
+        // The key sets the proof presented are this Control Plane's: its space, the membership's.
+        if crate::keys::ring::space_of(&opened.rings.attest.ring).map(|space| *space.as_bytes())
+            != Some(manifest.coordinator.plane_id)
+        {
+            return Err(MembershipError::Unverified(
+                "the session presented another space's `control.attest` than the membership's \
+                 coordinator"
+                    .to_owned(),
+            ));
+        }
+        let lease = super::verify_lease(
+            &answer.lease,
+            &opened.peer,
+            std::slice::from_ref(&opened.rings.operations),
+        )?;
         let skew = manifest.lease_policy.clock_skew_seconds;
         let granted = manifest.tasks.iter().find(|task| task.task_id == task_id);
         let ours = lease.membership_id == *id
@@ -1844,7 +1602,9 @@ impl Member<'_> {
             && lease.epoch == manifest.epoch
             && lease.coordinator == held.request.coordinator.host_id
             && lease.coordinator == opened.peer.host_id
+            && lease.coordinator_plane_id == held.request.coordinator.plane_id
             && lease.member == self.identity.host_id()
+            && lease.member_plane_id == held.request.member.plane_id
             && lease.member_boot_id == boot_id
             && lease.resource == resource
             && lease.channel_binding == channel_binding(&opened.exporter);
@@ -1864,6 +1624,7 @@ impl Member<'_> {
         self.store.keep_lease(id, task_id, &answer.lease)?;
         Ok(MemberTask {
             peer: opened.peer.clone(),
+            rings: opened.rings,
             watch: None,
             lease,
             channel: opened.channel,

@@ -874,6 +874,7 @@ mod mutating {
     use permguard_host::operations::mutation::{
         Applied, Applying, Begin, Domain, Failure, MutationError, Mutations, Observed, Outcome,
     };
+    use permguard_host::spaces::PlaneId;
     use permguard_host::storage::volume::Volume;
 
     const DOMAIN: &str = "notes";
@@ -931,7 +932,7 @@ mod mutating {
             operation: "notes.write",
             // A registered security action: the engine records every phase under it.
             action: permguard_host::operations::grants::AUDIT_COMMITTED,
-            initiator: Initiator::Principal("sa:admin".to_owned()),
+            initiator: Initiator::named("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/admin".to_owned()),
             request: Some(RequestKey {
                 request_id: "r-1".to_owned(),
                 digest: "d".to_owned(),
@@ -946,6 +947,11 @@ mod mutating {
         store: &Notes,
     ) -> Result<Outcome<String>, MutationError<String>> {
         mutations.run(begin(), |applying| {
+            // A security mutation of the Host's space: it takes its number before it writes, so
+            // a crash between the two is visited too (`req1-iam-community.md` Restore and clone).
+            mutations
+                .security_seq(applying.operation_id(), &PlaneId::HOST)
+                .map_err(Failure::Refused)?;
             let name = store.write(applying).map_err(Failure::Indeterminate)?;
             Ok(Applied {
                 revision: 1,
@@ -1013,10 +1019,13 @@ mod mutating {
             let recovered = mutations.recover(&store).expect("recovers");
             assert!(mutations.open_intents().is_empty(), "{point}");
             assert_eq!(mutations.pending(), 0, "{point}: every outcome recorded");
-            let applied = !matches!(point, "mutation.intent_written" | "mutation.intent_audited");
+            let applied = !matches!(
+                point,
+                "mutation.intent_written" | "mutation.intent_audited" | "mutation.numbered"
+            );
             assert_eq!(store.records().len(), usize::from(applied), "{point}");
             match point {
-                "mutation.intent_written" | "mutation.intent_audited" => {
+                "mutation.intent_written" | "mutation.intent_audited" | "mutation.numbered" => {
                     assert_eq!(recovered.failed.len(), 1, "{point}");
                 }
                 "mutation.applied" => assert_eq!(recovered.reconciled.len(), 1, "{point}"),
@@ -1027,7 +1036,7 @@ mod mutating {
             }
             let expected: &[&str] = match point {
                 "mutation.intent_written" => &["failed"],
-                "mutation.intent_audited" => &["intent", "failed"],
+                "mutation.intent_audited" | "mutation.numbered" => &["intent", "failed"],
                 "mutation.applied" => &["intent", "reconciled"],
                 // Written to the trail and not yet marked: written again, at least once.
                 "mutation.applied_audited" => &["intent", "applied", "applied"],
@@ -1037,9 +1046,10 @@ mod mutating {
             // The caller lost the answer: a retry of the same request learns the result.
             let retried = create(&mutations, &store).expect("the retry answers");
             match (point, retried) {
-                ("mutation.intent_written" | "mutation.intent_audited", Outcome::Applied(_)) => {
-                    assert_eq!(store.records().len(), 1, "{point}: applied anew, once")
-                }
+                (
+                    "mutation.intent_written" | "mutation.intent_audited" | "mutation.numbered",
+                    Outcome::Applied(_),
+                ) => assert_eq!(store.records().len(), 1, "{point}: applied anew, once"),
                 ("mutation.applied", Outcome::Reconciled { target, .. }) => {
                     assert_eq!(target, Some(store.records()[0].clone()), "{point}")
                 }
@@ -1049,6 +1059,13 @@ mod mutating {
                 (_, other) => panic!("{point}: {other:?}"),
             }
             assert_eq!(store.records().len(), 1, "{point}: never two notes");
+            // One mutation committed, one number: a number an operation the crash failed took is
+            // the space's no more, and a replay takes none.
+            assert_eq!(
+                mutations.last_security_seq(&PlaneId::HOST),
+                Some(permguard_core::security::SecuritySeq::FIRST),
+                "{point}"
+            );
             drop(mutations);
             drop(store);
             drop(volume);
@@ -1219,7 +1236,9 @@ mod stores {
             store,
             Initiator::System("test".to_owned()),
             NewHold {
-                resource: format!("plane/control/zone/{ZONE}/ledger/{LEDGER}"),
+                resource: format!(
+                    "plane/control/tenant/application/profile/native/zone/{ZONE}/ledger/{LEDGER}"
+                ),
                 owner: "legal@acme".to_owned(),
                 reason: "litigation 2026-17".to_owned(),
                 deadline: Deadline::Review(now() + 86_400),
@@ -1444,12 +1463,13 @@ mod stores {
             revision: 7,
             digest: "sha256:00".to_owned(),
             expires: now() + 600,
-            principal: "sa:alice".to_owned(),
+            principal: "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/alice".to_owned(),
             kind: "keys.revoke".to_owned(),
             receipt: "cmVjZWlwdA".to_owned(),
             approvals_required: 1,
             approvals: Vec::new(),
             created_at: now(),
+            issuer: None,
         }
     }
 
@@ -1490,11 +1510,12 @@ mod stores {
                 replay
                     .approve(applying, PLAN, &|_, _| {
                         Ok(PlanApproval {
-                            principal: "sa:bob".to_owned(),
+                            principal: "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/bob".to_owned(),
                             approved_at: now(),
                             envelope: "ZW52ZWxvcGU".to_owned(),
                             operation_id: applying.operation_id().to_string(),
                             token: None,
+                            issuer: None,
                         })
                     })
                     .map_err(|_| Failure::Refused("the approval was refused".to_owned()))?;
@@ -1511,7 +1532,12 @@ mod stores {
     #[ignore = "started by its parent, with a crash point"]
     fn child_plan_consume() {
         let (_volume, _store, replay, mutations) = open_plans(&root());
-        let planner = Principal::new("sa:alice").expect("a principal");
+        let planner =
+            Principal::of_subject(
+                "https://authority.test",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/alice",
+            )
+            .expect("a principal");
         consume_plan(&mutations, &replay, &planner, &plan()).expect("consumed");
     }
 
@@ -1550,7 +1576,12 @@ mod stores {
     /// spent, an operation recovery commits, and a second consumption refused.
     #[test]
     fn a_plan_consumption_killed_midway_spends_the_plan_once_or_not_at_all() {
-        let planner = Principal::new("sa:alice").expect("a principal");
+        let planner =
+            Principal::of_subject(
+                "https://authority.test",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/alice",
+            )
+            .expect("a principal");
         for point in POINTS_OF_A_WRITE {
             let path = scratch(&format!("plan-consume-{point}"));
             seed_plan(&path);
@@ -1825,14 +1856,13 @@ mod ringing {
     use std::time::Duration;
 
     use permguard_core::KeyManager as _;
-    use permguard_core::assurance::AssuranceProfile;
     use permguard_core::config::KeyCustody;
     use permguard_core::keys::{PublicSet as _, Sign as _};
     use permguard_host::keys::custody::{Custodian, Keks, SecretKek, Wrap};
-    use permguard_host::keys::migration::VolumeHome;
+    use permguard_host::keys::home::VolumeHome;
     use permguard_host::keys::record::State;
     use permguard_host::keys::registry::Opener;
-    use permguard_host::keys::ring::{DATA_ATTEST, Policy, Ring};
+    use permguard_host::keys::ring::{Policy, Ring};
     use permguard_host::keys::slots::files::FileSlots;
     use permguard_host::keys::slots::{Kind, SlotStore as _};
     use permguard_host::secrets::{KeyVersion, Root};
@@ -1840,6 +1870,8 @@ mod ringing {
     use permguard_host::time::TimeGuard;
     use permguard_objects::crypto::suite::Suite;
 
+    /// The `attest` set of the test's Data Plane space, `<plane_id>.data.attest`.
+    const DATA_ATTEST: &str = "0198f2aa-0000-7000-8000-000000000002.data.attest";
     const START: u64 = 1_800_000_000;
     const AHEAD: u64 = 600;
     const ROTATE: u64 = 3_600;
@@ -1877,10 +1909,7 @@ mod ringing {
 
     /// The slots that hold a private key of the ring of `volume`.
     fn held(volume: &Volume) -> Vec<String> {
-        let private = volume
-            .host()
-            .subdir("keys", false)
-            .and_then(|keys| keys.subdir(DATA_ATTEST, false))
+        let private = permguard_host::keys::ring::directory(volume, DATA_ATTEST)
             .and_then(|ring| ring.subdir("private", false))
             .expect("the ring's private directory");
         let mut slots = FileSlots::new(private)
@@ -2062,8 +2091,7 @@ mod ringing {
         );
         let volume = claim_volume(&path);
         std::fs::write(
-            path.join("host/keys")
-                .join(DATA_ATTEST)
+            path.join(permguard_host::keys::ring::files::relative(DATA_ATTEST))
                 .join("bindings/.tmp-stopped"),
             b"",
         )
@@ -2094,7 +2122,6 @@ mod ringing {
         Opener {
             home: Box::new(VolumeHome {
                 volume,
-                profile: AssuranceProfile::Development,
                 time: Arc::clone(&time),
             }),
             host_id: [4; 16],
@@ -2109,7 +2136,7 @@ mod ringing {
             binder: None,
             recorder: None,
         }
-        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy(), None)
+        .open(DATA_ATTEST, Suite::Ed25519Sha256V1, policy())
         .expect("the ring opens through the file custody")
     }
 
@@ -2140,10 +2167,7 @@ mod ringing {
             assert_eq!(ring.active_key_id().expect("active"), signer, "{point}");
             ring.sign(b"after the crash").expect("the sealed key signs");
             let slot = held(&volume).pop().expect("one key");
-            let private = volume
-                .host()
-                .subdir("keys", false)
-                .and_then(|keys| keys.subdir(DATA_ATTEST, false))
+            let private = permguard_host::keys::ring::directory(&volume, DATA_ATTEST)
                 .and_then(|ring| ring.subdir("private", false))
                 .expect("the private directory");
             let bytes = FileSlots::new(private)
@@ -2221,7 +2245,8 @@ mod ringing {
                 "{point}: no private key of the retired ring is left"
             );
             let kept = path
-                .join("host/keys/retired")
+                .join(permguard_host::keys::ring::files::relative(DATA_ATTEST))
+                .with_file_name("retired")
                 .join(permguard_host::identity::record::uuid_text(&[0x0a; 16]))
                 .join(DATA_ATTEST)
                 .join("journal.cborseq");
@@ -2241,12 +2266,18 @@ mod membering {
     use super::*;
 
     use permguard_core::authz::Selector;
+    use permguard_host::membership::grants::NewGrant;
+    use permguard_host::membership::record::{Admits, Approval};
     use permguard_host::membership::record::{Limits, Task, TaskType};
-    use permguard_host::membership::{self, Memberships, NewInvite, Store};
+    use permguard_host::membership::{self, Memberships, Store};
     use permguard_host::operations::journal::Initiator;
     use permguard_host::operations::mutation::{Applied, Begin, Failure, Mutations};
 
     const NOW: u64 = 1_800_000_000;
+
+    /// The space whose side of its memberships the test keeps.
+    const MEMBERS_SPACE: permguard_host::spaces::PlaneId =
+        permguard_host::spaces::PlaneId::from_bytes([0x24; 16]);
 
     fn root() -> PathBuf {
         PathBuf::from(std::env::var(DIRECTORY).expect("the parent names the volume"))
@@ -2256,23 +2287,43 @@ mod membering {
     #[ignore = "started by its parent, with a crash point"]
     fn child_invite() {
         let volume = claim_volume(&root());
-        let store = Store::open(&volume).expect("the memberships open");
+        let store = Store::open(&volume, MEMBERS_SPACE).expect("the memberships open");
         let mutations = Mutations::open_offline(&volume, "test").expect("the journal opens");
+        let space = permguard_host::spaces::Space::new(
+            MEMBERS_SPACE,
+            permguard_core::identifier::Identifier::parse(
+                "permguard://localhost/global/local/control-plane/billing",
+            )
+            .expect("an identifier"),
+        )
+        .expect("a space");
+        let maker = permguard_core::authz::Principal::identified(
+            "permguard://localhost/global/local/authority-plane",
+            permguard_core::identifier::Identifier::parse(
+                "permguard://localhost/global/local/authority-plane/tenants/administration/identity/mario",
+            )
+            .expect("an identifier"),
+        );
         mutations
             .run(
                 Begin {
                     domain: membership::DOMAIN,
-                    operation: "members.invite",
-                    action: "host.membership.invited",
+                    operation: membership::GRANT,
+                    action: membership::AUDIT_GRANTED,
                     initiator: Initiator::System("test".to_owned()),
                     request: None,
                     target: None,
                 },
                 |applying| {
-                    let (invitation, _) = store
-                        .invite(
-                            applying,
-                            NewInvite {
+                    let grant = store
+                        .check_grant(
+                            &space,
+                            NewGrant {
+                                parent: None,
+                                admits: Admits::parse(
+                                    "permguard://localhost/global/local/data-plane/",
+                                )
+                                .expect("a prefix"),
                                 selector: Selector::parse("plane/data/*").expect("a selector"),
                                 tasks: vec![Task {
                                     version: 1,
@@ -2290,26 +2341,28 @@ mod membering {
                                     },
                                     assurance_requirements: Vec::new(),
                                 }],
+                                approval: Approval::Manual,
+                                auto_approve_limit: None,
+                                max_instances: None,
+                                max_depth: None,
                                 expires: None,
-                                expected_fingerprint: None,
                                 min_assurance: None,
-                                name: None,
-                                groups: None,
                             },
-                            "operator",
+                            &maker,
                             NOW,
                         )
                         .map_err(|error| Failure::Refused(error.to_string()))?;
+                    store
+                        .record_grant(applying, &grant, NOW)
+                        .map_err(|error| Failure::Refused(error.to_string()))?;
                     Ok(Applied {
                         revision: 1,
-                        target: Some(permguard_host::identity::record::uuid_text(
-                            &invitation.invite_id,
-                        )),
+                        target: Some(permguard_host::identity::record::uuid_text(&grant.grant_id)),
                         value: (),
                     })
                 },
             )
-            .expect("invited");
+            .expect("granted");
     }
 
     /// A transition killed before its entry is added leaves nothing and a failed operation;
@@ -2329,14 +2382,14 @@ mod membering {
                 "{point}: the child died of the abort there"
             );
             let volume = claim_volume(&path);
-            let store = Store::open(&volume).expect("the memberships open again");
+            let store = Store::open(&volume, MEMBERS_SPACE).expect("the memberships open again");
             let mutations = Mutations::open_offline(&volume, "test").expect("the journal opens");
             let recovered = mutations.recover(&Memberships(&store)).expect("recovers");
             assert!(mutations.open_intents().is_empty(), "{point}");
             assert_eq!(
-                store.invitations(NOW).len(),
+                store.grants().len(),
                 usize::from(added),
-                "{point}: the invitation is there, or it is not"
+                "{point}: the grant is there, or it is not"
             );
             assert_eq!(
                 (recovered.reconciled.len(), recovered.failed.len()),

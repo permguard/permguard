@@ -17,19 +17,29 @@ use permguard_host::keys::custody::Custodian;
 use permguard_host::storage::volume::Volume;
 
 /// The configuration `serve` reads from `file` and the environment, validated as an offline
-/// command needs it: no listen address is required, as nothing is bound (BUG-0085). The Planes'
-/// sections are not an offline command's: they are left unread. With no `file` it is the
-/// environment over the defaults, the `development` custody's plaintext files included.
+/// command needs it: no listen address is required, as nothing is bound (BUG-0085). Of the Planes'
+/// sections only each Plane's attestation is read, the space's own credential an offline command
+/// reads: the Authority Plane's namespace at `authority rights bootstrap`, a key the custody holds;
+/// the rest is left unread. With no `file` it is the environment over the defaults, the
+/// `development` custody's plaintext files included.
 pub fn config(version: &'static str, file: Option<&Path>) -> Result<Config> {
     let settings = match file {
-        Some(path) => ConfigFile::load(path)
-            .with_context(|| format!("reading the configuration file {}", path.display()))?
-            .settings(),
+        Some(path) => {
+            let file = ConfigFile::load(path)
+                .with_context(|| format!("reading the configuration file {}", path.display()))?;
+            let mut settings = file.settings();
+            settings.extend(
+                attestations(&file).with_context(|| {
+                    format!("reading the configuration file {}", path.display())
+                })?,
+            );
+            settings
+        }
         None => Vec::new(),
     };
     let config = Config::from_layers(
         crate::factories::build_settings(version),
-        Vec::<String>::new(),
+        attestation_settings(),
         Layers::new()
             .with_file(settings)
             .with_environment(std::env::vars()),
@@ -38,6 +48,53 @@ pub fn config(version: &'static str, file: Option<&Path>) -> Result<Config> {
         .validate_offline()
         .context("checking the configuration")?;
     Ok(config)
+}
+
+/// Each Plane's section in a configuration file, and the keys of its settings.
+const PLANES: [(&str, permguard_core::planes::settings::PlaneSettingKeys); 6] = {
+    use permguard_core::planes::settings::PlaneSettingKeys;
+    [
+        ("platformPlane", PlaneSettingKeys::PLATFORM),
+        ("authorityPlane", PlaneSettingKeys::AUTHORITY),
+        ("auditPlane", PlaneSettingKeys::AUDIT),
+        ("inventoryPlane", PlaneSettingKeys::INVENTORY),
+        ("controlPlane", PlaneSettingKeys::CONTROL),
+        ("dataPlane", PlaneSettingKeys::DATA),
+    ]
+};
+
+/// The settings of every Plane's attestation, which an offline command reads from the server's
+/// configuration (`req1-iam-community.md` Run a Plane with its attestation).
+fn attestation_settings() -> Vec<&'static str> {
+    PLANES
+        .into_iter()
+        .flat_map(|(_, plane)| plane.attestation().settings())
+        .collect()
+}
+
+/// What each Plane's section of `file` states of its attestation, read as the server reads the
+/// section, and nothing else of it.
+fn attestations(file: &ConfigFile) -> Result<Vec<(String, String)>> {
+    use permguard_core::planes::settings::{plane_settings, platform_plane_settings};
+
+    let wanted = attestation_settings();
+    let mut settings = Vec::new();
+    for (name, keys) in PLANES {
+        let Some(section) = file.section(name) else {
+            continue;
+        };
+        let read = if name == "platformPlane" {
+            platform_plane_settings(section)
+        } else {
+            plane_settings(section, keys)
+        }
+        .with_context(|| format!("reading the `{name}` section"))?;
+        settings.extend(
+            read.into_iter()
+                .filter(|(key, _)| wanted.contains(&key.as_str())),
+        );
+    }
+    Ok(settings)
 }
 
 /// The fewest bytes a recovery key holds (TS-5).
@@ -64,10 +121,6 @@ pub fn recovery_key_id_from(
     let others = [
         ("operations.keys.kek_ref", config.keys_kek_ref()),
         ("operations.keys.kms.token_ref", config.keys_kms_token_ref()),
-        (
-            "operations.secrets.coordinator_root_ref",
-            config.secrets_coordinator_root_ref(),
-        ),
         (
             "operations.audit.pseudonym.key_ref",
             config.audit_pseudonym_key_ref(),
@@ -197,12 +250,8 @@ pub fn provisioner(
 /// The key rings of the Host `host_id` on `volume`, opened as `serve` opens them (WP-4.1): what an
 /// offline reset signs the manifests that end its coordinated memberships with, `host.operations`
 /// first, and retires with the identity, as a clone restore does. `binder` is the identity open,
-/// absent while a reset is completed.
-///
-/// Every ring the configuration enables and every ring the volume holds: a ring the Host signed
-/// under is retired with it whether or not `config` names it, `authority.tokens` included
-/// (BUG-0401), and a reset completed without `--server-config` retires the Planes' rings too
-/// (BUG-0360).
+/// absent while a reset is completed. Every ring the configuration enables and every ring the
+/// volume holds ([`crate::keys::rings`]).
 pub fn rings(
     config: &Config,
     volume: &Volume,
@@ -212,9 +261,8 @@ pub fn rings(
     time: Arc<permguard_host::time::TimeGuard>,
 ) -> Result<Vec<Arc<permguard_host::keys::ring::Ring>>> {
     let opener = permguard_host::keys::registry::Opener {
-        home: Box::new(permguard_host::keys::migration::VolumeHome {
+        home: Box::new(permguard_host::keys::home::VolumeHome {
             volume,
-            profile: config.assurance().profile(),
             time: Arc::clone(&time),
         }),
         host_id,
@@ -223,45 +271,16 @@ pub fn rings(
         binder,
         recorder: None,
     };
-    use permguard_host::keys::ring::{AUTHORITY_TOKENS, CONTROL_ATTEST, DATA_ATTEST};
-    let held = |ring: &str| permguard_host::keys::ring::files::held(volume, ring);
-    // A Plane's ring the configuration does not enable, opened as its Plane opens it, under the
-    // layout it already has.
-    let open_held = |ring: &'static str| -> Result<Option<Arc<permguard_host::keys::ring::Ring>>> {
-        if !held(ring) {
-            return Ok(None);
-        }
-        Ok(Some(opener.open(
-            ring,
-            permguard_host::identity::Suite::Ed25519Sha256V1,
-            crate::factories::ring_policy(config),
-            None,
-        )?))
-    };
-    let control = match crate::factories::control_signing_keys_for(config, &opener)? {
-        Some(ring) => Some(ring),
-        None => open_held(CONTROL_ATTEST)?,
-    };
-    let data = match crate::factories::data_signing_keys_for(config, &opener)? {
-        Some(ring) => Some(ring),
-        None => open_held(DATA_ATTEST)?,
-    };
-    let tokens = if held(AUTHORITY_TOKENS) {
-        Some(crate::factories::authority_tokens_keys_for(
-            config, &opener,
-        )?)
-    } else {
-        None
-    };
-    Ok([
-        crate::factories::key_manager_for(config, &opener)?,
-        control,
-        data,
-        tokens,
-    ]
-    .into_iter()
-    .flatten()
-    .collect())
+    // Every space the registry holds keeps its own sets (`req1-iam-community.md` Keys).
+    use permguard_host::spaces::SpaceStore as _;
+    let spaces = permguard_host::spaces::VolumeSpaces::new(volume)
+        .load()
+        .map_err(anyhow::Error::msg)?
+        .map(|spaces| spaces.iter().cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
+    crate::keys::rings(config, &opener, &spaces, &|ring| {
+        permguard_host::keys::ring::files::held(volume, ring)
+    })
 }
 
 #[cfg(test)]
@@ -303,6 +322,41 @@ mod tests {
             ),
         )
         .expect("the configuration builds")
+    }
+
+    /// An offline command reads each Plane's own attestation from the server's configuration file,
+    /// as `authority rights bootstrap` reads the Authority Plane's namespace from it; the rest of
+    /// a Plane's section stays unread.
+    #[test]
+    fn an_offline_command_reads_each_planes_attestation_from_the_file() {
+        use permguard_core::attestation::Attestation;
+        use permguard_core::planes::settings::PlaneSettingKeys;
+
+        let dir =
+            std::env::temp_dir().join(format!("pg-offline-attestation-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a directory");
+        let file = dir.join("authority-plane.yml");
+        std::fs::write(
+            &file,
+            "working_dir: /var/lib/permguard/volume\n\
+             authorityPlane:\n  \
+               attestation: { cert: /a/authority-plane.crt, key: /a/authority-plane.key }\n  \
+               public: { http: { addr: 0.0.0.0:8443 } }\n",
+        )
+        .expect("the file");
+        let config = super::config("test", Some(&file)).expect("the configuration");
+        std::fs::remove_dir_all(&dir).ok();
+        match Attestation::stated(PlaneSettingKeys::AUTHORITY.attestation(), |key| {
+            config.setting(key)
+        })
+        .expect("it reads")
+        {
+            Some(Attestation::Files { cert, .. }) => {
+                assert_eq!(cert, std::path::PathBuf::from("/a/authority-plane.crt"));
+            }
+            other => panic!("the Authority Plane's attestation is not read: {other:?}"),
+        }
+        assert_eq!(config.setting("PERMGUARD_AUTHORITY_HTTP_ADDR"), None);
     }
 
     use permguard_core::config::{
@@ -374,7 +428,7 @@ mod tests {
         let shared = config(&[
             (SETTING_BACKUP_RECOVERY_KEY, "recovery"),
             (
-                permguard_core::config::SETTING_SECRETS_COORDINATOR_ROOT_REF,
+                permguard_core::config::SETTING_AUDIT_PSEUDONYM_KEY_REF,
                 "recovery",
             ),
         ]);
@@ -414,11 +468,13 @@ mod tests {
     }
 
     /// BUG-0401, BUG-0360: every ring the volume holds is opened to be retired, whatever the
-    /// configuration enables: `authority.tokens` too, and the Planes' rings with no server
-    /// configuration.
+    /// configuration enables: `authority.tokens` and `authority.trust` too, and the Planes' rings
+    /// with no server configuration.
     #[test]
     fn the_rings_are_every_ring_the_volume_holds() {
-        use permguard_host::keys::ring::{AUTHORITY_TOKENS, CONTROL_ATTEST, DATA_ATTEST};
+        use permguard_host::keys::ring::testing::{
+            AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST,
+        };
         let root = std::env::temp_dir().join(format!(
             "pg-offline-rings-{}-{:?}",
             std::process::id(),
@@ -454,11 +510,21 @@ mod tests {
         };
         assert_eq!(ids(&bare), vec!["host.operations"]);
 
-        // What a server running the three Planes laid out.
+        // What a server running the three Planes laid out, each in its space.
+        {
+            use permguard_host::spaces::SpaceStore as _;
+            permguard_host::spaces::VolumeSpaces::new(&volume)
+                .store(
+                    &permguard_host::spaces::Spaces::from_spaces(
+                        permguard_host::keys::ring::testing::spaces(),
+                    )
+                    .expect("the spaces"),
+                )
+                .expect("the registry is written");
+        }
         let opener = permguard_host::keys::registry::Opener {
-            home: Box::new(permguard_host::keys::migration::VolumeHome {
+            home: Box::new(permguard_host::keys::home::VolumeHome {
                 volume: &volume,
-                profile: permguard_core::assurance::AssuranceProfile::Development,
                 time: Arc::clone(&time),
             }),
             host_id: [7; 16],
@@ -467,13 +533,17 @@ mod tests {
             binder: None,
             recorder: None,
         };
-        for ring in [AUTHORITY_TOKENS, CONTROL_ATTEST, DATA_ATTEST] {
+        for ring in [
+            AUTHORITY_TOKENS,
+            AUTHORITY_TRUST,
+            CONTROL_ATTEST,
+            DATA_ATTEST,
+        ] {
             opener
                 .open(
                     ring,
                     permguard_host::identity::Suite::Ed25519Sha256V1,
                     crate::factories::ring_policy(&bare),
-                    None,
                 )
                 .expect("laid out");
         }
@@ -481,9 +551,10 @@ mod tests {
         assert_eq!(
             ids(&bare),
             vec![
-                AUTHORITY_TOKENS,
                 CONTROL_ATTEST,
                 DATA_ATTEST,
+                AUTHORITY_TOKENS,
+                AUTHORITY_TRUST,
                 "host.operations"
             ]
         );

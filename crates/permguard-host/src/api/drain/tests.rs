@@ -100,7 +100,7 @@ impl StreamReads for Shipped {
     }
 }
 
-const LEDGER: &str = "plane/data/zone/acme/ledger/main";
+const LEDGER: &str = "plane/data/tenant/application/profile/native/zone/acme/ledger/main";
 const RUN_A: &str = "0a0b0a0b0a0b0a0b0a0b0a0b0a0b0a0b";
 const RUN_B: &str = "0c0d0c0d0c0d0c0d0c0d0c0d0c0d0c0d";
 const RUN_C: &str = "0e0f0e0f0e0f0e0f0e0f0e0f0e0f0e0f";
@@ -353,7 +353,10 @@ fn a_receipt_naming_another_host_does_not_verify_under_its_signers_bundle() {
 
 #[test]
 fn a_receipt_is_bounded_in_bytes() {
-    let long = format!("plane/data/zone/{}/ledger/main", "z".repeat(300));
+    let long = format!(
+        "plane/data/tenant/application/profile/native/zone/{}/ledger/main",
+        "z".repeat(300)
+    );
     let receipt = drain::DrainReceipt {
         host_id: [1; 16],
         volume_id: [2; 16],

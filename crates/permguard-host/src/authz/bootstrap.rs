@@ -86,9 +86,10 @@ impl BootstrapWatch {
         if let Some(audit) = &self.audit {
             let count = u64::try_from(memberships).unwrap_or(u64::MAX);
             let facts = [("memberships", permguard_core::Fact::Uint(count))];
+            let subject = self.principal.to_string();
             let event = permguard_core::AuditEvent::new(
                 crate::audit::AUDIT_AUTHZ_BOOTSTRAP,
-                permguard_core::Subject::Principal(self.principal.as_str()),
+                permguard_core::Subject::Principal(&subject),
             )
             .with_facts(&facts);
             if let Err(error) = audit.append(&event, None) {
@@ -150,11 +151,10 @@ impl Authenticator for BootstrapWatch {
 
     fn authenticate(
         &self,
-        peer: Option<&permguard_core::PeerIdentity>,
-        bearer: Option<&str>,
+        presented: &permguard_core::authz::Presented<'_>,
     ) -> Result<Actor, permguard_core::AccessDenial> {
         self.expire();
-        let actor = self.inner.authenticate(peer, bearer)?;
+        let actor = self.inner.authenticate(presented)?;
         if let Actor::Authenticated(context) = &actor
             && *context.authorization_principal() == self.principal
         {
@@ -174,7 +174,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use super::*;
-    use permguard_core::authz::{ActorContext, Credential};
+    use permguard_core::authz::{ActorContext, Credential, Presented};
 
     const BOOTSTRAP: &str =
         "cert:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -193,11 +193,21 @@ mod tests {
     impl Authenticator for Names {
         fn authenticate(
             &self,
-            _peer: Option<&permguard_core::PeerIdentity>,
-            bearer: Option<&str>,
+            presented: &Presented<'_>,
         ) -> Result<Actor, permguard_core::AccessDenial> {
+            let bearer = presented.bearer.unwrap_or_default();
+            let principal = match bearer.strip_prefix("cert:sha256:") {
+                Some(fingerprint) => Principal::bootstrap(fingerprint),
+                None => Principal::of_subject(
+                    "https://authority.test",
+                    &format!(
+                        "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{}",
+                        bearer
+                    ),
+                ),
+            };
             Ok(Actor::Authenticated(ActorContext::new(
-                Principal::new(bearer.unwrap_or("anonymous")).expect("a principal"),
+                principal.expect("a principal"),
                 Credential::Certificate,
                 None,
             )))
@@ -224,13 +234,15 @@ mod tests {
         let joined = Arc::new(Count(AtomicUsize::new(0)));
         let mut watch = BootstrapWatch::new(
             Arc::new(Names),
-            Principal::new(BOOTSTRAP).expect("a principal"),
+            Principal::bootstrap(&"a".repeat(64)).expect("a principal"),
             Arc::clone(&joined) as Arc<dyn Joined>,
             None,
             health.clone(),
             Arc::new(crate::time::TimeGuard::system(Duration::from_secs(30))),
         );
-        watch.authenticate(None, Some(BOOTSTRAP)).expect("acts");
+        watch
+            .authenticate(&Presented::new(None, Some(BOOTSTRAP)))
+            .expect("acts");
         assert!(
             reasons(&health).is_empty(),
             "not joined: the bootstrap is the administrator"
@@ -238,13 +250,15 @@ mod tests {
 
         joined.0.store(1, Ordering::SeqCst);
         watch
-            .authenticate(None, Some("spiffe://acme/other"))
+            .authenticate(&Presented::new(None, Some("other")))
             .expect("acts");
         assert!(
             reasons(&health).is_empty(),
             "another principal is not the bootstrap"
         );
-        let actor = watch.authenticate(None, Some(BOOTSTRAP)).expect("acts");
+        let actor = watch
+            .authenticate(&Presented::new(None, Some(BOOTSTRAP)))
+            .expect("acts");
         assert!(matches!(actor, Actor::Authenticated(_)), "still admitted");
         let reported = reasons(&health);
         assert_eq!(

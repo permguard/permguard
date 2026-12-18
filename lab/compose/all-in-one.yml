@@ -1,9 +1,12 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 #
-# The Compose lab's all-in-one (TD-3, `all-in-one`): one Server with the Authority, Control and Data Planes,
-# the development baseline. What varies per container comes from the environment
-# `permguard-lab serve` sets — the listeners' certificates, issued by the lab's own authority.
+# The Compose lab's all-in-one (TD-3, `all-in-one`): one Host running every Plane of the partition,
+# the Platform Plane first, then the Authority, Audit and Control Planes, the Data Plane and the
+# Inventory Plane, each in its own space with its own attestation: the Host's, `…/host/<host_id>`,
+# and each Plane's, signed by the lab's authority for a key made on this Host's volume. The service
+# answers to a DNS name of each shared Plane too, `all-in-one-<plane>`, the address the Platform
+# Plane publishes for it, so its Peer API picks each space's attestation by the name it is asked.
 #
 # A lab, on its own network: the development profile and a test authority. Never a template for a
 # deployment.
@@ -14,41 +17,133 @@ autogenerate: true
 assurance: { profile: development }
 log: { level: info, format: json }
 
-runtime: { planes: [authority, control, data] }
+runtime: { planes: [platform, authority, audit, control, data, inventory] }
 
-host:
-  addr: 0.0.0.0:5443
-admin: { addr: 0.0.0.0:5444 }
+host: { addr: 0.0.0.0:5443 }
+admin:
+  addr: 0.0.0.0:5444
+  tls: { cert: /var/lib/permguard/attestation/admin.crt, key: /var/lib/permguard/attestation/admin.key, client_auth: attestation }
+# The Peer API: the Audit and Inventory Planes of this process take the Host's registrations here.
+peer: { addr: 0.0.0.0:5445, public_url: "https://all-in-one:5445" }
 
-# The Authority Plane beside the others: its keys and lists reach the Planes in-process. Its first
-# start makes `admin`, whose key the lab's operator acts with.
-authority: { url: "https://all-in-one:8443" }
-authorityPlane:
+platform:
+  url: "https://all-in-one-platform:11443"
+  identifier: "permguard://permguard.lab/global/local/platform-plane"
+  anchor: /lab/pki/ca.crt
+attestation:
+  cert: /var/lib/permguard/attestation/host.crt
+  key: /var/lib/permguard/attestation/host.key
+  chain: /lab/pki/ca.crt
+
+platformPlane:
+  attestation:
+    cert: /var/lib/permguard/attestation/platform-plane.crt
+    key: /var/lib/permguard/attestation/platform-plane.key
+    chain: /lab/pki/ca.crt
   public:
-    http: { addr: 0.0.0.0:8443 }
-    grpc: { addr: 0.0.0.0:8443 }
+    http: { addr: 0.0.0.0:11443, public_url: "https://all-in-one-platform:11443" }
+  authority:
+    identifier: "permguard://permguard.lab/global/local/authority-plane"
+    url: "https://all-in-one-authority:8443"
+  audit:
+    identifier: "permguard://permguard.lab/global/local/audit-plane"
+    peer: "https://all-in-one-audit:5445"
+    url: "https://all-in-one-audit:9443"
+    history: []
+  inventory:
+    identifier: "permguard://permguard.lab/global/local/inventory-plane"
+    peer: "https://all-in-one-inventory:5445"
+    url: "https://all-in-one-inventory:10443"
+    history: []
+
+# Its authorities and rights live in its state: the lab's authority and the first administrator are
+# given once, offline, before the first start (`permguard-lab serve`), everything else by its API.
+authorityPlane:
+  attestation:
+    cert: /var/lib/permguard/attestation/authority-plane.crt
+    key: /var/lib/permguard/attestation/authority-plane.key
+    chain: /lab/pki/ca.crt
+  public:
+    http:
+      addr: 0.0.0.0:8443
+      public_url: "https://all-in-one-authority:8443"
+      tls: { cert: /var/lib/permguard/attestation/authority-plane.crt, key: /var/lib/permguard/attestation/authority-plane.key }
+    grpc:
+      addr: 0.0.0.0:8443
+      public_url: "https://all-in-one-authority:8443"
+      tls: { cert: /var/lib/permguard/attestation/authority-plane.crt, key: /var/lib/permguard/attestation/authority-plane.key }
+
+auditPlane:
+  attestation:
+    cert: /var/lib/permguard/attestation/audit-plane.crt
+    key: /var/lib/permguard/attestation/audit-plane.key
+    chain: /lab/pki/ca.crt
+  public:
+    http:
+      addr: 0.0.0.0:9443
+      public_url: "https://all-in-one-audit:9443"
+      tls: { cert: /var/lib/permguard/attestation/audit-plane.crt, key: /var/lib/permguard/attestation/audit-plane.key }
+    grpc:
+      addr: 0.0.0.0:9443
+      public_url: "https://all-in-one-audit:9443"
+      tls: { cert: /var/lib/permguard/attestation/audit-plane.crt, key: /var/lib/permguard/attestation/audit-plane.key }
+
+inventoryPlane:
+  attestation:
+    cert: /var/lib/permguard/attestation/inventory-plane.crt
+    key: /var/lib/permguard/attestation/inventory-plane.key
+    chain: /lab/pki/ca.crt
+  public:
+    http:
+      addr: 0.0.0.0:10443
+      public_url: "https://all-in-one-inventory:10443"
+      tls: { cert: /var/lib/permguard/attestation/inventory-plane.crt, key: /var/lib/permguard/attestation/inventory-plane.key }
+    grpc:
+      addr: 0.0.0.0:10443
+      public_url: "https://all-in-one-inventory:10443"
+      tls: { cert: /var/lib/permguard/attestation/inventory-plane.crt, key: /var/lib/permguard/attestation/inventory-plane.key }
 
 operations:
   keys: { enabled: "true", publish_ahead: 5m, rotate_every: 1h, retain: 1d }
-  secrets: { provider: directory, coordinator_root_ref: zone-root }
+  secrets: { provider: directory }
   audit: { pseudonym: { enabled: true, key_ref: audit-pseudonym, key_version: "v1" } }
 
 controlPlane:
+  attestation:
+    cert: /var/lib/permguard/attestation/control-plane.crt
+    key: /var/lib/permguard/attestation/control-plane.key
+    chain: /lab/pki/ca.crt
+  # Mutual TLS: every caller proves its attestation's key.
   public:
-    http: { addr: 0.0.0.0:6443 }
-    grpc: { addr: 0.0.0.0:6443 }
+    http:
+      addr: 0.0.0.0:6443
+      public_url: "https://all-in-one:6443"
+      tls: { cert: /var/lib/permguard/attestation/control-plane.crt, key: /var/lib/permguard/attestation/control-plane.key, client_auth: attestation }
+    grpc:
+      addr: 0.0.0.0:6443
+      public_url: "https://all-in-one:6443"
+      tls: { cert: /var/lib/permguard/attestation/control-plane.crt, key: /var/lib/permguard/attestation/control-plane.key, client_auth: attestation }
   # Every decision its Data Plane records reaches it in-process, and is read from here.
   decisions: { enabled: "true" }
 
 dataPlane:
+  attestation:
+    cert: /var/lib/permguard/attestation/data-plane.crt
+    key: /var/lib/permguard/attestation/data-plane.key
+    chain: /lab/pki/ca.crt
+  # TLS: an application's access-key token as a bearer, or a certificate's with a DPoP proof.
   public:
-    http: { addr: 0.0.0.0:7443 }
-    grpc: { addr: 0.0.0.0:7443 }
+    http:
+      addr: 0.0.0.0:7443
+      public_url: "https://all-in-one:7443"
+      tls: { cert: /var/lib/permguard/attestation/data-plane.crt, key: /var/lib/permguard/attestation/data-plane.key }
+    grpc:
+      addr: 0.0.0.0:7443
+      public_url: "https://all-in-one:7443"
+      tls: { cert: /var/lib/permguard/attestation/data-plane.crt, key: /var/lib/permguard/attestation/data-plane.key }
   # The baseline has no membership: its Data Plane follows its own Control Plane in-process, every
-  # zone and ledger it holds, verified under this Host's own `control.attest` ring (WP-7.7).
-  mirrors:
-    enabled: "true"
-    interval: 5s
+  # zone and ledger it holds.
+  mirrors: { enabled: "true", interval: 5s }
   # Every decision is recorded, then shipped to this Host's own Control Plane in-process.
   decisions:
     log: { enabled: "true" }

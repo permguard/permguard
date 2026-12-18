@@ -55,6 +55,9 @@ pub mod digest {
     pub const AUDIT_CHECKPOINT: &str = "permguard.audit.checkpoint.v1\n";
     /// The MAC of an audit read's cursor, under a key of the process (WP-3.7).
     pub const AUDIT_CURSOR: &str = "permguard.audit.cursor.v1\n";
+    /// The name of a trail at the Audit Plane: its Host, its space and its class and resource
+    /// (`req1-iam-community.md` Audit reads, `{trail}`).
+    pub const AUDIT_PLANE_TRAIL: &str = "permguard.audit-plane.trail.v1\n";
     /// What a plan changes: its operation, target, revision and parameters, as its receipt and
     /// each approval name them (WP-3.9).
     pub const OPERATION_PLAN_BODY: &str = "permguard.operation.plan-body.v1\n";
@@ -63,16 +66,6 @@ pub mod digest {
     pub const HOST_IDENTITY_WITNESS: &str = "permguard.host.identity.witness.v1\n";
     /// A Host succession record, as the next record and the identity document cite it (WP-2.2).
     pub const HOST_SUCCESSION: &str = "permguard.host.succession.v1\n";
-    /// A session `hello`, as the transcript cites it (WP-2.3).
-    pub const HOST_SESSION_HELLO: &str = "permguard.host.session.hello.v1\n";
-    /// A session `challenge`, as the transcript cites it (WP-2.3).
-    pub const HOST_SESSION_CHALLENGE: &str = "permguard.host.session.challenge.v1\n";
-    /// An enrollment request, as the session `hello` and transcript cite it (WP-4.1).
-    pub const MEMBERSHIP_REQUEST: &str = "permguard.membership.request.v1\n";
-    /// What an enrollment's token signature signs, before both Host ids and the exporter (WP-4.1).
-    pub const MEMBERSHIP_ENROLL: &str = "permguard.membership.enroll.v1\n";
-    /// The seed of an invitation's Ed25519 key pair, derived from its token (WP-4.1).
-    pub const MEMBERSHIP_TOKEN_KEY: &str = "permguard.membership.token-key.v1\n";
     /// A signed membership manifest, as its successor and the history cite it (WP-4.1).
     pub const MEMBERSHIP_MANIFEST: &str = "permguard.membership.manifest.v1\n";
     /// The hash chain of the membership journal (WP-4.1).
@@ -135,10 +128,15 @@ pub mod digest {
 /// Protected `typ` values and COSE content types of signed containers.
 pub mod protected {
     pub const HOST_IDENTITY: &str = "permguard.host.identity.v1";
-    pub const HOST_PROOF: &str = "permguard.host.proof.v1";
     pub const HOST_SESSION: &str = "permguard.host.session.v1";
     pub const HOST_SUCCESSION: &str = "permguard.host.succession.v1";
     pub const HOST_RING_BINDING: &str = "permguard.host.ring-binding.v1";
+    /// A Host's enrollment at a coordinator: its identity key, bound to its `host_id`, and the
+    /// coordinator's challenge, signed by that key (`req1-iam-community.md` Key registration).
+    pub const HOST_ENROLLMENT: &str = "permguard.host.enrollment.v1";
+    /// A space's key registration: one COSE_Sign by the Host's identity key, the attestation key
+    /// and every key it registers (`req1-iam-community.md` Key registration).
+    pub const HOST_KEY_REGISTRATION: &str = "permguard.host.key-registration.v1";
     /// The manifest of a verification bundle, under `host.operations` (WP-3.4).
     pub const KEYS_BUNDLE: &str = "permguard.keys.bundle.v1";
     pub const HOST_GRANT: &str = "permguard.host.grant.v1";
@@ -260,6 +258,9 @@ pub mod jwt {
     pub const ACCESS_TOKEN: &str = "at+jwt";
     /// A token status list, `draft-ietf-oauth-status-list-21` (iteration 02, WP-11.5).
     pub const STATUS_LIST_TOKEN: &str = "statuslist+jwt";
+    /// The authorities the Authority Plane publishes, one document signed with its `trust` key
+    /// set (`req1-iam-community.md` Who the server is): Permguard's own profile of a JWS.
+    pub const AUTHORITIES: &str = "authorities+jwt";
 }
 
 /// Capability URNs listed by discovery documents.
@@ -389,6 +390,9 @@ pub mod grpc {
     pub const AUTHORITY_TOKEN_SERVICE: &str = "permguard.authority.v1.TokenService";
     pub const AUTHORITY_SERVICE_ACCOUNT_SERVICE: &str =
         "permguard.authority.v1.ServiceAccountService";
+    /// The Audit and Inventory Planes' own services: their info, health and discovery document.
+    pub const AUDIT_PLANE: &str = "permguard.audit.v1.AuditPlane";
+    pub const INVENTORY_PLANE: &str = "permguard.inventory.v1.InventoryPlane";
     /// The gRPC Health Checking Protocol, on every Plane's gRPC surface.
     pub const HEALTH: &str = "grpc.health.v1.Health";
 }
@@ -428,20 +432,13 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         ("digest.AUDIT_PSEUDONYM", digest::AUDIT_PSEUDONYM),
         ("digest.AUDIT_CHECKPOINT", digest::AUDIT_CHECKPOINT),
         ("digest.AUDIT_CURSOR", digest::AUDIT_CURSOR),
+        ("digest.AUDIT_PLANE_TRAIL", digest::AUDIT_PLANE_TRAIL),
         ("digest.OPERATION_PLAN_BODY", digest::OPERATION_PLAN_BODY),
         (
             "digest.HOST_IDENTITY_WITNESS",
             digest::HOST_IDENTITY_WITNESS,
         ),
         ("digest.HOST_SUCCESSION", digest::HOST_SUCCESSION),
-        ("digest.HOST_SESSION_HELLO", digest::HOST_SESSION_HELLO),
-        (
-            "digest.HOST_SESSION_CHALLENGE",
-            digest::HOST_SESSION_CHALLENGE,
-        ),
-        ("digest.MEMBERSHIP_REQUEST", digest::MEMBERSHIP_REQUEST),
-        ("digest.MEMBERSHIP_ENROLL", digest::MEMBERSHIP_ENROLL),
-        ("digest.MEMBERSHIP_TOKEN_KEY", digest::MEMBERSHIP_TOKEN_KEY),
         ("digest.MEMBERSHIP_MANIFEST", digest::MEMBERSHIP_MANIFEST),
         ("digest.MEMBERSHIP_JOURNAL", digest::MEMBERSHIP_JOURNAL),
         ("digest.STREAM_RUN", digest::STREAM_RUN),
@@ -497,10 +494,14 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         ("digest.LANGUAGE_DESCRIPTOR", digest::LANGUAGE_DESCRIPTOR),
         ("digest.POLICY_ID", digest::POLICY_ID),
         ("protected.HOST_IDENTITY", protected::HOST_IDENTITY),
-        ("protected.HOST_PROOF", protected::HOST_PROOF),
         ("protected.HOST_SESSION", protected::HOST_SESSION),
         ("protected.HOST_SUCCESSION", protected::HOST_SUCCESSION),
         ("protected.HOST_RING_BINDING", protected::HOST_RING_BINDING),
+        ("protected.HOST_ENROLLMENT", protected::HOST_ENROLLMENT),
+        (
+            "protected.HOST_KEY_REGISTRATION",
+            protected::HOST_KEY_REGISTRATION,
+        ),
         ("protected.KEYS_BUNDLE", protected::KEYS_BUNDLE),
         ("protected.HOST_GRANT", protected::HOST_GRANT),
         (
@@ -604,6 +605,7 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         ("subject.HOST_V1_PREFIX", subject::HOST_V1_PREFIX),
         ("jwt.ACCESS_TOKEN", jwt::ACCESS_TOKEN),
         ("jwt.STATUS_LIST_TOKEN", jwt::STATUS_LIST_TOKEN),
+        ("jwt.AUTHORITIES", jwt::AUTHORITIES),
         ("capability.PDP_V1_PREFIX", capability::PDP_V1_PREFIX),
         (
             "capability.PDP_V1_STORE_IN_PAYLOAD",
@@ -778,6 +780,8 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
             "grpc.AUTHORITY_SERVICE_ACCOUNT_SERVICE",
             grpc::AUTHORITY_SERVICE_ACCOUNT_SERVICE,
         ),
+        ("grpc.AUDIT_PLANE", grpc::AUDIT_PLANE),
+        ("grpc.INVENTORY_PLANE", grpc::INVENTORY_PLANE),
         ("grpc.HEALTH", grpc::HEALTH),
         ("grpc.GIT_LIKE_STORE", grpc::GIT_LIKE_STORE),
         ("grpc.EVENT_LOG", grpc::EVENT_LOG),

@@ -9,21 +9,41 @@ use libfuzzer_sys::fuzz_target;
 
 use permguard_core::assurance::EvidenceClass;
 use permguard_host::membership::record::{
-    Acknowledgement, Action, ContractRole, Cutover, Delivered, EnrollAnswer, EnrollRequest, Entry, Invitation, KeptProgress, Kind,
+    Action, Admits, Approval, ContractRole, EnrollAnswer, EnrollRequest, Entry, Grant, KeptProgress, Kind,
     LastSession, Lease, LeaseAnswer, LeaseRequest, Manifest, MembershipAnswer, MembershipRequest,
     Pending, ProgressAnswer, ReplayEntry, RingStatement, Role, Status, TaskAnswer, TaskMessage, TaskProgress,
     TaskType, Verdict, WatchEvent, WatchRequest,
 };
-use permguard_host::membership::egress;
 use permguard_host::membership::import;
+use permguard_host::membership::registration::record::{
+    Body, Enrollment, EnrollmentBody, Registration,
+};
 use permguard_host::membership::zone;
+use permguard_objects::cose::Sign;
 
 fuzz_target!(|data: &[u8]| {
+    // Key registration (WP-21): a body re-encodes to its bytes; an envelope reads closed, and a
+    // registration and an enrollment are their own bytes.
+    if let Ok(body) = Body::decode(data) {
+        assert_eq!(body.encode().ok().as_deref(), Some(data));
+    }
+    if let Ok(body) = EnrollmentBody::decode(data) {
+        assert_eq!(body.encode().ok().as_deref(), Some(data));
+    }
+    if let Ok(envelope) = Sign::decode(data) {
+        assert_eq!(envelope.encode().ok().as_deref(), Some(data));
+    }
+    if let Ok(registration) = Registration::decode(data) {
+        assert_eq!(registration.bytes(), data);
+    }
+    if let Ok(enrollment) = Enrollment::decode(data) {
+        assert_eq!(enrollment.bytes(), data);
+    }
     // Whatever decodes re-encodes to the same bytes: each record has one encoding.
     if let Ok(record) = Manifest::decode(data) {
         assert_eq!(record.encode().ok().as_deref(), Some(data));
     }
-    if let Ok(record) = Invitation::decode(data) {
+    if let Ok(record) = Grant::decode(data) {
         assert_eq!(record.encode().ok().as_deref(), Some(data));
     }
     if let Ok(record) = EnrollRequest::decode(data) {
@@ -82,17 +102,8 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(record) = ReplayEntry::decode(data) {
         assert_eq!(record.encode().ok().as_deref(), Some(data));
     }
-    // The ring re-pin's records (WP-4.5).
+    // A ring statement, as a session's proof, a shipped batch or a journal entry carries one.
     if let Ok(record) = RingStatement::decode(data) {
-        assert_eq!(record.encode().ok().as_deref(), Some(data));
-    }
-    if let Ok(record) = Cutover::decode(data) {
-        assert_eq!(record.encode().ok().as_deref(), Some(data));
-    }
-    if let Ok(record) = Acknowledgement::decode(data) {
-        assert_eq!(record.encode().ok().as_deref(), Some(data));
-    }
-    if let Ok(record) = Delivered::decode(data) {
         assert_eq!(record.encode().ok().as_deref(), Some(data));
     }
     // The `zone.secrets` contract's records (WP-4.7).
@@ -122,19 +133,6 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(record) = import::State::decode(data) {
         assert_eq!(record.encode().ok().as_deref(), Some(data));
     }
-    // The `audit.checkpoints` contract's records (WP-5.9).
-    if let Ok(record) = egress::Ship::decode(data) {
-        assert_eq!(record.encode().ok().as_deref(), Some(data));
-    }
-    if let Ok(record) = egress::Ack::decode(data) {
-        assert_eq!(record.encode().ok().as_deref(), Some(data));
-    }
-    if let Ok(record) = egress::Acks::decode(data) {
-        assert_eq!(record.encode().ok().as_deref(), Some(data));
-    }
-    if let Ok(record) = egress::Kept::decode(data) {
-        assert_eq!(record.encode().ok().as_deref(), Some(data));
-    }
     // The tokens a record or a Host API request names: whatever reads back spells itself.
     if let Ok(text) = std::str::from_utf8(data) {
         if let Ok(role) = Role::from_str(text) {
@@ -145,6 +143,13 @@ fuzz_target!(|data: &[u8]| {
         }
         if let Ok(status) = Status::from_str(text) {
             assert_eq!(status.as_str(), text);
+        }
+        if let Ok(approval) = Approval::from_str(text) {
+            assert_eq!(approval.as_str(), text);
+        }
+        // A grant's prefix, or one identifier, each in its canonical form.
+        if let Ok(admits) = Admits::parse(text) {
+            assert_eq!(admits.to_string(), text);
         }
         if let Ok(verdict) = Verdict::from_str(text) {
             assert_eq!(verdict.as_str(), text);

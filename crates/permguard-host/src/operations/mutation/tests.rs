@@ -126,7 +126,7 @@ fn begin(request_id: Option<&str>, digest: &str) -> Begin {
         domain: "ledger",
         operation: "ledger.write",
         action: "host.grant.issued",
-        initiator: Initiator::Principal("alice".to_owned()),
+        initiator: Initiator::named("alice".to_owned()),
         request: request_id.map(|request_id| RequestKey {
             request_id: request_id.to_owned(),
             digest: digest.to_owned(),
@@ -193,7 +193,7 @@ fn an_operation_runs_every_step_under_one_operation_id() {
         &journal[..],
         [Entry::Intent(_), Entry::Commit(_), Entry::Projected { .. }]
     ));
-    assert!(journal.iter().all(|entry| entry.operation_id() == id));
+    assert!(journal.iter().all(|entry| entry.operation_id() == Some(id)));
     assert_eq!(engine.pending(), 0);
     assert!(engine.open_intents().is_empty());
     let _ = std::fs::remove_dir_all(root);
@@ -235,7 +235,7 @@ fn a_retry_learns_the_answer_inside_the_window_and_another_request_is_refused() 
             |_| -> Result<Applied<String>, Failure<String>> { panic!("refused before it applies") },
         )
         .expect_err("another request under the same id");
-    assert!(matches!(reused, MutationError::RequestIdReused(_)));
+    assert!(matches!(reused, MutationError::IdempotencyConflict(_)));
     assert_eq!(trail.phases().len(), 2, "a retry records nothing");
     // Past the window the id is free again.
     wall.jump(i64::try_from(WINDOW.as_secs()).expect("fits") + 1);
@@ -611,7 +611,7 @@ fn recovery_commits_what_the_domain_shows_and_fails_what_it_does_not() {
             domain: "ledger".to_owned(),
             operation: "ledger.write".to_owned(),
             action: "host.grant.issued".to_owned(),
-            initiator: Initiator::Principal("alice".to_owned()),
+            initiator: Initiator::named("alice".to_owned()),
             request: Some(RequestKey {
                 request_id: request_id.to_owned(),
                 digest: "d".to_owned(),
@@ -689,7 +689,7 @@ fn recovery_stops_when_the_domain_cannot_say_and_never_fails_what_it_applied() {
             domain: "ledger".to_owned(),
             operation: "ledger.write".to_owned(),
             action: "host.grant.issued".to_owned(),
-            initiator: Initiator::Principal("alice".to_owned()),
+            initiator: Initiator::named("alice".to_owned()),
             request: Some(RequestKey {
                 request_id: "r1".to_owned(),
                 digest: "d".to_owned(),
@@ -1102,7 +1102,7 @@ fn the_intent_record_of_an_operation_is_remembered_where_the_trail_wrote_it() {
     let mut ids = Vec::new();
     for request in ["r1", "r2"] {
         let begin = Begin {
-            action: "host.membership.invited",
+            action: "host.membership.granted",
             ..begin(Some(request), request)
         };
         engine
@@ -1318,7 +1318,7 @@ fn begin_of(request_id: &str) -> Begin {
         domain: "grants",
         operation: "grants.create",
         action: "host.grant.created",
-        initiator: Initiator::Principal("spiffe://acme/operator".to_owned()),
+        initiator: Initiator::named("spiffe://acme/operator".to_owned()),
         request: Some(RequestKey {
             request_id: request_id.to_owned(),
             digest: "sha256:request".to_owned(),
@@ -1420,4 +1420,316 @@ fn an_engine_that_did_not_run_the_domain_write_is_not_believed() {
         matches!(answered, Err(MutationError::Unrecorded(_))),
         "{answered:?}"
     );
+}
+
+/// The token of `sub` from `issuer` for `audience`, as an access token's actor.
+fn caller(issuer: &str, sub: &str, audience: &str) -> permguard_core::authz::Actor {
+    permguard_core::authz::Actor::Authenticated(permguard_core::authz::ActorContext::of_token(
+        permguard_core::authz::Principal::of_subject(issuer, sub).expect("a principal"),
+        permguard_core::authz::TokenGrant {
+            tenant: None,
+            expires_at: u64::MAX,
+            degraded: false,
+            details: Vec::new(),
+            audience: audience.to_owned(),
+            confirmation: permguard_core::authz::Confirmation::Bearer,
+            jti: "j".to_owned(),
+            list_uri: "u".to_owned(),
+            list_iat: 1,
+            list_digest: [0; 32],
+            list_index: 0,
+        },
+    ))
+}
+
+/// SEC-041: a management mutation retried with its key within 24 hours applies once, after a
+/// crash or a timeout, the key and its answer kept in the change's own commit; the key is bound
+/// to the SHA-256 of the method, path, query and canonical body, and the same key with another
+/// request is `idempotency_conflict`; a key never crosses callers, (`iss`, `sub`, `aud`,
+/// operation, key); past 24 hours the key is forgotten and a repeat is a new request. That a
+/// repeat is authorized again before its first answer is the API's, proved in
+/// `sec_041_a_repeat_is_authorized_again_before_its_first_answer`.
+#[test]
+fn sec_041_a_change_retried_with_its_key_applies_once_bound_to_its_caller_and_request() {
+    use permguard_core::idempotency::Idempotency;
+    const ISSUER: &str = "https://ap.acme.com:8443";
+    const PLANE: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    const MARIO: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario";
+    const LUCIA: &str =
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia";
+    assert_eq!(WINDOW, Duration::from_secs(24 * 60 * 60));
+    let root = scratch("sec-041");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let (wall, time) = guard();
+    let trail = Arc::new(Trail::default());
+    let ledger = Ledger::default();
+    let keyed = |actor: &permguard_core::authz::Actor, path: &str, query: &str| {
+        Idempotency::new(Some("k-1"), "PUT", path, query, actor)
+    };
+    let change = |sub: &str, idempotency: &Idempotency, body: &serde_json::Value| Begin {
+        initiator: Initiator::named(sub.to_owned()),
+        request: RequestKey::of(idempotency, "ledger.write", body).expect("a key in bounds"),
+        ..begin(None, "")
+    };
+    let mario = caller(ISSUER, MARIO, PLANE);
+    let body = serde_json::json!({ "name": "release-pipeline" });
+    let first = change(
+        MARIO,
+        &keyed(&mario, "/catalog/v1/zones/z/ledgers", ""),
+        &body,
+    );
+    {
+        let engine = open(&volume, &trail, &time);
+        let applied = engine
+            .run(first.clone(), |applying| {
+                Ok::<_, Failure<String>>(ledger.apply(applying, "l1"))
+            })
+            .expect("applied");
+        assert_eq!(applied, Outcome::Applied("l1@1".to_owned()));
+    }
+    // After a crash or a timeout the retry, in another process, learns the first answer: it was
+    // kept in the change's own commit.
+    let engine = open(&volume, &trail, &time);
+    let never = |_: &Applying<'_>| -> Result<Applied<String>, Failure<String>> {
+        panic!("a retry under its key never applies again")
+    };
+    assert_eq!(
+        engine.run(first.clone(), never).expect("replayed"),
+        Outcome::Replayed("l1@1".to_owned())
+    );
+    // The same key with another request: another body, another path, another query.
+    for other in [
+        change(
+            MARIO,
+            &keyed(&mario, "/catalog/v1/zones/z/ledgers", ""),
+            &serde_json::json!({ "name": "other" }),
+        ),
+        change(
+            MARIO,
+            &keyed(&mario, "/catalog/v1/zones/y/ledgers", ""),
+            &body,
+        ),
+        change(
+            MARIO,
+            &keyed(&mario, "/catalog/v1/zones/z/ledgers", "dry_run=true"),
+            &body,
+        ),
+    ] {
+        let refused = engine.run(other, never).expect_err("another request");
+        assert!(matches!(refused, MutationError::IdempotencyConflict(_)));
+    }
+    // The same key never crosses callers: another `sub`, another issuer, another audience is a
+    // change of its own.
+    let lucia = caller(ISSUER, LUCIA, PLANE);
+    let elsewhere = caller(
+        ISSUER,
+        MARIO,
+        "permguard://acme.com/global/eu-west-1/control-plane/payments",
+    );
+    let other_issuer = caller("https://ap.other.com:8443", MARIO, PLANE);
+    for (n, (sub, actor)) in [(LUCIA, &lucia), (MARIO, &elsewhere), (MARIO, &other_issuer)]
+        .into_iter()
+        .enumerate()
+    {
+        let target = format!("l{}", n + 2);
+        let own = change(sub, &keyed(actor, "/catalog/v1/zones/z/ledgers", ""), &body);
+        assert_eq!(
+            engine
+                .run(own, |applying| Ok::<_, Failure<String>>(
+                    ledger.apply(applying, &target)
+                ))
+                .expect("its own change"),
+            Outcome::Applied(format!("{target}@{}", n + 2))
+        );
+    }
+    // Within 24 hours the first answer stands; past them the key is forgotten, and a repeat is a
+    // new request.
+    wall.jump(i64::try_from(WINDOW.as_secs()).expect("fits") - 1);
+    assert_eq!(
+        engine.run(first.clone(), never).expect("still replayed"),
+        Outcome::Replayed("l1@1".to_owned())
+    );
+    wall.jump(2);
+    assert_eq!(
+        engine
+            .run(first, |applying| Ok::<_, Failure<String>>(
+                ledger.apply(applying, "l1")
+            ))
+            .expect("a new request"),
+        Outcome::Applied("l1@5".to_owned())
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// The space a test numbers.
+fn space(byte: u8) -> crate::spaces::PlaneId {
+    crate::spaces::PlaneId::from_bytes([byte; 16])
+}
+
+#[test]
+fn sec_027_a_space_numbers_its_security_mutations_once_each_and_a_failed_one_takes_none() {
+    let root = scratch("security-seq");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let (_, time) = guard();
+    let trail = Arc::new(Trail::default());
+    let engine = open(&volume, &trail, &time);
+    let ledger = Ledger::default();
+    let numbered = |engine: &Mutations, space: crate::spaces::PlaneId| {
+        let mut taken = Vec::new();
+        engine
+            .run(begin(None, "d"), |applying| {
+                let first = engine
+                    .security_seq(applying.operation_id(), &space)
+                    .map_err(Failure::Refused)?;
+                let again = engine
+                    .security_seq(applying.operation_id(), &space)
+                    .map_err(Failure::Refused)?;
+                taken.push((first, again));
+                Ok::<_, Failure<String>>(ledger.apply(applying, "z"))
+            })
+            .expect("applied");
+        taken[0]
+    };
+    let seq = |number| SecuritySeq::new(0, number).expect("a number");
+
+    assert_eq!(
+        numbered(&engine, space(1)),
+        (seq(1), seq(1)),
+        "one mutation, one number"
+    );
+    assert_eq!(numbered(&engine, space(1)).0, seq(2));
+    assert_eq!(
+        numbered(&engine, space(2)).0,
+        seq(1),
+        "each space its own counter"
+    );
+
+    // A mutation the domain refuses after taking a number takes none: the next one has it.
+    let refused = engine.run(begin(None, "d"), |applying| {
+        engine
+            .security_seq(applying.operation_id(), &space(1))
+            .expect("taken");
+        Err::<Applied<String>, _>(Failure::Refused("refused".to_owned()))
+    });
+    assert!(matches!(refused, Err(MutationError::Refused(_))));
+    assert_eq!(numbered(&engine, space(1)).0, seq(3));
+
+    // The counter survives a restart and a fold of the journal into the snapshot.
+    drop(engine);
+    let engine = open(&volume, &trail, &time);
+    assert_eq!(numbered(&engine, space(1)).0, seq(4));
+    {
+        let mut state = engine.state.lock().expect("lock");
+        engine.compact(&mut state).expect("folded");
+    }
+    drop(engine);
+    let engine = open(&volume, &trail, &time);
+    assert_eq!(numbered(&engine, space(1)).0, seq(5));
+    assert_eq!(numbered(&engine, space(2)).0, seq(2));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn sec_027_a_number_taken_by_an_operation_left_open_is_the_space_s_only_once_it_commits() {
+    let root = scratch("security-seq-open");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let (_, time) = guard();
+    let trail = Arc::new(Trail::default());
+    let engine = open(&volume, &trail, &time);
+    let ledger = Ledger::default();
+    // An uncertain write leaves the operation open, its number taken.
+    let open_one = engine.run(begin(None, "d"), |applying| {
+        engine
+            .security_seq(applying.operation_id(), &space(1))
+            .expect("taken");
+        ledger.apply(applying, "z");
+        Err::<Applied<String>, _>(Failure::Indeterminate("uncertain".to_owned()))
+    });
+    assert!(matches!(open_one, Err(MutationError::Indeterminate(_))));
+    assert!(
+        engine
+            .run(begin(None, "d"), |applying| {
+                Ok::<_, Failure<String>>(ledger.apply(applying, "z"))
+            })
+            .is_err(),
+        "the engine takes nothing until the next start"
+    );
+    drop(engine);
+    // Until recovery resolves it, the space numbers nothing else: never the same number twice.
+    let engine = open(&volume, &trail, &time);
+    let blocked = engine.run(begin(None, "d"), |applying| {
+        engine
+            .security_seq(applying.operation_id(), &space(1))
+            .map_err(Failure::Refused)?;
+        Ok::<_, Failure<String>>(ledger.apply(applying, "z"))
+    });
+    assert!(
+        matches!(&blocked, Err(MutationError::Unavailable(_))),
+        "{blocked:?}"
+    );
+    // The domain shows it applied: recovery commits it, and its number is the space's.
+    engine.recover(&ledger).expect("recovered");
+    let next = engine
+        .run(begin(None, "d"), |applying| {
+            let number = engine
+                .security_seq(applying.operation_id(), &space(1))
+                .map_err(Failure::Refused)?;
+            ledger.apply(applying, "z");
+            Ok::<_, Failure<String>>(Applied {
+                revision: 1,
+                target: None,
+                value: number.number(),
+            })
+        })
+        .expect("applied");
+    assert_eq!(
+        next,
+        Outcome::Applied(2),
+        "the recovered mutation kept number 1"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// SEC-047 and SEC-041 (Every caller has an identifier: a principal is the pair (`iss`, `sub`);
+/// Management APIs, Retry: a key is kept under the caller): the same subject vouched for by
+/// another Authority Plane is another caller, and learns nothing of the first one's request.
+#[test]
+fn sec_047_every_caller_has_an_identifier_a_retry_is_kept_under_its_issuer() {
+    let root = scratch("retry-issuer");
+    let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+    let (_wall, time) = guard();
+    let trail = Arc::new(Trail::default());
+    let ledger = Ledger::default();
+    let engine = open(&volume, &trail, &time);
+    let of = |issuer: &str| Begin {
+        initiator: Initiator::Principal {
+            name: "alice".to_owned(),
+            issuer: Some(issuer.to_owned()),
+        },
+        ..begin(Some("r1"), "d1")
+    };
+    engine
+        .run(of("https://ap.acme.test"), |applying| {
+            Ok::<_, Failure<String>>(ledger.apply(applying, "z1"))
+        })
+        .expect("applied");
+    let again = engine
+        .run(
+            of("https://ap.acme.test"),
+            |_| -> Result<Applied<String>, Failure<String>> {
+                panic!("a retry never applies again")
+            },
+        )
+        .expect("replayed");
+    assert_eq!(again, Outcome::Replayed("z1@1".to_owned()));
+    let elsewhere = engine
+        .run(of("https://another-ap.test"), |applying| {
+            Ok::<_, Failure<String>>(ledger.apply(applying, "z2"))
+        })
+        .expect("applied as its own request");
+    assert!(
+        matches!(elsewhere, Outcome::Applied(_)),
+        "another issuer's subject is another caller: {elsewhere:?}"
+    );
+    let _ = std::fs::remove_dir_all(root);
 }

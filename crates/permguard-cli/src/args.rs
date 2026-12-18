@@ -59,6 +59,11 @@ fn stream_id(value: &str) -> Result<String, String> {
     })
 }
 
+/// A duration as the configuration writes one, `30s`, `15m`, `2h`, `1d`, or a number of seconds.
+fn duration(text: &str) -> Result<std::time::Duration, String> {
+    permguard_core::config::parse_duration(text).map_err(|error| error.to_string())
+}
+
 fn positive_count(text: &str) -> Result<usize, String> {
     match text.trim().parse::<usize>() {
         Ok(0) => Err("must be at least 1".to_owned()),
@@ -266,15 +271,54 @@ pub struct Globals {
     // from, and a value clap resolved would arrive indistinguishable from a flag. `settings` reads
     // the variable itself — so the help has to say so by hand, in the same `[env: NAME]` that
     // `one_help` makes clap render for the variables clap does read.
-    /// Where the control plane is reached [env: PERMGUARD_CONTROL_PLANE_ENDPOINT]
-    #[arg(long, global = true, alias = "endpoint", value_name = "URL")]
+    /// The Control Plane a command talks to, by identifier: its token's resource, proved by the
+    /// Plane; required, no default [env: PERMGUARD_CONTROL_PLANE]
+    #[arg(long, global = true, value_name = "IDENTIFIER")]
+    pub control_plane: Option<String>,
+
+    /// Where the Control Plane is reached, overriding the address its identifier resolves to
+    /// [env: PERMGUARD_CONTROL_PLANE_ENDPOINT]
+    #[arg(long, global = true, value_name = "URL")]
     pub control_endpoint: Option<String>,
 
-    /// Where the data plane is reached [env: PERMGUARD_DATA_PLANE_ENDPOINT]
+    /// The Data Plane a command talks to, by identifier: its token's resource, proved by the
+    /// Plane; required, no default [env: PERMGUARD_DATA_PLANE]
+    #[arg(long, global = true, value_name = "IDENTIFIER")]
+    pub data_plane: Option<String>,
+
+    /// Where the Data Plane is reached, overriding the address its identifier resolves to
+    /// [env: PERMGUARD_DATA_PLANE_ENDPOINT]
     #[arg(long, global = true, value_name = "URL")]
     pub data_endpoint: Option<String>,
 
-    /// Where the Host listener is reached, for the `host` commands [env: PERMGUARD_HOST_ENDPOINT]
+    /// The SPIFFE Workload API whose X.509-SVID is the credential, used only when named
+    /// [env: PERMGUARD_SPIFFE_SOCKET]
+    #[arg(long, global = true, value_name = "SOCKET")]
+    pub spiffe_socket: Option<String>,
+
+    /// The SPIFFE ID of the SVID taken, when the socket gives more than one
+    /// [env: PERMGUARD_SPIFFE_ID]
+    #[arg(long, global = true, value_name = "SPIFFE_ID")]
+    pub spiffe_id: Option<String>,
+
+    /// The certificate of the authority that attests the Platform Plane and the Authority Plane:
+    /// both are proved under it, and a workspace remote's proof is checked from it
+    /// [env: PERMGUARD_PLATFORM_ANCHOR]
+    #[arg(long, global = true, value_name = "FILE")]
+    pub platform_anchor: Option<std::path::PathBuf>,
+
+    /// The Platform Plane's identifier, `…/platform-plane`: what proves itself at its address, and
+    /// what its address is resolved from when no endpoint is given [env: PERMGUARD_PLATFORM]
+    #[arg(long, global = true, value_name = "IDENTIFIER")]
+    pub platform: Option<String>,
+
+    /// Where the Platform Plane is reached, which names the Authority Plane the client's tokens
+    /// are asked of [env: PERMGUARD_PLATFORM_ENDPOINT]
+    #[arg(long, global = true, value_name = "URL")]
+    pub platform_endpoint: Option<String>,
+
+    /// Where the Host's Operations API is reached (`admin`, `5444`), for the `host` commands; a
+    /// member reaches a coordinator at its Peer API instead [env: PERMGUARD_HOST_ENDPOINT]
     #[arg(long, global = true, value_name = "URL")]
     pub host_endpoint: Option<String>,
 
@@ -295,11 +339,6 @@ pub struct Globals {
     /// [env: PERMGUARD_SECRET_KEY_FILE]
     #[arg(long, global = true, value_name = "FILE")]
     pub secret_key_file: Option<PathBuf>,
-
-    /// Where the Authority Plane is reached, for the client's tokens and the `authority` commands
-    /// [env: PERMGUARD_AUTHORITY_ENDPOINT]
-    #[arg(long, global = true, value_name = "URL")]
-    pub authority_endpoint: Option<String>,
 
     /// The Host identity to pin on a first contact with a remote that has none, as `permguard host
     /// identity provision` printed its fingerprint: what a run without a terminal names to pin.
@@ -369,13 +408,25 @@ pub enum Command {
     Version,
     /// Manage zones — the isolation boundary everything else lives inside.
     Zones {
+        /// The tenant of the zones: `application` when left out, or a UUID; a zone is never
+        /// created under `administration`. On `list`, keeps that tenant's zones.
+        #[arg(long, global = true, value_name = "TENANT")]
+        tenant: Option<String>,
         #[command(subcommand)]
         action: ZonesAction,
     },
     /// Manage ledgers — the named containers inside a zone.
     Ledgers {
+        /// The tenant of the zone `--zone` names: `application` when left out, or a UUID.
+        #[arg(long, global = true, value_name = "TENANT")]
+        tenant: Option<String>,
         #[command(subcommand)]
         action: LedgersAction,
+    },
+    /// Fence a tenant on the Control Plane, and read its fence (`tenants fence`).
+    Tenants {
+        #[command(subcommand)]
+        action: TenantsAction,
     },
     /// Read and write the CLI's own configuration.
     Config {
@@ -390,22 +441,36 @@ pub enum Command {
         /// `development` custody's plaintext files.
         #[arg(long, global = true, value_name = "FILE")]
         server_config: Option<PathBuf>,
+        /// The Host a call through the Operations API is about, by its identifier,
+        /// `…/host/<host_id>`: its token's resource, for what is the Host's own (its identity,
+        /// keys, configuration, status, plans, backups, attestations, its trust of the Authority
+        /// Plane).
+        #[arg(long, global = true, value_name = "IDENTIFIER")]
+        host: Option<String>,
+        /// The space a call through the Operations API is about, by its Plane's identifier: its
+        /// token's resource, for its memberships and grants (the coordinator's space), its streams,
+        /// its audit trails, its imports and its key sets; for `host spaces remove`, the space
+        /// removed, by its plane id.
+        #[arg(long, global = true, value_name = "SPACE")]
+        space: Option<String>,
         #[command(subcommand)]
         action: HostAction,
     },
-    /// The Authority Plane: service accounts, their scopes and access keys, and the tokens.
+    /// The Authority Plane: rights, roles, authorities, service accounts, keys and tokens.
     Authority {
         #[command(subcommand)]
         action: AuthorityAction,
     },
-    /// Restore a Server Host's volume from a snapshot, offline.
+    /// Restore a Server Host's volume from a snapshot, offline, or its database and bucket.
     ///
-    /// The server is stopped and the previous owner fenced with `volume claim`; the volume is
-    /// scanned, then the mode's identity transition runs.
+    /// The server is stopped and the previous owner fenced with `volume claim`, or on
+    /// `postgresql-s3` by the Host's lease the plan takes; what was restored is scanned, then the
+    /// mode's identity transition runs.
     #[cfg(feature = "volume-restore")]
     Restore {
         /// The server's configuration file, read with the environment as the server reads them:
-        /// where the volume's keys are kept and how they are opened.
+        /// where the volume's keys are kept and how they are opened, or the database and the
+        /// bucket restored on `postgresql-s3`.
         #[arg(long, global = true, value_name = "FILE")]
         server_config: Option<PathBuf>,
         #[command(subcommand)]
@@ -413,9 +478,14 @@ pub enum Command {
     },
     /// Verify a snapshot against its signed manifest, offline.
     ///
-    /// Every file the manifest's inventory binds is checked, under the keys bundle exported from
-    /// the Host and its identity pin.
+    /// Every file the manifest's inventory binds is checked, or every row and object of a
+    /// database and a bucket restored on `postgresql-s3`, under the keys bundle exported from the
+    /// Host and its identity pin.
     Backup {
+        /// The server's configuration file, read with the environment as the server reads them:
+        /// on `postgresql-s3`, the database and the bucket restored from the snapshot.
+        #[arg(long, global = true, value_name = "FILE")]
+        server_config: Option<PathBuf>,
         #[command(subcommand)]
         action: BackupVerifyAction,
     },
@@ -439,6 +509,10 @@ pub enum Command {
         /// backend: where the database is, and how it is reached.
         #[arg(long, global = true, value_name = "FILE")]
         server_config: Option<PathBuf>,
+        /// The space whose streams carry the evidence, by its Plane's identifier: the token's
+        /// resource at the Host's Operations API.
+        #[arg(long, global = true, value_name = "IDENTIFIER")]
+        space: Option<String>,
         #[command(subcommand)]
         action: EvidenceAction,
     },
@@ -447,6 +521,10 @@ pub enum Command {
     /// Planned, then run from the plan, through the Host listener; each run prints what it
     /// removed, what it kept and why, and its receipt.
     Gc {
+        /// The Control Plane's space collected, by its identifier: the token's resource at the
+        /// Host's Operations API.
+        #[arg(long, global = true, value_name = "IDENTIFIER")]
+        space: Option<String>,
         #[command(subcommand)]
         action: GcAction,
     },
@@ -456,6 +534,11 @@ pub enum Command {
     /// the coordinator. The controller runs on Kubernetes: the retained volume claims above the
     /// replica count, each drained by a Job made from a template.
     Reclaim {
+        /// The coordinator's space, the Control Plane the group follows, by its identifier: the
+        /// token's resource at the Host's Operations API, whose side holds the memberships and
+        /// the frontier read.
+        #[arg(long, global = true, value_name = "IDENTIFIER")]
+        space: Option<String>,
         #[command(subcommand)]
         action: ReclaimAction,
     },
@@ -491,20 +574,25 @@ pub enum Command {
     },
     /// Clone a remote ledger into a fresh workspace directory.
     #[command(
-        after_help = "Examples:\n  permguard clone https://permguard.internal:6443/delivery/release-pipeline\n  permguard clone https://permguard.internal:6443/delivery/release-pipeline ./release-pipeline"
+        after_help = "Examples:\n  permguard clone permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline\n  permguard clone permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline ./release-pipeline --url https://localhost:6443"
     )]
     Clone {
-        /// The ledger to clone, as `https://host[:port][/prefix]/<zone>/<ledger>`.
-        url: String,
+        /// The ledger to clone, by its reference:
+        /// `permguard://…/control-plane/<name>/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>[@<ref>]`.
+        reference: String,
         /// Where to clone; defaults to the ledger name.
         directory: Option<std::path::PathBuf>,
+        /// Where the Control Plane is reached, `https://host[:port][/prefix]`, instead of
+        /// resolving its identifier; kept as `origin`'s.
+        #[arg(long, value_name = "URL")]
+        url: Option<String>,
     },
     /// Bind this workspace to a remote ledger and materialize it.
     #[command(
-        after_help = "Examples:\n  permguard checkout origin/delivery/release-pipeline\n  permguard checkout origin/delivery/release-pipeline@main"
+        after_help = "Examples:\n  permguard checkout origin/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline\n  permguard checkout origin/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline@main"
     )]
     Checkout {
-        /// The ledger to bind to, as `<remote>/<zone>/<ledger>[@<ref>]`.
+        /// The ledger to bind to: `<remote>/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>[@<ref>]`, or its full reference.
         reference: String,
     },
     /// Fetch the latest changes, verify them, and land them in the working tree.
@@ -531,7 +619,7 @@ pub enum Command {
     /// formed, this answers whether it is *right*, against the same engines a data plane uses and
     /// before anything is pushed.
     #[command(
-        after_help = "Examples:\n  permguard test\n  permguard -w examples/release-pipeline test\n  permguard test tests/release.yml\n  permguard test --name separation -v\n  permguard test --remote\n  permguard test -o json | jq '.failed'"
+        after_help = "Examples:\n  permguard test\n  permguard -w examples/release-pipeline test\n  permguard test tests/release.yml\n  permguard test --name separation -v\n  permguard test --remote\n  permguard test --remote --tenant 0198f2aa-0000-7000-8000-000000000077 --zone delivery --ledger release-pipeline\n  permguard test -o json | jq '.failed'"
     )]
     Test {
         /// The case files or folders to run. The workspace's `tests` folder when left out.
@@ -563,6 +651,10 @@ pub enum Command {
         /// them in.
         #[arg(long)]
         remote: bool,
+
+        /// The tenant of the zone `--zone` names: `application` when left out, or a UUID.
+        #[arg(long, value_name = "TENANT", requires = "zone")]
+        tenant: Option<String>,
 
         /// The zone to ask, overriding the workspace.
         #[arg(long, alias = "zone-id", value_name = "ZONE", requires = "remote")]
@@ -610,7 +702,7 @@ pub enum Command {
     Verify,
     /// Ask a data plane for an authorization decision.
     #[command(
-        after_help = "Examples:\n  permguard check -f request.json\n  cat request.json | permguard check -f -\n  permguard check -f request.json --zone delivery --ledger release-pipeline -o json\n  permguard check --profile pipeline --subject Workload:ci-pipeline --action artifact:upload --resource Release:v2.4.0"
+        after_help = "Examples:\n  permguard check -f request.json\n  cat request.json | permguard check -f -\n  permguard check -f request.json --zone delivery --ledger release-pipeline -o json\n  permguard check -f request.json --tenant 0198f2aa-0000-7000-8000-000000000077 --zone delivery --ledger release-pipeline\n  permguard check --profile pipeline --subject Workload:ci-pipeline --action artifact:upload --resource Release:v2.4.0"
     )]
     Check(CheckArgs),
     /// Read the decisions a data plane recorded.
@@ -634,6 +726,35 @@ pub enum Command {
     Events {
         #[command(subcommand)]
         action: EventsAction,
+    },
+    /// The partition's Audit Plane: a tenant's trails, the query across them, each Host's liveness.
+    ///
+    /// The Audit Plane is the one the Platform Plane names.
+    ///
+    /// Every read asks `audit.read` toward that Audit Plane, on `plane/audit/tenant/<tenant>/*`,
+    /// or on `plane/audit/*` for the Hosts.
+    Audit {
+        #[command(subcommand)]
+        action: AuditPlaneAction,
+    },
+    /// The partition's Platform Plane: which Authority, Audit and Inventory Plane it names.
+    ///
+    /// Read without a token at `auth.client.platform_endpoint`, or resolved from
+    /// `auth.client.platform`; under `auth.client.platform_anchor`, only from a server proved to
+    /// be that identifier.
+    Platform {
+        #[command(subcommand)]
+        action: PlatformAction,
+    },
+    /// The partition's Inventory Plane: what every Host reports it runs, the one the Platform
+    /// Plane names.
+    ///
+    /// Read under `inventory.read`, a platform operation, with a token toward the Inventory
+    /// Plane, at the address the Platform Plane publishes. Advisory: an address says where, never
+    /// who.
+    Inventory {
+        #[command(subcommand)]
+        action: InventoryAction,
     },
     /// Walk the discovery chain from one address: the process, each plane, each interface.
     ///
@@ -671,7 +792,7 @@ pub enum Command {
 pub enum DecisionsAction {
     /// List a page of decisions, oldest first.
     #[command(
-        after_help = "Examples:\n  permguard decisions list --zone delivery --ledger release-pipeline\n  permguard decisions list --decision deny --since 2026-08-01T00:00:00Z"
+        after_help = "Examples:\n  permguard decisions list --zone delivery --ledger release-pipeline\n  permguard decisions list --tenant 0198f2aa-0000-7000-8000-000000000077 --zone delivery --ledger release-pipeline\n  permguard decisions list --decision deny --since 2026-08-01T00:00:00Z"
     )]
     List(DecisionsQuery),
     /// Follow the decisions as they arrive.
@@ -700,7 +821,7 @@ pub enum DecisionsAction {
     /// The offset-ranged companion to `verify --keys`: fetched once and kept, it names exactly
     /// the keys a range of records needs, without reaching the producer that signed them.
     #[command(
-        after_help = "Examples:\n  permguard decisions signers --pdp pdp-eu-1 --instance 7f3c\n  permguard decisions signers --pdp pdp-eu-1 --instance 7f3c --from-seq 1000 -o json"
+        after_help = "Examples:\n  permguard decisions signers --pdp pdp-eu-1 --instance 7f3c\n  permguard decisions signers --pdp pdp-eu-1 --instance 7f3c --from-seq 1000 -o json\n  permguard decisions signers --tenant 0198f2aa-0000-7000-8000-000000000077 --pdp pdp-eu-1 --instance 7f3c"
     )]
     Signers {
         #[command(flatten)]
@@ -746,7 +867,7 @@ pub enum DecisionsAction {
 pub enum EventsAction {
     /// List a page of events, oldest first.
     #[command(
-        after_help = "Examples:\n  permguard events list --zone acme --ledger agent-governance\n  permguard events list --event-type permguard.dogwood.event.v1 --kind request"
+        after_help = "Examples:\n  permguard events list --zone acme --ledger agent-governance\n  permguard events list --tenant 0198f2aa-0000-7000-8000-000000000077 --zone acme --ledger agent-governance\n  permguard events list --event-type permguard.dogwood.event.v1 --kind request"
     )]
     List(EventsQuery),
     /// Follow the events as they arrive.
@@ -819,6 +940,11 @@ pub enum EventsAction {
 /// What to read, and how to narrow it.
 #[derive(Debug, clap::Args)]
 pub struct EventsQuery {
+    /// The tenant of the zone `--zone` names: `application` when left out, or a UUID. Only that
+    /// tenant's events are read.
+    #[arg(long, value_name = "TENANT", requires = "zone")]
+    pub tenant: Option<String>,
+
     /// The zone whose events to read, overriding the workspace.
     #[arg(long, alias = "zone-id", value_name = "ZONE")]
     pub zone: Option<String>,
@@ -934,6 +1060,11 @@ impl From<Decision> for crate::decisions::Outcome {
 /// Which decisions, and how they are checked.
 #[derive(Debug, clap::Args)]
 pub struct DecisionsQuery {
+    /// The tenant of the zone `--zone` names, or of the producer stream `--pdp` names:
+    /// `application` when left out, or a UUID. Only that tenant's decisions are read.
+    #[arg(long, value_name = "TENANT")]
+    pub tenant: Option<String>,
+
     /// The zone whose decisions to read, overriding the workspace.
     #[arg(long, alias = "zone-id", value_name = "ZONE")]
     pub zone: Option<String>,
@@ -1003,6 +1134,11 @@ pub struct DecisionsQuery {
 /// honour: an offset, a page size or a scope it ignored would answer as if it had (BUG-0378).
 #[derive(Debug, clap::Args)]
 pub struct SignersQuery {
+    /// The tenant whose runs the producer's run is looked for among: `application` when left
+    /// out, or a UUID.
+    #[arg(long, value_name = "TENANT")]
+    pub tenant: Option<String>,
+
     /// The producer whose run to name keys for, as the records print it.
     #[arg(long, value_name = "PDP_ID")]
     pub pdp: Option<String>,
@@ -1015,15 +1151,18 @@ pub struct SignersQuery {
 
 #[derive(Debug, Subcommand)]
 pub enum RemoteAction {
-    /// Add (or replace) a named remote.
+    /// Add a named remote: a Control Plane, by its identifier.
     #[command(
-        after_help = "Examples:\n  permguard remote add origin https://permguard.internal:6443 --identity sha256:21fe…\n  permguard remote add origin https://permguard.internal:6443 -o json"
+        after_help = "Where it is reached is its `--url`, else resolved from the identifier (`permguard config resolve`); whatever answers must prove the identifier.\n\nExamples:\n  permguard remote add origin permguard://acme.com/global/eu-west-1/control-plane/billing\n  permguard remote add origin permguard://acme.com/global/eu-west-1/control-plane/billing --url https://gw.acme.com/billing-cp --identity sha256:21fe…"
     )]
     Add {
         /// The name this remote is known by.
         name: String,
-        /// Where it is reached, as `https://host[:port][/prefix]`.
-        url: String,
+        /// The Control Plane's identifier: `permguard://<org>/<partition>/<region>/control-plane/<name>`.
+        identifier: String,
+        /// Where it is reached, `https://host[:port][/prefix]`, instead of resolving the identifier.
+        #[arg(long, value_name = "URL")]
+        url: Option<String>,
         /// The fingerprint of the Host identity to pin, as `permguard host identity provision`
         /// printed it: the remote is added only if it presents that identity. Left out, the first
         /// pull shows the fingerprint and asks.
@@ -1112,7 +1251,7 @@ pub enum ConfigAction {
     Show,
     /// Print one setting's value, and nothing else.
     #[command(
-        after_help = "Examples:\n  permguard config get control-plane.endpoint\n  permguard config get data-plane.endpoint -o json"
+        after_help = "Examples:\n  permguard config get control-plane.identifier\n  permguard config get auth.client.platform_endpoint\n  permguard config get tls.cert_file -o json"
     )]
     Get {
         /// The setting to read.
@@ -1120,7 +1259,7 @@ pub enum ConfigAction {
     },
     /// Write one setting into the configuration file.
     #[command(
-        after_help = "Examples:\n  permguard config set control-plane.endpoint https://permguard.internal:6443\n  permguard config set data-plane.endpoint https://permguard.internal:7443"
+        after_help = "Examples:\n  permguard config set auth.client.platform_endpoint https://platform.acme.com:11443\n  permguard config set auth.client.platform permguard://acme.com/global/eu-west-1/platform-plane\n  permguard config set auth.client.platform_anchor ~/.permguard/acme-ca.pem\n  permguard config set tls.cert_file ~/.permguard/mario.pem\n  permguard config set tls.key_file ~/.permguard/mario.key\n  permguard config set auth.client.spiffe.socket unix:///run/spire/sockets/agent.sock\n  permguard config set auth.client.scope decision.evaluate\n  permguard config set control-plane.identifier permguard://acme.com/global/eu-west-1/control-plane/billing\n  permguard config set data-plane.identifier permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01\n  permguard config set control-plane.endpoint https://permguard.internal:6443"
     )]
     Set {
         /// The setting to write.
@@ -1136,13 +1275,117 @@ pub enum ConfigAction {
         /// The setting to reset. Every setting, when left out.
         key: Option<String>,
     },
+    /// Where the Planes an identifier or a prefix covers are reached: the resolution entries.
+    Resolve {
+        #[command(subcommand)]
+        action: ResolveAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ResolveAction {
+    /// Add an entry, replacing one with the same key.
+    #[command(
+        after_help = "The key is an identifier, or a prefix ending with `/`, matched segment by segment; the longest that covers a Plane wins, and an address with no port takes the kind's.\n\nExamples:\n  permguard config resolve add permguard://acme.com/global/eu-west-1/control-plane/billing https://localhost:6443\n  permguard config resolve add permguard://acme.com/global/ https://permguard.acme.internal"
+    )]
+    Add {
+        /// An identifier, or a prefix ending with `/`.
+        key: String,
+        /// Where what it covers is reached.
+        url: String,
+    },
+    /// List the entries, longest key first.
+    #[command(
+        after_help = "Examples:\n  permguard config resolve list\n  permguard config resolve list -o json"
+    )]
+    List,
+    /// Remove an entry.
+    #[command(
+        after_help = "Examples:\n  permguard config resolve remove permguard://acme.com/global/\n  permguard config resolve remove permguard://acme.com/global/eu-west-1/control-plane/billing -o json"
+    )]
+    Remove {
+        /// The entry's key, as `add` was given it.
+        key: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TenantsAction {
+    /// Fence a tenant on the Control Plane `control-plane.identifier` names.
+    #[command(
+        args_conflicts_with_subcommands = true,
+        after_help = "`open` and `suspended` go to each other, either to `deleting`, which is final. The generation rises; each Data Plane replica acknowledges it in its next mirror round. `status` reads the fence, `exclude` takes a replica out of a deletion.
+
+Examples:\n  permguard tenants fence application --state suspended\n  permguard tenants fence application --state open --expected-revision 3 -o json\n  permguard tenants fence status application"
+    )]
+    Fence {
+        /// The tenant: `administration`, `application` or a UUID.
+        tenant: Option<String>,
+        /// `open`, `suspended` or `deleting`.
+        #[arg(long, value_parser = ["open", "suspended", "deleting"])]
+        state: Option<String>,
+        /// The generation the change is made against; another is refused `revision_conflict`.
+        #[arg(long, value_name = "N")]
+        expected_revision: Option<u64>,
+        #[command(subcommand)]
+        action: Option<FenceAction>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FenceAction {
+    /// Show a tenant's fence and every participant replica.
+    #[command(
+        after_help = "Each replica, the generation it acknowledged and, under `deleting`, whether it is cleaned, excluded or pending.
+
+Examples:\n  permguard tenants fence status application\n  permguard tenants fence status application -o json"
+    )]
+    Status {
+        /// The tenant: `administration`, `application` or a UUID.
+        tenant: String,
+    },
+    /// Exclude a replica that has not acknowledged its cleanup from a tenant's deletion.
+    #[command(
+        after_help = "Under `deleting` only, and no membership is revoked. `stopped`: the replica is stopped, as you state it, recorded with your name. `expired`: its last mirror round is older than the `expire_after` it reported plus `time.max_clock_skew`.\n\nUnder `operations.dual_control` (`regulated`) `stopped` takes a second principal: without `--plan` the exclusion is planned and refused `plan_approvals_missing` naming the plan; another principal holding `tenants.fence` approves it with `tenants fence approve`; then run the same exclusion again with `--plan`.
+
+Examples:\n  permguard tenants fence exclude 0198f2aa-0000-7000-8000-0000000000aa --data-plane permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --barrier expired\n  permguard tenants fence exclude 0198f2aa-0000-7000-8000-0000000000aa --data-plane permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --host 01a26437-4af8-7cdf-a862-9ef8d58f9abf --barrier stopped\n  permguard tenants fence exclude 0198f2aa-0000-7000-8000-0000000000aa --data-plane permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --host 01a26437-4af8-7cdf-a862-9ef8d58f9abf --barrier stopped --plan 0198f2b0-0000-7000-8000-000000000043"
+    )]
+    Exclude {
+        /// The tenant: a UUID or `application`.
+        tenant: String,
+        /// The Data Plane's identifier.
+        #[arg(long, value_name = "IDENTIFIER")]
+        data_plane: String,
+        /// One replica's Host; every pending replica of the Data Plane when left out.
+        #[arg(long, value_name = "HOST_ID")]
+        host: Option<String>,
+        /// `stopped` or `expired`.
+        #[arg(long, value_parser = ["stopped", "expired"])]
+        barrier: String,
+        /// With `stopped` under `operations.dual_control`: the plan the refusal named, once
+        /// another principal approved it.
+        #[arg(long, value_name = "PLAN")]
+        plan: Option<String>,
+    },
+    /// Approve another principal's planned `stopped` exclusion, under `operations.dual_control`.
+    #[command(
+        after_help = "Holding `tenants.fence` on the tenant; never your own plan, and once each. `tenants fence status` lists the plans with the exclusion each holds.
+
+Examples:\n  permguard tenants fence status 0198f2aa-0000-7000-8000-0000000000aa\n  permguard tenants fence approve 0198f2aa-0000-7000-8000-0000000000aa 0198f2b0-0000-7000-8000-000000000043"
+    )]
+    Approve {
+        /// The tenant: a UUID or `application`.
+        tenant: String,
+        /// The plan, as the refusal `plan_approvals_missing` named it.
+        plan: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
 pub enum ZonesAction {
     /// Create a zone.
     #[command(
-        after_help = "Names are lowercase a-z, 0-9, `-` and `_`, unique across the deployment.
+        after_help = "Names are lowercase a-z, 0-9, `-` and `_`, unique within their tenant.
 
 Examples:\n  permguard zones create delivery\n  permguard zones create delivery -o json"
     )]
@@ -1150,17 +1393,18 @@ Examples:\n  permguard zones create delivery\n  permguard zones create delivery 
         /// The zone's name.
         name: String,
     },
-    /// List zones — every one, or a page at a time.
+    /// List zones — every one, or a page at a time, in the order of their ids.
     #[command(
-        after_help = "Examples:\n  permguard zones list\n  permguard zones list --page 2 --size 50\n  permguard zones list -o json | jq '.zones[].name'"
+        after_help = "Examples:\n  permguard zones list\n  permguard zones list --page-size 50\n  permguard zones list --page-size 50 --page-token <next_page_token>\n  permguard zones list -o json | jq '.zones[].name'"
     )]
     List {
-        /// Which page of the listing, counted from 0. Absent: everything.
-        #[arg(long, value_name = "N")]
-        page: Option<u32>,
-        /// How many entries per page, at least 1 (server-capped). Absent with --page: 100.
-        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
-        size: Option<u32>,
+        /// One page of at most this many zones, 1 to 1000. Absent, with no --page-token: every
+        /// zone, every page read.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=1000))]
+        page_size: Option<u32>,
+        /// The page after the one that answered this `next_page_token`.
+        #[arg(long, value_name = "TOKEN")]
+        page_token: Option<String>,
     },
     /// Show one zone, by name or id.
     #[command(
@@ -1394,6 +1638,10 @@ pub struct CheckArgs {
         conflicts_with_all = ["subject", "action", "resource", "context"]
     )]
     pub file: Option<String>,
+
+    /// The tenant of the zone `--zone` names: `application` when left out, or a UUID.
+    #[arg(long, value_name = "TENANT", requires = "zone")]
+    pub tenant: Option<String>,
 
     /// The zone to ask about, overriding the workspace and the document.
     #[arg(long, alias = "zone-id", value_name = "ZONE")]
@@ -1771,9 +2019,23 @@ mod tests {
                 command.get_name()
             );
 
+            // A command's own flag of the same name stands in for the global one there:
+            // `tenants fence exclude --data-plane` names the replica excluded, never a target.
+            let own: Vec<&str> = command
+                .get_arguments()
+                .filter(|arg| arg.get_help_heading() != Some(GLOBAL_HEADING))
+                .filter_map(|arg| arg.get_long())
+                .collect();
             match &expected {
                 None => expected = Some(names),
-                Some(first) => assert_eq!(first, &names, "{}", command.get_name()),
+                Some(first) => {
+                    let first: Vec<String> = first
+                        .iter()
+                        .filter(|name| !own.contains(&name.as_str()))
+                        .cloned()
+                        .collect();
+                    assert_eq!(first, names, "{}", command.get_name());
+                }
             }
 
             checked += 1;
@@ -2076,7 +2338,7 @@ pub enum HostAction {
     #[command(
         after_help = "It also prints the assurance profile, with its added controls and relaxations.
 
-Examples:\n  permguard host status\n  permguard --host-endpoint grpcs://host.example:9443 host status -o json"
+Examples:\n  permguard host status\n  permguard --host-endpoint grpcs://host.example:9443 host status --host permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf -o json"
     )]
     Status,
     /// The plan receipts of two-step changes, and the countersignature dual control requires.
@@ -2093,6 +2355,73 @@ Examples:\n  permguard host status\n  permguard --host-endpoint grpcs://host.exa
     Imports {
         #[command(subcommand)]
         action: HostImportsAction,
+    },
+    /// What this Host trusts of the Authority Plane: its Host identity.
+    Authority {
+        #[command(subcommand)]
+        action: HostAuthorityAction,
+    },
+    /// Each space's attestation: the credential the Host and each Plane it runs prove who they
+    /// are with.
+    Attestation {
+        #[command(subcommand)]
+        action: HostAttestationAction,
+    },
+    /// The Host's spaces, offline, every instance of the Host stopped.
+    Spaces {
+        #[command(subcommand)]
+        action: HostSpacesAction,
+    },
+}
+
+/// `permguard host spaces …`: offline, on the `--volume` of a stopped Host or the backend
+/// `--server-config` names.
+#[derive(Debug, Subcommand)]
+pub enum HostSpacesAction {
+    /// Remove the space `--space` names, by its plane id, with its files or rows: the only step
+    /// that removes a space.
+    #[command(
+        after_help = "Offline, every instance of the Host stopped: it holds the volume's lock, or the Host's lease on `postgresql-s3`. Confirmed by the space's identifier, typed at the terminal or given with --confirm; recorded in the Host's trail, a security mutation `restore reconcile` replays. A space keeps its identifier for life: to change its kind or identifier, remove it, then name the new one in the configuration, and the next start adds it. A start whose configuration still names the space removed adds it again as a new, empty space.\n\nExamples:\n  permguard host spaces remove --volume /var/lib/permguard --space 0198f2aa-0000-7000-8000-000000000002\n  permguard host spaces remove --server-config /etc/permguard/config.yml --space 0198f2aa-0000-7000-8000-000000000002 --confirm permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 -o json"
+    )]
+    Remove {
+        /// The space's identifier, the confirmation the terminal would ask for: what a run
+        /// without a terminal names.
+        #[arg(long, value_name = "IDENTIFIER")]
+        confirm: Option<String>,
+    },
+}
+
+/// `permguard host attestation …`.
+#[derive(Debug, Subcommand)]
+pub enum HostAttestationAction {
+    /// Each space's attestation: its identifier, source, authority, expiry and `x5t#S256`.
+    #[command(
+        after_help = "The Host's first, then each space by its plane id; the source is `files`, with the custody that holds the key when it is no file, or `svid`. Under `identity.read` on the Host, through its Operations API.\n\nExamples:\n  permguard host attestation show\n  permguard --host-endpoint https://localhost:5444 host attestation show -o json"
+    )]
+    Show,
+}
+
+/// `permguard host authority …`.
+#[derive(Debug, Subcommand)]
+pub enum HostAuthorityAction {
+    /// Give, or confirm, the Authority Plane's Host identity this Host trusts: one command.
+    #[command(
+        after_help = "A Host trusts the first Host identity of the Authority Plane it sees, and follows a succession that identity signs; any other is refused, and so are its tokens, until it is confirmed here. A new installation of the Authority Plane needs it; a `dr` keeps the Host identity and does not. --host names the Host whose trust changes, which the Host reached must be. Under `identity.admin` on the Host, recorded in its trail. Without dual control it acts at once. Under `operations.dual_control` (`regulated`) it records a plan and waits, at most --wait and never past the plan's expiry, until another operator holding `identity.admin` approves it (`permguard host plans approve <plan>`), then the trust takes effect; interrupted or out of time, the same command run again resumes the same plan.\n\nExamples:\n  permguard host authority trust --host permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf --identity sha256:21fe…\n  permguard host authority trust --host permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf --identity sha256:21fe… --reason \"the Authority Plane was installed again\" --wait 1h -o json"
+    )]
+    Trust {
+        /// The first fingerprint of the Authority Plane's Host identity, as `permguard host
+        /// identity show` prints it on the Authority Plane's Host.
+        #[arg(long, value_name = "FINGERPRINT")]
+        identity: String,
+        /// Why, kept in the audit.
+        #[arg(
+            long,
+            default_value = "an operator confirmed the Authority Plane's Host identity"
+        )]
+        reason: String,
+        /// Under dual control, how long to wait for the approval, such as 30s, 15m or 2h.
+        #[arg(long, value_name = "DURATION", default_value = "15m", value_parser = duration)]
+        wait: std::time::Duration,
     },
 }
 
@@ -2115,10 +2444,10 @@ pub enum HostImportGapsAction {
 `host.imports.gap_accepted`; the run is still not imported past them. The origin, the run and \
 the ledger are as `host.membership.import_gap` logs them.
 
-Examples:\n  permguard host imports gaps accept --resource plane/data/zone/01a0…/ledger/01a1… --origin 0198… --run fb70… --reason \"history before 2026-11 is not needed\"\n  permguard host imports gaps accept --resource plane/data/zone/01a0…/ledger/01a1… --origin 0198… --run fb70… --reason \"origin decommissioned\" -o json"
+Examples:\n  permguard host imports gaps accept --resource plane/data/tenant/application/profile/native/zone/01a0…/ledger/01a1… --origin 0198… --run fb70… --reason \"history before 2026-11 is not needed\"\n  permguard host imports gaps accept --resource plane/data/tenant/application/profile/native/zone/01a0…/ledger/01a1… --origin 0198… --run fb70… --reason \"origin decommissioned\" -o json"
     )]
     Accept {
-        /// The ledger: `plane/data/zone/<zone id>/ledger/<ledger id>`.
+        /// The ledger: `plane/data/tenant/<tenant>/profile/native/zone/<zone id>/ledger/<ledger id>`.
         #[arg(long)]
         resource: String,
         /// The origin Host: its UUID text, as `host.membership.import_gap` logs it, or 32 hex digits.
@@ -2143,18 +2472,20 @@ pub enum KeysAction {
     List,
     /// Print one ring's public keys, epoch and binding, and beside them where each key stands.
     #[command(
-        after_help = "Examples:\n  permguard host keys show host.operations\n  permguard host keys show data.attest -o json"
+        after_help = "Examples:\n  permguard host keys show host.operations\n  permguard host keys show 0198f2aa-0000-7000-8000-000000000002.data.attest -o json"
     )]
     Show {
-        /// The ring, as `host keys list` names it.
+        /// The ring, as `host keys list` names it: `host.operations`, or a space's set
+        /// `<plane_id>.<kind>`, `0198…0001.control.attest`.
         ring: String,
     },
     /// Rotate a ring: its next key is prepublished, then activated.
     #[command(
-        after_help = "Examples:\n  permguard host keys rotate host.operations --expected-epoch 3\n  permguard host keys rotate control.attest --expected-epoch 1 -o json"
+        after_help = "Examples:\n  permguard host keys rotate host.operations --expected-epoch 3\n  permguard host keys rotate 0198f2aa-0000-7000-8000-000000000001.control.attest --expected-epoch 1 -o json"
     )]
     Rotate {
-        /// The ring, as `host keys list` names it.
+        /// The ring, as `host keys list` names it: `host.operations`, or a space's set
+        /// `<plane_id>.<kind>`, `0198…0001.control.attest`.
         ring: String,
         /// The ring's epoch the operator read; a ring that moved is refused.
         #[arg(long)]
@@ -2177,10 +2508,11 @@ pub enum KeysAction {
 pub enum KeyRevokeAction {
     /// Plan a key's revocation and write its private confirmation file.
     #[command(
-        after_help = "Examples:\n  permguard host keys revoke plan host.operations 9f2c… --reason compromise --out revoke.json\n  permguard host keys revoke plan data.attest 9f2c… --reason compromise --compromised-at 2026-10-01T00:00:00Z --out revoke.json -o json"
+        after_help = "Examples:\n  permguard host keys revoke plan host.operations 9f2c… --reason compromise --out revoke.json\n  permguard host keys revoke plan 0198f2aa-0000-7000-8000-000000000002.data.attest 9f2c… --reason compromise --compromised-at 2026-10-01T00:00:00Z --out revoke.json -o json"
     )]
     Plan {
-        /// The ring, as `host keys list` names it.
+        /// The ring, as `host keys list` names it: `host.operations`, or a space's set
+        /// `<plane_id>.<kind>`, `0198…0001.control.attest`.
         ring: String,
         /// The key's id, as `host keys show` prints it.
         kid: String,
@@ -2199,10 +2531,11 @@ pub enum KeyRevokeAction {
     },
     /// Run a planned key revocation.
     #[command(
-        after_help = "Examples:\n  permguard host keys revoke run host.operations --confirm-file revoke.json\n  permguard host keys revoke run data.attest --confirm-file revoke.json -o json"
+        after_help = "Examples:\n  permguard host keys revoke run host.operations --confirm-file revoke.json\n  permguard host keys revoke run 0198f2aa-0000-7000-8000-000000000002.data.attest --confirm-file revoke.json -o json"
     )]
     Run {
-        /// The ring, as `host keys list` names it.
+        /// The ring, as `host keys list` names it: `host.operations`, or a space's set
+        /// `<plane_id>.<kind>`, `0198…0001.control.attest`.
         ring: String,
         /// The private plan file written by `revoke plan`.
         #[arg(long, value_name = "FILE")]
@@ -2217,7 +2550,7 @@ pub enum BundleAction {
     #[command(
         after_help = "Every page at one frontier: the signed manifest and its items, base64url, as `ledgers import --bundle` reads it.
 
-Examples:\n  permguard host keys bundle export --resource plane/control/zone/z1 --out bundle.json\n  permguard --host-endpoint grpcs://host.example:9443 host keys bundle export --resource host --out bundle.json -o json"
+Examples:\n  permguard host keys bundle export --resource plane/control/tenant/application/profile/native/zone/z1 --out bundle.json\n  permguard --host-endpoint grpcs://host.example:9443 host keys bundle export --resource host --out bundle.json -o json"
     )]
     Export {
         /// The resource, in the Host API's grammar.
@@ -2259,7 +2592,7 @@ pub enum AuditAction {
     },
     /// Print a trail's signed checkpoints and the keys that cover them.
     #[command(
-        after_help = "Examples:\n  permguard host audit checkpoints --class security --resource host\n  permguard host audit checkpoints --class security --resource host --period 2026-10-01 -o json\n  permguard host audit checkpoints --class security --resource host --membership <id> --out kept"
+        after_help = "Examples:\n  permguard host audit checkpoints --class security --resource host\n  permguard host audit checkpoints --class security --resource host --period 2026-10-01 -o json"
     )]
     Checkpoints {
         /// The trail's class.
@@ -2271,9 +2604,6 @@ pub enum AuditAction {
         /// One UTC day, `YYYY-MM-DD`; every day when left out.
         #[arg(long)]
         period: Option<String>,
-        /// A membership this Host coordinates: the checkpoints its member shipped of the trail.
-        #[arg(long)]
-        membership: Option<String>,
         /// A new directory each checkpoint is written to, as `audit verify --checkpoint` reads it.
         #[arg(long)]
         out: Option<std::path::PathBuf>,
@@ -2371,16 +2701,18 @@ Examples:\n  permguard host plans approve 0123456789abcdef0123456789abcdef\n  pe
 /// `permguard host holds …` (WP-7.3c): offline, on the `--volume` of a stopped server.
 #[derive(Debug, Subcommand)]
 pub enum HoldsAction {
-    /// Hold a ledger, or every ledger of a zone, from the garbage collection.
+    /// Hold a ledger or a zone from the garbage collection, or a quarantined batch past retention.
     #[command(
         group(clap::ArgGroup::new("deadline").required(true).args(["expires_at", "review_at"])),
         after_help = "The hold lasts until it expires or is released; a review date keeps it and only marks it due.
 
-Examples:\n  permguard host holds add --volume ./volume --resource plane/control/zone/01a0…/ledger/01a1… --owner legal@acme --reason \"litigation 2026-17\" --review-at 2027-01-01T00:00:00Z\n  permguard host holds add --volume ./volume --resource plane/control/zone/01a0… --owner security@acme --reason \"incident 42\" --expires-at 2026-12-31T00:00:00Z -o json"
+Examples:\n  permguard host holds add --volume ./volume --resource plane/control/tenant/application/profile/native/zone/01a0…/ledger/01a1… --owner legal@acme --reason \"litigation 2026-17\" --review-at 2027-01-01T00:00:00Z\n  permguard host holds add --volume ./volume --resource plane/control/tenant/application/profile/native/zone/01a0… --owner security@acme --reason \"incident 42\" --expires-at 2026-12-31T00:00:00Z -o json\n  permguard host holds add --volume ./volume --resource plane/audit/quarantine/01a26437-…/sha256:9f2c… --owner security@acme --reason \"incident 42\" --review-at 2027-01-01T00:00:00Z"
     )]
     Add {
-        /// The ledger or the zone, by ids: `plane/control/zone/<id>/ledger/<id>` or
-        /// `plane/control/zone/<id>`.
+        /// The ledger or the zone, by ids: `plane/control/tenant/<tenant>/profile/native/zone/<id>/ledger/<id>` or
+        /// `plane/control/tenant/<tenant>/profile/native/zone/<id>`; or a quarantined batch, by
+        /// the Host's id and the batch's digest `permguard audit hosts` prints:
+        /// `plane/audit/quarantine/<host_id>/sha256:<hex>`.
         #[arg(long)]
         resource: String,
         /// Who answers for the hold.
@@ -2424,7 +2756,7 @@ pub struct StreamArgs {
     /// The stream's type, as `host streams list` names it.
     pub stream_type: String,
     /// The stream's resource, in the Host API's grammar, such as
-    /// `plane/data/zone/<zone>/ledger/<ledger>`.
+    /// `plane/data/tenant/<tenant>/profile/native/zone/<zone>/ledger/<ledger>`.
     #[arg(long)]
     pub resource: String,
 }
@@ -2439,34 +2771,34 @@ pub enum StreamsAction {
     List,
     /// Print the producer's and the consumers' frontiers of one stream.
     #[command(
-        after_help = "Examples:\n  permguard host streams frontier data decisions --resource plane/data/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams frontier data events --resource plane/data/zone/z1/ledger/l1 -o json"
+        after_help = "Examples:\n  permguard host streams frontier data decisions --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams frontier data events --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1 -o json"
     )]
     Frontier(StreamArgs),
     /// Print the key spans each run of one stream is signed under.
     #[command(
-        after_help = "Examples:\n  permguard host streams signers data decisions --resource plane/data/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams signers data events --resource plane/data/zone/z1/ledger/l1 -o json"
+        after_help = "Examples:\n  permguard host streams signers data decisions --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams signers data events --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1 -o json"
     )]
     Signers(StreamArgs),
     /// Print the run history of one stream.
     #[command(
         after_help = "Each run, open or ended, how far it was sealed and acknowledged, and what it still holds.
 
-Examples:\n  permguard host streams runs data decisions --resource plane/data/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams runs data events --resource plane/data/zone/z1/ledger/l1 -o json"
+Examples:\n  permguard host streams runs data decisions --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams runs data events --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1 -o json"
     )]
     Runs(StreamArgs),
     /// Print who one stream is shipped to and how far each subscription acknowledged.
     #[command(
-        after_help = "Examples:\n  permguard host streams subscriptions data decisions --resource plane/data/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams subscriptions data events --resource plane/data/zone/z1/ledger/l1 -o json"
+        after_help = "Examples:\n  permguard host streams subscriptions data decisions --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams subscriptions data events --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1 -o json"
     )]
     Subscriptions(StreamArgs),
     /// Print the durable gaps of one stream: each run whose prefix retention deleted.
     #[command(
-        after_help = "Examples:\n  permguard host streams gaps data decisions --resource plane/data/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams gaps data events --resource plane/data/zone/z1/ledger/l1 -o json"
+        after_help = "Examples:\n  permguard host streams gaps data decisions --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams gaps data events --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1 -o json"
     )]
     Gaps(StreamArgs),
     /// Print the retained prefix anchors of one stream.
     #[command(
-        after_help = "Examples:\n  permguard host streams anchors data decisions --resource plane/data/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams anchors data events --resource plane/data/zone/z1/ledger/l1 -o json"
+        after_help = "Examples:\n  permguard host streams anchors data decisions --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1\n  permguard --host-endpoint grpcs://host.example:9443 host streams anchors data events --resource plane/data/tenant/application/profile/native/zone/z1/ledger/l1 -o json"
     )]
     Anchors(StreamArgs),
 }
@@ -2496,21 +2828,20 @@ Examples:\n  permguard host identity provision --volume /var/lib/permguard\n  pe
 Examples:\n  permguard host identity show\n  permguard --host-endpoint grpcs://host.example:9443 host identity show -o json"
     )]
     Show,
-    /// Prove a peer Host identity and compare its first fingerprint.
+    /// Prove the Control Plane at a Peer API and print the Host identity its proof binds.
     #[command(
-        after_help = "Examples:\n  permguard host identity verify https://peer.example:9443 --fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  permguard host identity verify grpcs://peer.example:9443 --fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -o json"
+        after_help = "This Host opens a `prove` session to the address with its own token: the server's attestation and its first-contact proof must name the identifier, under the authorities the Authority Plane publishes. Nothing is pinned.\n\nExamples:\n  permguard host identity verify https://cp.billing.example:5445 --identifier permguard://acme.com/global/eu-west-1/control-plane/billing\n  permguard host identity verify https://cp.billing.example:5445 --identifier permguard://acme.com/global/eu-west-1/control-plane/billing --fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -o json"
     )]
     Verify {
-        /// The peer Host listener.
+        /// The Control Plane's Peer API, `https://<host>:<port>`.
         url: String,
-        /// The SHA-256 fingerprint expected out of band.
+        /// The Control Plane expected there, `permguard://…/control-plane/<name>`.
         #[arg(long)]
-        fingerprint: String,
-    },
-    /// Maintain the local pre-enrollment pin store.
-    Pin {
-        #[command(subcommand)]
-        action: PinAction,
+        identifier: String,
+        /// The Host identity's first fingerprint expected out of band: refused when the one
+        /// proved differs.
+        #[arg(long)]
+        fingerprint: Option<String>,
     },
     /// Rotate the identity key to the next epoch: the current key signs the succession.
     #[command(
@@ -2533,75 +2864,26 @@ Examples:\n  permguard host identity show\n  permguard --host-endpoint grpcs://h
     },
 }
 
-/// `permguard host identity pin …`: local trust established before enrollment.
-#[derive(Debug, Subcommand)]
-pub enum PinAction {
-    /// Add or exactly replay one endpoint and Host identity pin.
-    #[command(
-        after_help = "Examples:\n  permguard host identity pin add https://peer.example:9443 --host-id 0198f2aa-0000-7000-8000-000000000001 --fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  permguard host identity pin add grpcs://peer.example:9443 --host-id 0198f2aa-0000-7000-8000-000000000001 --fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -o json"
-    )]
-    Add {
-        /// The peer Host listener URL.
-        url: String,
-        /// The peer Host identity UUID.
-        #[arg(long)]
-        host_id: String,
-        /// The pinned epoch-1 identity fingerprint.
-        #[arg(long)]
-        fingerprint: String,
-    },
-    /// List the local pins.
-    #[command(
-        after_help = "Examples:\n  permguard host identity pin list\n  permguard host identity pin list -o json"
-    )]
-    List,
-    /// Remove one exact endpoint and Host identity pin.
-    #[command(
-        after_help = "Examples:\n  permguard host identity pin remove https://peer.example:9443 --host-id 0198f2aa-0000-7000-8000-000000000001\n  permguard host identity pin remove grpcs://peer.example:9443 --host-id 0198f2aa-0000-7000-8000-000000000001 -o json"
-    )]
-    Remove {
-        /// The peer Host listener URL.
-        url: String,
-        /// The peer Host identity UUID.
-        #[arg(long)]
-        host_id: String,
-    },
-}
-
-/// `permguard host members …`: enrollment and membership lifecycle operations.
+/// `permguard host members …`: grants and the memberships' lifecycle.
 #[derive(Debug, Subcommand)]
 pub enum MembersAction {
-    /// Manage one-time invitations.
-    Invite {
-        #[command(subcommand)]
-        action: InviteAction,
-    },
-    /// Join a coordinator using the private invitation handoff file.
+    /// The grants of a Control Plane's space: who may join it, inside what, and how a join is
+    /// approved.
     #[command(
-        after_help = "Examples:\n  permguard --token-file invitation.json host members join https://coordinator.example:9443 --pin-fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  permguard --token-file invitation.json host members join grpcs://coordinator.example:9443 --pin-fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -o json"
+        after_help = "--space names the Control Plane's space the grants are of, by its identifier: the token's resource; required."
     )]
-    Join {
-        /// The coordinator Host listener URL.
-        coordinator_url: String,
-        /// The coordinator epoch-1 fingerprint received out of band; without it an exact local
-        /// pin for the canonical URL and Host id is required.
-        #[arg(long)]
-        pin_fingerprint: Option<String>,
-        /// The member name: lowercase letters, digits, `-`, `_`, `.`.
-        #[arg(long)]
-        name: Option<String>,
-        /// A group of the member; repeat for several.
-        #[arg(long = "group", value_name = "GROUP")]
-        groups: Vec<String>,
+    Grants {
+        #[command(subcommand)]
+        action: GrantsAction,
     },
     /// List pending enrollment requests.
     #[command(
-        after_help = "Examples:\n  permguard host members pending\n  permguard host members pending -o json"
+        after_help = "Examples:\n  permguard host members pending --space permguard://acme.com/global/eu-west-1/control-plane/billing\n  permguard host members pending -o json"
     )]
     Pending,
     /// Approve and optionally narrow a pending membership.
     #[command(
-        after_help = "Examples:\n  permguard host members approve 0198f2aa-0000-7000-8000-000000000002 --expected-revision 1\n  permguard host members approve 0198f2aa-0000-7000-8000-000000000002 --expected-revision 1 --narrow narrow.json -o json"
+        after_help = "Examples:\n  permguard host members approve --space permguard://acme.com/global/eu-west-1/control-plane/billing 0198f2aa-0000-7000-8000-000000000002 --expected-revision 1\n  permguard host members approve 0198f2aa-0000-7000-8000-000000000002 --expected-revision 1 --narrow narrow.json -o json"
     )]
     Approve {
         /// The membership UUID.
@@ -2627,7 +2909,7 @@ pub enum MembersAction {
     },
     /// Rename a member or change its groups.
     #[command(
-        after_help = "Examples:\n  permguard host members record 0198f2aa-0000-7000-8000-000000000002 --expected-revision 2 --name dp-eu-1\n  permguard host members record 0198f2aa-0000-7000-8000-000000000002 --expected-revision 2 --group eu --group payments -o json"
+        after_help = "Examples:\n  permguard host members record --space permguard://acme.com/global/eu-west-1/control-plane/billing 0198f2aa-0000-7000-8000-000000000002 --expected-revision 2 --name dp-eu-1\n  permguard host members record 0198f2aa-0000-7000-8000-000000000002 --expected-revision 2 --group eu --group payments -o json"
     )]
     Record {
         /// The UUID of one of the member's memberships.
@@ -2644,17 +2926,25 @@ pub enum MembersAction {
     },
     /// Reject a pending membership.
     #[command(
-        after_help = "Examples:\n  permguard host members reject 0198f2aa-0000-7000-8000-000000000002 --expected-revision 1 --reason declined\n  permguard host members reject 0198f2aa-0000-7000-8000-000000000002 --expected-revision 1 --reason declined -o json"
+        after_help = "Examples:\n  permguard host members reject --space permguard://acme.com/global/eu-west-1/control-plane/billing 0198f2aa-0000-7000-8000-000000000002 --expected-revision 1 --reason declined\n  permguard host members reject 0198f2aa-0000-7000-8000-000000000002 --expected-revision 1 --reason declined -o json"
     )]
     Reject(MemberChangeArgs),
-    /// List memberships.
+    /// List memberships — every one, or a page at a time, in the order of their ids.
     #[command(
-        after_help = "Examples:\n  permguard host members list\n  permguard host members list -o json"
+        after_help = "Examples:\n  permguard host members list --space permguard://acme.com/global/eu-west-1/control-plane/billing\n  permguard host members list --page-size 50\n  permguard host members list --page-size 50 --page-token <next_page_token>\n  permguard host members list -o json"
     )]
-    List,
+    List {
+        /// One page of at most this many memberships, 1 to 1000. Absent, with no --page-token:
+        /// every membership, every page read.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=1000))]
+        page_size: Option<u32>,
+        /// The page after the one that answered this `next_page_token`.
+        #[arg(long, value_name = "TOKEN")]
+        page_token: Option<String>,
+    },
     /// Get one membership.
     #[command(
-        after_help = "Examples:\n  permguard host members get 0198f2aa-0000-7000-8000-000000000002\n  permguard host members get 0198f2aa-0000-7000-8000-000000000002 -o json"
+        after_help = "Examples:\n  permguard host members get --space permguard://acme.com/global/eu-west-1/control-plane/billing 0198f2aa-0000-7000-8000-000000000002\n  permguard host members get 0198f2aa-0000-7000-8000-000000000002 -o json"
     )]
     Get {
         /// The membership UUID.
@@ -2673,17 +2963,17 @@ pub enum MembersAction {
     },
     /// Suspend a membership.
     #[command(
-        after_help = "Examples:\n  permguard host members suspend 0198f2aa-0000-7000-8000-000000000002 --expected-revision 2 --reason maintenance\n  permguard host members suspend 0198f2aa-0000-7000-8000-000000000002 --expected-revision 2 --reason maintenance -o json"
+        after_help = "Examples:\n  permguard host members suspend --space permguard://acme.com/global/eu-west-1/control-plane/billing 0198f2aa-0000-7000-8000-000000000002 --expected-revision 2 --reason maintenance\n  permguard host members suspend 0198f2aa-0000-7000-8000-000000000002 --expected-revision 2 --reason maintenance -o json"
     )]
     Suspend(MemberChangeArgs),
     /// Resume a membership.
     #[command(
-        after_help = "Examples:\n  permguard host members resume 0198f2aa-0000-7000-8000-000000000002 --expected-revision 3 --reason restored\n  permguard host members resume 0198f2aa-0000-7000-8000-000000000002 --expected-revision 3 --reason restored -o json"
+        after_help = "Examples:\n  permguard host members resume --space permguard://acme.com/global/eu-west-1/control-plane/billing 0198f2aa-0000-7000-8000-000000000002 --expected-revision 3 --reason restored\n  permguard host members resume 0198f2aa-0000-7000-8000-000000000002 --expected-revision 3 --reason restored -o json"
     )]
     Resume(MemberChangeArgs),
     /// Fence a membership and all its sessions.
     #[command(
-        after_help = "Examples:\n  permguard host members fence 0198f2aa-0000-7000-8000-000000000002 --expected-revision 4 --reason compromised\n  permguard host members fence 0198f2aa-0000-7000-8000-000000000002 --expected-revision 4 --reason compromised -o json"
+        after_help = "Examples:\n  permguard host members fence --space permguard://acme.com/global/eu-west-1/control-plane/billing 0198f2aa-0000-7000-8000-000000000002 --expected-revision 4 --reason compromised\n  permguard host members fence 0198f2aa-0000-7000-8000-000000000002 --expected-revision 4 --reason compromised -o json"
     )]
     Fence(MemberChangeArgs),
     /// Revoke a membership through plan/run.
@@ -2698,7 +2988,7 @@ pub enum MembersAction {
     },
     /// List live task sessions for one member, or for all members.
     #[command(
-        after_help = "Examples:\n  permguard host members sessions\n  permguard host members sessions 0198f2aa-0000-7000-8000-000000000002"
+        after_help = "Examples:\n  permguard host members sessions\n  permguard host members sessions 0198f2aa-0000-7000-8000-000000000002\n  permguard host members sessions --space permguard://acme.com/global/eu-west-1/control-plane/billing"
     )]
     Sessions {
         /// An optional membership UUID; absent means every membership.
@@ -2706,7 +2996,7 @@ pub enum MembersAction {
     },
     /// Prove a member now or schedule its next inbound proof.
     #[command(
-        after_help = "Examples:\n  permguard host members verify 0198f2aa-0000-7000-8000-000000000002\n  permguard host members verify 0198f2aa-0000-7000-8000-000000000002 -o json"
+        after_help = "Examples:\n  permguard host members verify --space permguard://acme.com/global/eu-west-1/control-plane/billing 0198f2aa-0000-7000-8000-000000000002\n  permguard host members verify 0198f2aa-0000-7000-8000-000000000002 -o json"
     )]
     Verify {
         /// The membership UUID.
@@ -2727,55 +3017,94 @@ pub struct MemberChangeArgs {
     pub reason: String,
 }
 
-/// One-time invitation operations.
+/// `permguard host members grants …` (`req1-iam-community.md` Grants and delegation).
 #[derive(Debug, Subcommand)]
-pub enum InviteAction {
-    /// Create a one-time invitation and print its private versioned handoff once.
+pub enum GrantsAction {
+    /// Make a grant: the instances under an identifier prefix may join, inside its selector.
     #[command(
-        after_help = "A membership covers one plane: its selector is `host`, `plane/<p>`, `plane/<p>/zone/<zone id>` or `plane/<p>/zone/<zone id>/ledger/<ledger id>`, optionally ending in `/*`, zones and ledgers by id (`permguard zones list`, `permguard ledgers list`).\nEvery task must fall inside it, so a member that both mirrors policies (`policy.mirror`, under `plane/control/...`) and ships decisions or events (`decisions.ship`, `events.ship`, under `plane/data/...`) holds two memberships: one invitation, join and approval each.\n\nExamples:\n  permguard host members invite create --selector \"plane/control/zone/01a02b7b-e9e8-73c2-9aa9-a95039e7bdf6/*\" --tasks mirror.json --name dp-1\n  permguard host members invite create --selector \"plane/data/zone/01a02b7b-e9e8-73c2-9aa9-a95039e7bdf6/*\" --tasks ship.json --name dp-1\n  permguard --host-endpoint https://localhost:15444 host members invite create --selector \"plane/data/*\" --tasks ship.json --coordinator-address https://iam.internal:5444"
+        after_help = "A grant with no parent lies inside the selector of your own `members.grant`; one under a parent (--parent) keeps within it on every dimension: tasks, selector, prefix, expiry, approval, assurance, limits and depth. `automatic` approval needs --auto-approve-limit and --expires; a join beyond the limit waits for an operator, one beyond --max-instances is refused.\n\nExamples:\n  permguard --host-endpoint https://cp-host:5444 host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing create --prefix permguard://acme.com/global/eu-west-1/data-plane/ --selector \"plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*\" --tasks mirror.json --approval automatic --auto-approve-limit 4 --expires 2027-12-31T00:00:00Z\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing create --prefix permguard://acme.com/global/eu-west-1/data-plane/ --selector \"plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*\" --tasks ship.json --approval automatic --auto-approve-limit 4 --expires 2027-12-31T00:00:00Z\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing create --prefix permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --selector \"plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*\" --tasks ship.json --approval manual -o json"
     )]
     Create {
-        /// The widest resource the member may receive, in one plane: `host`, `plane/<p>`,
-        /// `plane/<p>/zone/<zone id>` or `plane/<p>/zone/<zone id>/ledger/<ledger id>`,
-        /// optionally ending in `/*`; zones and ledgers by id.
+        /// Whom it admits: an identifier prefix ending with `/`, or one identifier.
+        #[arg(long)]
+        prefix: String,
+        /// What its members may reach, in the native form below the tenant.
         #[arg(long)]
         selector: String,
         /// A closed JSON array of membership tasks.
         #[arg(long, value_name = "FILE")]
         tasks: PathBuf,
-        /// The invitation expiry as an RFC 3339 instant.
+        /// `automatic`: a join inside the grant approved at once, within its limit; or `manual`.
+        #[arg(long)]
+        approval: String,
+        /// With `automatic`: the joins approved at once, shared by every grant under it.
+        #[arg(long)]
+        auto_approve_limit: Option<u64>,
+        /// A join beyond it is refused outright.
+        #[arg(long)]
+        max_instances: Option<u64>,
+        /// The levels of grants its lineage may hold from it down: 1, no grant of a grant.
+        #[arg(long)]
+        max_depth: Option<u64>,
+        /// Its expiry, an RFC 3339 instant; required with `automatic`.
         #[arg(long)]
         expires: Option<String>,
-        /// The member epoch-1 fingerprint expected out of band.
-        #[arg(long)]
-        expect_fingerprint: Option<String>,
-        /// The minimum assurance profile the member must prove.
+        /// The least assurance a member's Host declares: `development`, `production` or
+        /// `regulated`.
         #[arg(long)]
         min_assurance: Option<String>,
-        /// The member name: lowercase letters, digits, `-`, `_`, `.`.
+        /// The grant it is made under, one of yours.
         #[arg(long)]
-        name: Option<String>,
-        /// A group of the member; repeat for several.
-        #[arg(long = "group", value_name = "GROUP")]
-        groups: Vec<String>,
-        /// Where the members reach this Host, `https://host:port`, when not where this command
-        /// reached it (a port-forward, a bastion): the address the handoff names.
-        #[arg(long, value_name = "URL")]
-        coordinator_address: Option<String>,
+        parent: Option<String>,
     },
-    /// List invitations without revealing their tokens.
+    /// List the space's grants, a page at a time.
     #[command(
-        after_help = "Examples:\n  permguard host members invite list\n  permguard host members invite list -o json"
+        after_help = "Examples:\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing list\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing list --status active -o json"
     )]
-    List,
-    /// Revoke one unused invitation.
+    List {
+        /// `active`, `suspended`, `revoked` or `expired`; every status when absent.
+        #[arg(long)]
+        status: Option<String>,
+        /// The grants a page holds: 100 when absent, at most 1 000.
+        #[arg(long)]
+        page_size: Option<u32>,
+        /// Where the page starts: the `next_page_token` of the page before.
+        #[arg(long)]
+        page_token: Option<String>,
+    },
+    /// Get one grant.
     #[command(
-        after_help = "Examples:\n  permguard host members invite revoke 0198f2aa-0000-7000-8000-000000000003\n  permguard host members invite revoke 0198f2aa-0000-7000-8000-000000000003 -o json"
+        after_help = "Examples:\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing get 0198f2aa-0000-7000-8000-000000000033\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing get 0198f2aa-0000-7000-8000-000000000033 -o json"
     )]
-    Revoke {
-        /// The invitation UUID.
+    Get {
+        /// The grant UUID.
         id: String,
     },
+    /// Suspend a grant: it, every grant and every membership under it serve nothing until resumed.
+    #[command(
+        after_help = "Examples:\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing suspend 0198f2aa-0000-7000-8000-000000000033 --expected-revision 1\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing suspend 0198f2aa-0000-7000-8000-000000000033 -o json"
+    )]
+    Suspend(GrantChangeArgs),
+    /// Resume a suspended grant.
+    #[command(
+        after_help = "Examples:\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing resume 0198f2aa-0000-7000-8000-000000000033 --expected-revision 2\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing resume 0198f2aa-0000-7000-8000-000000000033 -o json"
+    )]
+    Resume(GrantChangeArgs),
+    /// Revoke a grant for good, with every grant and membership under it.
+    #[command(
+        after_help = "Examples:\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing revoke 0198f2aa-0000-7000-8000-000000000033 --expected-revision 2\n  permguard host members grants --space permguard://acme.com/global/eu-west-1/control-plane/billing revoke 0198f2aa-0000-7000-8000-000000000033 -o json"
+    )]
+    Revoke(GrantChangeArgs),
+}
+
+/// Arguments shared by grants suspend, resume and revoke.
+#[derive(Debug, Args)]
+pub struct GrantChangeArgs {
+    /// The grant UUID.
+    pub id: String,
+    /// The grant revision read by the operator.
+    #[arg(long)]
+    pub expected_revision: Option<u64>,
 }
 
 /// Two-step membership revocation.
@@ -2783,7 +3112,7 @@ pub enum InviteAction {
 pub enum MemberRevokeAction {
     /// Plan a membership revocation and write its private confirmation file.
     #[command(
-        after_help = "Examples:\n  permguard host members revoke plan 0198f2aa-0000-7000-8000-000000000002 --reason retired --out revoke.json\n  permguard host members revoke plan 0198f2aa-0000-7000-8000-000000000002 --reason retired --out revoke.json -o json"
+        after_help = "Examples:\n  permguard host members revoke plan 0198f2aa-0000-7000-8000-000000000002 --reason retired --out revoke.json\n  permguard host members revoke plan 0198f2aa-0000-7000-8000-000000000002 --space permguard://acme.com/global/eu-west-1/control-plane/billing --reason moved --out revoke.json -o json"
     )]
     Plan {
         /// The membership UUID.
@@ -2800,7 +3129,7 @@ pub enum MemberRevokeAction {
     },
     /// Run a planned membership revocation.
     #[command(
-        after_help = "Examples:\n  permguard host members revoke run 0198f2aa-0000-7000-8000-000000000002 --confirm-file revoke.json\n  permguard host members revoke run 0198f2aa-0000-7000-8000-000000000002 --confirm-file revoke.json -o json"
+        after_help = "Examples:\n  permguard host members revoke run 0198f2aa-0000-7000-8000-000000000002 --confirm-file revoke.json\n  permguard host members revoke run 0198f2aa-0000-7000-8000-000000000002 --space permguard://acme.com/global/eu-west-1/control-plane/billing --confirm-file revoke.json -o json"
     )]
     Run {
         /// The membership UUID.
@@ -2815,21 +3144,15 @@ pub enum MemberRevokeAction {
 /// serves, whose zone keys it holds and to which it ships its evidence.
 #[derive(Debug, Subcommand)]
 pub enum MemberControlAction {
-    /// Move this Host to another `control` coordinator once its streams have drained.
+    /// Move this Host to the `control` coordinator its configuration names now, once its streams
+    /// have drained.
     ///
-    /// The new invitation is checked first, as a join would; every stream then ships until its
-    /// subscriptions acknowledged it, the coordinator in force is revoked and the new one joined.
+    /// Every stream ships until its subscriptions acknowledged it, the coordinator in force is
+    /// revoked and the new one joined, inside its grants.
     #[command(
-        after_help = "Examples:\n  permguard host members control replace --invitation invitation.json --pin-fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --reason \"moved to eu-2\"\n  permguard host members control replace --invitation invitation.json --reason \"moved to eu-2\" --drain-timeout 300 -o json"
+        after_help = "The new coordinator is the Control Plane the space follows, `dataPlane.control`, once its configuration names the new one.\n\nExamples:\n  permguard host members control replace --reason \"moved to eu-2\"\n  permguard host members control replace --space permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --reason \"moved to eu-2\" --drain-timeout 300 -o json"
     )]
     Replace {
-        /// The new coordinator's private invitation handoff file.
-        #[arg(long, value_name = "FILE")]
-        invitation: PathBuf,
-        /// The new coordinator's epoch-1 fingerprint received out of band; without it an exact
-        /// local pin for its URL and Host id is required.
-        #[arg(long)]
-        pin_fingerprint: Option<String>,
         /// The accountable reason, recorded with each revocation.
         #[arg(long)]
         reason: String,
@@ -2840,12 +3163,6 @@ pub enum MemberControlAction {
         /// Revoke even with a stream still behind, its records kept in the trail.
         #[arg(long)]
         abandon_unshipped: bool,
-        /// The member name: lowercase letters, digits, `-`, `_`, `.`.
-        #[arg(long)]
-        name: Option<String>,
-        /// A group of the member; repeat for several.
-        #[arg(long = "group", value_name = "GROUP")]
-        groups: Vec<String>,
     },
     /// End every `control` membership this Host holds, its coordinator asked.
     ///
@@ -2894,15 +3211,16 @@ pub enum ResetAction {
 pub enum RestoreAction {
     /// Plan the restore and write the plan to `--out` for the run to confirm.
     #[command(
-        after_help = "It proves the fence, scans the volume and opens its keys.
+        after_help = "It proves the fence, scans the volume, every space and each space's tenants, and opens its keys.
 
 Examples:
   permguard restore plan --volume /var/lib/permguard --mode dr --reason \"region lost\" --out restore.plan
   permguard restore plan --volume ./volume --mode forensic --reason audit --out restore.plan -o json"
     )]
     Plan {
-        /// `dr` keeps the Host and starts a new incarnation; `forensic` is never served; `clone`
-        /// makes a new Host of the snapshot's data.
+        /// `dr` keeps the Host and its spaces and starts a new incarnation, its Authority and
+        /// Control Planes serving once `restore reconcile` has run; `forensic` is never served;
+        /// `clone` makes a new Host, which starts none of the snapshot's spaces.
         #[arg(long, value_parser = ["dr", "forensic", "clone"])]
         mode: String,
         /// Why, printable: kept in the plan.
@@ -2925,16 +3243,72 @@ Examples:
         #[arg(long, value_name = "FILE")]
         confirm_file: Option<PathBuf>,
     },
+    /// Replay the security mutations past a `dr` snapshot from the Audit Plane, offline.
+    ///
+    /// Each space the restore left awaiting takes its trails' records past the snapshot's
+    /// `security_seq`, verified by their seals, and its Plane serves once reconciled.
+    #[command(
+        after_help = "The trails are read at the Audit Plane the Platform Plane names, and at each in its history, with the configured credential (`audit.read` on `plane/audit/*`). A missing number, a fork, a trail without the snapshot's checkpoint or a record no registered type decodes leaves that space not ready, and the others are still settled; an Audit Plane restored or gone leaves it `recovery_uncertain`, which only --accept-risk with --operator settles, as `risk_accepted`, never as reconciled; under `regulated` --accept-risk records a plan, which another operator approves with `restore reconcile approve <plan> --operator <name>`. On `postgresql-s3` name the server's configuration with --server-config: the Host's lease is taken as the fence while it runs.
+
+Examples:
+  permguard restore reconcile --volume /var/lib/permguard --server-config /etc/permguard/config.yml
+  permguard restore reconcile --volume ./volume --keys host-operations.json -o json
+  permguard restore reconcile --volume ./volume --accept-risk \"the Audit Plane was lost\" --operator mario
+  permguard restore reconcile approve 01a26437-4af8-7cdf-a862-9ef8d58f9abf --volume ./volume --operator lucia
+  permguard restore reconcile --server-config /etc/permguard/config.yml",
+        args_conflicts_with_subcommands = true
+    )]
+    Reconcile {
+        /// Approve a plan to accept a space's risk, under `regulated`.
+        #[command(subcommand)]
+        approve: Option<ReconcileAction>,
+        /// A `host.operations` key document kept apart from the volume (`host keys bundle export`),
+        /// beside the volume's own keys, for seals signed after the snapshot: only the keys a
+        /// binding of the Host's identity attests count. Repeated.
+        #[arg(long, value_name = "FILE")]
+        keys: Vec<PathBuf>,
+        /// Settle a space whose completeness cannot be proved as `risk_accepted`, saying why:
+        /// recorded with the operator's name, never shown as reconciled.
+        #[arg(long, value_name = "REASON", requires = "operator")]
+        accept_risk: Option<String>,
+        /// Who accepts the risk, recorded with it.
+        #[arg(long, value_name = "NAME", requires = "accept_risk")]
+        operator: Option<String>,
+    },
+}
+
+/// `permguard restore reconcile …`, offline.
+#[derive(Debug, Subcommand)]
+pub enum ReconcileAction {
+    /// Approve, as a second operator, a plan `--accept-risk` recorded under dual control.
+    ///
+    /// The space is settled as `risk_accepted`, both operators recorded, and its next epoch
+    /// opened.
+    #[command(
+        after_help = "Under `regulated` accepting the risk of a restore takes `operations.dual_control`: the operator who planned it cannot approve it.
+
+Examples:
+  permguard restore reconcile approve 01a26437-4af8-7cdf-a862-9ef8d58f9abf --volume ./volume --operator lucia
+  permguard restore reconcile approve 01a26437-4af8-7cdf-a862-9ef8d58f9abf --server-config /etc/permguard/config.yml --operator lucia -o json"
+    )]
+    Approve {
+        /// The plan `restore reconcile --accept-risk` answered.
+        plan: String,
+        /// Who approves it: never the operator who planned it.
+        #[arg(long, value_name = "NAME")]
+        operator: String,
+    },
 }
 
 /// `permguard backup …` (TC-3), offline.
 #[derive(Debug, Subcommand)]
 pub enum BackupVerifyAction {
-    /// Check the snapshot at `--volume` against its manifest.
+    /// Check the snapshot at `--volume`, or the database and the bucket `--server-config` names,
+    /// against its manifest.
     #[command(
-        after_help = "`consistent` when every file is the one the manifest binds, `crash_consistent` (exit 2) when any differs.
+        after_help = "`consistent` when every file, row and object is the one the manifest binds, `crash_consistent` (exit 2) when any differs.
 
-Examples:\n  permguard backup verify --volume /mnt/snapshot --manifest manifest.cose --bundle bundle.json --pin sha256:ab12…\n  permguard backup verify --volume ./snapshot --manifest manifest.txt --bundle bundle.json --pin sha256:ab12… -o json"
+Examples:\n  permguard backup verify --volume /mnt/snapshot --manifest manifest.cose --bundle bundle.json --pin sha256:ab12…\n  permguard backup verify --server-config restored.yml --manifest manifest.txt --bundle bundle.json --pin sha256:ab12… -o json"
     )]
     Verify {
         /// The snapshot's manifest: its COSE_Sign1 bytes, or their base64url text as `host backup
@@ -2959,16 +3333,13 @@ pub enum MigrateAction {
 
 Examples:\n  permguard migrate plan --volume /var/lib/permguard --subsystem audit --backup snap-2026-10-25 --out migrate.plan\n  permguard migrate plan --volume ./volume --subsystem keys --backup snap-1 --out migrate.plan -o json")]
     Plan {
-        /// `keys`, `audit`, `decisions` or `events`.
+        /// `keys`, `audit`, `decisions` or `events`; each is refused, saying why: this release is a
+        /// first setup and reads none of the stores of before they migrated.
         #[arg(long, value_parser = ["keys", "audit", "decisions", "events"])]
         subsystem: String,
         /// The external backup taken before the migration, as the operator names it.
         #[arg(long)]
         backup: String,
-        /// Where the legacy data is, when it moved: `<ring>=<directory>` for `keys` (repeated),
-        /// a directory for `audit` and `decisions`.
-        #[arg(long, value_name = "LOCATION")]
-        legacy: Vec<String>,
         /// Where the plan is written: a new file, readable by its owner only.
         #[arg(long, value_name = "FILE")]
         out: PathBuf,
@@ -3001,7 +3372,7 @@ Examples:\n  permguard migrate import --volume /var/lib/permguard --server-confi
     /// Return a committed migration to its old generation, when the new one is as the commit
     /// left it.
     #[command(
-        after_help = "Examples:\n  permguard migrate rollback --volume /var/lib/permguard --subsystem audit-legacy\n  permguard migrate rollback --volume ./volume --subsystem keys -o json"
+        after_help = "Examples:\n  permguard migrate rollback --volume /var/lib/permguard --subsystem keys-host-operations\n  permguard migrate rollback --volume ./volume --subsystem keys-host-operations -o json"
     )]
     Rollback {
         /// The subsystem, as `migrate status` names it.
@@ -3017,13 +3388,16 @@ pub enum EvidenceAction {
     #[command(
         after_help = "Each anchor with the range it covers; a stream type the Host does not serve, and one that does not hold the ledger, are said so. A ledger none of its streams holds, ids that name nothing or are swapped, is `not_found`, exit 64; zones and ledgers are given by id.
 
-Examples:\n  permguard evidence anchors 0198f3bb-0000-7000-8000-000000000002 0198f3bb-0000-7000-8000-000000000003\n  permguard --host-endpoint grpcs://host.example:9443 evidence anchors 0198f3bb-0000-7000-8000-000000000002 0198f3bb-0000-7000-8000-000000000003 -o json"
+Examples:\n  permguard evidence --space permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 anchors 0198f3bb-0000-7000-8000-000000000002 0198f3bb-0000-7000-8000-000000000003\n  permguard --host-endpoint https://host.example:5444 evidence anchors 0198f3bb-0000-7000-8000-000000000002 0198f3bb-0000-7000-8000-000000000003 --tenant application -o json"
     )]
     Anchors {
         /// The zone, by id.
         zone: String,
         /// The ledger, by id.
         ledger: String,
+        /// The zone's tenant: `application` when left out, or a UUID.
+        #[arg(long, value_name = "TENANT")]
+        tenant: Option<String>,
     },
     /// Rotate the cursor root of an evidence store on `postgresql-s3`, the servers stopped.
     ///
@@ -3049,9 +3423,10 @@ pub enum ReclaimAction {
     /// Creates the drain Job of each retained claim above the replicas, and deletes a claim only
     /// when its Job printed a drain receipt that verifies under the member's pin the coordinator
     /// holds and the coordinator's frontier acknowledges every stream it names. Prints one JSON
-    /// line per claim; `--host-endpoint` names the coordinator's Host listener.
+    /// line per claim; `--host-endpoint` names the coordinator's Host listener, `--space` the
+    /// Control Plane whose side coordinates the group.
     #[command(
-        after_help = "Examples:\n  permguard --host-endpoint https://pg-permguard-control-plane-host:5444 reclaim run --selector app.kubernetes.io/instance=pg,app.kubernetes.io/component=data-plane,permguard.com/group=billing --job-template /etc/permguard-reclaim/job.json\n  permguard --host-endpoint https://coordinator.example:5444 --tls-ca-file ca.crt --tls-cert-file operator.crt --tls-key-file operator.key reclaim run --namespace permguard --kube-api https://127.0.0.1:6443 --kube-token-file token --kube-ca kube-ca.crt --selector permguard.com/group=billing --job-template job.json"
+        after_help = "Examples:\n  permguard --host-endpoint https://pg-permguard-control-plane-host:5444 reclaim run --selector app.kubernetes.io/instance=pg,app.kubernetes.io/component=data-plane,permguard.com/group=billing --job-template /etc/permguard-reclaim/job.json\n  permguard --host-endpoint https://coordinator.example:5444 --tls-ca-file ca.crt --tls-cert-file operator.crt --tls-key-file operator.key reclaim --space permguard://acme.com/global/eu-west-1/control-plane/main run --namespace permguard --kube-api https://127.0.0.1:6443 --kube-token-file token --kube-ca kube-ca.crt --selector permguard.com/group=billing --job-template job.json"
     )]
     Run(ReclaimRun),
 }
@@ -3087,6 +3462,43 @@ pub enum GcAction {
         #[command(subcommand)]
         action: GcObjectsAction,
     },
+    /// A deleted tenant's data on the Control Plane, leaving its tombstone.
+    Tenant {
+        #[command(subcommand)]
+        action: GcTenantAction,
+    },
+}
+
+/// `permguard gc tenant …`, under `gc.manage` on `plane/control/tenant/<tenant>/*`: the last step
+/// of deleting a tenant on a Control Plane; toward the Authority Plane's space, under `gc.manage`
+/// on `plane/authority/tenant/<tenant>`, its tokens revoked and its service accounts deleted.
+#[derive(Debug, Subcommand)]
+pub enum GcTenantAction {
+    /// Plan the deletion, changing nothing, and write the plan to a new owner-only file.
+    #[command(
+        after_help = "It prints what the deletion removes. Refused deletion_incomplete unless the tenant is fenced deleting, its fence in force, every participant replica cleaned or excluded (tenants fence status), and it holds no zone and no hold; the fixed tenants administration and application are never deleted.
+
+Examples:\n  permguard gc tenant plan --tenant 0198f2aa-0000-7000-8000-000000000077 --out tenant.plan\n  permguard gc tenant plan --tenant 0198f2aa-0000-7000-8000-000000000077 --out tenant.plan -o json"
+    )]
+    Plan {
+        /// The tenant, a UUID.
+        #[arg(long)]
+        tenant: String,
+        /// A new owner-only file that receives the plan.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+    },
+    /// Delete the tenant: its tombstone first, then its data, and print what was removed.
+    #[command(
+        after_help = "Every condition of the plan is checked again in the catalog's own transaction; the tombstone refuses every zone created under the tenant from then (tenant_deleted).
+
+Examples:\n  permguard gc tenant run --confirm-file tenant.plan\n  permguard gc tenant run --confirm-file tenant.plan -o json"
+    )]
+    Run {
+        /// The plan file `plan` wrote.
+        #[arg(long, value_name = "FILE")]
+        confirm_file: PathBuf,
+    },
 }
 
 /// `permguard gc objects …`, under `gc.manage` on the Control Plane, a zone or a ledger of it.
@@ -3099,6 +3511,9 @@ pub enum GcObjectsAction {
 Examples:\n  permguard gc objects plan --out gc.plan\n  permguard gc objects plan --zone 0198f3bb-0000-7000-8000-000000000002 --out gc.plan -o json"
     )]
     Plan {
+        /// The tenant of `--zone`: `application` when left out, or a UUID.
+        #[arg(long, value_name = "TENANT", requires = "zone")]
+        tenant: Option<String>,
         /// Only this zone, by id, as `zones list` prints it.
         #[arg(long, alias = "zone-id")]
         zone: Option<String>,
@@ -3166,41 +3581,59 @@ Examples:\n  permguard host backup prepare --token-out backup.token\n  permguard
     List,
 }
 
-/// `permguard authority …`: the Authority Plane's service accounts, keys and tokens.
+/// `permguard authority …`: the Authority Plane's service accounts, keys, tokens and trusted
+/// authorities.
 #[derive(Debug, Subcommand)]
 pub enum AuthorityAction {
-    /// The service accounts: list, show, create, update, suspend, resume, delete.
+    /// The service accounts of each tenant: list, show, create, update, suspend, resume, delete.
     ServiceAccounts {
         #[command(subcommand)]
         action: ServiceAccountsAction,
-    },
-    /// An account's scopes, replaced whole.
-    Scopes {
-        #[command(subcommand)]
-        action: ScopesAction,
     },
     /// An account's access keys: a secret is written once to a new file, never printed.
     Keys {
         #[command(subcommand)]
         action: KeysOfAccountAction,
     },
-    /// The token in use: its account, access key, scopes, `jti` and expiry, never the token.
+    /// Who the token toward a destination names, and the roles of the caller's own entry behind it.
     #[command(
-        after_help = "Examples:\n  permguard authority whoami\n  permguard authority whoami -o json"
+        after_help = "Needs no right of its own: every principal with an entry reads it, even one whose entry gives it nothing toward the Authority Plane, whose token there reads only that entry.\n\nExamples:\n  permguard authority whoami\n  permguard authority whoami --resource permguard://acme.com/global/eu-west-1/control-plane/billing -o json"
     )]
-    Whoami,
+    Whoami {
+        /// The destination's identifier, a Plane's or a Host's; the Authority Plane when absent.
+        #[arg(long, value_name = "IDENTIFIER")]
+        resource: Option<String>,
+    },
+    /// The rights table at runtime, and the first administrator given offline.
+    Rights {
+        #[command(subcommand)]
+        action: RightsAction,
+    },
+    /// The built-in roles, listed and read, none written.
+    Roles {
+        #[command(subcommand)]
+        action: RolesAction,
+    },
+    /// The changes `operations.dual_control` holds, read and approved by a second principal.
+    Plans {
+        #[command(subcommand)]
+        action: AuthorityPlansAction,
+    },
     /// Obtain, forget or revoke the configured client's token.
     #[command(
         args_conflicts_with_subcommands = true,
         subcommand_negates_reqs = true,
         after_help = "A new token is written to a new file only its owner reads.
 
-Examples:\n  permguard authority token --out ~/.permguard/cli/token\n  permguard authority token --scope decision.evaluate --lifetime 600 --out token.jwt\n  permguard authority token forget\n  permguard authority token revoke"
+Examples:\n  permguard authority token --out ~/.permguard/cli/token\n  permguard authority token --resource permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --scope decision.evaluate --lifetime 600 --out token.jwt\n  permguard authority token forget\n  permguard authority token revoke"
     )]
     Token {
         #[command(subcommand)]
         action: Option<TokenAction>,
-        /// The operations asked, comma or space separated, narrowing the account's.
+        /// The destination's identifier, a Plane's or a Host's; the Authority Plane when absent.
+        #[arg(long, value_name = "IDENTIFIER")]
+        resource: Option<String>,
+        /// The operations asked, comma or space separated, narrowing what the rights give.
         #[arg(long)]
         scope: Option<String>,
         /// Seconds, within the profile's maximum; an hour when absent.
@@ -3214,6 +3647,12 @@ Examples:\n  permguard authority token --out ~/.permguard/cli/token\n  permguard
     Tokens {
         #[command(subcommand)]
         action: TokensAction,
+    },
+    /// The authorities trusted to attest identifiers: list, show, set, disable, enable, retire,
+    /// export, apply.
+    Attestations {
+        #[command(subcommand)]
+        action: AttestationsAction,
     },
     /// A new access key for `admin`, offline, the server stopped: the way in when every key is
     /// lost.
@@ -3230,95 +3669,87 @@ Examples:\n  permguard authority token --out ~/.permguard/cli/token\n  permguard
 /// `permguard authority service-accounts …`.
 #[derive(Debug, Subcommand)]
 pub enum ServiceAccountsAction {
-    /// List the accounts with their status, keys and scopes.
+    /// List the accounts with their status and keys, every tenant's the caller reads unless
+    /// `--tenant` names one.
     #[command(
-        after_help = "Examples:\n  permguard authority service-accounts list\n  permguard authority service-accounts list -o json"
+        after_help = "Examples:\n  permguard authority service-accounts list\n  permguard authority service-accounts list --tenant application -o json"
     )]
-    List,
+    List {
+        /// Only this tenant's accounts.
+        #[arg(long)]
+        tenant: Option<String>,
+    },
     /// Show one account.
     #[command(
-        after_help = "Examples:\n  permguard authority service-accounts get billing\n  permguard authority service-accounts get admin -o json"
+        after_help = "Examples:\n  permguard authority service-accounts get billing --tenant application\n  permguard authority service-accounts get admin --tenant administration -o json"
     )]
     Get {
         /// The account's name.
         name: String,
+        /// The account's tenant.
+        #[arg(long)]
+        tenant: String,
     },
-    /// Create an account, with its first scopes.
+    /// Create an account in a tenant, whose rights the rights table gives.
     #[command(
-        after_help = "Examples:\n  permguard authority service-accounts create billing --scope decision.evaluate,event.submit@plane/data/*\n  permguard authority service-accounts create pusher --description \"CI policy push\" --scope policy.push@plane/control/zone/<zone-id>/*"
+        after_help = "Examples:\n  permguard authority service-accounts create billing --tenant application\n  permguard authority service-accounts create pusher --tenant application --description \"CI policy push\""
     )]
     Create {
-        /// The account's name: lower case letters, digits and `-`, unique.
+        /// The account's name: lower case letters, digits and `-`, unique within its tenant.
         name: String,
+        /// The account's tenant.
+        #[arg(long)]
+        tenant: String,
         /// What the account is for, in a few words.
         #[arg(long, default_value = "")]
         description: String,
-        /// `<operations>@<selector>`, the operations comma separated; repeated for each scope.
-        #[arg(long = "scope", value_name = "OPS@SELECTOR")]
-        scopes: Vec<String>,
     },
     /// Change an account's description.
     #[command(
-        after_help = "Examples:\n  permguard authority service-accounts update billing --description \"billing service\"\n  permguard authority service-accounts update billing --description batch -o json"
+        after_help = "Examples:\n  permguard authority service-accounts update billing --tenant application --description \"billing service\"\n  permguard authority service-accounts update billing --tenant application --description batch -o json"
     )]
     Update {
         /// The account's name.
         name: String,
+        /// The account's tenant.
+        #[arg(long)]
+        tenant: String,
         /// Its new description.
         #[arg(long)]
         description: String,
     },
     /// Suspend an account: it obtains no token, and every token it holds is refused.
     #[command(
-        after_help = "Examples:\n  permguard authority service-accounts suspend billing\n  permguard authority service-accounts suspend billing -o json"
+        after_help = "Examples:\n  permguard authority service-accounts suspend billing --tenant application\n  permguard authority service-accounts suspend billing --tenant application -o json"
     )]
     Suspend {
         /// The account's name.
         name: String,
+        /// The account's tenant.
+        #[arg(long)]
+        tenant: String,
     },
     /// Resume a suspended account.
     #[command(
-        after_help = "Examples:\n  permguard authority service-accounts resume billing\n  permguard authority service-accounts resume billing -o json"
+        after_help = "Examples:\n  permguard authority service-accounts resume billing --tenant application\n  permguard authority service-accounts resume billing --tenant application -o json"
     )]
     Resume {
         /// The account's name.
         name: String,
+        /// The account's tenant.
+        #[arg(long)]
+        tenant: String,
     },
     /// Delete an account, its keys and every token of it.
     #[command(after_help = "`admin` is never deleted.
 
-Examples:\n  permguard authority service-accounts delete billing\n  permguard authority service-accounts delete billing -o json")]
+Examples:\n  permguard authority service-accounts delete billing --tenant application\n  permguard authority service-accounts delete billing --tenant application -o json")]
     Delete {
         /// The account's name.
         name: String,
-    },
-}
-
-/// `permguard authority scopes …`.
-#[derive(Debug, Subcommand)]
-pub enum ScopesAction {
-    /// An account's scopes.
-    #[command(
-        after_help = "Examples:\n  permguard authority scopes get billing\n  permguard authority scopes get billing -o json"
-    )]
-    Get {
-        /// The account's name.
-        name: String,
-    },
-    /// Set an account's scopes, replaced whole.
-    #[command(
-        after_help = "Examples:\n  permguard authority scopes set billing --scope decision.evaluate@plane/data/*\n  permguard authority scopes set billing --scope decision.evaluate@plane/data/zone/<zone-id>/* --revoke-tokens"
-    )]
-    Set {
-        /// The account's name.
-        name: String,
-        /// `<operations>@<selector>`, the operations comma separated; repeated for each scope.
-        #[arg(long = "scope", value_name = "OPS@SELECTOR")]
-        scopes: Vec<String>,
-        /// Revoke every live token of the account; those holding a scope the change removes are
-        /// revoked without it.
+        /// The account's tenant.
         #[arg(long)]
-        revoke_tokens: bool,
+        tenant: String,
     },
 }
 
@@ -3327,19 +3758,25 @@ pub enum ScopesAction {
 pub enum KeysOfAccountAction {
     /// An account's access keys, never a secret.
     #[command(
-        after_help = "Examples:\n  permguard authority keys list billing\n  permguard authority keys list billing -o json"
+        after_help = "Examples:\n  permguard authority keys list billing --tenant application\n  permguard authority keys list billing --tenant application -o json"
     )]
     List {
         /// The account's name.
         name: String,
+        /// The account's tenant.
+        #[arg(long)]
+        tenant: String,
     },
     /// Create an access key, its secret written once to a new owner-only file.
     #[command(
-        after_help = "Examples:\n  permguard authority keys create billing --secret-out billing.key\n  permguard authority keys create billing --secret-out billing.key --expires 2027-01-01T00:00:00Z"
+        after_help = "Examples:\n  permguard authority keys create billing --tenant application --secret-out billing.key\n  permguard authority keys create billing --tenant application --secret-out billing.key --expires 2027-01-01T00:00:00Z"
     )]
     Create {
         /// The account's name.
         name: String,
+        /// The account's tenant.
+        #[arg(long)]
+        tenant: String,
         /// The new file the access key and its secret key are written to, owner-only.
         #[arg(long, value_name = "FILE")]
         secret_out: PathBuf,
@@ -3349,7 +3786,7 @@ pub enum KeysOfAccountAction {
     },
     /// Delete an access key, and every token it obtained.
     #[command(
-        after_help = "Examples:\n  permguard authority keys delete billing pgak_ABCDEFGHIJKLMNOPQRST\n  permguard authority keys delete billing pgak_ABCDEFGHIJKLMNOPQRST -o json"
+        after_help = "Examples:\n  permguard authority keys delete billing pgak_ABCDEFGHIJKLMNOPQRST --tenant application\n  permguard authority keys delete billing pgak_ABCDEFGHIJKLMNOPQRST --tenant application -o json"
     )]
     Delete {
         /// The account's name.
@@ -3357,6 +3794,317 @@ pub enum KeysOfAccountAction {
         /// The access key, `pgak_…`.
         #[arg(value_name = "ACCESS_KEY")]
         key: String,
+        /// The account's tenant.
+        #[arg(long)]
+        tenant: String,
+    },
+}
+
+/// The plan of a change `operations.dual_control` holds (`regulated`): asked without one, the
+/// change is planned and refused, naming the plan another principal approves.
+#[derive(Debug, Clone, Default, clap::Args)]
+pub struct PlanArgs {
+    /// The plan another principal approved for this very change (`permguard authority plans
+    /// approve <plan>`).
+    #[arg(long, value_name = "PLAN")]
+    pub plan: Option<String>,
+}
+
+/// `permguard authority rights …`: the rights table, at runtime; its first administrator offline.
+#[derive(Debug, Subcommand)]
+pub enum RightsAction {
+    /// Every entry, each destination with its scopes, and the table's revision.
+    #[command(
+        after_help = "Examples:\n  permguard authority rights list\n  permguard authority rights list --identifier permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 -o json"
+    )]
+    List {
+        /// An identifier or a prefix: the entries that match it, longest first.
+        #[arg(long, value_name = "ID-OR-PREFIX")]
+        identifier: Option<String>,
+    },
+    /// The entry whose key is exactly the one given, with its destinations.
+    #[command(
+        after_help = "Examples:\n  permguard authority rights get permguard://acme.com/global/eu-west-1/application/orders\n  permguard authority rights get permguard://acme.com/global/eu-west-1/data-plane/ -o json"
+    )]
+    Get {
+        /// The entry's key: an identifier, or a prefix ending with `/`.
+        identifier: String,
+    },
+    /// Replace the scopes of one destination of an entry, made when absent.
+    #[command(
+        after_help = "A moved Data Plane gets its new Control Plane only through a barrier: --barrier stopped, every replica stopped, or --barrier expired --expire-after <duration> [--max-session <duration>]. Under `operations.dual_control` `--barrier stopped` takes --plan, which another principal approved (`permguard authority plans approve`).
+
+Examples:\n  permguard authority rights set permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia --resource permguard://acme.com/global/eu-west-1/control-plane/billing --scope \"ledger-manager,ledger-pusher@plane/control/tenant/application/profile/native/*\"\n  permguard authority rights set permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --resource permguard://acme.com/global/eu-west-1/control-plane/payments --scope \"data-plane-member@plane/control/tenant/application/profile/native/zone/<zone id>/*\" --barrier expired --expire-after 1h"
+    )]
+    Set {
+        /// The entry's key: an identifier, or a prefix ending with `/`.
+        identifier: String,
+        /// The destination: a Plane's or a Host's identifier, or a prefix of them.
+        #[arg(long, value_name = "DESTINATION")]
+        resource: String,
+        /// `<roles>@<selector>`, roles comma separated; repeat for each selector.
+        #[arg(long = "scope", value_name = "ROLES@SELECTOR", required = true)]
+        scopes: Vec<String>,
+        /// The revision of the entry's owner the change is made against.
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        /// For a moved Data Plane: `stopped` or `expired`.
+        #[arg(long, value_parser = ["stopped", "expired"])]
+        barrier: Option<String>,
+        /// With `--barrier expired`: the Data Plane's `dataPlane.mirrors.expire_after`, a duration
+        /// such as 90s, 30m or 1h, or seconds.
+        #[arg(long, value_name = "DURATION", requires = "barrier", value_parser = duration)]
+        expire_after: Option<std::time::Duration>,
+        /// With `--barrier expired`: the longest session lease of its memberships at the old
+        /// Control Plane, a duration; an hour when absent.
+        #[arg(long, value_name = "DURATION", requires = "barrier", value_parser = duration)]
+        max_session: Option<std::time::Duration>,
+        #[command(flatten)]
+        plan: PlanArgs,
+    },
+    /// Remove one destination of an entry, or the entry, printing what applies after it.
+    #[command(
+        after_help = "Examples:\n  permguard authority rights delete permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --resource permguard://acme.com/global/eu-west-1/control-plane/billing\n  permguard authority rights delete permguard://acme.com/global/eu-west-1/application/tenants/application/invoices --allow-widen"
+    )]
+    Delete {
+        /// The entry's key: an identifier, or a prefix ending with `/`.
+        identifier: String,
+        /// The destination removed; the whole entry when absent.
+        #[arg(long, value_name = "DESTINATION")]
+        resource: Option<String>,
+        /// The revision of the entry's owner the change is made against.
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        /// Apply a removal that lets a shorter entry or destination give what the removed one did not.
+        #[arg(long)]
+        allow_widen: bool,
+    },
+    /// Which entry and destination apply to an identifier, and what a token would carry.
+    #[command(
+        after_help = "Examples:\n  permguard authority rights explain permguard://acme.com/global/eu-west-1/application/orders --resource permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01\n  permguard authority rights explain permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia --resource permguard://acme.com/global/eu-west-1/control-plane/billing -o json"
+    )]
+    Explain {
+        /// The identifier.
+        identifier: String,
+        /// The destination asked.
+        #[arg(long, value_name = "DESTINATION")]
+        resource: String,
+    },
+    /// Write the table but the built-in `admin` entry, with its revision, to a new file.
+    #[command(
+        after_help = "Examples:\n  permguard authority rights export --out rights.yaml\n  permguard authority rights export --out rights.yaml -o json"
+    )]
+    Export {
+        /// The new file the table is written to.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+    },
+    /// Apply a file `export` wrote, in one change, against its revision.
+    #[command(
+        after_help = "Examples:\n  permguard authority rights apply --file rights.yaml --dry-run\n  permguard authority rights apply --file rights.yaml --prune --allow-widen"
+    )]
+    Apply {
+        /// The file `export` wrote.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        /// Remove an entry the file lacks; never the built-in `admin` entry.
+        #[arg(long)]
+        prune: bool,
+        /// Print the difference and apply nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Apply a removal that widens what another entry or destination gives.
+        #[arg(long)]
+        allow_widen: bool,
+    },
+    /// Give the first administrator the Authority Plane's rights, offline, every replica stopped.
+    #[command(
+        after_help = "Examples:\n  permguard authority rights bootstrap --volume /var/lib/permguard --authority acme-ca.yml --identifier permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario\n  permguard authority rights bootstrap --server-config /etc/permguard/authority-plane.yml --identifier permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario"
+    )]
+    Bootstrap {
+        /// The stopped server's configuration, on `postgresql-s3`, in place of --volume.
+        #[arg(long, value_name = "FILE")]
+        server_config: Option<PathBuf>,
+        /// The identity given the rights: `…/authority-plane/tenants/administration/identity/<name>`.
+        #[arg(long, value_name = "IDENTIFIER")]
+        identifier: String,
+        /// The authority that attests it, as `attestations set` reads it.
+        #[arg(long, value_name = "FILE")]
+        authority: Option<PathBuf>,
+    },
+}
+
+/// `permguard authority roles …`: the built-in roles.
+#[derive(Debug, Subcommand)]
+pub enum RolesAction {
+    /// Every built-in role with its operations and class.
+    #[command(
+        after_help = "Examples:\n  permguard authority roles list\n  permguard authority roles list -o json"
+    )]
+    List,
+    /// One built-in role.
+    #[command(
+        after_help = "Examples:\n  permguard authority roles get ledger-manager\n  permguard authority roles get authority-admin -o json"
+    )]
+    Get {
+        /// The role's name.
+        role: String,
+    },
+}
+
+/// `permguard authority plans …`: the changes `operations.dual_control` holds.
+#[derive(Debug, Subcommand)]
+pub enum AuthorityPlansAction {
+    /// One plan: the change it holds, its planner and its approvals.
+    #[command(
+        after_help = "Examples:\n  permguard authority plans get 0198f2aa00007000800000000000004a\n  permguard authority plans get 0198f2aa00007000800000000000004a -o json"
+    )]
+    Get {
+        /// The plan, as the refusal `plan_approvals_missing` named it.
+        plan: String,
+    },
+    /// Approve a plan: the caller is a principal other than its planner, holding the change's
+    /// operation on its owner.
+    #[command(
+        after_help = "Examples:\n  permguard authority plans approve 0198f2aa00007000800000000000004a\n  permguard authority plans approve 0198f2aa00007000800000000000004a -o json"
+    )]
+    Approve {
+        /// The plan, as the refusal `plan_approvals_missing` named it.
+        plan: String,
+    },
+}
+
+/// `permguard authority attestations …`: the authorities, the platform's or one tenant's.
+#[derive(Debug, Subcommand)]
+pub enum AttestationsAction {
+    /// The authorities of one owner, or every owner's for a platform caller naming none.
+    #[command(
+        after_help = "Examples:\n  permguard authority attestations list\n  permguard authority attestations list --tenant application -o json"
+    )]
+    List {
+        /// The tenant owning them; the platform's when absent.
+        #[arg(long)]
+        tenant: Option<String>,
+    },
+    /// One authority, with its owner's revision.
+    #[command(
+        after_help = "Examples:\n  permguard authority attestations get acme-ca\n  permguard authority attestations get corporate-ca --tenant application -o json"
+    )]
+    Get {
+        /// The authority's `id`.
+        id: String,
+        /// The tenant owning it; the platform's when absent.
+        #[arg(long)]
+        tenant: Option<String>,
+    },
+    /// Set one authority, new or replaced, from a file whose anchor, CRL and first bundle files are sent.
+    #[command(
+        after_help = "Examples:\n  permguard authority attestations set --file acme-ca.yml\n  permguard authority attestations set --file acme-spire.yml\n  permguard authority attestations set --file acme-ca.yml --expected-revision 6 --allow-widen"
+    )]
+    Set {
+        /// The authority: `id`, `format`, `prefixes`; for `x509`, `anchor: { file }` and an optional `crl`; for `spiffe`, `trust_domain`, `bundle: { url, profile, endpoint_spiffe_id, initial, max_age }` or a fixed root as `anchor`, and `map`.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        /// The tenant owning it; the platform's when absent.
+        #[arg(long)]
+        tenant: Option<String>,
+        /// The owner's revision the change is made against.
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        /// Let a shorter authority attest what a prefix taken away covered.
+        #[arg(long)]
+        allow_widen: bool,
+        #[command(flatten)]
+        plan: PlanArgs,
+    },
+    /// Disable an authority: it attests nothing and keeps its prefixes.
+    #[command(
+        after_help = "Examples:\n  permguard authority attestations disable acme-ca\n  permguard authority attestations disable acme-ca --expected-revision 7 -o json"
+    )]
+    Disable {
+        /// The authority's `id`.
+        id: String,
+        /// The tenant owning it; the platform's when absent.
+        #[arg(long)]
+        tenant: Option<String>,
+        /// The owner's revision the change is made against.
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        #[command(flatten)]
+        plan: PlanArgs,
+    },
+    /// Make a disabled authority active again.
+    #[command(
+        after_help = "Examples:\n  permguard authority attestations enable acme-ca\n  permguard authority attestations enable acme-ca --expected-revision 8 -o json"
+    )]
+    Enable {
+        /// The authority's `id`.
+        id: String,
+        /// The tenant owning it; the platform's when absent.
+        #[arg(long)]
+        tenant: Option<String>,
+        /// The owner's revision the change is made against.
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        #[command(flatten)]
+        plan: PlanArgs,
+    },
+    /// Retire an authority for good: its `id` is never used again.
+    #[command(
+        after_help = "Examples:\n  permguard authority attestations retire legacy-ca\n  permguard authority attestations retire legacy-ca --release --allow-widen"
+    )]
+    Retire {
+        /// The authority's `id`.
+        id: String,
+        /// The tenant owning it; the platform's when absent.
+        #[arg(long)]
+        tenant: Option<String>,
+        /// Release its prefixes, so a shorter authority may attest what they covered.
+        #[arg(long)]
+        release: bool,
+        /// Let a shorter authority attest what a released prefix covered.
+        #[arg(long)]
+        allow_widen: bool,
+        /// The owner's revision the change is made against.
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        #[command(flatten)]
+        plan: PlanArgs,
+    },
+    /// Write one owner's authorities, their certificates whole, to a new file.
+    #[command(
+        after_help = "Examples:\n  permguard authority attestations export --out platform-authorities.yaml\n  permguard authority attestations export --out application.yaml --tenant application"
+    )]
+    Export {
+        /// The new file the authorities are written to.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+        /// The tenant owning them; the platform's when absent.
+        #[arg(long)]
+        tenant: Option<String>,
+    },
+    /// Set every authority of an exported file, against its revision.
+    #[command(
+        after_help = "Examples:\n  permguard authority attestations apply --file platform-authorities.yaml --dry-run\n  permguard authority attestations apply --file platform-authorities.yaml --prune"
+    )]
+    Apply {
+        /// The file `export` wrote.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        /// The tenant owning them; the platform's when absent.
+        #[arg(long)]
+        tenant: Option<String>,
+        /// Retire, never delete, an authority of the owner the file lacks.
+        #[arg(long)]
+        prune: bool,
+        /// Answer what would change, changing nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Let a shorter authority attest what a prefix taken away covered.
+        #[arg(long)]
+        allow_widen: bool,
+        #[command(flatten)]
+        plan: PlanArgs,
     },
 }
 
@@ -3383,12 +4131,15 @@ Examples:\n  permguard authority token revoke\n  permguard authority token revok
 pub enum TokensAction {
     /// The tokens issued, never a token.
     #[command(
-        after_help = "Examples:\n  permguard authority tokens list --account billing\n  permguard authority tokens list --status invalid -o json"
+        after_help = "Examples:\n  permguard authority tokens list --tenant application --account billing\n  permguard authority tokens list --status invalid -o json"
     )]
     List {
-        /// Only the tokens of this account.
-        #[arg(long)]
+        /// Only the tokens of this account, with `--tenant`.
+        #[arg(long, requires = "tenant")]
         account: Option<String>,
+        /// The account's tenant.
+        #[arg(long, requires = "account")]
+        tenant: Option<String>,
         /// Only the tokens in this status: `valid`, `invalid` or `suspended`.
         #[arg(long)]
         status: Option<String>,
@@ -3419,4 +4170,156 @@ Examples:\n  permguard host grants bootstrap --volume /var/lib/permguard --finge
         #[arg(long)]
         fingerprint: String,
     },
+}
+
+/// `permguard audit …` (`req1-iam-community.md` Audit reads).
+#[derive(Debug, Subcommand)]
+pub enum AuditPlaneAction {
+    /// The tenant's trails: Host, space, class, resource, digest, last sequence and checkpoint.
+    #[command(
+        after_help = "Examples:\n  permguard audit trails --tenant application\n  permguard audit trails --tenant administration -o json"
+    )]
+    Trails {
+        /// The tenant: `administration`, `application` or a UUID.
+        #[arg(long)]
+        tenant: String,
+        /// The page after the one that answered this token.
+        #[arg(long)]
+        page_token: Option<String>,
+    },
+    /// One page of a trail, in order.
+    ///
+    /// `--zone` keeps the records that name it, a view that does not verify alone.
+    #[command(
+        after_help = "Examples:\n  permguard audit records --tenant application --trail sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  permguard audit records --tenant application --trail sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --from 1797096425 --limit 100"
+    )]
+    Records {
+        /// The tenant: `administration`, `application` or a UUID.
+        #[arg(long)]
+        tenant: String,
+        /// The trail's digest, as `audit trails` gives it.
+        #[arg(long)]
+        trail: String,
+        /// Only the records that name this zone, by its id: a view that does not verify alone.
+        #[arg(long, alias = "zone-id")]
+        zone: Option<String>,
+        /// The earliest record time, seconds since the epoch, inclusive.
+        #[arg(long)]
+        from: Option<u64>,
+        /// The latest record time, seconds since the epoch, inclusive.
+        #[arg(long)]
+        to: Option<u64>,
+        /// Where the page starts, as the page before answered it.
+        #[arg(long)]
+        cursor: Option<String>,
+        /// Records a page carries: 1 to 1000, 100 when left out.
+        #[arg(long)]
+        limit: Option<u32>,
+    },
+    /// The whole trail with its checkpoints, which verifies on its own, written to a file.
+    #[command(
+        after_help = "Examples:\n  permguard audit export --tenant application --trail sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --out trail.json\n  permguard audit export --tenant administration --trail sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --out host-trail.json"
+    )]
+    Export {
+        /// The tenant: `administration`, `application` or a UUID.
+        #[arg(long)]
+        tenant: String,
+        /// The trail's digest, as `audit trails` gives it.
+        #[arg(long)]
+        trail: String,
+        /// The file the export is written to; it must not exist.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// The records of every trail of the tenant that match, by time, then trail and sequence.
+    #[command(
+        after_help = "Examples:\n  permguard audit query --tenant application --zone 0198f2aa-0000-7000-8000-000000000010 --from 1797096425\n  permguard audit query --tenant application --class security --limit 1000"
+    )]
+    Query {
+        /// The tenant: `administration`, `application` or a UUID.
+        #[arg(long)]
+        tenant: String,
+        /// Only the trails of this Host.
+        #[arg(long)]
+        host: Option<String>,
+        /// Only the trails this space wrote, by its plane id.
+        #[arg(long)]
+        space: Option<String>,
+        /// Only the records that name this zone, by its id: a view that does not verify alone.
+        #[arg(long, alias = "zone-id")]
+        zone: Option<String>,
+        /// `security`, `operations` or `access`.
+        #[arg(long)]
+        class: Option<String>,
+        /// The earliest record time, seconds since the epoch, inclusive.
+        #[arg(long)]
+        from: Option<u64>,
+        /// The latest record time, seconds since the epoch, inclusive.
+        #[arg(long)]
+        to: Option<u64>,
+        /// Where the page starts, as the page before answered it.
+        #[arg(long)]
+        cursor: Option<String>,
+        /// Records a page carries: 1 to 1000, 100 when left out.
+        #[arg(long)]
+        limit: Option<u32>,
+    },
+    /// Each Host that ships here, or one: its trails, last contact, state, gaps and forks.
+    ///
+    /// Its state is `live`, `stale` after three `audit.ship_interval` without a contact, or
+    /// `dead` after `audit.host_dead_after`.
+    #[command(
+        after_help = "Examples:\n  permguard audit hosts\n  permguard audit hosts 01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+    )]
+    Hosts {
+        /// One Host, by its id.
+        host_id: Option<String>,
+        /// The page after the one that answered this token.
+        #[arg(long)]
+        page_token: Option<String>,
+    },
+}
+
+/// `permguard inventory …`.
+#[derive(Debug, Subcommand)]
+pub enum InventoryAction {
+    /// The partition by region, cluster, Host and space, or the infrastructure serving a tenant.
+    ///
+    /// Each cluster is a Control Plane and the spaces that follow it, as their memberships say;
+    /// an identifier whose spaces follow two Control Planes is flagged `cluster_split`. With
+    /// `--tenant`, the Control and Data Planes that hold or serve its zones, their Hosts, and its
+    /// usage by space and in all.
+    #[command(
+        after_help = "Examples:\n  permguard inventory show\n  permguard inventory show --region eu-west-1\n  permguard inventory show --tenant application -o json"
+    )]
+    Show {
+        /// One region of the partition only.
+        #[arg(long, conflicts_with = "tenant")]
+        region: Option<String>,
+        /// The infrastructure serving this tenant: `administration`, `application` or a UUID.
+        #[arg(long)]
+        tenant: Option<String>,
+    },
+    /// One Host's last report, its endpoints, its last contact and its state: `live`, `stale` or
+    /// `dead`.
+    #[command(
+        after_help = "Examples:\n  permguard inventory host 01a26437-4af8-7cdf-a862-9ef8d58f9abf\n  permguard inventory host 01a26437-4af8-7cdf-a862-9ef8d58f9abf -o json"
+    )]
+    Host {
+        /// The Host's `host_id`, a UUID.
+        host_id: String,
+    },
+}
+
+/// `permguard platform …`.
+#[derive(Debug, Subcommand)]
+pub enum PlatformAction {
+    /// The Platform Plane's document: the Authority, Audit and Inventory Plane it names.
+    ///
+    /// Each with where it is reached, the Audit and Inventory Planes before them, read only, and
+    /// the document's digest.
+    #[command(
+        after_help = "Examples:\n  permguard platform show\n  permguard --platform-endpoint https://platform.acme.com:11443 platform show -o json"
+    )]
+    Show,
 }

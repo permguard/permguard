@@ -17,8 +17,8 @@ use tonic::{Request, Response, Status};
 use permguard_core::{ApiError, Disclosure, ErrorClass};
 
 use super::http::EventFacade;
+use super::read::Scope;
 use super::read::{self, Filters};
-use super::store::Scope;
 use crate::v1::event_log_server::EventLog;
 use crate::v1::{
     EventCoverage, EventEndpoints, EventOffsets, GetEventConfigurationRequest,
@@ -147,12 +147,15 @@ impl EventLog for crate::served::Served<EventFacade> {
                 self.0.disclosure,
             ));
         }
+        let tenant = permguard_core::identifier::Tenant::named(Some(&asked.tenant))
+            .map_err(|error| status_of(&error, self.0.disclosure))?;
         // Resolved the same way the HTTP surface resolves it, so a reader gets one answer whichever
         // transport asked: a name and an identity address the same ledger, and a scope nobody holds
         // is a refusal rather than an empty answer.
         let scope = match self.0.gate(
             &actor,
             Scope::Tenant {
+                tenant,
                 zone: asked.zone,
                 ledger: asked.ledger,
             },
@@ -230,12 +233,15 @@ impl EventLog for crate::served::Served<EventFacade> {
             instance: filter(asked.instance),
             after,
         };
+        let tenant = permguard_core::identifier::Tenant::named(Some(&asked.tenant))
+            .map_err(|error| status_of(&error, self.0.disclosure))?;
         let (facade, zone, ledger, disclosure) =
             (self.0.clone(), asked.zone, asked.ledger, self.0.disclosure);
         let denied = self.0.clone();
         let document = tokio::task::spawn_blocking(move || {
             facade.signers_of(
                 &actor,
+                tenant,
                 &zone,
                 &ledger,
                 asked.from_seq,
@@ -365,6 +371,7 @@ impl EventLog for crate::served::Served<EventFacade> {
 /// Which records a request is asking for. A refusal is a typed one, so it reaches the caller with
 /// the class and code the REST list answers with.
 fn scope_of(asked: &ListRecordsRequest) -> Result<(Scope, &'static str), ApiError> {
+    let tenant = permguard_core::identifier::Tenant::named(Some(&asked.tenant))?;
     if !asked.producer.is_empty() && !asked.instance.is_empty() {
         if asked.zone.is_empty() || asked.ledger.is_empty() {
             return Err(ApiError::new(
@@ -376,6 +383,7 @@ fn scope_of(asked: &ListRecordsRequest) -> Result<(Scope, &'static str), ApiErro
 
         return Ok((
             Scope::Stream {
+                tenant,
                 zone: asked.zone.clone(),
                 ledger: asked.ledger.clone(),
                 class: match asked.producer_class.is_empty() {
@@ -398,6 +406,7 @@ fn scope_of(asked: &ListRecordsRequest) -> Result<(Scope, &'static str), ApiErro
 
     Ok((
         Scope::Tenant {
+            tenant,
             zone: asked.zone.clone(),
             ledger: asked.ledger.clone(),
         },

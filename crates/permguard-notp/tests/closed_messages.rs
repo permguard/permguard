@@ -284,12 +284,14 @@ fn test_a_ledger_listing_is_sorted_bounded_and_says_whether_it_is_complete() {
         zone_name: format!("{zone}-name"),
         ledger_id: ledger.to_owned(),
         ledger_name: format!("{ledger}-name"),
+        tenant: permguard_core::identifier::Tenant::Application,
     };
     for complete in [true, false] {
         let answer = ListLedgersAnswer {
             ledgers: vec![ledger("a", "1"), ledger("a", "2"), ledger("b", "1")],
             complete,
             deleted: None,
+            fences: None,
         };
         assert_eq!(
             ListLedgersAnswer::decode(&answer.encode().expect("encodes")).expect("decodes"),
@@ -307,6 +309,7 @@ fn test_a_ledger_listing_is_sorted_bounded_and_says_whether_it_is_complete() {
             ledgers,
             complete: true,
             deleted: None,
+            fences: None,
         };
         assert!(ListLedgersAnswer::decode(&answer.encode().expect("encodes")).is_err());
     }
@@ -329,6 +332,7 @@ fn a_listing_names_the_mirrored_ledgers_and_its_answer_the_deleted_ones() {
     let request = ListLedgersRequest {
         held: vec![ids("a", "1"), ids("a", "2")],
         after: None,
+        round: None,
     };
     let body = request.encode().expect("encodes");
     assert_eq!(ListLedgersRequest::decode(&body).expect("decodes"), request);
@@ -337,6 +341,7 @@ fn a_listing_names_the_mirrored_ledgers_and_its_answer_the_deleted_ones() {
     let paged = ListLedgersRequest {
         held: Vec::new(),
         after: Some(ids("a", "2")),
+        round: None,
     };
     assert_eq!(
         ListLedgersRequest::decode(&paged.encode().expect("encodes")).expect("decodes"),
@@ -393,7 +398,11 @@ fn a_listing_names_the_mirrored_ledgers_and_its_answer_the_deleted_ones() {
             .map(|at| ids("a", &format!("{at:06}")))
             .collect(),
     ] {
-        let request = ListLedgersRequest { held, after: None };
+        let request = ListLedgersRequest {
+            held,
+            after: None,
+            round: None,
+        };
         assert!(ListLedgersRequest::decode(&request.encode().expect("encodes")).is_err());
     }
 
@@ -401,6 +410,7 @@ fn a_listing_names_the_mirrored_ledgers_and_its_answer_the_deleted_ones() {
         ledgers: Vec::new(),
         complete: true,
         deleted: Some(vec![ids("a", "1")]),
+        fences: None,
     };
     assert_eq!(
         ListLedgersAnswer::decode(&answer.encode().expect("encodes")).expect("decodes"),
@@ -416,5 +426,93 @@ fn a_listing_names_the_mirrored_ledgers_and_its_answer_the_deleted_ones() {
             .expect("decodes")
             .deleted,
         None
+    );
+}
+
+/// Tenants: a round's first listing carries what the replica reports, the Data Plane, its space,
+/// its `expire_after` and the fences it holds, and its answer the fences of the tenants the
+/// session reaches; each ledger names its zone's tenant. Unsorted, repeated or malformed fences
+/// are refused.
+#[test]
+fn a_round_reports_its_fences_and_its_answer_carries_them() {
+    use permguard_core::fence::FenceState;
+    use permguard_core::identifier::Tenant;
+    use permguard_notp::{
+        Acknowledged, ListLedgersAnswer, ListLedgersRequest, ListedLedger, MirroredFence, Round,
+    };
+
+    let other = Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant");
+    let round = Round {
+        data_plane: "permguard://localhost/global/local/data-plane/dp-01".to_owned(),
+        plane_id: "0198f2aa-0000-7000-8000-000000000002".to_owned(),
+        expire_after: Some(300),
+        fences: vec![
+            Acknowledged {
+                tenant: Tenant::Application,
+                generation: 3,
+                cleaned: false,
+            },
+            Acknowledged {
+                tenant: other,
+                generation: 1,
+                cleaned: true,
+            },
+        ],
+    };
+    let request = ListLedgersRequest {
+        held: Vec::new(),
+        after: None,
+        round: Some(round.clone()),
+    };
+    assert_eq!(
+        ListLedgersRequest::decode(&request.encode().expect("encodes")).expect("decodes"),
+        request
+    );
+    let without = ListLedgersRequest {
+        round: Some(Round {
+            expire_after: None,
+            ..round.clone()
+        }),
+        ..request.clone()
+    };
+    assert_eq!(
+        ListLedgersRequest::decode(&without.encode().expect("encodes")).expect("decodes"),
+        without
+    );
+    let unsorted = ListLedgersRequest {
+        round: Some(Round {
+            fences: round.fences.iter().rev().cloned().collect(),
+            ..round
+        }),
+        ..request
+    };
+    assert!(ListLedgersRequest::decode(&unsorted.encode().expect("encodes")).is_err());
+
+    let answer = ListLedgersAnswer {
+        ledgers: vec![ListedLedger {
+            zone_id: "z".to_owned(),
+            zone_name: "billing".to_owned(),
+            ledger_id: "l".to_owned(),
+            ledger_name: "main".to_owned(),
+            tenant: other,
+        }],
+        complete: true,
+        deleted: None,
+        fences: Some(vec![
+            MirroredFence {
+                tenant: Tenant::Application,
+                state: FenceState::Open,
+                generation: 2,
+            },
+            MirroredFence {
+                tenant: other,
+                state: FenceState::Deleting,
+                generation: 1,
+            },
+        ]),
+    };
+    assert_eq!(
+        ListLedgersAnswer::decode(&answer.encode().expect("encodes")).expect("decodes"),
+        answer
     );
 }

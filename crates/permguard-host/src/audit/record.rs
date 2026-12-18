@@ -44,9 +44,15 @@ pub struct AuditRecord {
     pub phase: Option<String>,
     pub host_id: [u8; 16],
     pub boot_id: [u8; 16],
+    /// The space that acted, by its plane id; absent for the Host's own space
+    /// (`req1-iam-community.md` Host Space Capabilities: every record names the space).
+    pub plane_id: Option<[u8; 16]>,
     pub component: String,
     pub action: String,
     pub principal: String,
+    /// Who vouched for the principal: the issuer of the token that named it, beside it, since a
+    /// principal is the pair (`iss`, `sub`); absent for a subject no token named.
+    pub issuer: Option<String>,
     pub resource: String,
     pub target: Option<String>,
     pub outcome: String,
@@ -58,6 +64,21 @@ pub struct AuditRecord {
     /// Nanoseconds since the process started.
     pub monotonic_offset: u64,
     pub previous: Digest,
+    /// The Audit Plane the platform record the Host held named when the record was written:
+    /// what it is shipped to, and the only one that keeps it but past a handover
+    /// (`req1-iam-community.md` Audit Plane, Bound); absent while the Host held no record.
+    pub audit_plane: Option<String>,
+    /// The key that seals the record's trail when it was written: its purpose and its key set's
+    /// epoch (Audit Plane, Bound); absent on a trail no key seals.
+    pub key: Option<RecordKey>,
+}
+
+/// The key a record's trail is sealed with: its purpose, the `host.operations` key set, and the
+/// epoch of that set when the record was written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordKey {
+    pub purpose: String,
+    pub epoch: u64,
 }
 
 /// Why a record or a `META.cbor` did not read or write.
@@ -143,6 +164,19 @@ impl AuditRecord {
             (Value::Int(17), uint(self.monotonic_offset)?),
             (Value::Int(18), Value::Text(self.previous.to_string())),
         ]);
+        if let Some(issuer) = &self.issuer {
+            pairs.push((Value::Int(19), Value::Text(issuer.clone())));
+        }
+        if let Some(plane_id) = &self.plane_id {
+            pairs.push((Value::Int(20), Value::Bytes(plane_id.to_vec())));
+        }
+        if let Some(audit_plane) = &self.audit_plane {
+            pairs.push((Value::Int(21), Value::Text(audit_plane.clone())));
+        }
+        if let Some(key) = &self.key {
+            pairs.push((Value::Int(22), Value::Text(key.purpose.clone())));
+            pairs.push((Value::Int(23), uint(key.epoch)?));
+        }
         let bytes =
             cbor::encode(&Value::Map(pairs)).map_err(|e| RecordError::Cbor(e.to_string()))?;
         if bytes.len() > MAX_RECORD_BYTES {
@@ -168,7 +202,7 @@ impl AuditRecord {
 
     /// Reads a decoded record.
     pub fn from_value(value: Value) -> Result<Self> {
-        let mut map = Labelled::new(value, 18)?;
+        let mut map = Labelled::new(value, 23)?;
         let record = Self {
             trail: map.text(1)?,
             seq: map.uint(2)?,
@@ -176,9 +210,11 @@ impl AuditRecord {
             phase: map.optional_text(4)?,
             host_id: id16(map.bytes(5)?)?,
             boot_id: id16(map.bytes(6)?)?,
+            plane_id: map.optional_bytes(20)?.map(id16).transpose()?,
             component: map.text(7)?,
             action: map.text(8)?,
             principal: map.text(9)?,
+            issuer: map.optional_text(19)?,
             resource: map.text(10)?,
             target: map.optional_text(11)?,
             outcome: map.text(12)?,
@@ -188,6 +224,17 @@ impl AuditRecord {
             at: map.uint(16)?,
             monotonic_offset: map.uint(17)?,
             previous: map.digest(18)?,
+            audit_plane: map.optional_text(21)?,
+            key: match (map.optional_text(22)?, map.optional_uint(23)?) {
+                (None, None) => None,
+                (Some(purpose), Some(epoch)) => Some(RecordKey { purpose, epoch }),
+                _ => {
+                    return Err(RecordError::Malformed(
+                        "a record names a key's purpose without its epoch, or the reverse"
+                            .to_owned(),
+                    ));
+                }
+            },
         };
         map.finish()?;
         Ok(record)
@@ -306,6 +353,16 @@ impl Labelled {
         match self.take(label)? {
             Value::Int(value) if value >= 0 => Ok(value as u64),
             _ => Err(RecordError::Malformed(format!(
+                "label {label} is an unsigned integer"
+            ))),
+        }
+    }
+
+    pub(crate) fn optional_uint(&mut self, label: i64) -> Result<Option<u64>> {
+        match self.pairs.remove(&label) {
+            None => Ok(None),
+            Some(Value::Int(value)) if value >= 0 => Ok(Some(value as u64)),
+            Some(_) => Err(RecordError::Malformed(format!(
                 "label {label} is an unsigned integer"
             ))),
         }

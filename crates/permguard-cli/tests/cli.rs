@@ -13,6 +13,23 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+/// The binary, naming the Planes every command toward one names, by identifier
+/// (`req1-iam-community.md` CLI): the development ones; each test reaches them at the endpoint it
+/// gives.
+fn permguard() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_permguard"));
+    command
+        .env(
+            "PERMGUARD_CONTROL_PLANE",
+            "permguard://localhost/global/local/control-plane/local",
+        )
+        .env(
+            "PERMGUARD_DATA_PLANE",
+            "permguard://localhost/global/local/data-plane/local",
+        );
+    command
+}
+
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "permguard-cli-test-{name}-{}-{:?}",
@@ -25,7 +42,7 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn run(workdir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_permguard"))
+    permguard()
         .arg("-w")
         .arg(workdir)
         .args(args)
@@ -148,8 +165,9 @@ fn config_set_get_show_reset_round_trip() {
 
     let reset = run(&dir, &["config", "reset", "control-plane.endpoint"]);
     assert!(reset.status.success(), "{}", stderr(&reset));
+    // No default: an endpoint overrides resolution, and nothing stands in for it.
     let get = run(&dir, &["config", "get", "control-plane.endpoint"]);
-    assert!(stdout(&get).contains("127.0.0.1:6443"), "{}", stdout(&get));
+    assert_eq!(stdout(&get).trim(), "", "{}", stdout(&get));
 }
 
 #[test]
@@ -175,6 +193,63 @@ fn an_unknown_setting_is_a_usage_error() {
     let output = run(&dir, &["config", "get", "no.such.setting"]);
 
     assert_eq!(output.status.code(), Some(64), "{}", stderr(&output));
+}
+
+/// CL CLI, CL Configuration: the Authority Plane's address is gone with `auth.client.authority*`;
+/// a command line or an environment that still gives it is refused with what replaces it, the
+/// Platform Plane's address, never ignored or met with a generic parse error.
+#[test]
+fn the_authority_endpoint_is_refused_naming_the_platform_endpoint() {
+    let dir = scratch("authority-endpoint");
+    for args in [
+        &[
+            "--authority-endpoint",
+            "https://ap.acme.com:8443",
+            "zones",
+            "list",
+        ][..],
+        &[
+            "--authority-endpoint=https://ap.acme.com:8443",
+            "authority",
+            "whoami",
+        ][..],
+        &[
+            "-o",
+            "json",
+            "zones",
+            "list",
+            "--authority-endpoint",
+            "https://ap.acme.com:8443",
+        ][..],
+    ] {
+        let output = run(&dir, args);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        let said = stderr(&output);
+        assert!(said.contains("--authority-endpoint"), "{said}");
+        assert!(said.contains("--platform-endpoint"), "{said}");
+        assert!(said.contains("auth.client.platform_endpoint"), "{said}");
+    }
+    let output = permguard()
+        .arg("-w")
+        .arg(&dir)
+        .args(["zones", "list"])
+        .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
+        .env("PERMGUARD_AUTHORITY_ENDPOINT", "https://ap.acme.com:8443")
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("the binary runs");
+    assert_eq!(output.status.code(), Some(64), "{}", stderr(&output));
+    let said = stderr(&output);
+    assert!(said.contains("PERMGUARD_AUTHORITY_ENDPOINT"), "{said}");
+    assert!(said.contains("PERMGUARD_PLATFORM_ENDPOINT"), "{said}");
+    // The Platform Plane's own setting is no removed one.
+    let output = run(&dir, &["config", "get", "auth.client.platform_endpoint"]);
+    assert_ne!(output.status.code(), Some(64), "{}", stderr(&output));
 }
 
 // ---- the workspace, offline -----------------------------------------------------------------
@@ -350,7 +425,7 @@ fn one_policy_per_file_is_a_teams_choice_and_validate_honours_it() {
     assert!(valid.status.success(), "{}", stderr(&valid));
 
     // The environment states it too, over the file.
-    let from_environment = Command::new(env!("CARGO_BIN_EXE_permguard"))
+    let from_environment = permguard()
         .arg("-w")
         .arg(&dir)
         .arg("validate")
@@ -514,10 +589,8 @@ fn a_failed_checkout_leaves_the_configuration_unchanged() {
     let output = run(
         &dir,
         &[
-            "--control-endpoint",
-            "http://127.0.0.1:1",
             "checkout",
-            "nosuch/acme/main",
+            "nosuch/tenants/application/profile/native/zones/acme/ledgers/main",
         ],
     );
     assert!(!output.status.success(), "nothing listens there");
@@ -689,10 +762,46 @@ fn an_unreachable_server_is_an_error_not_a_hang_or_a_panic() {
     // Nothing listens on this port; the refusal must be clean on both transports, and it is the
     // world's, not the caller's: exit 69, class `unavailable`, as every other command says a plane
     // it cannot reach (BUG-0002).
-    for url in ["http://127.0.0.1:1", "grpc://127.0.0.1:1"] {
+    // The remote is named by its identifier and reached at its `--url`; its first contact is a
+    // proof, so it needs the anchor the proof is checked from, and under it a Plane is reached
+    // over TLS alone (D-1069).
+    let anchor = dir.join("anchor.pem");
+    std::fs::write(
+        &anchor,
+        permguard_host::x509::testing::Ca::new("acme.com", None).pem(),
+    )
+    .expect("the anchor");
+    let anchor = anchor.display().to_string();
+    let reference = "permguard://localhost/global/local/control-plane/local/tenants/application/profile/native/zones/acme/ledgers/main";
+    for url in ["https://127.0.0.1:1", "grpcs://127.0.0.1:1"] {
         for asked in [
-            vec!["remote", "add", "origin", url],
-            vec!["clone", &format!("{url}/acme/main"), "unreachable-clone"],
+            vec![
+                "--platform-anchor",
+                &anchor,
+                "--platform-endpoint",
+                "https://127.0.0.1:1",
+                "--platform",
+                "permguard://localhost/global/local/platform-plane",
+                "remote",
+                "add",
+                "origin",
+                "permguard://localhost/global/local/control-plane/local",
+                "--url",
+                url,
+            ],
+            vec![
+                "--platform-anchor",
+                &anchor,
+                "--platform-endpoint",
+                "https://127.0.0.1:1",
+                "--platform",
+                "permguard://localhost/global/local/platform-plane",
+                "clone",
+                reference,
+                "unreachable-clone",
+                "--url",
+                url,
+            ],
         ] {
             let asked: Vec<&str> = asked.iter().map(|word| word.as_ref()).collect();
             let output = run(&dir, &[&["-o", "json"][..], &asked].concat());
@@ -724,7 +833,7 @@ fn skip_verify_over_grpcs_is_refused_with_the_alternative() {
         &dir,
         &[
             "--tls-skip-verify",
-            "--endpoint",
+            "--control-endpoint",
             "grpcs://127.0.0.1:1",
             "zones",
             "list",
@@ -742,7 +851,10 @@ fn skip_verify_over_grpcs_is_refused_with_the_alternative() {
 #[test]
 fn a_malformed_endpoint_names_whats_wrong() {
     let dir = scratch("bad-endpoint");
-    let output = run(&dir, &["--endpoint", "127.0.0.1:6443", "zones", "list"]);
+    let output = run(
+        &dir,
+        &["--control-endpoint", "127.0.0.1:6443", "zones", "list"],
+    );
 
     assert_eq!(output.status.code(), Some(64));
     assert!(stderr(&output).contains("http://"), "{}", stderr(&output));
@@ -1123,13 +1235,23 @@ fn a_value_that_cannot_mean_anything_is_refused_before_any_network() {
         "http://127.0.0.1:1",
     ];
     let cases: Vec<(Vec<&str>, &str)> = vec![
-        (vec!["zones", "list", "--size", "0"], "--size"),
+        (vec!["zones", "list", "--page-size", "0"], "--page-size"),
         (vec!["history", "--limit", "0"], "at least 1"),
         (vec!["apply", "-m", ""], "cannot be empty"),
         (
             vec!["check", "-f", "request.json", "--subject", "user:alice"],
             "cannot be used with",
         ),
+        // `--tenant` names the tenant of `--zone`: never a tenant alone.
+        (
+            vec!["check", "-f", "request.json", "--tenant", "application"],
+            "--zone",
+        ),
+        (
+            vec!["test", "--remote", "--tenant", "application"],
+            "--zone",
+        ),
+        (vec!["events", "list", "--tenant", "application"], "--zone"),
     ];
     let mut cases = cases;
     for (flag, value, said) in [
@@ -1164,17 +1286,19 @@ fn a_value_that_cannot_mean_anything_is_refused_before_any_network() {
     }
 }
 
-/// Pages count from zero, as every C-like interface counts: `--page 0` is the first page, not a
-/// value refused where it is typed. The endpoint answers nothing, so the outcome is the plane
-/// being unavailable — which is what proves the request left the parser.
+/// Pages count from zero, as every C-like interface counts: `--page 0` is the first page of a
+/// zone's ledgers, not a value refused where it is typed. The endpoint answers nothing, so the
+/// outcome is the plane being unavailable — which is what proves the request left the parser.
 #[test]
 fn page_zero_is_the_first_page_and_reaches_the_network() {
     let dir = scratch("page-zero");
     let output = run(
         &dir,
         &[
-            "zones",
+            "ledgers",
             "list",
+            "--zone",
+            "acme",
             "--page",
             "0",
             "--control-endpoint",
@@ -1211,7 +1335,7 @@ fn every_path_a_flag_names_is_read_from_the_working_directory() {
 
     // Run from `dir`, with `-w inside`: a bare name is the workspace's, not the terminal's.
     let run_from_outside = |args: &[&str]| -> Output {
-        Command::new(env!("CARGO_BIN_EXE_permguard"))
+        permguard()
             .current_dir(&dir)
             .args(args)
             .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
@@ -1794,7 +1918,7 @@ fn an_event_export_is_verified_offline_in_every_output_format() {
         &archive,
         r#"{
           "format":"permguard.events.export.v1alpha1",
-          "scope_binding":{"kind":"tenant","zone":"acme","ledger":"main"},
+          "scope_binding":{"kind":"tenant","tenant":"application","zone":"acme","ledger":"main"},
           "summary":{
             "scope":"acme/main","events":[],"next":"end","high_watermark":"end",
             "more":false,"coverage":{"contiguous":false,"examined":0,"scan_bounded":false}
@@ -1838,7 +1962,7 @@ fn event_verification_refuses_to_trust_proof_material_without_a_producer_key() {
         dir.join("events.json"),
         r#"{
           "format":"permguard.events.export.v1alpha1",
-          "scope_binding":{"kind":"tenant","zone":"acme","ledger":"main"},
+          "scope_binding":{"kind":"tenant","tenant":"application","zone":"acme","ledger":"main"},
           "summary":{"scope":"acme/main","events":[],"next":"end","high_watermark":"end",
             "more":false,"coverage":{"contiguous":false,"examined":0,"scan_bounded":false}},
           "records":[],"envelopes":[],"inclusion":[]
@@ -2095,9 +2219,9 @@ fn the_host_identity_members_and_authority_command_families_are_complete() {
     let dir = scratch("host-command-families");
     for path in [
         &["host", "identity", "verify", "--help"][..],
-        &["host", "identity", "pin", "add", "--help"],
-        &["host", "members", "invite", "create", "--help"],
-        &["host", "members", "join", "--help"],
+        &["host", "members", "grants", "create", "--help"],
+        &["host", "members", "grants", "list", "--help"],
+        &["host", "members", "grants", "revoke", "--help"],
         &["host", "members", "pending", "--help"],
         &["host", "members", "approve", "--help"],
         &["host", "members", "sync", "--help"],
@@ -2273,177 +2397,152 @@ fn the_token_file_is_refused_when_others_can_read_it_or_it_is_empty() {
     }
 }
 
-/// WP-4.8: an invitation is a secret, so an insecure join target is rejected before the
-/// invitation path is inspected, let alone opened.
+/// What goes away (Host pins), Memberships, CL CLI: `host identity pin`, `--pin-fingerprint`,
+/// `host members join` and `host members invite` are refused before anything is read or sent,
+/// each with the form that replaces it; no pin store is written.
 #[test]
-fn host_members_join_rejects_insecure_transports_before_reading_the_invitation() {
-    let dir = scratch("join-insecure-before-token");
-    let missing = dir.join("secret-invitation-that-must-not-be-read.json");
-
-    for scheme in ["http", "grpc"] {
-        let endpoint = format!("{scheme}://127.0.0.1:1");
-        let output = run(
-            &dir,
-            &[
-                "--host-endpoint",
-                &endpoint,
-                "--token-file",
-                missing.to_str().expect("utf-8"),
-                "host",
-                "members",
-                "join",
-                &endpoint,
-                "--pin-fingerprint",
-                "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-            ],
-        );
-        let why = stderr(&output);
-        assert_eq!(output.status.code(), Some(64), "{scheme}: {why}");
-        assert!(why.contains("only over verified TLS"), "{scheme}: {why}");
-        assert!(!why.contains("secret-invitation"), "{scheme}: {why}");
-    }
-}
-
-#[test]
-fn host_members_join_uses_only_an_explicit_fingerprint_or_an_exact_local_pin() {
+fn the_pins_between_hosts_and_a_joins_address_are_refused_naming_what_replaces_them() {
     const URL: &str = "https://127.0.0.1:1";
-    const OTHER_URL: &str = "https://127.0.0.1:2";
-    const HOST: &str = "0198f2aa-0000-7000-8000-000000000001";
-    const OTHER_HOST: &str = "0198f2aa-0000-7000-8000-000000000002";
     const FINGERPRINT: &str =
         "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    const OTHER_FINGERPRINT: &str =
-        "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
-
-    let handoff = |dir: &Path| {
-        let path = dir.join("invitation.json");
-        std::fs::write(
-            &path,
-            format!(
-                "{{\"version\":1,\"coordinator\":{{\"address\":\"{URL}\",\"host_id\":\"{HOST}\",\"fingerprint\":\"{FINGERPRINT}\"}},\"invite_id\":\"0198f2aa-0000-7000-8000-000000000003\",\"token\":\"private-token\",\"requested\":{{\"selector\":\"plane/data/*\",\"tasks\":[]}},\"expires\":\"2030-01-01T00:00:00Z\"}}"
-            ),
-        )
-        .expect("the handoff writes");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-                .expect("the handoff is private");
-        }
-    };
-    let add = |dir: &Path, url: &str, host: &str, fingerprint: &str| {
-        let output = run(
-            dir,
-            &[
+    let dir = scratch("join-pins-removed");
+    for (args, said) in [
+        (
+            vec![
                 "host",
                 "identity",
                 "pin",
                 "add",
-                url,
+                URL,
                 "--host-id",
-                host,
+                "0198f2aa-0000-7000-8000-000000000001",
                 "--fingerprint",
-                fingerprint,
+                FINGERPRINT,
             ],
-        );
-        assert!(output.status.success(), "{}", stderr(&output));
-    };
-    let join = |dir: &Path, explicit: Option<&str>| {
-        let mut args = vec![
-            "--host-endpoint",
-            URL,
-            "--token-file",
-            "invitation.json",
-            "host",
-            "members",
-            "join",
-            URL,
-        ];
-        if let Some(fingerprint) = explicit {
-            args.extend(["--pin-fingerprint", fingerprint]);
-        }
-        run(dir, &args)
-    };
-
-    for (tag, pin) in [
-        ("absent", None),
-        ("url-mismatch", Some((OTHER_URL, HOST, FINGERPRINT))),
-        ("host-mismatch", Some((URL, OTHER_HOST, FINGERPRINT))),
+            "host identity verify <url> --identifier <identifier>",
+        ),
+        (
+            vec!["host", "identity", "pin", "list"],
+            "Hosts trust no pin",
+        ),
+        (
+            vec![
+                "--host-endpoint",
+                URL,
+                "--token-file",
+                "invitation.json",
+                "host",
+                "members",
+                "join",
+                "--pin-fingerprint",
+                FINGERPRINT,
+            ],
+            "`--pin-fingerprint` is removed",
+        ),
+        (
+            vec![
+                "--host-endpoint",
+                URL,
+                "--token-file",
+                "invitation.json",
+                "host",
+                "members",
+                "join",
+                URL,
+            ],
+            "`host members join` is removed",
+        ),
+        (
+            vec![
+                "--host-endpoint",
+                URL,
+                "host",
+                "members",
+                "invite",
+                "create",
+                "--selector",
+                "plane/data/*",
+                "--tasks",
+                "tasks.json",
+                "--coordinator-address",
+                URL,
+            ],
+            "`host members invite` is removed",
+        ),
     ] {
-        let dir = scratch(&format!("join-pin-{tag}"));
-        handoff(&dir);
-        if let Some((url, host, fingerprint)) = pin {
-            add(&dir, url, host, fingerprint);
-        }
-        let output = join(&dir, None);
-        assert_eq!(output.status.code(), Some(64), "{tag}: {}", stderr(&output));
-        assert!(
-            stderr(&output).contains("exact local pin"),
-            "{tag}: {}",
-            stderr(&output)
-        );
+        let output = run(&dir, &args);
+        let why = stderr(&output);
+        assert_eq!(output.status.code(), Some(64), "{args:?}: {why}");
+        assert!(why.contains(said), "{args:?}: {why}");
+        assert!(why.contains("dataPlane.control"), "{args:?}: {why}");
     }
+    assert!(
+        !dir.join("host-pins.json").exists(),
+        "no pin store is written"
+    );
+}
 
-    let mismatch = scratch("join-pin-fingerprint-mismatch");
-    handoff(&mismatch);
-    add(&mismatch, URL, HOST, OTHER_FINGERPRINT);
-    let output = join(&mismatch, None);
-    assert_eq!(output.status.code(), Some(64), "{}", stderr(&output));
-    assert!(stderr(&output).contains("differs from the invitation"));
-
-    let exact = scratch("join-pin-exact");
-    handoff(&exact);
-    add(&exact, URL, HOST, FINGERPRINT);
-    let output = join(&exact, None);
-    assert_eq!(output.status.code(), Some(69), "{}", stderr(&output));
-
-    // Choice 3A is an OR: an explicitly supplied out-of-band fingerprint is authoritative for
-    // this invocation. It neither changes nor implicitly replaces a conflicting local pin.
-    let explicit = scratch("join-pin-explicit");
-    handoff(&explicit);
-    add(&explicit, URL, HOST, OTHER_FINGERPRINT);
-    let before = std::fs::read(explicit.join("host-pins.json")).expect("the pin store reads");
-    let output = join(&explicit, Some(FINGERPRINT));
-    assert_eq!(output.status.code(), Some(69), "{}", stderr(&output));
-    assert_eq!(
-        std::fs::read(explicit.join("host-pins.json")).expect("the pin store reads"),
-        before,
-        "join records no pin implicitly"
+/// CL CLI: `host audit checkpoints --membership` went with the task `audit.checkpoints`; it is
+/// refused before anything is sent, naming the Audit Plane's reads that replace it.
+#[test]
+fn the_checkpoints_a_member_shipped_are_read_at_the_audit_plane_no_longer_at_a_coordinator() {
+    let dir = scratch("removed-audit-checkpoints");
+    let output = run(
+        &dir,
+        &[
+            "--host-endpoint",
+            "https://127.0.0.1:9",
+            "host",
+            "audit",
+            "checkpoints",
+            "--class",
+            "security",
+            "--resource",
+            "host",
+            "--membership",
+            "0190a5c3-0000-7000-8000-000000000044",
+        ],
+    );
+    let why = stderr(&output);
+    assert_eq!(output.status.code(), Some(64), "{why}");
+    assert!(
+        why.contains("`host audit checkpoints --membership` is removed")
+            && why.contains("permguard audit trails"),
+        "{why}"
     );
 }
 
 #[test]
 fn secret_bearing_json_errors_never_repeat_the_secret() {
     let dir = scratch("secret-json-error");
-    let handoff = dir.join("invitation.json");
+    let tasks = dir.join("tasks.json");
     let secret = "secret-field-op-token-never-print-this";
-    std::fs::write(&handoff, format!("{{\"{secret}\":true}}"))
-        .expect("the malformed handoff writes");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&handoff, std::fs::Permissions::from_mode(0o600))
-            .expect("the handoff is private");
-    }
+    std::fs::write(&tasks, format!("{{\"{secret}\":true}}")).expect("the malformed tasks write");
     let output = run(
         &dir,
         &[
             "--host-endpoint",
             "https://127.0.0.1:1",
-            "--token-file",
-            "invitation.json",
             "host",
             "members",
-            "join",
-            "https://127.0.0.1:1",
-            "--pin-fingerprint",
-            "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "grants",
+            "--space",
+            "permguard://localhost/global/local/control-plane/billing",
+            "create",
+            "--prefix",
+            "permguard://localhost/global/local/data-plane/",
+            "--selector",
+            "plane/data/*",
+            "--tasks",
+            "tasks.json",
+            "--approval",
+            "manual",
         ],
     );
     let why = stderr(&output);
     assert_eq!(output.status.code(), Some(64), "{why}");
     assert!(!why.contains(secret), "{why}");
-    assert!(why.contains("invalid invitation handoff JSON"), "{why}");
+    assert!(why.contains("invalid membership tasks JSON"), "{why}");
     assert!(why.contains("line") && why.contains("column"), "{why}");
 }
 
@@ -2452,8 +2551,13 @@ fn secret_bearing_json_errors_never_repeat_the_secret() {
 #[test]
 fn a_key_reference_names_a_variable_or_a_file() {
     let dir = scratch("key-ref");
+    // The certificate: an attestation, read before its key.
+    let (certificate, _) = permguard_host::x509::testing::Ca::new("acme", None).attest(
+        "permguard://localhost/global/local/authority-plane/tenants/administration/identity/operator",
+    );
+    std::fs::write(dir.join("cert.pem"), pem_of(&certificate)).expect("the certificate");
     let with = |reference: &str, extra: &[(&str, &str)]| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_permguard"));
+        let mut command = permguard();
         command
             .arg("-w")
             .arg(&dir)
@@ -2467,6 +2571,9 @@ fn a_key_reference_names_a_variable_or_a_file() {
             ])
             .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
             .env("PERMGUARD_TLS_KEY_REF", reference)
+            // A certificate is the credential its tokens are asked with: the key is read before
+            // anything is asked of the Authority Plane.
+            .env("PERMGUARD_PLATFORM_ENDPOINT", "https://127.0.0.1:1")
             .env("NO_COLOR", "1");
         for (name, value) in extra {
             command.env(name, value);
@@ -2529,7 +2636,7 @@ fn a_failed_verification_exits_two() {
         dir.join("events.json"),
         r#"{
           "format":"permguard.events.export.v1alpha1",
-          "scope_binding":{"kind":"tenant","zone":"acme","ledger":"main"},
+          "scope_binding":{"kind":"tenant","tenant":"application","zone":"acme","ledger":"main"},
           "summary":{"scope":"acme/main","events":[],"next":"end","high_watermark":"end",
             "more":false,"coverage":{"contiguous":false,"examined":1,"scan_bounded":false}},
           "records":[{"kind":"request","seq":1,"id":"e-1","at":"2026-01-01T00:00:00Z"}],
@@ -2556,82 +2663,6 @@ fn a_failed_verification_exits_two() {
         "{}",
         stderr(&output)
     );
-}
-
-#[test]
-fn host_identity_pins_are_canonical_private_idempotent_and_conflict_safe() {
-    const HOST: &str = "0198f2aa-0000-7000-8000-000000000001";
-    const FIRST: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
-    const OTHER: &str = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
-    let dir = scratch("host-pins");
-    let add = |fingerprint: &str| {
-        run(
-            &dir,
-            &[
-                "-o",
-                "json",
-                "host",
-                "identity",
-                "pin",
-                "add",
-                "https://COORDINATOR.EXAMPLE:9443",
-                "--host-id",
-                HOST,
-                "--fingerprint",
-                fingerprint,
-            ],
-        )
-    };
-
-    let added = add(FIRST);
-    assert!(added.status.success(), "{}", stderr(&added));
-    let path = dir.join("host-pins.json");
-    let first = std::fs::read(&path).expect("the store was published");
-    let parsed: serde_json::Value = serde_json::from_slice(&first).expect("the store is JSON");
-    assert_eq!(parsed["version"], 1);
-    assert_eq!(parsed["pins"][0]["url"], "https://coordinator.example:9443");
-    assert_eq!(parsed["pins"][0]["host_id"], HOST);
-    assert_eq!(parsed["pins"][0]["fingerprint"], FIRST);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        assert_eq!(
-            std::fs::metadata(&path)
-                .expect("the store metadata")
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
-    }
-
-    let replay = add(FIRST);
-    assert!(replay.status.success(), "{}", stderr(&replay));
-    assert_eq!(std::fs::read(&path).expect("the store reads"), first);
-
-    let conflict = add(OTHER);
-    assert_eq!(conflict.status.code(), Some(64), "{}", stderr(&conflict));
-    assert!(stderr(&conflict).contains("different fingerprint"));
-    assert_eq!(std::fs::read(&path).expect("the store reads"), first);
-
-    let removed = run(
-        &dir,
-        &[
-            "-o",
-            "json",
-            "host",
-            "identity",
-            "pin",
-            "remove",
-            "https://coordinator.example:9443",
-            "--host-id",
-            HOST,
-        ],
-    );
-    assert!(removed.status.success(), "{}", stderr(&removed));
-    let parsed: serde_json::Value =
-        serde_json::from_str(&stdout(&removed)).expect("the answer is JSON");
-    assert_eq!(parsed["pins"].as_array().expect("pins").len(), 0);
 }
 
 /// BUG-0257: `validate` reports the engine's warnings with their stable codes, and the workspace
@@ -3102,7 +3133,7 @@ fn every_surface_reads_one_endpoint_grammar() {
     ] {
         let usage = |output: &Output| output.status.code() == Some(64);
         let flag = run(&dir, &["--control-endpoint", endpoint, "zones", "list"]);
-        let environment = Command::new(env!("CARGO_BIN_EXE_permguard"))
+        let environment = permguard()
             .arg("-w")
             .arg(&dir)
             .args(["zones", "list"])
@@ -3113,7 +3144,32 @@ fn every_surface_reads_one_endpoint_grammar() {
             .expect("the binary runs");
         let set = run(&dir, &["config", "set", "control-plane.endpoint", endpoint]);
         let _ = run(&dir, &["config", "unset", "control-plane.endpoint"]);
-        let added = run(&dir, &["remote", "add", "probe", endpoint]);
+        let anchor = dir.join("anchor.pem");
+        std::fs::write(
+            &anchor,
+            permguard_host::x509::testing::Ca::new("acme", None).pem(),
+        )
+        .expect("the anchor");
+        // A remote is proved under the anchor, which takes TLS alone (D-1069): `remote add` reads
+        // each address in its TLS form, the grammar otherwise the same.
+        let tls = endpoint.replacen("://", "s://", 1);
+        let added = run(
+            &dir,
+            &[
+                "--platform-anchor",
+                anchor.to_str().expect("a path"),
+                "--platform-endpoint",
+                "https://127.0.0.1:1",
+                "--platform",
+                "permguard://localhost/global/local/platform-plane",
+                "remote",
+                "add",
+                "probe",
+                "permguard://localhost/global/local/control-plane/local",
+                "--url",
+                &tls,
+            ],
+        );
         for (surface, output) in [
             ("flag", &flag),
             ("environment", &environment),
@@ -3137,7 +3193,7 @@ fn every_surface_reads_one_endpoint_grammar() {
 
 /// `run`, with `vars` set in the environment.
 fn run_with(workdir: &Path, vars: &[(&str, &str)], args: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_permguard"));
+    let mut command = permguard();
     command
         .arg("-w")
         .arg(workdir)
@@ -3299,13 +3355,13 @@ fn an_invalid_tls_server_name_is_refused_where_it_is_given() {
     }
 }
 
-/// BUG-0371: `auth.client.authority_endpoint` is an endpoint, read by the parser every command
+/// BUG-0371: `auth.client.platform_endpoint` is an endpoint, read by the parser every command
 /// reads it with: `config set` refuses what a command would refuse, naming the key and leaving
 /// the file as it was, and a bad value already stored is refused naming the key and the file.
 #[test]
-fn an_invalid_authority_endpoint_is_refused_where_it_is_given() {
-    let dir = scratch("authority-endpoint");
-    let key = "auth.client.authority_endpoint";
+fn an_invalid_platform_endpoint_is_refused_where_it_is_given() {
+    let dir = scratch("platform-endpoint");
+    let key = "auth.client.platform_endpoint";
     for value in [
         "ftp://127.0.0.1:41403",
         "https://u:p@127.0.0.1:41403",
@@ -3329,11 +3385,11 @@ fn an_invalid_authority_endpoint_is_refused_where_it_is_given() {
             !dir.join("cli-config.yml").exists()
                 || !std::fs::read_to_string(dir.join("cli-config.yml"))
                     .expect("read")
-                    .contains("authorityEndpoint"),
+                    .contains("platformEndpoint"),
             "{value}: the file is unchanged"
         );
     }
-    for value in ["https://127.0.0.1:41403", "grpcs://authority.internal:9443"] {
+    for value in ["https://127.0.0.1:41403", "https://platform.internal:11443"] {
         let output = run(&dir, &["config", "set", key, value]);
         assert!(output.status.success(), "{value}: {}", stderr(&output));
     }
@@ -3342,14 +3398,14 @@ fn an_invalid_authority_endpoint_is_refused_where_it_is_given() {
     // and the file, before anything is sent.
     std::fs::write(
         dir.join("cli-config.yml"),
-        "auth:\n  client:\n    authorityEndpoint: \"https://u:p@127.0.0.1:1\"\n",
+        "auth:\n  client:\n    platformEndpoint: \"https://u:p@127.0.0.1:1\"\n",
     )
     .expect("written");
-    let output = run(&dir, &["authority", "service-accounts", "list"]);
+    let output = run(&dir, &["platform", "show"]);
     assert_eq!(output.status.code(), Some(64), "{}", stderr(&output));
     let said = stderr(&output);
     assert!(
-        said.contains("`auth.client.authority_endpoint` in") && said.contains("cli-config.yml"),
+        said.contains("`auth.client.platform_endpoint` in") && said.contains("cli-config.yml"),
         "{said}"
     );
 }
@@ -3395,15 +3451,15 @@ fn config_reports_the_flags_of_its_invocation() {
     );
     assert_eq!(
         get(
-            &[("PERMGUARD_AUTHORITY_ENDPOINT", "https://127.0.0.1:41499")],
+            &[("PERMGUARD_PLATFORM_ENDPOINT", "https://127.0.0.1:41499")],
             &[
-                "--authority-endpoint",
+                "--platform-endpoint",
                 "https://127.0.0.1:41498",
                 "-o",
                 "json",
                 "config",
                 "get",
-                "auth.client.authority_endpoint"
+                "auth.client.platform_endpoint"
             ]
         ),
         ("https://127.0.0.1:41498".to_owned(), "flag".to_owned())
@@ -4040,11 +4096,11 @@ fn test_reads_the_event_type_as_the_plane_does() {
 fn a_command_line_refusal_is_a_document_under_o_json() {
     let dir = scratch("clap-json");
     for args in [
-        &["-o", "json", "zones", "list", "--size", "abc"][..],
+        &["-o", "json", "zones", "list", "--page-size", "abc"][..],
         &["-o", "json", "history", "--limit", "0"][..],
         &["-o", "json", "zones", "list", "--bogus"][..],
         &["-o", "json", "zones"][..],
-        &["zones", "list", "--size", "abc", "-o", "json"][..],
+        &["zones", "list", "--page-size", "abc", "-o", "json"][..],
     ] {
         let output = run(&dir, args);
         assert_eq!(output.status.code(), Some(64), "{args:?}");
@@ -4058,14 +4114,14 @@ fn a_command_line_refusal_is_a_document_under_o_json() {
                 .is_some_and(|said| !said.is_empty())
         );
     }
-    let yaml = run(&dir, &["-o", "yaml", "zones", "list", "--page", "x"]);
+    let yaml = run(&dir, &["-o", "yaml", "zones", "list", "--page-size", "x"]);
     assert_eq!(yaml.status.code(), Some(64));
     assert!(
         stderr(&yaml).starts_with("class: validation\ncode: usage\n"),
         "{}",
         stderr(&yaml)
     );
-    let plain = run(&dir, &["zones", "list", "--size", "abc"]);
+    let plain = run(&dir, &["zones", "list", "--page-size", "abc"]);
     assert!(stderr(&plain).starts_with("error: "), "{}", stderr(&plain));
     assert!(run(&dir, &["-o", "json", "--help"]).status.success());
 }
@@ -4077,7 +4133,7 @@ fn a_command_line_refusal_is_coloured_by_its_own_stream() {
     let dir = scratch("clap-colour");
     let plain = run_with(&dir, &[], &["nosuch"]);
     assert!(!stderr(&plain).contains('\u{1b}'), "{:?}", stderr(&plain));
-    let forced = Command::new(env!("CARGO_BIN_EXE_permguard"))
+    let forced = permguard()
         .args(["nosuch"])
         .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
         .env_remove("NO_COLOR")
@@ -4095,7 +4151,7 @@ fn completion_ends_cleanly_when_its_reader_stops_early() {
 
     let dir = scratch("completion-pipe");
     for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_permguard"))
+        let mut child = permguard()
             .args(["completion", shell])
             .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
             .stdout(std::process::Stdio::piped())
@@ -4235,23 +4291,37 @@ fn decisions_signers_take_only_what_they_honour() {
     }
 }
 
-/// BUG-0251, DEC-0017: a clone URL or a reference with a query or a fragment is refused, naming
-/// it, and nothing is created.
+/// `req1-iam-community.md` Workspace remotes: today's clone URL is refused with the target form,
+/// and a reference whose ledger carries a query or a fragment names no ledger; nothing is created
+/// (BUG-0251, DEC-0017).
 #[test]
 fn a_ledger_url_with_a_query_or_fragment_is_refused() {
     let dir = scratch("clone-query");
-    for url in [
+    for written in [
+        "http://127.0.0.1:1/shop/orders",
         "http://127.0.0.1:1/shop/orders?view=1",
-        "http://127.0.0.1:1/shop/orders#top",
+        "permguard://localhost/global/local/control-plane/local/tenants/application/profile/native/zones/shop/ledgers/orders?view=1",
+        "permguard://localhost/global/local/control-plane/local/tenants/application/profile/native/zones/shop/ledgers/orders#top",
     ] {
-        let output = run(&dir, &["clone", url]);
-        assert_eq!(output.status.code(), Some(64), "{url}: {}", stderr(&output));
-        assert!(
-            stderr(&output).contains("query") || stderr(&output).contains("fragment"),
-            "{}",
+        let output = run(&dir, &["-o", "json", "clone", written]);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "{written}: {}",
             stderr(&output)
         );
+        let refused: serde_json::Value =
+            serde_json::from_str(stderr(&output).trim()).expect("a JSON refusal");
+        assert_eq!(refused["code"], "invalid_argument", "{refused}");
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("profile/native/zones/<zone>/ledgers/<ledger>"),
+            "the target form is named: {refused}"
+        );
         assert!(!dir.join("orders?view=1").exists() && !dir.join("orders#top").exists());
+        assert!(!dir.join("orders").exists());
     }
 }
 
@@ -4264,7 +4334,7 @@ fn an_offline_build_needs_no_configuration_file() {
     write_sources(&dir);
     assert!(run(&dir, &["init"]).status.success());
     let bare = |vars: &[(&str, &str)], args: &[&str]| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_permguard"));
+        let mut command = permguard();
         command
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -4464,7 +4534,7 @@ fn the_default_configuration_is_in_the_command_lines_own_folder() {
     )
     .expect("an old configuration");
     let permguard = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_permguard"))
+        permguard()
             .args(args)
             .current_dir(&home)
             .env("HOME", &home)
@@ -4607,5 +4677,266 @@ fn a_required_schema_that_does_not_parse_is_named_with_its_own_refusal() {
     assert!(
         said.contains("app/rules.cedr"),
         "the other problem is listed: {said}"
+    );
+}
+
+/// A certificate's DER as PEM.
+fn pem_of(der: &[u8]) -> String {
+    use base64::Engine as _;
+    let body = base64::engine::general_purpose::STANDARD.encode(der);
+    let lines: Vec<&str> = body
+        .as_bytes()
+        .chunks(64)
+        .map(|line| std::str::from_utf8(line).expect("base64 is ASCII"))
+        .collect();
+    format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        lines.join("\n")
+    )
+}
+
+/// `req1-iam-community.md` CLI: one credential per configuration, an access key, a certificate, an
+/// SVID or a token file; two configured together are refused, `usage`, before anything is sent.
+#[test]
+fn two_credentials_configured_together_are_refused() {
+    let dir = scratch("two-credentials");
+    let token = dir.join("token");
+    std::fs::write(&token, "a-token\n").expect("written");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).expect("0600");
+    }
+    for credentials in [
+        vec![
+            "--token-file",
+            "token",
+            "--spiffe-socket",
+            "unix:///run/spire/agent.sock",
+        ],
+        vec![
+            "--token-file",
+            "token",
+            "--tls-cert-file",
+            "cert.pem",
+            "--tls-key-file",
+            "key.pem",
+        ],
+        vec![
+            "--spiffe-socket",
+            "unix:///run/spire/agent.sock",
+            "--tls-cert-file",
+            "cert.pem",
+            "--tls-key-file",
+            "key.pem",
+        ],
+    ] {
+        let mut args = vec!["-o", "json", "--control-endpoint", "https://127.0.0.1:1"];
+        args.extend(credentials.iter().copied());
+        args.extend(["zones", "list"]);
+        let output = run(&dir, &args);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "{credentials:?}: {}",
+            stderr(&output)
+        );
+        let failure: serde_json::Value =
+            serde_json::from_str(stderr(&output).trim()).expect("a JSON refusal");
+        assert_eq!(failure["code"], "usage", "{failure}");
+        assert!(
+            failure["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("one credential per configuration"),
+            "{failure}"
+        );
+    }
+}
+
+/// `req1-iam-community.md` CLI: the SVID is used only when the configuration names its socket;
+/// `SPIFFE_ENDPOINT_SOCKET` alone never changes the credential, here a token file sent as it is.
+#[test]
+fn spiffe_endpoint_socket_alone_never_changes_the_credential() {
+    let dir = scratch("spiffe-alone");
+    let output = permguard()
+        .arg("-w")
+        .arg(&dir)
+        .args(["-o", "json", "config", "show"])
+        .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
+        .env(
+            "SPIFFE_ENDPOINT_SOCKET",
+            "unix:///run/spire/sockets/agent.sock",
+        )
+        .output()
+        .expect("the binary runs");
+    assert!(output.status.success(), "{}", stderr(&output));
+    let shown: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    let socket = shown["settings"]
+        .as_array()
+        .expect("settings")
+        .iter()
+        .find(|setting| setting["key"] == "auth.client.spiffe.socket")
+        .expect("the setting")
+        .clone();
+    assert_eq!(socket["value"], "", "{socket}");
+    assert_eq!(socket["origin"], "default", "{socket}");
+    // Without a credential named, a Plane command asks no token, whatever the variable says: the
+    // Plane named by identifier is reached, and nothing listens there.
+    let reached = permguard()
+        .arg("-w")
+        .arg(&dir)
+        .args([
+            "-o",
+            "json",
+            "--control-endpoint",
+            "http://127.0.0.1:1",
+            "zones",
+            "list",
+        ])
+        .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
+        .env(
+            "SPIFFE_ENDPOINT_SOCKET",
+            "unix:///run/spire/sockets/agent.sock",
+        )
+        .output()
+        .expect("the binary runs");
+    assert_eq!(reached.status.code(), Some(69), "{}", stderr(&reached));
+    assert!(
+        !stderr(&reached).contains("Workload API"),
+        "{}",
+        stderr(&reached)
+    );
+}
+
+/// `req1-iam-community.md` Resolution, CL CLI (`config resolve add|list|remove`): an entry is an
+/// identifier or a prefix ending with `/`, canonical, no `*`; `list` and `show` give them, longest
+/// first; the longest that covers a Plane names its address, with the kind's port when the entry
+/// names none; and a Plane command needs its identifier, with no default.
+#[test]
+fn config_resolve_names_where_a_plane_is_reached() {
+    let dir = scratch("resolve");
+    for (key, url) in [
+        ("permguard://localhost/global/", "http://127.0.0.1"),
+        (
+            "permguard://localhost/global/local/control-plane/local",
+            "http://127.0.0.1:1",
+        ),
+    ] {
+        let added = run(&dir, &["config", "resolve", "add", key, url]);
+        assert!(added.status.success(), "{}", stderr(&added));
+    }
+    for refused in [
+        "permguard://localhost/global/*",
+        "permguard://LOCALHOST/global/",
+        "https://localhost",
+    ] {
+        let output = run(
+            &dir,
+            &["config", "resolve", "add", refused, "https://localhost"],
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "{refused}: {}",
+            stderr(&output)
+        );
+    }
+    let listed = run(&dir, &["-o", "json", "config", "resolve", "list"]);
+    let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).expect("JSON");
+    assert_eq!(
+        listed["entries"][0]["key"], "permguard://localhost/global/local/control-plane/local",
+        "the longest first: {listed}"
+    );
+    let shown = run(&dir, &["-o", "json", "config", "show"]);
+    let shown: serde_json::Value = serde_json::from_slice(&shown.stdout).expect("JSON");
+    assert_eq!(
+        shown["resolve"].as_array().map(Vec::len),
+        Some(2),
+        "{shown}"
+    );
+
+    // The identifier's own entry: nothing listens at it, the world's to fix.
+    let reached = run(&dir, &["-v", "zones", "list"]);
+    assert_eq!(reached.status.code(), Some(69), "{}", stderr(&reached));
+    assert!(
+        stderr(&reached).contains("is reached at http://127.0.0.1:1 [entry permguard://localhost/global/local/control-plane/local]"),
+        "{}",
+        stderr(&reached)
+    );
+    // The prefix's: its address with the kind's port.
+    let removed = run(
+        &dir,
+        &[
+            "config",
+            "resolve",
+            "remove",
+            "permguard://localhost/global/local/control-plane/local",
+        ],
+    );
+    assert!(removed.status.success(), "{}", stderr(&removed));
+    let reached = run(&dir, &["-v", "zones", "list"]);
+    assert!(
+        stderr(&reached)
+            .contains("is reached at http://127.0.0.1:6443 [entry permguard://localhost/global/]"),
+        "{}",
+        stderr(&reached)
+    );
+
+    // No identifier, no Plane: the setting is named.
+    let unnamed = Command::new(env!("CARGO_BIN_EXE_permguard"))
+        .arg("-w")
+        .arg(&dir)
+        .args(["zones", "list"])
+        .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
+        .env_remove("PERMGUARD_CONTROL_PLANE")
+        .output()
+        .expect("the binary runs");
+    assert_eq!(unnamed.status.code(), Some(64), "{}", stderr(&unnamed));
+    assert!(
+        stderr(&unnamed).contains("control-plane.identifier"),
+        "{}",
+        stderr(&unnamed)
+    );
+}
+
+/// `req1-iam-community.md` CLI (`status` "prints the tracked reference, its tenant included"):
+/// offline, a workspace tracking a ledger of a zone created under another tenant than
+/// `application` prints the full reference under its remote's identifier, the tenant in it and
+/// beside it, and where the next `apply` reaches the remote.
+#[test]
+fn status_prints_the_tracked_reference_with_its_tenant() {
+    let dir = scratch("status-tenant");
+    let init = run(&dir, &["init", "status-tenant"]);
+    assert!(init.status.success(), "{init:?}");
+    let tenant = "0198f2aa-0000-7000-8000-0000000000aa";
+    let control = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    std::fs::write(
+        dir.join(".permguard").join("config"),
+        format!(
+            "version = 2\n\n[remotes.origin]\nidentifier = \"{control}\"\n\
+             url = \"https://localhost:6443\"\n\n[ledger]\nremote = \"origin\"\n\
+             tenant = \"{tenant}\"\nzone = \"payroll\"\nledger = \"release\"\n"
+        ),
+    )
+    .expect("the workspace tracks a ledger");
+
+    let output = run(&dir, &["-o", "json", "status"]);
+    assert!(output.status.success(), "{output:?}");
+    let status: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    assert_eq!(status["tenant"], tenant, "{status}");
+    assert_eq!(
+        status["reference"],
+        format!("{control}/tenants/{tenant}/profile/native/zones/payroll/ledgers/release@main"),
+        "{status}"
+    );
+    assert_eq!(status["remote_url"], "https://localhost:6443", "{status}");
+
+    let printed = stdout(&run(&dir, &["status"]));
+    assert!(
+        printed.contains(&format!(
+            "origin/tenants/{tenant}/profile/native/zones/payroll/ledgers/release"
+        )),
+        "{printed}"
     );
 }

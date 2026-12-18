@@ -94,6 +94,7 @@ fn test_an_unknown_or_retired_protobuf_field_never_changes_the_canonical_questio
 fn test_an_unknown_protobuf_field_never_changes_a_temporal_submission() {
     let submission = SubmitEventRequest {
         store: Some(EventStore {
+            tenant: String::new(),
             zone: "z".to_owned(),
             ledger: "l".to_owned(),
             profile: "p".to_owned(),

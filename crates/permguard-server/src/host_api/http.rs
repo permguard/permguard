@@ -9,7 +9,7 @@ use axum::body::Bytes;
 use axum::extract::{FromRequest, Path, RawQuery, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 
@@ -18,18 +18,21 @@ use permguard_core::{ApiError, Disclosure, ErrorClass, codes};
 use permguard_host::api::audit::{
     AuditCheckpointQuery, AuditCheckpointRequest, AuditExportQuery, AuditQuery,
 };
+use permguard_host::api::authority::{PlanAuthorityTrust, RunAuthorityTrust};
 use permguard_host::api::members::{
-    AppraiseMember, ApproveMember, ChangeMember, ChangeMemberRecord, CreateInvite, JoinMembership,
+    AppraiseMember, ApproveMember, ChangeGrant, ChangeMember, ChangeMemberRecord, CreateGrant,
     PlanMemberRevoke, ReleaseControl, ReplaceControl, RunMemberRevoke, SyncMembership,
     VerifyMember,
 };
+use permguard_host::api::peer_planes::{SendHeartbeat, SendReport, ShipBatch};
+use permguard_host::api::registrations::{EnrollHost, RegisterKeys};
 use permguard_host::api::reset::{PlanIdentityReset, RunIdentityReset};
 use permguard_host::api::streams::StreamQuery;
 use permguard_host::api::{
     HostApi, KeyBundleQuery, PlanKeyRevoke, Refusal, RotateIdentity, RotateRing, RunKeyRevoke,
     VerifyIdentity,
 };
-use permguard_transport::ActorOf;
+use permguard_transport::{ActorOf, Idempotent};
 
 use super::wire;
 
@@ -51,6 +54,118 @@ pub fn routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
     host_routes().with_state(Served { api, disclosure })
 }
 
+/// The Peer API's REST routes: the Host identity's document, which a peer reads to know whom the
+/// PeerChannel at the same address proves, Key registration at a Control, Audit or Inventory Plane
+/// of this Host (`req1-iam-community.md` Memberships, step 3; Audit Plane, 2. keys), and
+/// `audit.ship` and `inventory.report` to the Audit and Inventory Plane of this Host.
+pub fn peer_routes(api: Arc<HostApi>, disclosure: Disclosure) -> Router {
+    Router::new()
+        .route("/host/v1/identity", get(identity))
+        .route(
+            "/host/v1/registrations/challenge",
+            post(registration_challenge),
+        )
+        .route("/host/v1/registrations/enroll", post(enroll_host))
+        .route("/host/v1/registrations/register", post(register_keys))
+        .route("/host/v1/audit-ship", post(ship_audit))
+        .route("/host/v1/audit-ship/heartbeat", post(ship_audit_heartbeat))
+        .route("/host/v1/inventory-report", post(send_inventory_report))
+        .route(
+            "/host/v1/inventory-report/heartbeat",
+            post(send_inventory_heartbeat),
+        )
+        .with_state(Served { api, disclosure })
+}
+
+/// The certificate the connection showed, whose key a registration names as its attestation.
+type Shown = Option<axum::Extension<Arc<permguard_core::PeerIdentity>>>;
+
+/// `POST /host/v1/registrations/challenge`, on the Peer API: each call writes the registry
+/// durably, so it runs off the async workers.
+async fn registration_challenge(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
+    blocking(&served, move |api| api.registration_challenge(&actor)).await
+}
+
+/// `POST /host/v1/registrations/enroll`, on the Peer API.
+async fn enroll_host(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Closed(enroll): Closed<EnrollHost>,
+) -> Response {
+    blocking(&served, move |api| api.enroll_host(&actor, enroll)).await
+}
+
+/// `POST /host/v1/registrations/register`, on the Peer API.
+async fn register_keys(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    shown: Shown,
+    Closed(register): Closed<RegisterKeys>,
+) -> Response {
+    let peer = shown.map(|axum::Extension(peer)| peer);
+    blocking(&served, move |api| {
+        api.register_keys(&actor, peer.as_deref(), register)
+    })
+    .await
+}
+
+/// `POST /host/v1/audit-ship`, on the Peer API: each batch is kept durably before it is
+/// acknowledged, so it runs off the async workers.
+async fn ship_audit(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    shown: Shown,
+    Closed(body): Closed<ShipBatch>,
+) -> Response {
+    let peer = shown.map(|axum::Extension(peer)| peer);
+    blocking(&served, move |api| {
+        api.ship_audit(&actor, peer.as_deref(), body)
+    })
+    .await
+}
+
+/// `POST /host/v1/audit-ship/heartbeat`, on the Peer API.
+async fn ship_audit_heartbeat(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    shown: Shown,
+    Closed(body): Closed<SendHeartbeat>,
+) -> Response {
+    let peer = shown.map(|axum::Extension(peer)| peer);
+    blocking(&served, move |api| {
+        api.ship_audit_heartbeat(&actor, peer.as_deref(), body)
+    })
+    .await
+}
+
+/// `POST /host/v1/inventory-report`, on the Peer API.
+async fn send_inventory_report(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    shown: Shown,
+    Closed(body): Closed<SendReport>,
+) -> Response {
+    let peer = shown.map(|axum::Extension(peer)| peer);
+    blocking(&served, move |api| {
+        api.send_inventory_report(&actor, peer.as_deref(), body)
+    })
+    .await
+}
+
+/// `POST /host/v1/inventory-report/heartbeat`, on the Peer API.
+async fn send_inventory_heartbeat(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    shown: Shown,
+    Closed(body): Closed<SendHeartbeat>,
+) -> Response {
+    let peer = shown.map(|axum::Extension(peer)| peer);
+    blocking(&served, move |api| {
+        api.send_inventory_heartbeat(&actor, peer.as_deref(), body)
+    })
+    .await
+}
+
 /// What every Host serves about itself.
 fn host_routes() -> Router<Served> {
     Router::new()
@@ -59,7 +174,10 @@ fn host_routes() -> Router<Served> {
         .route("/host/v1/identity/rotate", post(rotate_identity))
         .route("/host/v1/identity/reset/plan", post(plan_identity_reset))
         .route("/host/v1/identity/reset/run", post(run_identity_reset))
+        .route("/host/v1/authority/trust/plan", post(plan_authority_trust))
+        .route("/host/v1/authority/trust/run", post(run_authority_trust))
         .route("/host/v1/ring-bindings", get(ring_bindings))
+        .route("/host/v1/attestations", get(attestations))
         .route("/host/v1/sessions/hello", post(session_over_rest))
         .route("/host/v1/sessions/prove", post(session_over_rest))
         .route("/host/v1/keys", get(list_rings))
@@ -71,10 +189,13 @@ fn host_routes() -> Router<Served> {
         .route("/host/v1/keys/{ring}/revoke/run", post(run_key_revoke))
         .route("/host/v1/members", get(list_members))
         .route(
-            "/host/v1/members/invites",
-            get(list_invites).post(create_invite),
+            "/host/v1/members/grants",
+            get(list_grants).post(create_grant),
         )
-        .route("/host/v1/members/invites/{id}", delete(delete_invite))
+        .route("/host/v1/members/grants/{id}", get(get_grant))
+        .route("/host/v1/members/grants/{id}/suspend", post(suspend_grant))
+        .route("/host/v1/members/grants/{id}/resume", post(resume_grant))
+        .route("/host/v1/members/grants/{id}/revoke", post(revoke_grant))
         .route("/host/v1/members/enroll", post(enroll_over_rest))
         .route("/host/v1/members/{id}", get(get_member))
         .route("/host/v1/members/{id}/verify", post(verify_member))
@@ -96,7 +217,6 @@ fn host_routes() -> Router<Served> {
             post(plan_member_revoke),
         )
         .route("/host/v1/members/{id}/revoke/run", post(run_member_revoke))
-        .route("/host/v1/memberships/join", post(join_membership))
         .route(
             "/host/v1/memberships/control/replace",
             post(replace_control),
@@ -184,18 +304,9 @@ impl<T: DeserializeOwned> FromRequest<Served> for Closed<T> {
         let bytes = Bytes::from_request(request, served)
             .await
             .map_err(IntoResponse::into_response)?;
-        serde_json::from_slice(&bytes).map(Closed).map_err(|error| {
-            // A mutation without its request id answers what the contract and gRPC answer, not
-            // a shape error (BUG-0089, DEC-0007).
-            if error.to_string().starts_with("missing field `request_id`") {
-                return served.refuse(&Refusal::Api(ApiError::new(
-                    ErrorClass::Validation,
-                    codes::host::REQUEST_ID_REQUIRED,
-                    "every mutation carries a `request_id`",
-                )));
-            }
-            refuse(format!("the body is not the request's shape: {error}"))
-        })
+        serde_json::from_slice(&bytes)
+            .map(Closed)
+            .map_err(|error| refuse(format!("the body is not the request's shape: {error}")))
     }
 }
 
@@ -235,8 +346,10 @@ async fn verify_identity(
 async fn rotate_identity(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Closed(rotate): Closed<RotateIdentity>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut rotate): Closed<RotateIdentity>,
 ) -> Response {
+    rotate.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -247,8 +360,10 @@ async fn rotate_identity(
 async fn plan_identity_reset(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Closed(plan): Closed<PlanIdentityReset>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut plan): Closed<PlanIdentityReset>,
 ) -> Response {
+    plan.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -259,13 +374,47 @@ async fn plan_identity_reset(
 async fn run_identity_reset(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Closed(run): Closed<RunIdentityReset>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut run): Closed<RunIdentityReset>,
 ) -> Response {
+    run.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
         served.api.run_identity_reset(&actor, run).await,
     )
+}
+
+async fn plan_authority_trust(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut plan): Closed<PlanAuthorityTrust>,
+) -> Response {
+    plan.idempotency = idempotency;
+    answer(
+        &served,
+        StatusCode::OK,
+        served.api.plan_authority_trust(&actor, plan).await,
+    )
+}
+
+async fn run_authority_trust(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut run): Closed<RunAuthorityTrust>,
+) -> Response {
+    run.idempotency = idempotency;
+    answer(
+        &served,
+        StatusCode::OK,
+        served.api.run_authority_trust(&actor, run).await,
+    )
+}
+
+async fn attestations(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
+    answer(&served, StatusCode::OK, served.api.attestations(&actor))
 }
 
 async fn ring_bindings(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
@@ -479,8 +628,7 @@ async fn audit_checkpoints(
     Path(class): Path<String>,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let ([resource, period, membership], malformed) =
-        read_query(query.as_deref(), ["resource", "period", "membership"]);
+    let ([resource, period], malformed) = read_query(query.as_deref(), ["resource", "period"]);
     if let Some(malformed) = malformed {
         return refuse_query(
             &served,
@@ -493,7 +641,6 @@ async fn audit_checkpoints(
     let query = AuditCheckpointQuery {
         resource: resource.unwrap_or_default(),
         period,
-        membership,
     };
     answer(
         &served,
@@ -569,8 +716,10 @@ async fn rotate_ring(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(ring): Path<String>,
-    Closed(rotate): Closed<RotateRing>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut rotate): Closed<RotateRing>,
 ) -> Response {
+    rotate.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -582,8 +731,10 @@ async fn plan_key_revoke(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(ring): Path<String>,
-    Closed(plan): Closed<PlanKeyRevoke>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut plan): Closed<PlanKeyRevoke>,
 ) -> Response {
+    plan.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -595,8 +746,10 @@ async fn run_key_revoke(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(ring): Path<String>,
-    Closed(run): Closed<RunKeyRevoke>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut run): Closed<RunKeyRevoke>,
 ) -> Response {
+    run.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -604,45 +757,120 @@ async fn run_key_revoke(
     )
 }
 
-async fn list_invites(State(served): State<Served>, ActorOf(actor): ActorOf) -> Response {
-    answer(&served, StatusCode::OK, served.api.invites(&actor))
-}
-
-async fn create_invite(
+async fn list_grants(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Closed(invite): Closed<CreateInvite>,
-) -> Response {
-    answer(
-        &served,
-        StatusCode::CREATED,
-        served.api.create_invite(&actor, invite).await,
-    )
-}
-
-/// `DELETE` carries no body: its request id is the query's `request_id`.
-async fn delete_invite(
-    State(served): State<Served>,
-    ActorOf(actor): ActorOf,
-    Path(id): Path<String>,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let ([request_id], malformed) = read_query(query.as_deref(), ["request_id"]);
+    let ([status, page_size, page_token], malformed) =
+        read_query(query.as_deref(), ["status", "page_size", "page_token"]);
+    let page_size = match page_size.as_deref().map(str::parse::<usize>).transpose() {
+        Ok(size) => size,
+        Err(_) => {
+            return refuse_query(
+                &served,
+                &actor,
+                &[operations::MEMBERSHIP_READ],
+                None,
+                "`page_size` is a number",
+            );
+        }
+    };
     if let Some(malformed) = malformed {
         return refuse_query(
             &served,
             &actor,
-            &[operations::MEMBERSHIP_ADMIN],
+            &[operations::MEMBERSHIP_READ],
             None,
             &malformed,
         );
     }
-    let request_id = request_id.unwrap_or_default();
     answer(
         &served,
         StatusCode::OK,
-        served.api.delete_invite(&actor, &id, request_id).await,
+        served
+            .api
+            .grants(&actor, status.as_deref(), page_size, page_token.as_deref()),
     )
+}
+
+async fn create_grant(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut create): Closed<CreateGrant>,
+) -> Response {
+    create.idempotency = idempotency;
+    answer(
+        &served,
+        StatusCode::OK,
+        served.api.create_grant(&actor, create).await,
+    )
+}
+
+async fn get_grant(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path(id): Path<String>,
+) -> Response {
+    answer(&served, StatusCode::OK, served.api.grant(&actor, &id))
+}
+
+async fn change_grant(
+    served: Served,
+    actor: Arc<permguard_core::authz::Actor>,
+    id: String,
+    change: permguard_host::membership::grants::GrantChange,
+    idempotency: permguard_core::idempotency::Idempotency,
+    mut request: ChangeGrant,
+) -> Response {
+    request.idempotency = idempotency;
+    answer(
+        &served,
+        StatusCode::OK,
+        served.api.change_grant(&actor, &id, change, request).await,
+    )
+}
+
+async fn suspend_grant(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path(id): Path<String>,
+    Idempotent(idempotency): Idempotent,
+    Closed(request): Closed<ChangeGrant>,
+) -> Response {
+    use permguard_host::membership::grants::GrantChange;
+    change_grant(
+        served,
+        actor,
+        id,
+        GrantChange::Suspend,
+        idempotency,
+        request,
+    )
+    .await
+}
+
+async fn resume_grant(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path(id): Path<String>,
+    Idempotent(idempotency): Idempotent,
+    Closed(request): Closed<ChangeGrant>,
+) -> Response {
+    use permguard_host::membership::grants::GrantChange;
+    change_grant(served, actor, id, GrantChange::Resume, idempotency, request).await
+}
+
+async fn revoke_grant(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path(id): Path<String>,
+    Idempotent(idempotency): Idempotent,
+    Closed(request): Closed<ChangeGrant>,
+) -> Response {
+    use permguard_host::membership::grants::GrantChange;
+    change_grant(served, actor, id, GrantChange::Revoke, idempotency, request).await
 }
 
 /// An enrollment is never a request of its own: refused whoever asks, before any body is read.
@@ -697,8 +925,10 @@ async fn approve_plan(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(approve): Closed<permguard_host::api::plans::ApprovePlan>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut approve): Closed<permguard_host::api::plans::ApprovePlan>,
 ) -> Response {
+    approve.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -757,8 +987,10 @@ async fn plan_gc(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(job): Path<String>,
-    Closed(plan): Closed<permguard_host::api::gc::PlanGc>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut plan): Closed<permguard_host::api::gc::PlanGc>,
 ) -> Response {
+    plan.idempotency = idempotency;
     blocking(&served, move |api| api.plan_gc(&actor, &job, plan)).await
 }
 
@@ -767,8 +999,10 @@ async fn run_gc(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(job): Path<String>,
-    Closed(run): Closed<permguard_host::api::gc::RunGc>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut run): Closed<permguard_host::api::gc::RunGc>,
 ) -> Response {
+    run.idempotency = idempotency;
     blocking(&served, move |api| api.run_gc(&actor, &job, run)).await
 }
 
@@ -777,7 +1011,17 @@ async fn list_members(
     ActorOf(actor): ActorOf,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let ([status], malformed) = read_query(query.as_deref(), ["status"]);
+    let ([status, page_size, page_token], malformed) =
+        read_query(query.as_deref(), ["status", "page_size", "page_token"]);
+    let Ok(page_size) = page_size.as_deref().map(str::parse::<usize>).transpose() else {
+        return refuse_query(
+            &served,
+            &actor,
+            &[operations::MEMBERSHIP_READ],
+            None,
+            "`page_size` is a number",
+        );
+    };
     if let Some(malformed) = malformed {
         return refuse_query(
             &served,
@@ -790,7 +1034,9 @@ async fn list_members(
     answer(
         &served,
         StatusCode::OK,
-        served.api.members(&actor, status.as_deref()),
+        served
+            .api
+            .members(&actor, status.as_deref(), page_size, page_token.as_deref()),
     )
 }
 
@@ -806,8 +1052,10 @@ async fn approve_member(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(approve): Closed<ApproveMember>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut approve): Closed<ApproveMember>,
 ) -> Response {
+    approve.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -819,8 +1067,10 @@ async fn reject_member(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(change): Closed<ChangeMember>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut change): Closed<ChangeMember>,
 ) -> Response {
+    change.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -832,8 +1082,10 @@ async fn suspend_member(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(change): Closed<ChangeMember>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut change): Closed<ChangeMember>,
 ) -> Response {
+    change.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -845,8 +1097,10 @@ async fn resume_member(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(change): Closed<ChangeMember>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut change): Closed<ChangeMember>,
 ) -> Response {
+    change.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -858,8 +1112,10 @@ async fn fence_member(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(change): Closed<ChangeMember>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut change): Closed<ChangeMember>,
 ) -> Response {
+    change.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -870,8 +1126,10 @@ async fn fence_member(
 async fn accept_import_gaps(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Closed(accept): Closed<permguard_host::api::imports::AcceptImportGaps>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut accept): Closed<permguard_host::api::imports::AcceptImportGaps>,
 ) -> Response {
+    accept.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -883,8 +1141,10 @@ async fn change_member_record(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(change): Closed<ChangeMemberRecord>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut change): Closed<ChangeMemberRecord>,
 ) -> Response {
+    change.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -896,8 +1156,10 @@ async fn appraise_member(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(appraise): Closed<AppraiseMember>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut appraise): Closed<AppraiseMember>,
 ) -> Response {
+    appraise.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -909,8 +1171,10 @@ async fn plan_member_revoke(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(plan): Closed<PlanMemberRevoke>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut plan): Closed<PlanMemberRevoke>,
 ) -> Response {
+    plan.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -922,8 +1186,10 @@ async fn run_member_revoke(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(run): Closed<RunMemberRevoke>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut run): Closed<RunMemberRevoke>,
 ) -> Response {
+    run.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -931,23 +1197,13 @@ async fn run_member_revoke(
     )
 }
 
-async fn join_membership(
-    State(served): State<Served>,
-    ActorOf(actor): ActorOf,
-    Closed(join): Closed<JoinMembership>,
-) -> Response {
-    answer(
-        &served,
-        StatusCode::CREATED,
-        served.api.join_membership(&actor, join).await,
-    )
-}
-
 async fn replace_control(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Closed(replace): Closed<ReplaceControl>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut replace): Closed<ReplaceControl>,
 ) -> Response {
+    replace.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -958,8 +1214,10 @@ async fn replace_control(
 async fn release_control(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Closed(release): Closed<ReleaseControl>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut release): Closed<ReleaseControl>,
 ) -> Response {
+    release.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -971,8 +1229,10 @@ async fn sync_membership(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(sync): Closed<SyncMembership>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut sync): Closed<SyncMembership>,
 ) -> Response {
+    sync.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,
@@ -984,8 +1244,10 @@ async fn verify_member(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
     Path(id): Path<String>,
-    Closed(verify): Closed<VerifyMember>,
+    Idempotent(idempotency): Idempotent,
+    Closed(mut verify): Closed<VerifyMember>,
 ) -> Response {
+    verify.idempotency = idempotency;
     answer(
         &served,
         StatusCode::OK,

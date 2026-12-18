@@ -51,7 +51,7 @@ impl Format {
         }
     }
 
-    fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         String::from_utf8_lossy(&self.magic)
             .trim_end_matches('\0')
             .to_owned()

@@ -3,7 +3,7 @@
 
 [package]
 name = "permguard-embedded"
-description = "The Data Plane embedded in an application over a Host composed for it: the headless runtime, the default implementations a configuration names and the Data Plane with no listener, started from the configuration file a server reads."
+description = "The Data Plane embedded in an application over a Host composed for it: the headless runtime, the default implementations a configuration names, the Data Plane with no listener and, when selected, the partition's Audit and Inventory Planes beside it, started from the configuration file a server reads."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -31,13 +31,24 @@ event-evidence = ["permguard-data-plane/event-evidence"]
 # The Authority Plane's key set and status lists, fetched over REST or gRPC by the scheme of its
 # URL, for an application whose callers present access tokens.
 authority-refresh = ["dep:permguard-client", "permguard-client/authority-refresh"]
-# The membership side: this Host joins a coordinator from an invitation and reaches it over peer
-# sessions it opens itself, to mirror its policies and ship its decisions and events. It binds no
-# listener; the Host listener's TLS block, `admin.tls`, is the client identity it dials out with.
+# The membership side: the Data Plane joins the Control Plane it follows, `dataPlane.control`, from
+# an invitation, and this Host reaches it over sessions it opens itself, each with the Data Plane's
+# attestation and token, to mirror its policies and ship its decisions and events. It binds no
+# listener.
 membership = ["dep:permguard-client", "permguard-client/peer"]
+# The partition's Audit and Inventory Plane when the platform record names them in another
+# process: the Host enrolls and registers there, ships its trails (`audit.ship`) and sends its
+# report (`inventory.report`) on their Peer API, as a server Host does, each server proved under
+# `platform.anchor`. Without it, a record naming one this process does not run refuses the start.
+shared-planes = ["dep:permguard-client", "permguard-client/authority", "permguard-client/http"]
 # The remote custodies of the Host's keys.
 kms = ["permguard-offline/kms"]
 pkcs11 = ["permguard-offline/pkcs11"]
+# The partition's shared Planes beside the Data Plane, as the all-in-one composes them: each in a
+# space of its own when its section names its attestation, dormant otherwise, with no listener,
+# the application reaching it through its facade.
+audit-plane = ["dep:permguard-audit-plane"]
+inventory-plane = ["dep:permguard-inventory-plane"]
 
 [dependencies]
 anyhow.workspace = true
@@ -55,9 +66,16 @@ permguard-runtime.workspace = true
 # And the upkeep of the Host's rings: their first key, their rotation.
 permguard-std = { workspace = true, features = ["audit", "keys", "storage"] }
 permguard-client = { workspace = true, optional = true }
+permguard-audit-plane = { workspace = true, optional = true }
+permguard-inventory-plane = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
+# The client every Host reads its Platform Plane with, as an application composes it, and the
+# shared Planes an application may compose beside its Data Plane.
+permguard-embedded = { path = ".", features = ["authority-refresh", "audit-plane", "inventory-plane"] }
+# A test's own attestations, the Host's and the Data Plane's, which every start needs.
+permguard-host = { workspace = true, features = ["test-support"] }
 permguard-data-plane = { workspace = true, features = ["cedar", "dogwood", "rego", "sync", "decision-evidence", "event-evidence"] }
 permguard-events = { workspace = true, features = ["stream"] }
 permguard-mirror.workspace = true

@@ -52,7 +52,6 @@ pub mod snapshot;
 pub use permguard_mirror::held as store;
 pub mod wire;
 
-use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use permguard_core::PlaneContext;
@@ -60,14 +59,15 @@ use permguard_core::PlaneContext;
 use cache::Cache;
 use decide::Decider;
 
-/// The one decider this process has.
+/// The one decider each Data Plane of this process has, in its own space.
 ///
-/// Deliberately a singleton, and the reason is the cache: this plane hosts an
+/// Deliberately one per Data Plane, and the reason is the cache: a plane hosts an
 /// HTTP surface, a gRPC surface and a synchronization loop, and all three must
 /// share one set of compiled partitions. Three caches inside one memory bound
 /// would mean three times the bound — a plane that respects its container
-/// limit only until the second transport is used.
-static DECIDER: OnceLock<Arc<Decider>> = OnceLock::new();
+/// limit only until the second transport is used. Two Data Planes of one Host
+/// each decide from their own mirrors, so each has its own.
+static DECIDER: crate::spaced::PerSpace<Arc<Decider>> = crate::spaced::PerSpace::new();
 
 /// The executable this process's supervised workers start from, when it is not the process's
 /// own: the dedicated worker an embedding application named. Set before the decider is built.
@@ -91,7 +91,7 @@ pub fn name_worker(executable: &std::path::Path) -> anyhow::Result<()> {
         return Ok(());
     }
     anyhow::ensure!(
-        DECIDER.get().is_none(),
+        DECIDER.is_empty(),
         "the decision path of this process is already built: its evaluation workers start from \
          the process's own executable"
     );
@@ -156,23 +156,26 @@ fn decision_budget(config: &permguard_core::Config) -> std::time::Duration {
 }
 
 pub fn decider(context: &PlaneContext<'_>) -> Arc<Decider> {
-    // The aliases every lookup under the configured root resolves through (WP-7.2d, F-17),
-    // assigned on every call rather than once, so the configuration asked about is the one in force.
-    store::assign_aliases(
-        &context.config().mirrors_directory(),
-        context
-            .config()
-            .mirror_aliases()
-            .iter()
-            .map(store::Alias::from_config)
-            .collect(),
-    );
-    Arc::clone(DECIDER.get_or_init(|| {
+    // The mirrors live in this Plane's space, by tenant: none where the Host gives it no space.
+    let root = crate::handles::data_dir(context);
+    // The aliases every lookup under that root resolves through (WP-7.2d, F-17), assigned on every
+    // call rather than once, so the configuration asked about is the one in force.
+    if let Some(root) = &root {
+        store::assign_aliases(
+            root,
+            context
+                .config()
+                .mirror_aliases()
+                .iter()
+                .map(store::Alias::from_config)
+                .collect(),
+        );
+    }
+    DECIDER.get_or_init(context, || {
         // Where the decision path's refused network calls are counted (TS-4): published at zero,
         // read by the serving gate off the release candidate.
         permguard_core::egress::install(context.metrics().clone());
         let config = context.config();
-        let root: PathBuf = config.mirrors_directory();
         let cache = Arc::new(
             Cache::new(config.authz_cache_partitions(), config.authz_cache_bytes())
                 .with_zone_bounds(
@@ -221,6 +224,7 @@ pub fn decider(context: &PlaneContext<'_>) -> Arc<Decider> {
                 }),
         )
         .with_expiry(config.mirrors_expire_after())
+        .with_fence_timeout(config.tenants_fence_ack_timeout())
         .with_staleness(config.mirrors_stale_after())
         // A little under the transport's own request timeout, so the work stops before the
         // answer is abandoned rather than after it — the gap is what makes the difference
@@ -242,7 +246,9 @@ pub fn decider(context: &PlaneContext<'_>) -> Arc<Decider> {
         }))
         // What this deployment has opted into. A ledger naming a provisional contract it has
         // not enabled is refused at load rather than served.
-        .with_enabled(enabled(config));
+        .with_enabled(enabled(config))
+        // Each decision counted for the Host's Inventory report, by space and tenant.
+        .with_usage(crate::handles::usage(context));
         // The zone keys subjects are pseudonymised with are the log's, read from the Host at each
         // use: none of the decider's own (BUG-0344).
         #[cfg(feature = "decision-evidence")]
@@ -253,7 +259,7 @@ pub fn decider(context: &PlaneContext<'_>) -> Arc<Decider> {
         );
 
         Arc::new(decider)
-    }))
+    })
 }
 
 /// What this deployment serves: the experimental runtimes it opted into, and from `production` up

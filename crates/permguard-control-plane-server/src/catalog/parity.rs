@@ -56,6 +56,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("the catalog volume exists");
         CatalogFacade {
+            fences: permguard_control_plane::fences::Fences::open_for_tests(),
             host: None,
             authorization: std::sync::Arc::new(
                 permguard_host::composition::Authorization::permissive(),
@@ -70,6 +71,7 @@ mod tests {
             metrics: Metrics::none(),
             exports: None,
             ledgers: None,
+            witness: None,
         }
     }
 
@@ -92,6 +94,7 @@ mod tests {
             url,
             &permguard_client::tls::TlsOptions::default(),
             Box::new(permguard_client::narrate::Silent),
+            None,
         )
         .expect("the endpoint parses")
     }
@@ -265,7 +268,7 @@ mod tests {
         use crate::v1::zone_catalog_server::ZoneCatalog as _;
         use crate::wire::{GRPC_ERROR_CLASS, GRPC_ERROR_CODE};
 
-        /// A request id no other call of the run uses (WP-7.3a).
+        /// An idempotency key no other call of the run uses (WP-7.3a).
         pub(super) fn fresh() -> String {
             use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -273,9 +276,9 @@ mod tests {
             format!("raw-{}", NEXT.fetch_add(1, Ordering::SeqCst))
         }
 
-        /// A create body naming `name`, under a fresh request id.
+        /// A create body naming `name`; its key, when it has one, travels as a header.
         pub(super) fn named(name: &str) -> String {
-            serde_json::json!({ "name": name, "request_id": fresh() }).to_string()
+            serde_json::json!({ "name": name }).to_string()
         }
 
         /// `(status, class, code)` of one REST call.
@@ -330,8 +333,9 @@ mod tests {
         pub(super) async fn create_zone(facade: &CatalogFacade, name: &str) -> tonic::Status {
             crate::served::Served(facade.clone())
                 .create_zone(anonymous_request(v1::CreateZoneRequest {
+                    tenant: String::new(),
                     name: name.to_owned(),
-                    request_id: fresh(),
+                    idempotency_key: fresh(),
                 }))
                 .await
                 .expect_err("the case is a refusal")
@@ -340,6 +344,7 @@ mod tests {
         pub(super) async fn get_zone(facade: &CatalogFacade, zone: &str) -> tonic::Status {
             crate::served::Served(facade.clone())
                 .get_zone(anonymous_request(v1::GetZoneRequest {
+                    tenant: String::new(),
                     zone: zone.to_owned(),
                 }))
                 .await
@@ -349,8 +354,9 @@ mod tests {
         pub(super) async fn delete_zone(facade: &CatalogFacade, zone: &str) -> tonic::Status {
             crate::served::Served(facade.clone())
                 .delete_zone(anonymous_request(v1::DeleteZoneRequest {
+                    tenant: String::new(),
                     zone: zone.to_owned(),
-                    request_id: fresh(),
+                    idempotency_key: fresh(),
                     expected_revision: 1,
                 }))
                 .await
@@ -364,9 +370,10 @@ mod tests {
         ) -> tonic::Status {
             crate::served::Served(facade.clone())
                 .create_ledger(anonymous_request(v1::CreateLedgerRequest {
+                    tenant: String::new(),
                     zone: zone.to_owned(),
                     name: name.to_owned(),
-                    request_id: fresh(),
+                    idempotency_key: fresh(),
                 }))
                 .await
                 .expect_err("the case is a refusal")
@@ -424,10 +431,7 @@ mod tests {
                 raw::rest(
                     &facade,
                     "DELETE",
-                    &format!(
-                        "/catalog/v1/zones/billing?request_id={}&expected_revision=1",
-                        raw::fresh()
-                    ),
+                    "/catalog/v1/zones/billing?expected_revision=1",
                     None,
                 )
                 .await,
@@ -461,5 +465,87 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    /// The idempotency key of a change is passed through the same way on both transports, the
+    /// `Idempotency-Key` header over REST and `idempotency_key` over gRPC: the same key with the
+    /// same request learns the first answer, the same key with another request is refused
+    /// `idempotency_conflict` with the same class, whichever transport carried it.
+    #[tokio::test]
+    async fn test_a_retry_key_is_passed_through_the_same_way_on_both_transports() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use http_body_util::BodyExt as _;
+        use tower::ServiceExt as _;
+
+        use crate::v1;
+        use crate::v1::zone_catalog_server::ZoneCatalog as _;
+
+        let facade = facade("retry-key");
+        let rest = |name: &str, key: &str| {
+            let request = Request::builder()
+                .method("POST")
+                .uri("/catalog/v1/zones")
+                .header("content-type", "application/json")
+                .header("idempotency-key", key)
+                .body(Body::from(serde_json::json!({ "name": name }).to_string()))
+                .expect("the request builds");
+            let routed = routed(facade.clone());
+            async move {
+                let answer = routed.oneshot(request).await.expect("the router answers");
+                let status = answer.status().as_u16();
+                let bytes = answer
+                    .into_body()
+                    .collect()
+                    .await
+                    .expect("the body reads")
+                    .to_bytes();
+                let body: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
+                (status, body)
+            }
+        };
+        let grpc = |name: &str, key: &str| {
+            let request = anonymous_request(v1::CreateZoneRequest {
+                tenant: String::new(),
+                name: name.to_owned(),
+                idempotency_key: key.to_owned(),
+            });
+            let served = crate::served::Served(facade.clone());
+            async move { served.create_zone(request).await }
+        };
+
+        let (status, first) = rest("billing", "retry-rest").await;
+        assert!((200..300).contains(&status), "{first}");
+        let (status, again) = rest("billing", "retry-rest").await;
+        assert!((200..300).contains(&status), "{again}");
+        assert_eq!(again["id"], first["id"], "the first answer, once applied");
+
+        let first = grpc("payments", "retry-grpc")
+            .await
+            .expect("created")
+            .into_inner();
+        let again = grpc("payments", "retry-grpc")
+            .await
+            .expect("the first answer")
+            .into_inner();
+        assert_eq!(
+            again.zone.as_ref().map(|zone| &zone.id),
+            first.zone.as_ref().map(|zone| &zone.id),
+            "the first answer, once applied"
+        );
+
+        let (status, body) = rest("other", "retry-rest").await;
+        let http = (
+            status,
+            body["class"].as_str().unwrap_or_default().to_owned(),
+            body["code"].as_str().unwrap_or_default().to_owned(),
+        );
+        let refused = grpc("other", "retry-grpc")
+            .await
+            .expect_err("another request under the key");
+        let (grpc_code, grpc_class, grpc_code_name) = raw::grpc(refused);
+        assert_eq!(http.2, "idempotency_conflict", "{body}");
+        assert_eq!((&http.1, &http.2), (&grpc_class, &grpc_code_name));
+        assert_statuses("a key reused", &http.1, &http.2, http.0, grpc_code);
     }
 }

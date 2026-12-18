@@ -14,10 +14,9 @@ use crate::args::{Globals, ObjectsAction, RemoteAction};
 use crate::commands::objects::{inspect_report, write_human};
 use crate::failure::{EXIT_NOT_READY, EXIT_READY, Failure};
 use crate::narrator;
-use crate::session::{open_store, render, resolve_endpoint};
+use crate::session::{open_store, render};
 use crate::trace::{self, Trace};
 use permguard_client::AnyRemote;
-use permguard_client::Remote as _;
 use permguard_client::anchored::Anchored;
 use permguard_client::verify::verify_anchor;
 
@@ -35,6 +34,8 @@ enum Decider {
 struct Plane {
     client: Box<dyn permguard_client::pdp::Pdp>,
     endpoint: String,
+    /// The tenant of the zone asked: its mirrors alone answer.
+    tenant: permguard_core::identifier::Tenant,
     zone: String,
     ledger: String,
     origin: &'static str,
@@ -50,8 +51,8 @@ impl Decider {
         match self {
             Decider::Local(_) => "these sources, compiled here".to_owned(),
             Decider::Remote(plane) => format!(
-                "{} about {}/{} [{}]",
-                plane.endpoint, plane.zone, plane.ledger, plane.origin
+                "{} about {}/{}/{} [{}]",
+                plane.endpoint, plane.tenant, plane.zone, plane.ledger, plane.origin
             ),
         }
     }
@@ -98,6 +99,10 @@ impl Plane {
             }
         };
         if let Some(object) = payload.as_object_mut() {
+            object.insert(
+                "tenant".to_owned(),
+                serde_json::Value::String(self.tenant.to_string()),
+            );
             object.insert(
                 "zone".to_owned(),
                 serde_json::Value::String(self.zone.clone()),
@@ -353,15 +358,16 @@ fn semantic_named(semantic: permguard_languages::Semantic) -> &'static str {
 fn remote_plane(
     globals: &Globals,
     trace: &Trace,
+    tenant: Option<String>,
     zone: Option<String>,
     ledger: Option<String>,
     snapshot: &crate::engine::workspace::Snapshot,
 ) -> Result<Plane, Failure> {
     let settings = crate::session::open_store(globals, trace)?;
     let target = crate::target::resolve(
-        "data-plane.endpoint",
-        globals.data_endpoint.as_deref(),
+        crate::target::Plane::Data,
         &crate::target::Asked {
+            tenant,
             zone,
             ledger,
             ignore_workspace: false,
@@ -376,11 +382,14 @@ fn remote_plane(
         ));
     };
 
-    trace.say(format!("asking {} about {zone}/{ledger}", target.endpoint));
+    trace.say(format!(
+        "asking {} about {}/{zone}/{ledger}",
+        target.endpoint, target.tenant
+    ));
 
     let client = permguard_client::pdp::client(
         &target.endpoint,
-        &crate::target::tls(globals, &settings, trace)?,
+        &crate::target::plane_tls(globals, &settings, trace, &target.identifier)?,
         crate::narrator::for_run(globals.verbose),
     )
     .map_err(Failure::usage)?;
@@ -388,6 +397,7 @@ fn remote_plane(
     Ok(Plane {
         client,
         endpoint: target.endpoint.to_string(),
+        tenant: target.tenant,
         zone,
         ledger,
         origin: target.origin,
@@ -429,8 +439,9 @@ pub enum WorkspaceOp {
     },
     Remote(RemoteAction),
     Clone {
-        url: String,
+        reference: String,
         directory: Option<PathBuf>,
+        url: Option<String>,
     },
     Checkout {
         reference: String,
@@ -447,6 +458,7 @@ pub enum WorkspaceOp {
         profile: Option<String>,
         list: bool,
         remote: bool,
+        tenant: Option<String>,
         zone: Option<String>,
         ledger: Option<String>,
     },
@@ -461,6 +473,27 @@ pub enum WorkspaceOp {
     Status,
     Objects(ObjectsAction),
     Verify,
+}
+
+/// A remote's identifier: a Control Plane's, in canonical form (`req1-iam-community.md` Workspace
+/// remotes, Only a Control Plane).
+fn remote_identifier(text: &str) -> Result<permguard_core::identifier::Identifier, Failure> {
+    let invalid = |detail: String| {
+        Failure::usage(detail).named(
+            "validation",
+            permguard_core::codes::common::INVALID_ARGUMENT,
+        )
+    };
+    let identifier = permguard_core::identifier::Identifier::parse(text)
+        .map_err(|error| invalid(error.to_string()))?;
+    if identifier.kind() != permguard_core::identifier::Kind::ControlPlane {
+        return Err(invalid(format!(
+            "`{text}` is a `{}`: a remote is a Control Plane, \
+             permguard://<org>/<partition>/<region>/control-plane/<name>",
+            identifier.kind()
+        )));
+    }
+    Ok(identifier)
 }
 
 /// Whether `name` can name a remote: one a reference `<remote>/<zone>/<ledger>` can carry, and a
@@ -508,7 +541,8 @@ fn pull_failed(remote: &AnyRemote, error: crate::engine::workspace::WorkspaceErr
 }
 
 /// `remote`, its key ring verified under the Host identity `name` is pinned to (iteration 06, D8
-/// to D10), and the fingerprint to pin when it was pinned to none and this run pinned it.
+/// to D10), the presentation and statement its first-contact proof bound (`proved`), and the
+/// fingerprint to pin when it was pinned to none and this run pinned it.
 ///
 /// A pinned remote verifies from its pin, an identity rotation followed through the chain and a
 /// ring rotation through its binding, with no question; an identity reset fails until `remote
@@ -517,16 +551,16 @@ fn pull_failed(remote: &AnyRemote, error: crate::engine::workspace::WorkspaceErr
 /// without a terminal and without the flag is refused.
 fn anchored(
     remote: AnyRemote,
+    proved: crate::proof::Proved,
     name: &str,
     pinned: Option<&str>,
     accept: Option<&str>,
 ) -> Result<(Anchored<AnyRemote>, Option<String>), Failure> {
-    let (presentation, statement) = remote.ring_statement().map_err(|error| {
-        remote_failed(
-            &remote,
-            format!("the remote `{name}` does not present its Host identity: {error}"),
-        )
-    })?;
+    let crate::proof::Proved {
+        presentation,
+        statement,
+        ..
+    } = proved;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
@@ -751,30 +785,22 @@ pub fn workspace_command(
         Failure::usage(error)
     }
 
-    // The fallback chain of the documentation: the tracked ledger's remote
-    // wins; a remote the workspace does not know falls back to the CLI's own
-    // configuration; and that falls back to the localhost default.
-    let fallback_url = |trace: &Trace| -> Result<String, Failure> {
-        let store = open_store(globals, trace)?;
-        let endpoint = resolve_endpoint(
-            "control-plane.endpoint",
-            globals.control_endpoint.as_deref(),
-            &store,
-            trace,
-        )?;
-        Ok(endpoint.to_string())
-    };
-    // A control-plane endpoint named for this run — `--control-endpoint`, or
-    // `PERMGUARD_CONTROL_PLANE_ENDPOINT` — is refused by a command that talks to an endpoint named
-    // elsewhere (the workspace's remote, or a URL argument): accepted and not applied, it would
-    // let `apply` publish to a server the operator did not name (BUG-0080, DEC-0006). The
-    // configured default (`control-plane.endpoint`) stays the catalog commands', and the fallback
-    // of a workspace whose remote names no URL.
-    let refuse_named_control_endpoint = |used: &str, by: &str| -> Result<(), Failure> {
+    // A Control Plane named for this run — `--control-plane`, `--control-endpoint` or
+    // `PERMGUARD_CONTROL_PLANE_ENDPOINT` — is refused by a command that talks to a remote, which
+    // names its own: accepted and not applied, it would let `apply` publish to a Plane the
+    // operator did not name (BUG-0080, DEC-0006). The configured Plane, `control-plane.identifier`,
+    // stays the catalog commands'.
+    let refuse_named_control_plane = |by: &str| -> Result<(), Failure> {
         let named = globals
-            .control_endpoint
+            .control_plane
             .clone()
-            .map(|value| ("--control-endpoint", value))
+            .map(|value| ("--control-plane", value))
+            .or_else(|| {
+                globals
+                    .control_endpoint
+                    .clone()
+                    .map(|value| ("--control-endpoint", value))
+            })
             .or_else(|| {
                 std::env::var("PERMGUARD_CONTROL_PLANE_ENDPOINT")
                     .ok()
@@ -783,57 +809,80 @@ pub fn workspace_command(
             });
         match named {
             Some((setting, value)) => Err(Failure::usage(format!(
-                "{setting} names `{value}`, and this command talks to {by} (`{used}`): leave \
-                 {setting} out for it, or change the remote with `permguard remote`"
+                "{setting} names `{value}`, and this command talks to {by}: leave {setting} out \
+                 for it, or change the remote with `permguard remote`"
             ))),
             None => Ok(()),
         }
     };
-    // The operator's material is resolved only by a command that connects (TC-1): a local one
-    // never reads a token file or a key reference.
-    let connect = |url: &str| -> Result<AnyRemote, Failure> {
-        trace.say(format!("remote: {url}"));
-        let tls = crate::target::tls(globals, &open_store(globals, trace)?, trace)?;
-        AnyRemote::connect(url, &tls, narrator::for_run(globals.verbose)).map_err(usage)
+    // A remote, reached where its identifier resolves (its own `--url`, a resolution entry, or
+    // `https://{org}:{port}`), its token asked for that identifier, and proved to be it before
+    // anything else is sent (`req1-iam-community.md` Workspace remotes; SEC-021). The operator's
+    // material is resolved only by a command that connects (TC-1).
+    let connect = |origin: &crate::engine::workspace::config::RemoteConfig,
+                   tenant: Option<&str>,
+                   trace: &Trace|
+     -> Result<(AnyRemote, crate::proof::Proved, String), Failure> {
+        let identifier = remote_identifier(&origin.identifier)?;
+        let settings = open_store(globals, trace)?;
+        let resolved = crate::resolve::address(
+            &identifier,
+            origin.url.as_deref(),
+            settings.file().resolve_entries(),
+        )
+        .map_err(usage)?;
+        trace.say(format!(
+            "remote: {identifier} at {} [{}]",
+            resolved.address, resolved.by
+        ));
+        crate::target::proved_transport(globals, &settings, &identifier, &resolved.address)?;
+        let tls = crate::target::plane_tls(globals, &settings, trace, &identifier)?;
+        // Proved first, on a connection that carries no credential; only then is the token
+        // asked for the identifier and sent.
+        let proved = crate::proof::prove(
+            &resolved.address,
+            &tls,
+            &identifier,
+            globals,
+            &settings,
+            trace,
+        )?;
+        let remote =
+            AnyRemote::connect(&resolved.address, &tls, narrator::for_run(globals.verbose))
+                .map_err(usage)?;
+        if let Some(tenant) = tenant {
+            remote.set_tenant(tenant);
+        }
+        Ok((remote, proved, resolved.address))
     };
 
-    // Connects to the remote the workspace tracks, pre-bound to its GUIDs; a remote the workspace
-    // names no URL for falls back to the CLI's own configuration.
-    // Anchored under the Host identity the remote is pinned to (iteration 06, D8): a first pin
-    // this run takes is kept under the remote's name, when the workspace records one.
+    // Connects to the remote the workspace tracks, pre-bound to its GUIDs, proved and anchored
+    // under the Host identity it is pinned to (iteration 06, D8): a first pin this run takes is
+    // kept under the remote's name.
     let tracked_remote = |trace: &Trace| -> Result<Anchored<AnyRemote>, Failure> {
+        refuse_named_control_plane("the workspace's tracked remote")?;
         let tracked = ws.tracked().map_err(usage)?;
-        let url = match &tracked.url {
-            Some(url) => {
-                refuse_named_control_endpoint(url, "the workspace's tracked remote")?;
-                url.clone()
-            }
-            None => fallback_url(trace)?,
-        };
-        let remote = connect(&url)?;
+        let origin = tracked.origin.clone().ok_or_else(|| {
+            Failure::usage(format!(
+                "the workspace records no remote `{}`, so it names no Control Plane: add it with \
+                 `permguard remote add {} <identifier>`",
+                tracked.remote, tracked.remote
+            ))
+        })?;
+        let (remote, proved, _) = connect(&origin, Some(&tracked.tenant), trace)?;
         tracked.bind(&remote);
-        let mut config = ws.config().map_err(usage)?;
-        let pinned = config
-            .remotes
-            .get(&tracked.remote)
-            .and_then(|remote| remote.identity.clone());
         let (remote, pin) = anchored(
             remote,
+            proved,
             &tracked.remote,
-            pinned.as_deref(),
+            origin.identity.as_deref(),
             globals.accept_identity.as_deref(),
         )?;
         if let Some(pin) = pin {
-            match config.remotes.get_mut(&tracked.remote) {
-                Some(entry) => {
-                    entry.identity = Some(pin);
-                    ws.save_config(&config).map_err(usage)?;
-                }
-                None => trace::warn(format!(
-                    "the workspace records no remote `{}`: the Host identity is not kept, and the \
-                     next run asks again",
-                    tracked.remote
-                )),
+            let mut config = ws.config().map_err(usage)?;
+            if let Some(entry) = config.remotes.get_mut(&tracked.remote) {
+                entry.identity = Some(pin);
+                ws.save_config(&config).map_err(usage)?;
             }
         }
         Ok(remote)
@@ -967,155 +1016,186 @@ pub fn workspace_command(
                 trace,
             )?;
         }
-        WorkspaceOp::Remote(action) => match action {
-            RemoteAction::Add {
-                name,
-                url,
-                identity,
-            } => {
-                remote_name_valid(&name)?;
-                let mut config = ws.config().map_err(usage)?;
-                // A name already taken is refused, as `git remote add` refuses it. Replacing the
-                // URL under the name the tracked ledger points at redirects every push, and doing
-                // that while announcing "added" is the one thing this command must not do.
-                if let Some(held) = config.remotes.get(&name) {
-                    return Err(Failure::usage(format!(
-                        "the remote `{name}` already exists ({}): remove it first with `permguard \
+        WorkspaceOp::Remote(action) => {
+            match action {
+                RemoteAction::Add {
+                    name,
+                    identifier,
+                    url,
+                    identity,
+                } => {
+                    remote_name_valid(&name)?;
+                    refuse_named_control_plane("the remote it adds")?;
+                    let mut config = ws.config().map_err(usage)?;
+                    // A name already taken is refused, as `git remote add` refuses it: replacing the
+                    // remote under the name the tracked ledger points at redirects every push.
+                    if let Some(held) = config.remotes.get(&name) {
+                        return Err(Failure::usage(format!(
+                            "the remote `{name}` already exists ({}): remove it first with `permguard \
                          remote remove {name}`, or pick another name",
-                        held.url
-                    )));
-                }
-                refuse_named_control_endpoint(&url, "the URL it adds")?;
-                // Verified before it is remembered: the discovery document
-                // is the proof the URL is a Permguard plane.
-                let remote = connect(&url)?;
-                remote
-                    .verify_discovery()
-                    .map_err(|error| remote_failed(&remote, error))?;
-                // A named identity is checked before it is kept: the remote presents it, and its
-                // ring verifies under it (iteration 06, D8).
-                if let Some(identity) = &identity {
-                    anchored(remote, &name, None, Some(identity))?;
-                }
-                config.remotes.insert(
-                    name.clone(),
-                    crate::engine::workspace::config::RemoteConfig {
+                            held.identifier
+                        )));
+                    }
+                    if identifier.contains("://") && !identifier.starts_with("permguard://") {
+                        return Err(Failure::usage(format!(
+                        "`{identifier}` is an address: a remote is a Control Plane's identifier, \
+                         `permguard remote add {name} <identifier> [--url <url>]`"
+                    ))
+                    .named("validation", permguard_core::codes::common::INVALID_ARGUMENT));
+                    }
+                    remote_identifier(&identifier)?;
+                    if let Some(url) = &url {
+                        crate::resolve::check_address(url).map_err(usage)?;
+                    }
+                    let origin = crate::engine::workspace::config::RemoteConfig {
+                        identifier: identifier.clone(),
                         url: url.clone(),
                         tls_ca_file: None,
                         identity: identity.clone(),
-                    },
-                );
-                ws.save_config(&config).map_err(usage)?;
-                render(
-                    &RemoteChangedReport {
-                        action: "added",
-                        name,
-                        url: Some(url),
-                        identity,
-                    },
-                    format,
-                    trace,
-                )?;
-            }
-            RemoteAction::Trust { name, identity } => {
-                let mut config = ws.config().map_err(usage)?;
-                let Some(held) = config.remotes.get(&name) else {
-                    return Err(Failure::usage(format!("no remote `{name}`")));
-                };
-                refuse_named_control_endpoint(&held.url, &format!("the remote `{name}`"))?;
-                let remote = connect(&held.url.clone())?;
-                // The pin it replaces is not consulted: this is the operator's word that the Host
-                // identity changed, checked against what the remote presents.
-                anchored(remote, &name, None, Some(&identity))?;
-                if let Some(entry) = config.remotes.get_mut(&name) {
-                    entry.identity = Some(identity.clone());
+                    };
+                    // Proved before it is remembered: whatever answers proves the identifier, and a
+                    // named Host identity is checked against what it presents (iteration 06, D8).
+                    let (remote, proved, address) = connect(&origin, None, trace)?;
+                    if let Some(identity) = &identity {
+                        anchored(remote, proved, &name, None, Some(identity))?;
+                    }
+                    config.remotes.insert(name.clone(), origin);
+                    ws.save_config(&config).map_err(usage)?;
+                    render(
+                        &RemoteChangedReport {
+                            action: "added",
+                            name,
+                            identifier: Some(identifier),
+                            url: Some(address),
+                            identity,
+                        },
+                        format,
+                        trace,
+                    )?;
                 }
-                ws.save_config(&config).map_err(usage)?;
-                render(
-                    &RemoteChangedReport {
-                        action: "trusted",
-                        name,
-                        url: None,
-                        identity: Some(identity),
-                    },
-                    format,
-                    trace,
-                )?;
-            }
-            RemoteAction::List => {
-                let config = ws.config().map_err(usage)?;
-                let remotes = config
-                    .remotes
-                    .iter()
-                    .map(|(name, remote)| RemoteLine {
-                        name: name.clone(),
-                        url: remote.url.clone(),
-                    })
-                    .collect();
-                render(&RemoteListReport { remotes }, format, trace)?;
-            }
-            RemoteAction::Remove { name } => {
-                let mut config = ws.config().map_err(usage)?;
-                if config.remotes.remove(&name).is_none() {
-                    return Err(Failure::usage(format!("no remote `{name}`")));
+                RemoteAction::Trust { name, identity } => {
+                    refuse_named_control_plane(&format!("the remote `{name}`"))?;
+                    let mut config = ws.config().map_err(usage)?;
+                    let Some(held) = config.remotes.get(&name).cloned() else {
+                        return Err(Failure::usage(format!("no remote `{name}`")));
+                    };
+                    let (remote, proved, _) = connect(&held, None, trace)?;
+                    // The pin it replaces is not consulted: this is the operator's word that the Host
+                    // identity changed, checked against what the remote presents.
+                    anchored(remote, proved, &name, None, Some(&identity))?;
+                    if let Some(entry) = config.remotes.get_mut(&name) {
+                        entry.identity = Some(identity.clone());
+                    }
+                    ws.save_config(&config).map_err(usage)?;
+                    render(
+                        &RemoteChangedReport {
+                            action: "trusted",
+                            name,
+                            identifier: None,
+                            url: None,
+                            identity: Some(identity),
+                        },
+                        format,
+                        trace,
+                    )?;
                 }
-                ws.save_config(&config).map_err(usage)?;
-                // The binding stays, and so does publishing — through the CLI's own endpoint,
-                // which is the documented fallback. Said here, once, rather than discovered at
-                // the next `apply`.
-                if let Some(ledger) = &config.ledger
-                    && ledger.remote == name
-                {
-                    trace::warn(format!(
-                        "this workspace still tracks {name}/{}/{}: until a remote named `{name}` \
-                         is added again, `pull`, `apply` and `verify` go to the CLI's configured \
-                         control-plane endpoint",
-                        ledger.zone, ledger.ledger
-                    ));
+                RemoteAction::List => {
+                    let config = ws.config().map_err(usage)?;
+                    let remotes = config
+                        .remotes
+                        .iter()
+                        .map(|(name, remote)| RemoteLine {
+                            name: name.clone(),
+                            identifier: remote.identifier.clone(),
+                            url: remote.url.clone(),
+                            identity: remote.identity.clone(),
+                        })
+                        .collect();
+                    render(&RemoteListReport { remotes }, format, trace)?;
                 }
-                render(
-                    &RemoteChangedReport {
-                        action: "removed",
-                        name,
-                        url: None,
-                        identity: None,
-                    },
-                    format,
-                    trace,
-                )?;
+                RemoteAction::Remove { name } => {
+                    let mut config = ws.config().map_err(usage)?;
+                    if config.remotes.remove(&name).is_none() {
+                        return Err(Failure::usage(format!("no remote `{name}`")));
+                    }
+                    ws.save_config(&config).map_err(usage)?;
+                    // The binding stays, and so does publishing — through the CLI's own endpoint,
+                    // which is the documented fallback. Said here, once, rather than discovered at
+                    // the next `apply`.
+                    if let Some(ledger) = &config.ledger
+                        && ledger.remote == name
+                    {
+                        trace::warn(format!(
+                            "this workspace still tracks {}: until a remote named `{name}` is added \
+                         again, `pull`, `apply` and `verify` name no Control Plane and are refused",
+                            reference::named(&name, ledger)
+                        ));
+                    }
+                    render(
+                        &RemoteChangedReport {
+                            action: "removed",
+                            name,
+                            identifier: None,
+                            url: None,
+                            identity: None,
+                        },
+                        format,
+                        trace,
+                    )?;
+                }
             }
-        },
-        WorkspaceOp::Clone { url, directory } => {
-            let (base, zone, ledger) = reference::parse_clone_url(&url).map_err(usage)?;
-            let target = directory.unwrap_or_else(|| PathBuf::from(&ledger));
+        }
+        WorkspaceOp::Clone {
+            reference: written,
+            directory,
+            url,
+        } => {
+            refuse_named_control_plane("the Control Plane its reference names")?;
+            let named = reference::parse(&written, &std::collections::BTreeMap::new()).map_err(
+                |error| {
+                    Failure::usage(error).named(
+                        "validation",
+                        permguard_core::codes::common::INVALID_ARGUMENT,
+                    )
+                },
+            )?;
+            if let Some(url) = &url {
+                crate::resolve::check_address(url).map_err(usage)?;
+            }
+            let target = directory.unwrap_or_else(|| PathBuf::from(&named.ledger));
             let target = globals.workdir.join(target);
-            refuse_named_control_endpoint(&base, "the URL it clones")?;
-            let remote = connect(&base)?;
+            let origin = crate::engine::workspace::config::RemoteConfig {
+                identifier: named.identifier.to_string(),
+                url,
+                tls_ca_file: None,
+                identity: None,
+            };
+            let (remote, proved, _) = connect(&origin, Some(&named.tenant), trace)?;
             // A clone is a first contact: its Host identity is pinned before a byte is pulled
             // (iteration 06, D8), and kept under `origin`.
             let (remote, pin) = anchored(
                 remote,
+                proved,
                 crate::engine::workspace::clone::ORIGIN,
                 None,
                 globals.accept_identity.as_deref(),
             )?;
-            let pulled =
-                crate::engine::workspace::clone::clone(&target, &base, &zone, &ledger, &remote)
-                    .map_err(|error| pull_failed(&remote, error))?;
-            let cloned = FsStore::new(&target);
-            let cloned = Workspace::open(&cloned);
-            let mut config = cloned.config().map_err(usage)?;
-            if let Some(origin) = config
-                .remotes
-                .get_mut(crate::engine::workspace::clone::ORIGIN)
-            {
-                origin.identity = pin;
-            }
-            cloned.save_config(&config).map_err(usage)?;
+            let pulled = crate::engine::workspace::clone::clone(
+                &target,
+                crate::engine::workspace::config::RemoteConfig {
+                    identity: pin,
+                    ..origin
+                },
+                &named.tenant,
+                &named.zone,
+                &named.ledger,
+                &remote,
+            )
+            .map_err(|error| pull_failed(&remote, error))?;
             render(
                 &PullReport {
                     action: "clone",
-                    reference: Some(format!("origin/{zone}/{ledger}")),
+                    reference: Some(named.reference()),
                     directory: Some(target.display().to_string()),
                     counter: pulled.counter,
                     head: pulled.head,
@@ -1130,44 +1210,67 @@ pub fn workspace_command(
                 trace,
             )?;
         }
-        WorkspaceOp::Checkout { reference } => {
-            let (remote_name, zone, ledger, r#ref) =
-                reference::parse_reference(&reference).map_err(usage)?;
-            remote_name_valid(&remote_name)?;
+        WorkspaceOp::Checkout { reference: written } => {
+            refuse_named_control_plane("the Control Plane its reference names")?;
             let config = ws.config().map_err(usage)?;
-            // The fallback chain: CLI configuration, then the localhost default.
-            let (url, remembered, pinned) = match config.remotes.get(&remote_name) {
-                Some(remote) => {
-                    refuse_named_control_endpoint(
-                        &remote.url,
-                        &format!("the remote `{remote_name}`"),
-                    )?;
-                    (remote.url.clone(), true, remote.identity.clone())
-                }
-                None => (fallback_url(trace)?, false, None),
+            let named = reference::parse(&written, &config.remotes).map_err(|error| {
+                Failure::usage(error).named(
+                    "validation",
+                    permguard_core::codes::common::INVALID_ARGUMENT,
+                )
+            })?;
+            // A full reference checks out under the remote of its identifier, or as `origin`,
+            // remembered once the checkout succeeded.
+            let remote_name = match &named.remote {
+                Some(name) => name.clone(),
+                None => config
+                    .remotes
+                    .iter()
+                    .find(|(_, held)| held.identifier == named.identifier.to_string())
+                    .map(|(name, _)| name.clone())
+                    .unwrap_or_else(|| crate::engine::workspace::clone::ORIGIN.to_owned()),
             };
-            let remote = connect(&url)?;
+            let origin = match config.remotes.get(&remote_name) {
+                Some(held) if held.identifier == named.identifier.to_string() => held.clone(),
+                Some(held) => {
+                    return Err(Failure::usage(format!(
+                        "the remote `{remote_name}` is {}, not the Control Plane the reference \
+                         names, {}: add a remote for it, `permguard remote add <name> {}`",
+                        held.identifier, named.identifier, named.identifier
+                    )));
+                }
+                None => crate::engine::workspace::config::RemoteConfig {
+                    identifier: named.identifier.to_string(),
+                    url: None,
+                    tls_ca_file: None,
+                    identity: None,
+                },
+            };
+            let remembered = config.remotes.contains_key(&remote_name);
+            let (remote, proved, _) = connect(&origin, Some(&named.tenant), trace)?;
             let (remote, pin) = anchored(
                 remote,
+                proved,
                 &remote_name,
-                pinned.as_deref(),
+                origin.identity.as_deref(),
                 globals.accept_identity.as_deref(),
             )?;
             let pulled = ws
-                .checkout(&remote, &remote_name, &zone, &ledger, &r#ref)
+                .checkout(
+                    &remote,
+                    &remote_name,
+                    &named.tenant,
+                    &named.zone,
+                    &named.ledger,
+                    &named.r#ref,
+                )
                 .map_err(|error| pull_failed(&remote, error))?;
-            // The resolved URL is remembered under the name, so the next command finds it, once
-            // the checkout succeeded: a failed one leaves the configuration as it was (BUG-0111).
-            // So is the Host identity this run pinned (iteration 06, D8).
+            // The remote is remembered under the name once the checkout succeeded: a failed one
+            // leaves the configuration as it was (BUG-0111). So is the Host identity this run
+            // pinned (iteration 06, D8).
             if !remembered || pin.is_some() {
                 let mut config = ws.config().map_err(usage)?;
-                let entry = config.remotes.entry(remote_name.clone()).or_insert(
-                    crate::engine::workspace::config::RemoteConfig {
-                        url: url.clone(),
-                        tls_ca_file: None,
-                        identity: None,
-                    },
-                );
+                let entry = config.remotes.entry(remote_name.clone()).or_insert(origin);
                 if pin.is_some() {
                     entry.identity = pin;
                 }
@@ -1176,7 +1279,7 @@ pub fn workspace_command(
             render(
                 &PullReport {
                     action: "checkout",
-                    reference: Some(reference),
+                    reference: Some(named.reference()),
                     directory: None,
                     counter: pulled.counter,
                     head: pulled.head,
@@ -1305,18 +1408,38 @@ pub fn workspace_command(
             // `status` used to say "url unknown" for a tracked ledger whose remote had been
             // removed while `apply` went ahead through the CLI's fallback: the two have to
             // describe the same path.
-            let remote_configured = status.remote_url.is_some();
-            let remote_url = match (&status.ledger, status.remote_url.clone()) {
-                (Some(_), None) => fallback_url(trace).ok(),
-                (_, held) => held,
+            // The tracked reference, its tenant included, and where the next `apply` reaches its
+            // remote: offline, the configuration's resolution entries read and nothing contacted.
+            let remote_configured = status.origin.is_some();
+            let (reference, remote_url) = match (&status.ledger, &status.origin) {
+                (Some(ledger), Some(origin)) => {
+                    let reference = format!(
+                        "{}/tenants/{}/profile/native/zones/{}/ledgers/{}@{}",
+                        origin.identifier, ledger.tenant, ledger.zone, ledger.ledger, status.r#ref
+                    );
+                    let entries = open_store(globals, trace)
+                        .map(|settings| settings.file().resolve_entries().clone())
+                        .unwrap_or_default();
+                    let address = permguard_core::identifier::Identifier::parse(&origin.identifier)
+                        .ok()
+                        .and_then(|identifier| {
+                            crate::resolve::address(&identifier, origin.url.as_deref(), &entries)
+                                .ok()
+                        })
+                        .map(|resolved| resolved.address);
+                    (Some(reference), address)
+                }
+                _ => (None, None),
             };
             render(
                 &StatusReport {
                     workspace: status.manifest_name,
                     languages: status.languages,
                     remote: status.ledger.as_ref().map(|ledger| ledger.remote.clone()),
+                    reference,
                     remote_url,
                     remote_configured,
+                    tenant: status.ledger.as_ref().map(|ledger| ledger.tenant.clone()),
                     zone: status.ledger.as_ref().map(|ledger| ledger.zone.clone()),
                     ledger: status.ledger.as_ref().map(|ledger| ledger.ledger.clone()),
                     r#ref: status.r#ref,
@@ -1473,6 +1596,7 @@ pub fn workspace_command(
             profile,
             list,
             remote,
+            tenant,
             zone,
             ledger,
         } => {
@@ -1556,7 +1680,9 @@ pub fn workspace_command(
             // Two ways to reach an answer, one way to judge it: `cases::judge` is what
             // decides whether a case passed, whoever decided the request.
             let decider = if remote {
-                Decider::Remote(remote_plane(globals, trace, zone, ledger, &snapshot)?)
+                Decider::Remote(remote_plane(
+                    globals, trace, tenant, zone, ledger, &snapshot,
+                )?)
             } else {
                 trace.say("compiling the working tree, the way a plane compiles a ledger");
                 Decider::Local(Box::new(

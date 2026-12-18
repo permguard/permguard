@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use crate::args::{ConfigAction, Globals};
+use crate::args::{ConfigAction, Globals, ResolveAction};
 use crate::config;
 use crate::failure::{EXIT_READY, Failure};
 use crate::session::{open_store, render};
@@ -51,6 +51,17 @@ pub fn config_command(
 
             render(&report, globals.output, trace)?;
         }
+        ConfigAction::Resolve { action } => match action {
+            ResolveAction::Add { key, url } => {
+                let report = config::resolve_add(&mut store, &key, &url).map_err(Failure::usage)?;
+                render(&report, globals.output, trace)?;
+            }
+            ResolveAction::List => render(&config::resolve_list(&store), globals.output, trace)?,
+            ResolveAction::Remove { key } => {
+                let report = config::resolve_remove(&mut store, &key).map_err(Failure::usage)?;
+                render(&report, globals.output, trace)?;
+            }
+        },
     }
 
     Ok(ExitCode::from(EXIT_READY))
@@ -76,13 +87,19 @@ fn flag_of(globals: &Globals, key: &str) -> Option<String> {
         "auth.token_file" => path(&globals.token_file),
         "auth.client.access_key" => globals.access_key.clone(),
         "auth.client.secret_file" => path(&globals.secret_key_file),
-        "auth.client.authority_endpoint" => globals.authority_endpoint.clone(),
+        "auth.client.platform" => globals.platform.clone(),
+        "auth.client.platform_endpoint" => globals.platform_endpoint.clone(),
         "auth.client.tls_ca_file" => path(&globals.authority_tls_ca_file),
         "auth.client.tls_server_name" => globals.authority_tls_server_name.clone(),
         "tls.server_name" => globals.tls_server_name.clone(),
         "tls.ca_file" => unless_environment(&globals.tls_ca_file),
         "tls.cert_file" => unless_environment(&globals.tls_cert_file),
         "tls.key_file" => unless_environment(&globals.tls_key_file),
+        "control-plane.identifier" => globals.control_plane.clone(),
+        "data-plane.identifier" => globals.data_plane.clone(),
+        "auth.client.spiffe.socket" => globals.spiffe_socket.clone(),
+        "auth.client.spiffe.id" => globals.spiffe_id.clone(),
+        "auth.client.platform_anchor" => path(&globals.platform_anchor),
         _ => None,
     }
 }

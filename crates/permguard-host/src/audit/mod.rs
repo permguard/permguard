@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The audit engine (WP-3.5): every audit record the process writes, in a trail per
-//! `(class, resource)` under `host/audit/trails/`.
+//! `(class, resource)` in the space that acted: the Host's own under `host/audit/trails/`, each
+//! Plane's under `spaces/<plane_id>/audit/trails/`, every record naming its space's plane id.
 //!
 //! ```text
 //! caller capability ─▶ registered action schema ─▶ Host attribution and resource
@@ -26,7 +27,9 @@
 //!
 //! With a [`CheckpointSigner`] registered, every ended day of every trail is sealed by a signed
 //! checkpoint (WP-3.7, owner decisions of 2026-10-11): when a record starts a new day, at each
-//! [`Engine::sweep`] (at start and every hour) and on demand ([`Engine::checkpoint`]). A
+//! [`Engine::sweep`] and on demand ([`Engine::checkpoint`]). The sweep runs at start and every
+//! `audit.checkpoint_interval`, and checkpoints every trail each time, a trail with nothing new
+//! with a silent checkpoint, so no trail is ever silent (`req1-iam-community.md` Audit Plane). A
 //! checkpoint that cannot be signed leaves the record standing, is logged, degrades
 //! `audit_checkpoint`, and is sealed at the next sweep. A registered [`CheckpointWitness`] is
 //! asked to co-sign each checkpoint at the sweep and on demand, outside every trail's lock; an
@@ -35,15 +38,18 @@
 
 pub mod checkpoint;
 pub mod index;
-pub mod jsonl;
+pub mod lag;
+pub mod order;
 pub mod pseudonym;
 pub mod query;
 pub mod record;
+pub mod ship;
 pub mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod suite;
 pub mod trail;
 pub mod verify;
+pub mod witness;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -70,7 +76,7 @@ use store::FileTrails;
 use store::{Listed, Trails};
 use trail::Trail;
 
-/// The directory below `host/` the trails live in.
+/// The directory below `host/`, and below each `spaces/<plane_id>/`, the trails live in.
 pub const DIRECTORY: &str = "audit";
 /// The directory below [`DIRECTORY`] holding one directory per class.
 pub const TRAILS: &str = "trails";
@@ -91,6 +97,20 @@ pub const HOST: &str = "host";
 pub const CONTROL: &str = "plane/control";
 pub const DATA: &str = "plane/data";
 pub const AUTHORITY: &str = "plane/authority";
+/// The root of the space that acts, for an action the Host records for whichever of its spaces
+/// does it, such as a coordinating space's registrations: a record of it names its space
+/// (`in_space`) and is kept under that space's own Plane, `plane/<plane>`, in that space's trails,
+/// never in another space's nor in the Host's own (`req1-iam-community.md` Audit Plane: "Kept apart
+/// from each space's trail").
+pub const SPACE: &str = "plane";
+
+/// The action of a trail's handover record (`req1-iam-community.md` Changing the Audit Plane).
+pub const HANDOVER: &str = "audit.handover";
+/// The fact of a handover record naming the Audit Plane the trail was shipped to before.
+pub const HANDOVER_AUDIT_PLANE: &str = "audit_plane";
+/// The fact of a handover record naming the digest of the last checkpoint that Audit Plane
+/// acknowledged.
+pub const HANDOVER_CHECKPOINT: &str = "checkpoint";
 
 /// An audit class and its failure policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -165,6 +185,19 @@ const fn mutation(action: &'static str, root: &'static str) -> ActionSchema {
     }
 }
 
+/// A security mutation a space numbers (`req1-iam-community.md` Restore and clone): its outcome
+/// record carries the space and the number its `security_seq` gave it, the engine's to write.
+const fn numbered(action: &'static str, root: &'static str) -> ActionSchema {
+    ActionSchema {
+        facts: &[
+            ("plane_id", FactType::Text(36)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+        ],
+        ..mutation(action, root)
+    }
+}
+
 /// A mutation an operator may give a reason for, at most 256 bytes (BUG-0153).
 const fn mutation_with_reason(action: &'static str, root: &'static str) -> ActionSchema {
     ActionSchema {
@@ -184,9 +217,41 @@ pub const AUDIT_ADMIN_KEY_OFFLINE: &str = "authority.admin_key.offline";
 pub const AUDIT_TOKENS_COMPLETED: &str = "authority.tokens.completed";
 /// The bootstrap principal acting on a joined member (WP-12.4).
 pub const AUDIT_AUTHZ_BOOTSTRAP: &str = "host.authz.bootstrap";
+/// The Authority Plane's Host identity a Host trusts at first contact (`req1-iam-community.md`
+/// Who the server is).
+pub const AUDIT_AUTHORITY_FIRST_CONTACT: &str = "host.authority.first_contact";
+/// An operator's plan to trust another Host identity of the Authority Plane, and its run
+/// (`permguard host authority trust`).
+pub const AUDIT_AUTHORITY_TRUST_PLANNED: &str = "host.authority.trust_planned";
+pub const AUDIT_AUTHORITY_TRUSTED: &str = "host.authority.trusted";
+/// A Platform Plane's document the Host follows, its digests before and after
+/// (`req1-iam-community.md` Platform Plane, Refresh).
+pub const AUDIT_PLATFORM_FOLLOWED: &str = "host.platform.followed";
+/// A Platform Plane's document the Host does not follow, `platform_changed`, and why.
+pub const AUDIT_PLATFORM_CHANGED: &str = "host.platform.changed";
+/// A trail its Audit Plane keeps less of than it acknowledged to this Host, `audit_rollback`
+/// (`req1-iam-community.md` Restore and clone): an Audit Plane restored from an older backup.
+pub const AUDIT_ROLLBACK: &str = "host.audit.rollback";
+/// A Host stopping gracefully ended the `audit.ship` sessions of its boot at its Audit Plane, so
+/// the next boot registers at once (`req1-iam-community.md` Key registration).
+pub const AUDIT_SHIP_CLOSED: &str = "host.audit.ship_closed";
 
 /// never the token.
 pub const AUTHZ_TOKEN: &str = "host.authz.token";
+/// An authority of the Authority Plane, whole, as a change left it.
+pub const AUDIT_AUTHORITY_RECORDED: &str = "authority.attestation.recorded";
+/// An entry of the rights table, whole before and after a change, with the move it records.
+pub const AUDIT_RIGHTS_RECORDED: &str = "authority.rights.recorded";
+/// A revocation of the Authority Plane, whole: a Host, a key or a token, each a security mutation.
+pub const AUDIT_REVOCATION_RECORDED: &str = "authority.revocation.recorded";
+/// A change under `accounts.write`, whole: an account made, described, suspended, resumed or
+/// deleted, an access key made with its verifier or deleted, each a security mutation.
+pub const AUDIT_ACCOUNT_RECORDED: &str = "authority.account.recorded";
+/// A succession of the partition's Audit or Inventory Plane the Authority Plane recorded, whole,
+/// with its T, or a document read after a restore: each a security mutation
+/// (`req1-iam-community.md` Changing the Audit Plane, step 4).
+pub const AUDIT_SUCCESSION_RECORDED: &str = "authority.succession.recorded";
+
 /// A trail the volume's index names, found gone when the Host started (BUG-0156).
 pub const AUDIT_TRAIL_LOST: &str = "host.audit.trail_lost";
 
@@ -200,13 +265,24 @@ pub const REGISTRY: &[ActionSchema] = &[
     // The Host's time guard (WP-2.12).
     action("host.clock_anomaly", Class::Security, HOST),
     action("host.clock_restored", Class::Security, HOST),
+    // A space's attestation near its end, then past it (`req1-iam-community.md` Run a Plane with
+    // its attestation).
+    action(
+        crate::attestation::AUDIT_ATTESTATION_EXPIRING,
+        Class::Security,
+        HOST,
+    ),
+    action(
+        crate::attestation::AUDIT_ATTESTATION_EXPIRED,
+        Class::Security,
+        HOST,
+    ),
     // The recovery principal's commitment, offline (`2-security/8` Authorization).
     mutation("host.bootstrap.committed", HOST),
-    // The Authority Plane's service accounts, their scopes and access keys; a secret, its hash
-    // or a token is never a fact.
+    // The Authority Plane's service accounts and access keys; a secret, its hash or a token is
+    // never a fact.
     mutation("authority.service_account.created", AUTHORITY),
     mutation("authority.service_account.updated", AUTHORITY),
-    mutation("authority.service_account.scopes_set", AUTHORITY),
     mutation("authority.service_account.suspended", AUTHORITY),
     mutation("authority.service_account.resumed", AUTHORITY),
     mutation("authority.service_account.deleted", AUTHORITY),
@@ -214,6 +290,132 @@ pub const REGISTRY: &[ActionSchema] = &[
     mutation("authority.access_key.deleted", AUTHORITY),
     // An access token an administrator revoked.
     mutation("authority.token.revoked", AUTHORITY),
+    // A Host revoked at the Authority Plane: its tokens end, and it gets none again.
+    mutation("authority.host.revoked", AUTHORITY),
+    // A revoked Host's attestation keys a coordinator reported, denied (`keys.report`).
+    mutation("authority.keys.reported", AUTHORITY),
+    mutation("authority.platform.followed", AUTHORITY),
+    // Every revocation of the Authority Plane, whole, with the space's `security_seq`, in the
+    // trail of the tenant it is about, so `restore reconcile` replays it (`req1-iam-community.md`
+    // Revocation, Restore and clone).
+    ActionSchema {
+        action: AUDIT_REVOCATION_RECORDED,
+        class: Class::Security,
+        root: AUTHORITY,
+        facts: &[
+            ("revocation", FactType::Text(16)),
+            ("after", FactType::Text(4 * 1024)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+            ("part", FactType::Uint),
+            ("parts", FactType::Uint),
+        ],
+        max_bytes: 16 * 1024,
+        phases: true,
+    },
+    // Every change under `accounts.write`, whole, with the space's `security_seq`, in the trail
+    // of the account's tenant, so `restore reconcile` rebuilds the accounts and their keys; a
+    // key's record carries its verifier, never its secret (`req1-iam-community.md` Restore and
+    // clone).
+    ActionSchema {
+        action: AUDIT_SUCCESSION_RECORDED,
+        class: Class::Security,
+        root: AUTHORITY,
+        facts: &[
+            ("succession", FactType::Text(16)),
+            ("after", FactType::Text(8 * 1024)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+            ("part", FactType::Uint),
+            ("parts", FactType::Uint),
+        ],
+        max_bytes: 16 * 1024,
+        phases: true,
+    },
+    ActionSchema {
+        action: AUDIT_ACCOUNT_RECORDED,
+        class: Class::Security,
+        root: AUTHORITY,
+        facts: &[
+            ("change", FactType::Text(16)),
+            ("after", FactType::Text(4 * 1024)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+        ],
+        max_bytes: 16 * 1024,
+        phases: true,
+    },
+    // The authorities that attest identifiers at `/token`, changed at runtime: each a security
+    // mutation, and the whole authority after it beside it, its certificates whole, so a replay
+    // rebuilds it (`req1-iam-community.md` Trust the CA at the Authority Plane, Audit).
+    mutation("authority.attestation.set", AUTHORITY),
+    mutation("authority.attestation.disabled", AUTHORITY),
+    mutation("authority.attestation.enabled", AUTHORITY),
+    mutation("authority.attestation.retired", AUTHORITY),
+    mutation("authority.attestation.applied", AUTHORITY),
+    // What the trust fetcher read for an authority, a bundle or a CRL, stored as a change of the
+    // authorities (`req1-iam-community.md` The bundle: an endpoint or a fixed root, Lock).
+    mutation("authority.attestation.fetched", AUTHORITY),
+    // A change under `operations.dual_control` planned, and a second principal's approval of it
+    // (`req1-iam-community.md` Trust the CA at the Authority Plane, Who).
+    mutation("authority.plan.created", AUTHORITY),
+    mutation("authority.plan.approved", AUTHORITY),
+    ActionSchema {
+        action: AUDIT_AUTHORITY_RECORDED,
+        class: Class::Security,
+        root: AUTHORITY,
+        facts: &[
+            ("owner", FactType::Text(64)),
+            ("id", FactType::Text(64)),
+            ("before", FactType::Text(30 * 1024)),
+            ("after", FactType::Text(30 * 1024)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+            ("part", FactType::Uint),
+            ("parts", FactType::Uint),
+            ("plan_id", FactType::Text(64)),
+            ("planned_by", FactType::Text(2048)),
+            ("approved_by", FactType::Text(4096)),
+            ("approved_at", FactType::Uint),
+        ],
+        max_bytes: 64 * 1024,
+        phases: true,
+    },
+    // The rights table, changed at runtime or by `authority rights bootstrap`: each change a
+    // security mutation, and each entry it writes, whole before and after, beside it in the trail
+    // of the entry's owner, with the move or the barrier it records (`req1-iam-community.md` Manage
+    // the rights, Audit; Moving a Data Plane to another cluster).
+    mutation("authority.rights.set", AUTHORITY),
+    mutation("authority.rights.deleted", AUTHORITY),
+    mutation("authority.rights.applied", AUTHORITY),
+    mutation("authority.rights.bootstrapped", AUTHORITY),
+    ActionSchema {
+        action: AUDIT_RIGHTS_RECORDED,
+        class: Class::Security,
+        root: AUTHORITY,
+        facts: &[
+            ("owner", FactType::Text(64)),
+            ("identifier", FactType::Text(2048)),
+            ("before", FactType::Text(28 * 1024)),
+            ("after", FactType::Text(28 * 1024)),
+            ("moved_from", FactType::Text(2048)),
+            ("moved_at", FactType::Uint),
+            ("move_ended", FactType::Bool),
+            ("barrier", FactType::Text(16)),
+            ("expire_after", FactType::Uint),
+            ("max_session", FactType::Uint),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+            ("part", FactType::Uint),
+            ("parts", FactType::Uint),
+            ("plan_id", FactType::Text(64)),
+            ("planned_by", FactType::Text(2048)),
+            ("approved_by", FactType::Text(4096)),
+            ("approved_at", FactType::Uint),
+        ],
+        max_bytes: 64 * 1024,
+        phases: true,
+    },
     // The token endpoint: every token issued and every request refused. Never a token or a
     // secret: who, for what, and why not.
     ActionSchema {
@@ -221,7 +423,7 @@ pub const REGISTRY: &[ActionSchema] = &[
         class: Class::Security,
         root: AUTHORITY,
         facts: &[
-            ("client_id", FactType::Text(64)),
+            ("client_id", FactType::Text(2048)),
             ("scope", FactType::Text(4096)),
             ("jti", FactType::Text(64)),
             ("expires_at", FactType::Uint),
@@ -234,7 +436,7 @@ pub const REGISTRY: &[ActionSchema] = &[
         class: Class::Security,
         root: AUTHORITY,
         facts: &[
-            ("client_id", FactType::Text(64)),
+            ("client_id", FactType::Text(2048)),
             ("reason", FactType::Text(64)),
         ],
         max_bytes: 4 * 1024,
@@ -263,6 +465,159 @@ pub const REGISTRY: &[ActionSchema] = &[
         root: HOST,
         facts: &[("memberships", FactType::Uint)],
         max_bytes: 4 * 1024,
+        phases: false,
+    },
+    // The Authority Plane's Host identity this Host trusts (`req1-iam-community.md` Who the
+    // server is): the first one seen, with how it was seen, and each an operator confirmed,
+    // planned then run, the fingerprint the plan's target.
+    ActionSchema {
+        action: AUDIT_AUTHORITY_FIRST_CONTACT,
+        class: Class::Security,
+        root: HOST,
+        facts: &[
+            ("identity", FactType::Text(80)),
+            ("issuer", FactType::Text(2048)),
+            ("contact", FactType::Text(16)),
+        ],
+        max_bytes: 8 * 1024,
+        phases: false,
+    },
+    mutation_with_reason(AUDIT_AUTHORITY_TRUST_PLANNED, HOST),
+    mutation(AUDIT_AUTHORITY_TRUSTED, HOST),
+    // The fingerprint `host authority trust` confirmed, whole, with the Host's own space's
+    // `security_seq`, which `restore reconcile` replays (Restore and clone).
+    ActionSchema {
+        action: crate::restore::host::TRUSTED,
+        class: Class::Security,
+        root: HOST,
+        facts: &[
+            ("plane_id", FactType::Text(36)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+            ("identity", FactType::Text(80)),
+            ("issuer", FactType::Text(2048)),
+        ],
+        max_bytes: 8 * 1024,
+        phases: true,
+    },
+    // A space removed offline (`req1-iam-community.md` Configuration and runtime state: `permguard
+    // host spaces remove`), and the removal whole, with the Host's own space's `security_seq`,
+    // which `restore reconcile` replays (Restore and clone).
+    mutation(crate::spaces::AUDIT_REMOVED, HOST),
+    ActionSchema {
+        action: crate::restore::host::SPACE_REMOVED,
+        class: Class::Security,
+        root: HOST,
+        facts: &[
+            ("plane_id", FactType::Text(36)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+            ("removed", FactType::Text(36)),
+            ("identifier", FactType::Text(2048)),
+        ],
+        max_bytes: 8 * 1024,
+        phases: true,
+    },
+    // Key registration at a coordinating space (`req1-iam-community.md` Key registration): each
+    // enrollment, registration, Host revoked, key revoked and report acknowledged, recorded at each
+    // phase, and the change whole with the coordinator space's `security_seq`, in that space's own
+    // trail, which `restore reconcile` replays.
+    mutation(
+        crate::membership::registration::registrar::AUDIT_ENROLLED,
+        SPACE,
+    ),
+    mutation(
+        crate::membership::registration::registrar::AUDIT_REGISTERED,
+        SPACE,
+    ),
+    mutation(
+        crate::membership::registration::registrar::AUDIT_HOST_REVOKED,
+        SPACE,
+    ),
+    mutation(
+        crate::membership::registration::registrar::AUDIT_KEY_REVOKED,
+        SPACE,
+    ),
+    mutation(
+        crate::membership::registration::registrar::AUDIT_REPORTED,
+        SPACE,
+    ),
+    ActionSchema {
+        action: crate::membership::registration::registrar::AUDIT_RECORDED,
+        class: Class::Security,
+        root: SPACE,
+        facts: &[
+            ("change", FactType::Text(16)),
+            ("after", FactType::Text(48 * 1024)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+        ],
+        max_bytes: 64 * 1024,
+        phases: true,
+    },
+    // A restored Authority Plane's export read at the Audit Plane by the recovery principal's
+    // certificate, with no token (D-892): recorded in the Audit Plane's own trail.
+    ActionSchema {
+        action: "audit.recovery.read",
+        class: Class::Security,
+        root: "plane/audit",
+        facts: &[
+            ("host_id", FactType::Text(36)),
+            ("plane_id", FactType::Text(36)),
+            ("trails", FactType::Uint),
+        ],
+        max_bytes: 8 * 1024,
+        phases: false,
+    },
+    // The platform record (`req1-iam-community.md` Platform Plane): each document the Host
+    // follows, with the digests before and after, and each it refuses to follow.
+    ActionSchema {
+        action: AUDIT_PLATFORM_FOLLOWED,
+        class: Class::Security,
+        root: HOST,
+        facts: &[
+            ("before", FactType::Text(80)),
+            ("after", FactType::Text(80)),
+            ("change", FactType::Text(16)),
+        ],
+        max_bytes: 8 * 1024,
+        phases: false,
+    },
+    ActionSchema {
+        action: AUDIT_PLATFORM_CHANGED,
+        class: Class::Security,
+        root: HOST,
+        facts: &[
+            ("held", FactType::Text(80)),
+            ("offered", FactType::Text(80)),
+            ("reason", FactType::Text(1024)),
+        ],
+        max_bytes: 8 * 1024,
+        phases: false,
+    },
+    // A Host stopping gracefully ends its boot's `audit.ship` sessions at its Audit Plane.
+    ActionSchema {
+        action: AUDIT_SHIP_CLOSED,
+        class: Class::Security,
+        root: HOST,
+        facts: &[("audit_plane", FactType::Text(512))],
+        max_bytes: 4 * 1024,
+        phases: false,
+    },
+    // An Audit Plane that keeps less of a trail than it acknowledged to this Host: what it
+    // acknowledged and what it keeps now, the loss reported, never rebuilt.
+    ActionSchema {
+        action: AUDIT_ROLLBACK,
+        class: Class::Security,
+        root: HOST,
+        facts: &[
+            ("audit_plane", FactType::Text(512)),
+            ("trail", FactType::Text(2048)),
+            ("plane_id", FactType::Text(36)),
+            ("acknowledged", FactType::Uint),
+            ("kept", FactType::Uint),
+        ],
+        max_bytes: 8 * 1024,
         phases: false,
     },
     // A Host API call an access token allowed: its `jti` and operation.
@@ -304,13 +659,36 @@ pub const REGISTRY: &[ActionSchema] = &[
     action("host.identity.provisioned", Class::Security, HOST),
     // A trail deleted whole, found at start (BUG-0156): its target names the trail.
     action(AUDIT_TRAIL_LOST, Class::Security, HOST),
-    mutation("host.identity.rotated", HOST),
+    numbered("host.identity.rotated", HOST),
     // Its reset (WP-4.1): planned, then run.
     mutation("host.identity.reset_planned", HOST),
-    mutation("host.identity.reset", HOST),
+    numbered("host.identity.reset", HOST),
     // A restore (WP-7.9): planned, then run.
     mutation("host.restore.planned", HOST),
     mutation("host.restore.completed", HOST),
+    // A `clone` run (D-1166): its receipt spent, each step it reached, and a run of the same
+    // receipt that resumed one a crash stopped.
+    mutation(crate::restore::AUDIT_SPENT, HOST),
+    mutation(crate::restore::AUDIT_PROGRESSED, HOST),
+    mutation(crate::restore::AUDIT_RESUMED, HOST),
+    mutation(crate::restore::AUDIT_RECONCILED, HOST),
+    // Under `regulated`, a plan to accept a space's risk, which another operator approves.
+    mutation(crate::restore::AUDIT_RISK_PLANNED, HOST),
+    ActionSchema {
+        action: crate::restore::AUDIT_RISK_ACCEPTED,
+        class: Class::Security,
+        root: HOST,
+        facts: &[
+            ("plane_id", FactType::Text(36)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+            (crate::restore::reconcile::CROSSED_EPOCH, FactType::Uint),
+            (crate::restore::reconcile::CROSSED_NUMBER, FactType::Uint),
+            ("reason", FactType::Text(256)),
+        ],
+        max_bytes: 8 * 1024,
+        phases: false,
+    },
     // An operator's garbage collection (WP-7.11b): planned, then run, even when it removes
     // nothing.
     mutation("host.gc.planned", HOST),
@@ -319,13 +697,13 @@ pub const REGISTRY: &[ActionSchema] = &[
     // migration's own record.
     mutation("host.migrate.planned", HOST),
     // The key rings (WP-3.1): every journal entry an `operations` record, an operator's
-    // rotation and revocation each a mutation.
+    // rotation and revocation each a mutation. A space's set is named `<plane_id>.<kind>`.
     ActionSchema {
         action: "host.keys.transition",
         class: Class::Operations,
         root: HOST,
         facts: &[
-            ("ring", FactType::Text(32)),
+            ("ring", FactType::Text(128)),
             ("kind", FactType::Text(16)),
             ("epoch", FactType::Uint),
             ("reason", FactType::Text(256)),
@@ -333,19 +711,42 @@ pub const REGISTRY: &[ActionSchema] = &[
         max_bytes: 8 * 1024,
         phases: false,
     },
-    mutation("host.keys.rotated", HOST),
+    numbered("host.keys.rotated", HOST),
     mutation("host.keys.revoke_planned", HOST),
     mutation("host.keys.revoked", HOST),
-    // The memberships (WP-4.1): every change of an invitation or a membership a mutation, on
-    // either side; no token, proof or key is ever a fact.
-    mutation("host.membership.invited", HOST),
-    mutation("host.membership.invite_revoked", HOST),
+    // A key revoked, whole, with the Host's own space's `security_seq`, which `restore reconcile`
+    // replays (Restore and clone).
+    ActionSchema {
+        action: crate::restore::host::REVOKED,
+        class: Class::Security,
+        root: HOST,
+        facts: &[
+            ("plane_id", FactType::Text(36)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+            ("ring", FactType::Text(128)),
+            ("kid", FactType::Text(256)),
+            ("reason", FactType::Text(256)),
+            ("compromised_at", FactType::Uint),
+        ],
+        max_bytes: 8 * 1024,
+        phases: true,
+    },
+    // The memberships (WP-4.1): every change of a grant or a membership a mutation, on either
+    // side; no token, proof or key is ever a fact.
+    mutation("host.membership.granted", HOST),
+    mutation("host.membership.grant_suspended", HOST),
+    mutation("host.membership.grant_resumed", HOST),
+    mutation("host.membership.grant_revoked", HOST),
     mutation("host.membership.enrolled", HOST),
     mutation("host.membership.approved", HOST),
     mutation_with_reason("host.membership.rejected", HOST),
     mutation_with_reason("host.membership.suspended", HOST),
     // Dormancy (WP-4.6): a membership silent past its `dormant_after`, suspended by the system.
     mutation("host.membership.dormant", HOST),
+    // A Host the Authority Plane revoked, recorded by its coordinator (Revocation, Host
+    // compromised).
+    mutation("host.membership.host_revoked", HOST),
     mutation_with_reason("host.membership.resumed", HOST),
     mutation_with_reason("host.membership.fenced", HOST),
     // A member renamed or regrouped (iteration 02, WP-10.3).
@@ -360,6 +761,23 @@ pub const REGISTRY: &[ActionSchema] = &[
     mutation_with_reason("host.imports.gap_accepted", HOST),
     mutation("host.membership.verified", HOST),
     mutation("host.membership.orphaned", HOST),
+    // Every operation of a coordinating side, its journal entries whole, with the space's
+    // `security_seq`, in that space's own trail, never the Host's, so `restore reconcile` replays
+    // it with the space's other records (`req1-iam-community.md` Restore and clone; Audit Plane,
+    // "kept apart from each space's trail").
+    ActionSchema {
+        action: crate::membership::security::AUDIT_RECORDED,
+        class: Class::Security,
+        root: SPACE,
+        facts: &[
+            ("change", FactType::Text(16)),
+            ("after", FactType::Text(48 * 1024)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+        ],
+        max_bytes: 64 * 1024,
+        phases: true,
+    },
     // Task sessions (WP-4.3): every lease issued, every epoch refused, every clone alarm, each
     // a security record of the coordinator; a hold for review a mutation.
     ActionSchema {
@@ -430,15 +848,17 @@ pub const REGISTRY: &[ActionSchema] = &[
         max_bytes: 8 * 1024,
         phases: false,
     },
+    // A run its coordinator refused `ledger_not_held`, dropped and never sent again (Tenants on
+    // the volume, Refused, dropped).
     ActionSchema {
-        action: "host.audit_checkpoint_forked",
+        action: "host.stream.dropped",
         class: Class::Security,
         root: HOST,
         facts: &[
             ("task", FactType::Text(128)),
-            ("trail", FactType::Text(256)),
-            ("kept", FactType::Text(71)),
-            ("offered", FactType::Text(71)),
+            ("stream", FactType::Text(256)),
+            ("run", FactType::Text(32)),
+            ("through", FactType::Uint),
         ],
         max_bytes: 8 * 1024,
         phases: false,
@@ -456,28 +876,6 @@ pub const REGISTRY: &[ActionSchema] = &[
         phases: false,
     },
     mutation("host.membership.held", HOST),
-    // The ring re-pin (WP-4.5): the re-pin, the cutover, an acknowledgement and the retiring
-    // pin's drop, each a mutation; a rollback or an equivocation an observation.
-    mutation("host.membership.repinned", HOST),
-    mutation("host.membership.cutover", HOST),
-    mutation("host.membership.acknowledged", HOST),
-    mutation("host.membership.pin_retired", HOST),
-    ActionSchema {
-        action: "host.membership.repin_rollback",
-        class: Class::Security,
-        root: HOST,
-        facts: &[("ring", FactType::Text(128)), ("epoch", FactType::Uint)],
-        max_bytes: 8 * 1024,
-        phases: false,
-    },
-    ActionSchema {
-        action: "host.membership.repin_equivocation",
-        class: Class::Security,
-        root: HOST,
-        facts: &[("ring", FactType::Text(128)), ("epoch", FactType::Uint)],
-        max_bytes: 8 * 1024,
-        phases: false,
-    },
     // Assurance appraisal (WP-4.2): an appraisal a mutation; each operator approval it takes a
     // record of its own inside that operation, with its principal, scope, reason and expiry; no
     // evidence is ever a fact.
@@ -517,6 +915,10 @@ pub const REGISTRY: &[ActionSchema] = &[
             ("epoch", FactType::Uint),
             ("operation", FactType::Text(16)),
             ("declared_assurance", FactType::Text(16)),
+            // The member's registration the session resolved (Key registration): its Host and
+            // its space.
+            ("host_id", FactType::Text(36)),
+            ("plane_id", FactType::Text(36)),
         ],
         max_bytes: 8 * 1024,
         phases: false,
@@ -565,6 +967,61 @@ pub const REGISTRY: &[ActionSchema] = &[
     mutation("catalog.ledger.deleted", CONTROL),
     mutation("catalog.ledger.archived", CONTROL),
     mutation("catalog.ledger.restored", CONTROL),
+    // A tenant's fence set, a replica excluded from a deletion (`req1-iam-community.md`, Tenants),
+    // and a participant replica listed past `tenants.fence.ack_timeout`.
+    mutation("tenants.fence.set", CONTROL),
+    // A tenant's deletion on a Control Plane (`gc tenant run`), its tombstone left in the catalog
+    // (Tenants on the volume, step 6).
+    mutation("catalog.tenant.deleted", CONTROL),
+    mutation("tenants.fence.excluded", CONTROL),
+    // Each of the mutations above whole, with the space's `security_seq`, in the trail of its
+    // tenant, so `restore reconcile` replays it (`req1-iam-community.md` Restore and clone): a
+    // zone created or renamed, or the tombstone of one deleted; a fence as a change left it; a
+    // deleted tenant's tombstone.
+    ActionSchema {
+        action: "catalog.zone.recorded",
+        class: Class::Security,
+        root: CONTROL,
+        facts: &[
+            ("change", FactType::Text(16)),
+            ("after", FactType::Text(4 * 1024)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+        ],
+        max_bytes: 16 * 1024,
+        phases: true,
+    },
+    ActionSchema {
+        action: "tenants.fence.recorded",
+        class: Class::Security,
+        root: CONTROL,
+        facts: &[
+            ("change", FactType::Text(16)),
+            ("after", FactType::Text(48 * 1024)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+        ],
+        max_bytes: 64 * 1024,
+        phases: true,
+    },
+    ActionSchema {
+        action: "catalog.tenant.recorded",
+        class: Class::Security,
+        root: CONTROL,
+        facts: &[
+            ("change", FactType::Text(16)),
+            ("after", FactType::Text(48 * 1024)),
+            ("security_epoch", FactType::Uint),
+            ("security_number", FactType::Uint),
+        ],
+        max_bytes: 64 * 1024,
+        phases: true,
+    },
+    // A `stopped` exclusion planned under `operations.dual_control`, and a second principal's
+    // approval of it.
+    mutation("tenants.fence.planned", CONTROL),
+    mutation("tenants.fence.plan_approved", CONTROL),
+    action("fence.unacknowledged", Class::Security, CONTROL),
     // A ref update (WP-7.12): a phase of one mutation transaction (WP-3.6).
     mutation("ledger.pushed", CONTROL),
     action("notp.push.negotiate.refused", Class::Security, CONTROL),
@@ -622,7 +1079,7 @@ pub fn registry_with(actions: impl IntoIterator<Item = ActionSchema>) -> Arc<[Ac
 }
 
 /// Refuses a registry with an action named twice, an action that is not `<domain>.<verb>`, a
-/// fact named as a forbidden one or a root outside the three the Host assigns.
+/// fact named as a forbidden one or a root outside those the Host assigns.
 pub fn check_registry(registry: &[ActionSchema]) -> Result<(), String> {
     let mut seen = std::collections::BTreeSet::new();
     for schema in registry {
@@ -652,7 +1109,7 @@ pub fn check_registry(registry: &[ActionSchema]) -> Result<(), String> {
             .strip_prefix("plane/")
             .zip(schema.action.split('.').next())
             .is_some_and(|(root, domain)| root == domain);
-        if ![HOST, CONTROL, DATA, AUTHORITY].contains(&schema.root) && !own_root {
+        if ![HOST, CONTROL, DATA, AUTHORITY, SPACE].contains(&schema.root) && !own_root {
             return Err(format!(
                 "`{}` names the root `{}`, which the Host does not assign",
                 schema.action, schema.root
@@ -756,6 +1213,11 @@ pub struct Stamp {
 struct Inner {
     /// The trails of the Host, on whatever backend keeps them.
     trails: Arc<dyn Trails>,
+    /// The trails of each space whose Plane runs beside others of its kind, by plane id: a record
+    /// names its Plane by its resource, `plane/<plane>/…`, which several Planes of one kind share,
+    /// so the record of such a space reaches its trails by the plane id it names (Host Space
+    /// Capabilities, Audit).
+    apart: BTreeMap<[u8; 16], Arc<dyn Trails>>,
     registry: Arc<[ActionSchema]>,
     stamp: Stamp,
     time: Arc<TimeGuard>,
@@ -772,6 +1234,9 @@ struct Inner {
     /// How long `security` day files are kept; for ever unless set.
     retention_security: OnceLock<std::time::Duration>,
     signer: OnceLock<Arc<dyn CheckpointSigner>>,
+    /// The Audit Plane the platform record the Host holds names: what every record names when it
+    /// is written (`req1-iam-community.md` Audit Plane, Bound).
+    audit_plane: std::sync::RwLock<Option<String>>,
     witness: OnceLock<Arc<dyn CheckpointWitness>>,
     /// The key the cursors of the queries are issued under, drawn for the process...
     cursors: CursorKey,
@@ -781,14 +1246,29 @@ struct Inner {
     unsealed: Mutex<std::collections::BTreeSet<(Class, String)>>,
     /// The trails the witness left a checkpoint of unanswered: `audit_witness` likewise.
     unwitnessed: Mutex<std::collections::BTreeSet<(Class, String)>>,
+    /// The spaces whose trails the Host keeps and never ships: the Audit Plane's own.
+    unshipped: std::sync::RwLock<std::collections::BTreeSet<[u8; 16]>>,
 }
 
-/// What the export of a trail allows retention to delete (WP-5.9, owner decision of 2026-10-16).
+/// A trail the Host holds, with the plane id of the space it is kept apart in, when it is.
+type SpacedTrail = (Option<[u8; 16]>, Listed);
+
+/// A trail the Host holds: the space it is kept apart in, when it is, its class and its resource.
+pub type HeldTrail = (Option<[u8; 16]>, Class, String);
+
+/// What the shipping of a trail allows retention to delete (`req1-iam-community.md` Audit Plane,
+/// Retention: "The Host deletes a trail's day only once the seal that closes it is acknowledged").
 pub trait EgressFloor: Send + Sync {
-    /// `None` when no required task exports the trail of `(class, resource)`: retention as
-    /// configured. Otherwise the last checkpoint a coordinator acknowledged, by its file name, and
+    /// `None` when nothing gates the trail of `(class, resource)`, kept apart in the space `apart`
+    /// beside another Plane of its kind or with the Host's when `None`: retention as configured.
+    /// Otherwise the last checkpoint the Audit Plane acknowledged, by its file name, and
     /// `Some(None)` while none is.
-    fn acknowledged(&self, class: Class, resource: &str) -> Option<Option<String>>;
+    fn acknowledged(
+        &self,
+        apart: Option<[u8; 16]>,
+        class: Class,
+        resource: &str,
+    ) -> Option<Option<String>>;
 }
 
 /// Where a `security` record was written: its trail as the audit routes name it
@@ -882,6 +1362,16 @@ impl Engine {
         let _ = self.inner.signer.set(signer);
     }
 
+    /// Names `audit_plane` in every record written from now on: the Audit Plane the platform
+    /// record the Host holds names, given again each time the Host follows another record.
+    pub fn name_audit_plane(&self, audit_plane: String) {
+        *self
+            .inner
+            .audit_plane
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(audit_plane);
+    }
+
     /// Asks `witness` to co-sign every checkpoint from now on.
     pub fn witness_with(&self, witness: Arc<dyn CheckpointWitness>) {
         let _ = self.inner.witness.set(witness);
@@ -901,7 +1391,8 @@ impl Engine {
     }
 
     /// [`Engine::over`] with `registry`: the process's registry and the actions its Planes
-    /// register ([`registry_with`]), or a test's own.
+    /// register ([`registry_with`]), or a test's own. The trails of each space of a kind the Host
+    /// runs several Planes of are the ones `trails` keeps apart ([`Trails::apart`]).
     pub fn over_registry(
         trails: Arc<dyn Trails>,
         lost: Vec<String>,
@@ -910,8 +1401,10 @@ impl Engine {
         time: Arc<TimeGuard>,
         pseudonyms: Option<ResourcePseudonyms>,
     ) -> Result<Self, Refused> {
+        let apart = trails.apart().map_err(Refused::Storage)?;
         let engine = Self::over_with_queue(
             trails,
+            apart,
             lost,
             registry,
             stamp,
@@ -923,8 +1416,10 @@ impl Engine {
         Ok(engine)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn over_with_queue(
         trails: Arc<dyn Trails>,
+        apart: BTreeMap<[u8; 16], Arc<dyn Trails>>,
         found_lost: Vec<String>,
         registry: impl Into<Arc<[ActionSchema]>>,
         stamp: Stamp,
@@ -944,6 +1439,7 @@ impl Engine {
         }
         let inner = Arc::new(Inner {
             trails,
+            apart,
             registry,
             stamp,
             time,
@@ -956,6 +1452,7 @@ impl Engine {
             egress: OnceLock::new(),
             retention_security: OnceLock::new(),
             signer: OnceLock::new(),
+            audit_plane: std::sync::RwLock::new(None),
             witness: OnceLock::new(),
             cursors: CursorKey::draw().ok_or_else(|| {
                 Refused::Storage("the system has no source of randomness".to_owned())
@@ -963,6 +1460,7 @@ impl Engine {
             shared_cursors: OnceLock::new(),
             unsealed: Mutex::new(std::collections::BTreeSet::new()),
             unwitnessed: Mutex::new(std::collections::BTreeSet::new()),
+            unshipped: std::sync::RwLock::new(std::collections::BTreeSet::new()),
         });
         let (sender, receiver) = std::sync::mpsc::sync_channel::<Box<AuditRecord>>(queue);
         let writer = {
@@ -1009,7 +1507,7 @@ impl Engine {
         class: Class,
         resource: &str,
     ) -> Result<crate::storage::Dir, Refused> {
-        trail::directory(self.files().root(), class, resource, false)
+        trail::directory(self.files().root(resource), class, resource, false)
             .map_err(|error| Refused::Storage(error.to_string()))
     }
 
@@ -1022,19 +1520,39 @@ impl Engine {
             .expect("the engine of a test is on the file backend")
     }
 
-    /// Every trail the Host holds.
-    fn trails(&self) -> Result<Vec<Listed>, Refused> {
-        self.inner.trails.held().map_err(Refused::Storage)
+    /// Every trail the Host holds, with the space it is kept apart in when it is.
+    fn trails(&self) -> Result<Vec<SpacedTrail>, Refused> {
+        let mut held: Vec<SpacedTrail> = self
+            .inner
+            .trails
+            .held()
+            .map_err(Refused::Storage)?
+            .into_iter()
+            .map(|listed| (None, listed))
+            .collect();
+        for (space, trails) in &self.inner.apart {
+            held.extend(
+                trails
+                    .held()
+                    .map_err(Refused::Storage)?
+                    .into_iter()
+                    .map(|listed| (Some(*space), listed)),
+            );
+        }
+        Ok(held)
     }
 
-    /// Seals every ended day of every trail on the volume that no seal closed yet, deletes what
-    /// retention allows, and asks the witness for the co-signatures still missing; answers the
-    /// checkpoints written. A trail that fails is logged and the others go on.
+    /// The checkpoint of the interval of every trail (`audit.checkpoint_interval`): every ended
+    /// day no seal closed yet sealed, the last day checkpointed up to its last record, and a trail
+    /// with no record since its newest checkpoint given a silent one, so no trail is ever silent
+    /// (`req1-iam-community.md` Audit Plane, Never silent); then deletes what retention allows,
+    /// and asks the witness for the co-signatures still missing; answers the checkpoints written.
+    /// A trail that fails is logged and the others go on.
     pub fn sweep(&self) -> Result<Vec<String>, Refused> {
         let today = trail::day_name(self.inner.time.now_secs());
         let mut written = Vec::new();
         let mut visited = Vec::new();
-        for (class, digest, resource) in self.trails()? {
+        for (space, (class, digest, resource)) in self.trails()? {
             let resource = match resource {
                 Ok(resource) => resource,
                 Err(error) => {
@@ -1051,12 +1569,14 @@ impl Engine {
             };
             // What the last run of the work wrote is what the sweep wrote.
             let mut swept = Vec::new();
-            let held = self.inner.trails.hold(
+            let held = self.inner.trails_in(space).hold(
                 class,
                 &resource,
                 self.inner.retention_of(class),
                 &mut |trail| {
-                    swept = self.inner.maintain(trail, class, &resource, &today);
+                    swept = self
+                        .inner
+                        .maintain(trail, space, class, &resource, &today, true);
                     true
                 },
             );
@@ -1070,12 +1590,15 @@ impl Engine {
                     "an audit trail could not be swept"
                 ),
             }
-            visited.push((class, resource));
+            visited.push((space, class, resource));
         }
         self.inner.ask_witness(&visited);
         // What no trail changes any more goes where the backend keeps it for good; a failure is
         // said, and the next sweep moves it.
-        if let Err(error) = self.inner.trails.settle() {
+        let settled = std::iter::once(&self.inner.trails)
+            .chain(self.inner.apart.values())
+            .try_for_each(|trails| trails.settle().map(|_| ()));
+        if let Err(error) = settled {
             tracing::error!(
                 event.name = "audit.settle_failed",
                 component = "host",
@@ -1087,11 +1610,14 @@ impl Engine {
     }
 
     /// Every trail on the volume, by class and resource (WP-5.9: what an export ships); a trail
-    /// whose `META.cbor` cannot be read refuses the listing rather than being skipped.
+    /// whose `META.cbor` cannot be read refuses the listing rather than being skipped. The trails
+    /// a space keeps apart, beside another Plane of its kind, are not among them: a class and a
+    /// resource do not tell them from that Plane's.
     pub fn trails_held(&self) -> Result<Vec<(Class, String)>, Refused> {
         self.trails()?
             .into_iter()
-            .map(|(class, digest, resource)| {
+            .filter(|(space, _)| space.is_none())
+            .map(|(_, (class, digest, resource))| {
                 resource.map(|resource| (class, resource)).map_err(|error| {
                     Refused::Storage(format!(
                         "the {} trail {digest} cannot be read: {error}",
@@ -1102,15 +1628,81 @@ impl Engine {
             .collect()
     }
 
+    /// Keeps the trails of the space `plane_id` out of what the Host ships from now on: the Audit
+    /// Plane's own space, which keeps its trail in its own store (`req1-iam-community.md` Audit
+    /// Plane, One per Host: "but not the Audit Plane's own space").
+    pub fn keep_unshipped(&self, plane_id: [u8; 16]) {
+        self.inner
+            .unshipped
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(plane_id);
+    }
+
+    /// What the Host ships to its Audit Plane (`req1-iam-community.md` Audit Plane, One per Host):
+    /// [`Engine::every_trail`] but those of a space that keeps its own ([`Engine::keep_unshipped`]).
+    pub fn shipped_trails(&self) -> Result<Vec<HeldTrail>, Refused> {
+        let unshipped = self
+            .inner
+            .unshipped
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        Ok(self
+            .every_trail()?
+            .into_iter()
+            .filter(|(apart, _, resource)| {
+                apart
+                    .or_else(|| self.space_of(resource))
+                    .is_none_or(|space| !unshipped.contains(&space))
+            })
+            .collect())
+    }
+
+    /// Every trail the Host holds by class and resource, those a space keeps apart beside another
+    /// Plane of its kind included, each with that space. A trail whose `META.cbor` cannot be read
+    /// refuses the listing rather than being skipped.
+    pub fn every_trail(&self) -> Result<Vec<HeldTrail>, Refused> {
+        self.trails()?
+            .into_iter()
+            .map(|(space, (class, digest, resource))| {
+                resource
+                    .map(|resource| (space, class, resource))
+                    .map_err(|error| {
+                        Refused::Storage(format!(
+                            "the {} trail {digest} cannot be read: {error}",
+                            class.as_str()
+                        ))
+                    })
+            })
+            .collect()
+    }
+
     /// The bytes of the `ANCHOR.cbor` of `(class, resource)`, when retention deleted a prefix.
     pub fn anchor_bytes(&self, class: Class, resource: &str) -> Result<Option<Vec<u8>>, Refused> {
-        match self.inner.trails.view(class, resource) {
+        self.anchor_bytes_in(None, class, resource)
+    }
+
+    /// [`Engine::anchor_bytes`] of the trail the space `space` keeps apart, or the Host's when
+    /// `None`.
+    pub fn anchor_bytes_in(
+        &self,
+        space: Option<[u8; 16]>,
+        class: Class,
+        resource: &str,
+    ) -> Result<Option<Vec<u8>>, Refused> {
+        match self.inner.trails_in(space).view(class, resource) {
             Ok(Some(held)) => held
                 .anchor()
                 .map_err(|error| Refused::Storage(error.to_string())),
             Ok(None) => Ok(None),
             Err(error) => Err(Refused::Storage(error)),
         }
+    }
+
+    /// The space whose trails keep the records of `resource`: `None` for the Host's own.
+    pub fn space_of(&self, resource: &str) -> Option<[u8; 16]> {
+        self.inner.trails.space_of(resource)
     }
 
     /// Whether a checkpoint signer is registered: without one this process seals nothing.
@@ -1125,14 +1717,14 @@ impl Engine {
     /// before it keep their checkpoints, which only add to what a trail proves.
     pub fn checkpoint_all(&self) -> Result<Vec<String>, Refused> {
         let mut written = Vec::new();
-        for (class, digest, resource) in self.trails()? {
+        for (space, (class, digest, resource)) in self.trails()? {
             let resource = resource.map_err(|error| {
                 Refused::Storage(format!(
                     "the {} trail {digest} cannot be checkpointed: {error}",
                     class.as_str()
                 ))
             })?;
-            written.extend(self.checkpoint(class, &resource)?);
+            written.extend(self.checkpoint_in(space, class, &resource)?);
         }
         Ok(written)
     }
@@ -1141,13 +1733,23 @@ impl Engine {
     /// its last record; answers the newest checkpoint's file name, `None` when the trail holds
     /// no record. Refused when no signer is registered or the trail does not exist.
     pub fn checkpoint(&self, class: Class, resource: &str) -> Result<Option<String>, Refused> {
+        self.checkpoint_in(None, class, resource)
+    }
+
+    /// [`Engine::checkpoint`] of the trail of `(class, resource)` the space `space` keeps apart,
+    /// or the Host's when `None`.
+    fn checkpoint_in(
+        &self,
+        space: Option<[u8; 16]>,
+        class: Class,
+        resource: &str,
+    ) -> Result<Option<String>, Refused> {
+        let trails = self.inner.trails_in(space);
         let signer = self.inner.signer.get().ok_or_else(|| {
             Refused::Storage("no checkpoint signer is registered in this process".to_owned())
         })?;
         // A checkpoint is of a trail that exists: asking for one never creates it.
-        if self
-            .inner
-            .trails
+        if trails
             .view(class, resource)
             .map_err(Refused::Storage)?
             .is_none()
@@ -1159,8 +1761,7 @@ impl Engine {
         }
         let today = trail::day_name(self.inner.time.now_secs());
         let mut sealed = Err("the trail was not held".to_owned());
-        self.inner
-            .trails
+        trails
             .hold(
                 class,
                 resource,
@@ -1188,7 +1789,8 @@ impl Engine {
                 return Err(Refused::Storage(error));
             }
         };
-        self.inner.ask_witness(&[(class, resource.to_owned())]);
+        self.inner
+            .ask_witness(&[(space, class, resource.to_owned())]);
         Ok(newest)
     }
 
@@ -1199,7 +1801,18 @@ impl Engine {
         class: Class,
         resource: &str,
     ) -> Result<Option<Box<dyn trail::TrailStore>>, String> {
-        self.inner.trails.view(class, resource)
+        self.trail_view_in(None, class, resource)
+    }
+
+    /// [`Engine::trail_view`] of the trail the space `space` keeps apart, or the Host's when
+    /// `None`.
+    pub fn trail_view_in(
+        &self,
+        space: Option<[u8; 16]>,
+        class: Class,
+        resource: &str,
+    ) -> Result<Option<Box<dyn trail::TrailStore>>, String> {
+        self.inner.trails_in(space).view(class, resource)
     }
 
     /// One page of the records of `(class, resource)`, with the gaps it cannot show.
@@ -1257,7 +1870,19 @@ impl Engine {
         resource: &str,
         period: Option<&str>,
     ) -> Result<CheckpointList, QueryError> {
-        match self.inner.trails.view(class, resource) {
+        self.checkpoints_in(None, class, resource, period)
+    }
+
+    /// [`Engine::checkpoints`] of the trail the space `space` keeps apart, or the Host's when
+    /// `None`.
+    pub fn checkpoints_in(
+        &self,
+        space: Option<[u8; 16]>,
+        class: Class,
+        resource: &str,
+        period: Option<&str>,
+    ) -> Result<CheckpointList, QueryError> {
+        match self.inner.trails_in(space).view(class, resource) {
             Ok(Some(held)) => query::checkpoints(held.as_ref(), period),
             Ok(None) => Ok(CheckpointList::default()),
             Err(error) => Err(QueryError::Storage(error)),
@@ -1378,6 +2003,45 @@ impl Engine {
         }
     }
 
+    /// Writes, in the trail of `(class, resource)` the space `apart` keeps apart, or the Host's
+    /// when `None`, its handover record (`req1-iam-community.md` Changing the Audit Plane, the
+    /// Host's step 2): `audit_plane` the Audit Plane that acknowledged the trail before, and
+    /// `checkpoint` the digest of the last checkpoint it acknowledged. Chained and sealed as every
+    /// record of the trail, it binds the records past that checkpoint to the Audit Plane the
+    /// trail is shipped to next.
+    pub fn hand_over(
+        &self,
+        apart: Option<[u8; 16]>,
+        class: Class,
+        resource: &str,
+        audit_plane: &str,
+        checkpoint: &str,
+    ) -> Result<Recorded, Refused> {
+        let schema = ActionSchema {
+            action: HANDOVER,
+            class,
+            root: HOST,
+            facts: &[
+                (HANDOVER_AUDIT_PLANE, FactType::Text(2048)),
+                (HANDOVER_CHECKPOINT, FactType::Text(80)),
+            ],
+            max_bytes: 8 * 1024,
+            phases: false,
+        };
+        let facts = [
+            (HANDOVER_AUDIT_PLANE, Fact::Text(audit_plane)),
+            (HANDOVER_CHECKPOINT, Fact::Text(checkpoint)),
+        ];
+        let mut event = AuditEvent::new(HANDOVER, Subject::System("audit")).with_facts(&facts);
+        if let Some(space) = &apart {
+            event = event.in_space(*space);
+        }
+        let record = self
+            .inner
+            .assemble(&schema, &event, resource.to_owned(), None)?;
+        self.inner.write(record).map_err(Refused::Storage)
+    }
+
     /// Waits for every queued `access` record and stops the writer.
     pub fn close(&self) {
         drop(
@@ -1449,12 +2113,24 @@ impl Stamp {
 }
 
 impl Inner {
+    /// The trails a record of the space `space` is kept in: the space's own, when it keeps them
+    /// apart beside another Plane of its kind, else the Host's, which find a space by resource.
+    fn trails_in(&self, space: Option<[u8; 16]>) -> &Arc<dyn Trails> {
+        space
+            .and_then(|space| self.apart.get(&space))
+            .unwrap_or(&self.trails)
+    }
+
     fn build(
         &self,
         schema: &ActionSchema,
         event: &AuditEvent<'_>,
         policy: Option<&dyn Pseudonymizer>,
     ) -> Result<AuditRecord, Refused> {
+        if schema.root == SPACE {
+            let resource = self.space_root(schema, event)?;
+            return self.assemble(schema, event, resource, policy);
+        }
         let resource = match event.resource() {
             None => schema.root.to_owned(),
             Some(narrowed)
@@ -1476,6 +2152,75 @@ impl Inner {
                 )));
             }
         };
+        self.assemble(schema, event, resource, policy)
+    }
+
+    /// The resource of a record of an action rooted at [`SPACE`]: the root of the Plane whose
+    /// space the record names, `plane/<plane>`, which the event names or the space gives, kept in
+    /// that space's trails; a record naming neither a space nor a resource is the Host's own. A
+    /// record naming a resource and no space, another space's resource, or a Plane whose trails
+    /// are not that space's is refused: no space writes in another's trail. A space the trails do
+    /// not run, beside no space of its Plane, is kept under its resource in the Host's own trail,
+    /// as every record of a Plane the trails run no space for.
+    fn space_root(&self, schema: &ActionSchema, event: &AuditEvent<'_>) -> Result<String, Refused> {
+        let refused = |why: String| Refused::Resource(format!("`{}` {why}", schema.action));
+        // A record naming no space and no resource is the Host's own: a mutation run in no
+        // space, which names no plane id and so stays in the Host's trail.
+        let Some(space) = event.space() else {
+            return match event.resource() {
+                None => Ok(HOST.to_owned()),
+                Some(resource) => Err(refused(format!(
+                    "names `{resource}` and no space: a space's root is recorded in that space"
+                ))),
+            };
+        };
+        // The space's own root when the record narrows none: a phase of a mutation its space's
+        // domain applies.
+        let root = self.trails.root_of(&space);
+        let resource = match (event.resource(), &root) {
+            (Some(resource), _) => resource,
+            (None, Some(root)) => root.as_str(),
+            (None, None) => {
+                return Err(refused(format!(
+                    "names the space {}, which the Host does not run",
+                    crate::spaces::PlaneId::from_bytes(space)
+                )));
+            }
+        };
+        let a_plane = resource
+            .strip_prefix("plane/")
+            .is_some_and(|plane| !plane.is_empty() && !plane.contains('/'));
+        if !a_plane {
+            return Err(refused(format!(
+                "is recorded under its space's Plane, `plane/<plane>`, and names `{resource}`"
+            )));
+        }
+        // A space kept apart beside another Plane of its kind keeps the record in its own trails
+        // by its plane id; any other space is the one the trails keep `plane/<plane>` in. Trails
+        // that run neither the space nor that Plane keep it under `plane/<plane>` in the Host's
+        // own, as they keep every record of a Plane they run no space for: only trails that name
+        // another space, or another root for this one, refuse it.
+        let own = self.apart.contains_key(&space)
+            || match self.trails.space_of(resource) {
+                Some(held) => held == space,
+                None => root.is_none(),
+            };
+        if !own {
+            return Err(refused(format!(
+                "names `{resource}`, whose trails are not those of the space it names"
+            )));
+        }
+        Ok(resource.to_owned())
+    }
+
+    /// The record of `event` under `schema`, in the trail of `resource`, checked already.
+    fn assemble(
+        &self,
+        schema: &ActionSchema,
+        event: &AuditEvent<'_>,
+        resource: String,
+        policy: Option<&dyn Pseudonymizer>,
+    ) -> Result<AuditRecord, Refused> {
         let facts = facts_of(schema, event.facts())?;
         let (operation_id, phase) = match (event.operation(), schema.phases) {
             (Some((id, phase)), true) => (Some(*id), Some(phase.as_str().to_owned())),
@@ -1502,9 +2247,11 @@ impl Inner {
         }
         let principal = self.principal(event.subject(), &resource, policy)?;
         let component = match schema.root {
-            CONTROL => "control-plane",
-            DATA => "data-plane",
-            _ => "host",
+            CONTROL => "control-plane".to_owned(),
+            DATA => "data-plane".to_owned(),
+            // The Plane whose space acts: `plane/<plane>`, checked already.
+            SPACE => format!("{}-plane", resource.trim_start_matches("plane/")),
+            _ => "host".to_owned(),
         };
         let record = AuditRecord {
             trail: format!("{}:{resource}", schema.class.as_str()),
@@ -1513,9 +2260,11 @@ impl Inner {
             phase,
             host_id: self.stamp.host_id,
             boot_id: self.stamp.boot_id,
-            component: component.to_owned(),
+            plane_id: event.space().or_else(|| self.trails.space_of(&resource)),
+            component,
             action: schema.action.to_owned(),
             principal,
+            issuer: event.issuer().map(ToOwned::to_owned),
             resource,
             target: event.target().map(ToOwned::to_owned),
             outcome: outcome.as_str().to_owned(),
@@ -1525,6 +2274,15 @@ impl Inner {
             at: self.time.now_secs(),
             monotonic_offset: u64::try_from(self.time.elapsed().as_nanos()).unwrap_or(u64::MAX),
             previous: Digest::compute(b""),
+            audit_plane: self
+                .audit_plane
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+            key: self.signer.get().map(|signer| record::RecordKey {
+                purpose: crate::keys::ring::HOST_OPERATIONS.to_owned(),
+                epoch: signer.key_set_epoch(),
+            }),
         };
         let size = match record.encode() {
             Ok(bytes) => bytes.len(),
@@ -1574,7 +2332,7 @@ impl Inner {
         // What the last run of the work answered is the answer: a backend may run it again
         // when it could not keep what the first run did.
         let mut outcome = Err("the trail was not held".to_owned());
-        self.trails.hold(
+        self.trails_in(record.plane_id).hold(
             class,
             &resource,
             self.retention_of(class),
@@ -1586,7 +2344,7 @@ impl Inner {
                         digest: trail.head().clone(),
                     };
                     if new_day && let Some(today) = trail.last_day().map(ToOwned::to_owned) {
-                        self.maintain(trail, class, &resource, &today);
+                        self.maintain(trail, record.plane_id, class, &resource, &today, false);
                     }
                     outcome = Ok(recorded);
                     true
@@ -1600,24 +2358,29 @@ impl Inner {
         outcome
     }
 
-    /// Seals the days of `trail` before the day file `today` and deletes what its retention
-    /// allows; a failure is logged and degrades a capability, and the record that led here
-    /// stands. Answers the checkpoints written.
+    /// Seals the days of `trail` before the day file `today`, and with `interval` takes the
+    /// checkpoint of the interval besides ([`Trail::seal_interval`]), then deletes what its
+    /// retention allows; a failure is logged and degrades a capability, and the record that led
+    /// here stands. Answers the checkpoints written. `space` is the space whose record or sweep
+    /// led here.
     fn maintain(
         &self,
         trail: &mut Trail,
+        space: Option<[u8; 16]>,
         class: Class,
         resource: &str,
         today: &str,
+        interval: bool,
     ) -> Vec<String> {
         let mut written = Vec::new();
         if let Some(signer) = self.signer.get() {
-            match trail.seal_before(
-                today,
-                signer.as_ref(),
-                self.stamp.host_id,
-                self.time.now_secs(),
-            ) {
+            let (host_id, now) = (self.stamp.host_id, self.time.now_secs());
+            let sealed = if interval {
+                trail.seal_interval(today, signer.as_ref(), host_id, now)
+            } else {
+                trail.seal_before(today, signer.as_ref(), host_id, now)
+            };
+            match sealed {
                 Ok(names) => {
                     written = names;
                     self.sealed(class, resource);
@@ -1625,10 +2388,11 @@ impl Inner {
                 Err(error) => self.seal_failed(class, resource, &error),
             }
         }
+        let apart = space.filter(|space| self.apart.contains_key(space));
         let egress = self
             .egress
             .get()
-            .and_then(|floor| floor.acknowledged(class, resource));
+            .and_then(|floor| floor.acknowledged(apart, class, resource));
         if let Err(error) = trail.prune(today, egress.as_ref().map(|held| held.as_deref())) {
             tracing::error!(
                 event.name = "audit.retention_failed",
@@ -1678,14 +2442,14 @@ impl Inner {
     /// co-signature yet, outside every trail's lock; the first one unanswered stops the round and
     /// leaves the rest to the next sweep. `audit_witness` is degraded while any trail has a
     /// checkpoint the witness left unanswered, and restored once none has.
-    fn ask_witness(&self, trails: &[(Class, String)]) {
+    fn ask_witness(&self, trails: &[(Option<[u8; 16]>, Class, String)]) {
         let Some(witness) = self.witness.get() else {
             return;
         };
         let mut unanswered = None;
         let mut answered = Vec::new();
-        'trails: for (class, resource) in trails {
-            let Ok(Some(held)) = self.trails.view(*class, resource) else {
+        'trails: for (space, class, resource) in trails {
+            let Ok(Some(held)) = self.trails_in(*space).view(*class, resource) else {
                 continue;
             };
             let Ok(names) = held.checkpoint_names() else {

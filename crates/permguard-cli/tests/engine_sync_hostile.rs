@@ -69,6 +69,7 @@ impl EngineRemote {
                 grace: std::time::Duration::from_secs(3600),
             },
             identity: LedgerIdentity {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone_id: "zone-guid".into(),
                 ledger_id: "ledger-guid".into(),
             },
@@ -161,7 +162,7 @@ impl Remote for EngineRemote {
 fn kid_of(key: &Ed25519KeyPair) -> String {
     use permguard_objects::crypto::{suite::Suite, thumbprint};
     thumbprint::kid(
-        "control.attest",
+        permguard_host::keys::ring::testing::CONTROL_ATTEST,
         &thumbprint::jwk_thumbprint(Suite::Ed25519Sha256V1, key.public_key().as_ref())
             .expect("a thumbprint"),
     )
@@ -329,13 +330,21 @@ fn seeded(tag: &str, remote: &EngineRemote) -> (FsStore, u64) {
     config.remotes.insert(
         "origin".into(),
         permguard_cli::engine::workspace::config::RemoteConfig {
-            url: "test://".into(),
+            identifier: "permguard://localhost/global/local/control-plane/local".into(),
+            url: Some("test://".into()),
             tls_ca_file: None,
             identity: None,
         },
     );
     ws.save_config(&config).unwrap();
-    let _ = ws.checkout(remote, "origin", "zone-guid", "ledger-guid", "main");
+    let _ = ws.checkout(
+        remote,
+        "origin",
+        "application",
+        "zone-guid",
+        "ledger-guid",
+        "main",
+    );
     let applied = ws.apply(remote, "tester", "seed").unwrap();
     (store, applied.counter)
 }

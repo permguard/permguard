@@ -31,11 +31,27 @@ fn active() -> String {
 pub struct Zone {
     pub id: String,
     pub name: String,
+    /// The tenant the zone belongs to, given at its creation and never changed.
+    pub tenant: String,
     pub created_at: u64,
     pub updated_at: u64,
     /// The record's revision, what a rename or a delete names as expected (WP-7.3a).
     #[serde(default)]
     pub revision: u64,
+}
+
+/// One page of zones (Management APIs, List): `next_page_token` is empty on the last.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ZonePage {
+    pub zones: Vec<Zone>,
+    pub next_page_token: String,
+}
+
+/// The zone a change of it answers, beside how far the change went (Management APIs).
+#[cfg(feature = "http")]
+#[derive(Debug, Clone, Deserialize)]
+struct ZoneAnswer {
+    zone: Zone,
 }
 
 /// One ledger, as the server answers it.
@@ -127,34 +143,32 @@ pub use crate::failure::Failure;
 #[cfg(feature = "http")]
 pub(crate) use crate::rest::call;
 
-/// A fresh request id, what a retry of the same change repeats (WP-7.3a): 16 random bytes in hex,
-/// minted as the Host mints an operation's.
-pub fn request_id() -> Result<String, Failure> {
+/// A fresh idempotency key, what a retry of the same change repeats (`Idempotency-Key`,
+/// `idempotency_key`): 16 random bytes in hex, minted as the Host mints an operation's.
+pub fn idempotency_key() -> Result<String, Failure> {
     permguard_host::operations::journal::OperationId::mint()
         .map(|id| id.to_string())
         .ok_or_else(|| Failure {
             class: "internal".to_owned(),
             reason: permguard_core::codes::client::ENCODE_FAILED.to_owned(),
-            detail: "no randomness for a request id".to_owned(),
+            detail: "no randomness for an idempotency key".to_owned(),
             usage: false,
         })
 }
 
 #[cfg(feature = "http")]
-/// A create's or a rename's body (WP-7.3a): the name, a fresh request id and, for a rename, the
-/// revision the record was read at.
+/// A create's or a rename's body (WP-7.3a): the name and, for a rename, the revision the record
+/// was read at.
 fn name_body(name: &str, expected_revision: Option<u64>) -> Result<String, Failure> {
     #[derive(Serialize)]
     struct Body<'a> {
         name: &'a str,
-        request_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         expected_revision: Option<u64>,
     }
 
     serde_json::to_string(&Body {
         name,
-        request_id: request_id()?,
         expected_revision,
     })
     .map_err(|error| Failure {
@@ -166,30 +180,46 @@ fn name_body(name: &str, expected_revision: Option<u64>) -> Result<String, Failu
 }
 
 #[cfg(feature = "http")]
-pub fn create_zone(client: &Client, endpoint: &Endpoint, name: &str) -> Result<Zone, Failure> {
-    call(
+pub fn create_zone(
+    client: &Client,
+    endpoint: &Endpoint,
+    tenant: Option<&str>,
+    name: &str,
+) -> Result<Zone, Failure> {
+    crate::rest::call_keyed::<ZoneAnswer>(
         client,
         endpoint,
         "POST",
-        "/catalog/v1/zones",
+        &tenanted("/catalog/v1/zones".to_owned(), tenant),
         Some(&name_body(name, None)?),
+        &idempotency_key()?,
     )
+    .map(|answered| answered.zone)
 }
 
 #[cfg(feature = "http")]
+/// One page of the zones (Management APIs, List): at most `page_size`, 100 when absent, after
+/// `page_token`.
 pub fn list_zones(
     client: &Client,
     endpoint: &Endpoint,
-    page: Option<u32>,
-    size: Option<u32>,
-) -> Result<Vec<Zone>, Failure> {
-    call(
-        client,
-        endpoint,
-        "GET",
-        &paged("/catalog/v1/zones", page, size),
-        None,
-    )
+    tenant: Option<&str>,
+    page_size: Option<u32>,
+    page_token: Option<&str>,
+) -> Result<ZonePage, Failure> {
+    let mut query = Vec::new();
+    if let Some(size) = page_size {
+        query.push(format!("page_size={size}"));
+    }
+    if let Some(token) = page_token.filter(|token| !token.is_empty()) {
+        query.push(format!("page_token={}", crate::encode::value(token)));
+    }
+    let path = if query.is_empty() {
+        "/catalog/v1/zones".to_owned()
+    } else {
+        format!("/catalog/v1/zones?{}", query.join("&"))
+    };
+    call(client, endpoint, "GET", &tenanted(path, tenant), None)
 }
 
 #[cfg(feature = "http")]
@@ -205,12 +235,33 @@ fn paged(path: &str, page: Option<u32>, size: Option<u32>) -> String {
 }
 
 #[cfg(feature = "http")]
-pub fn get_zone(client: &Client, endpoint: &Endpoint, zone: &str) -> Result<Zone, Failure> {
+/// `path` naming the tenant the call is about, when it names one: `application` otherwise, as
+/// the Control Plane reads a call that names none.
+fn tenanted(path: String, tenant: Option<&str>) -> String {
+    match tenant {
+        None => path,
+        Some(tenant) => {
+            let separator = if path.contains('?') { '&' } else { '?' };
+            format!("{path}{separator}tenant={}", crate::encode::value(tenant))
+        }
+    }
+}
+
+#[cfg(feature = "http")]
+pub fn get_zone(
+    client: &Client,
+    endpoint: &Endpoint,
+    tenant: Option<&str>,
+    zone: &str,
+) -> Result<Zone, Failure> {
     call(
         client,
         endpoint,
         "GET",
-        &format!("/catalog/v1/zones/{}", crate::encode::value(zone)),
+        &tenanted(
+            format!("/catalog/v1/zones/{}", crate::encode::value(zone)),
+            tenant,
+        ),
         None,
     )
 }
@@ -219,61 +270,75 @@ pub fn get_zone(client: &Client, endpoint: &Endpoint, zone: &str) -> Result<Zone
 pub fn rename_zone(
     client: &Client,
     endpoint: &Endpoint,
+    tenant: Option<&str>,
     zone: &str,
     name: &str,
     expected_revision: u64,
 ) -> Result<Zone, Failure> {
-    call(
+    crate::rest::call_keyed(
         client,
         endpoint,
         "PATCH",
-        &format!("/catalog/v1/zones/{}", crate::encode::value(zone)),
+        &tenanted(
+            format!("/catalog/v1/zones/{}", crate::encode::value(zone)),
+            tenant,
+        ),
         Some(&name_body(name, Some(expected_revision))?),
+        &idempotency_key()?,
     )
+    .map(|answered: ZoneAnswer| answered.zone)
 }
 
 #[cfg(feature = "http")]
-/// A delete's query (WP-7.3a): a fresh request id and the revision the record was read at.
+/// A delete's query (WP-7.3a): the revision the record was read at.
 fn deletion(expected_revision: u64) -> Result<String, Failure> {
-    Ok(format!(
-        "request_id={}&expected_revision={expected_revision}",
-        request_id()?
-    ))
+    Ok(format!("expected_revision={expected_revision}"))
 }
 
 #[cfg(feature = "http")]
 pub fn delete_zone(
     client: &Client,
     endpoint: &Endpoint,
+    tenant: Option<&str>,
     zone: &str,
     expected_revision: u64,
 ) -> Result<Zone, Failure> {
-    call(
+    crate::rest::call_keyed(
         client,
         endpoint,
         "DELETE",
-        &format!(
-            "/catalog/v1/zones/{}?{}",
-            crate::encode::value(zone),
-            deletion(expected_revision)?
+        &tenanted(
+            format!(
+                "/catalog/v1/zones/{}?{}",
+                crate::encode::value(zone),
+                deletion(expected_revision)?
+            ),
+            tenant,
         ),
         None,
+        &idempotency_key()?,
     )
+    .map(|answered: ZoneAnswer| answered.zone)
 }
 
 #[cfg(feature = "http")]
 pub fn create_ledger(
     client: &Client,
     endpoint: &Endpoint,
+    tenant: Option<&str>,
     zone: &str,
     name: &str,
 ) -> Result<Ledger, Failure> {
-    call(
+    crate::rest::call_keyed(
         client,
         endpoint,
         "POST",
-        &format!("/catalog/v1/zones/{}/ledgers", crate::encode::value(zone)),
+        &tenanted(
+            format!("/catalog/v1/zones/{}/ledgers", crate::encode::value(zone)),
+            tenant,
+        ),
         Some(&name_body(name, None)?),
+        &idempotency_key()?,
     )
 }
 
@@ -281,6 +346,7 @@ pub fn create_ledger(
 pub fn list_ledgers(
     client: &Client,
     endpoint: &Endpoint,
+    tenant: Option<&str>,
     zone: &str,
     page: Option<u32>,
     size: Option<u32>,
@@ -289,10 +355,13 @@ pub fn list_ledgers(
         client,
         endpoint,
         "GET",
-        &paged(
-            &format!("/catalog/v1/zones/{}/ledgers", crate::encode::value(zone)),
-            page,
-            size,
+        &tenanted(
+            paged(
+                &format!("/catalog/v1/zones/{}/ledgers", crate::encode::value(zone)),
+                page,
+                size,
+            ),
+            tenant,
         ),
         None,
     )
@@ -302,6 +371,7 @@ pub fn list_ledgers(
 pub fn get_ledger(
     client: &Client,
     endpoint: &Endpoint,
+    tenant: Option<&str>,
     zone: &str,
     ledger: &str,
 ) -> Result<Ledger, Failure> {
@@ -309,10 +379,13 @@ pub fn get_ledger(
         client,
         endpoint,
         "GET",
-        &format!(
-            "/catalog/v1/zones/{}/ledgers/{}",
-            crate::encode::value(zone),
-            crate::encode::value(ledger)
+        &tenanted(
+            format!(
+                "/catalog/v1/zones/{}/ledgers/{}",
+                crate::encode::value(zone),
+                crate::encode::value(ledger)
+            ),
+            tenant,
         ),
         None,
     )
@@ -322,21 +395,26 @@ pub fn get_ledger(
 pub fn rename_ledger(
     client: &Client,
     endpoint: &Endpoint,
+    tenant: Option<&str>,
     zone: &str,
     ledger: &str,
     name: &str,
     expected_revision: u64,
 ) -> Result<Ledger, Failure> {
-    call(
+    crate::rest::call_keyed(
         client,
         endpoint,
         "PATCH",
-        &format!(
-            "/catalog/v1/zones/{}/ledgers/{}",
-            crate::encode::value(zone),
-            crate::encode::value(ledger)
+        &tenanted(
+            format!(
+                "/catalog/v1/zones/{}/ledgers/{}",
+                crate::encode::value(zone),
+                crate::encode::value(ledger)
+            ),
+            tenant,
         ),
         Some(&name_body(name, Some(expected_revision))?),
+        &idempotency_key()?,
     )
 }
 
@@ -345,6 +423,7 @@ pub fn rename_ledger(
 pub fn set_ledger_state(
     client: &Client,
     endpoint: &Endpoint,
+    tenant: Option<&str>,
     zone: &str,
     ledger: &str,
     verb: &str,
@@ -352,30 +431,29 @@ pub fn set_ledger_state(
 ) -> Result<Ledger, Failure> {
     #[derive(Serialize)]
     struct Body {
-        request_id: String,
         expected_revision: u64,
     }
 
-    let body = serde_json::to_string(&Body {
-        request_id: request_id()?,
-        expected_revision,
-    })
-    .map_err(|error| Failure {
+    let body = serde_json::to_string(&Body { expected_revision }).map_err(|error| Failure {
         class: "internal".to_owned(),
         reason: permguard_core::codes::client::ENCODE_FAILED.to_owned(),
         detail: error.to_string(),
         usage: false,
     })?;
-    call(
+    crate::rest::call_keyed(
         client,
         endpoint,
         "POST",
-        &format!(
-            "/catalog/v1/zones/{}/ledgers/{}/{verb}",
-            crate::encode::value(zone),
-            crate::encode::value(ledger)
+        &tenanted(
+            format!(
+                "/catalog/v1/zones/{}/ledgers/{}/{verb}",
+                crate::encode::value(zone),
+                crate::encode::value(ledger)
+            ),
+            tenant,
         ),
         Some(&body),
+        &idempotency_key()?,
     )
 }
 
@@ -383,21 +461,26 @@ pub fn set_ledger_state(
 pub fn delete_ledger(
     client: &Client,
     endpoint: &Endpoint,
+    tenant: Option<&str>,
     zone: &str,
     ledger: &str,
     expected_revision: u64,
 ) -> Result<Ledger, Failure> {
-    call(
+    crate::rest::call_keyed(
         client,
         endpoint,
         "DELETE",
-        &format!(
-            "/catalog/v1/zones/{}/ledgers/{}?{}",
-            crate::encode::value(zone),
-            crate::encode::value(ledger),
-            deletion(expected_revision)?
+        &tenanted(
+            format!(
+                "/catalog/v1/zones/{}/ledgers/{}?{}",
+                crate::encode::value(zone),
+                crate::encode::value(ledger),
+                deletion(expected_revision)?
+            ),
+            tenant,
         ),
         None,
+        &idempotency_key()?,
     )
 }
 
@@ -411,11 +494,16 @@ pub fn delete_ledger(
 /// with the two `get`s. The writes exist for the CLI, which is the only thing
 /// that administers.
 pub trait Catalog {
-    /// Lists zones — all of them, or one page when the caller asks
-    /// (`page` 0-based, `size` capped by the server).
-    fn list_zones(&self, page: Option<u32>, size: Option<u32>) -> Result<Vec<Zone>, Failure>;
+    /// One page of the zones (Management APIs, List): at most `page_size`, 100 when absent and
+    /// 1 000 at most, after `page_token`, the `next_page_token` of the page before.
+    fn list_zones(
+        &self,
+        page_size: Option<u32>,
+        page_token: Option<&str>,
+    ) -> Result<ZonePage, Failure>;
     fn get_zone(&self, zone: &str) -> Result<Zone, Failure>;
-    /// Lists a zone's ledgers, whole or paged like [`Catalog::list_zones`].
+    /// Lists a zone's ledgers: all of them, or one page when the caller asks (`page` 0-based,
+    /// `size` capped by the server).
     fn list_ledgers(
         &self,
         zone: &str,
@@ -463,6 +551,144 @@ pub trait Catalog {
     fn export_zone(&self, zone: &str) -> Result<Export, Failure>;
     /// Imports an archive into `zone` (WP-7.10).
     fn import(&self, zone: &str, request: &ImportRequest) -> Result<Imported, Failure>;
+
+    /// A tenant's fence (`req1-iam-community.md`, Tenants).
+    fn get_fence(&self, tenant: &str) -> Result<Fence, Failure>;
+    /// Sets a tenant's fence to `state`, at the generation `expected_revision` names when given.
+    fn set_fence(
+        &self,
+        tenant: &str,
+        state: &str,
+        expected_revision: Option<u64>,
+    ) -> Result<FenceAnswer, Failure>;
+    /// Under `deleting`, excludes a replica of `exclusion.data_plane` from the tenant's deletion.
+    fn exclude(&self, tenant: &str, exclusion: &Exclusion) -> Result<FenceAnswer, Failure>;
+    /// Approves the planned `stopped` exclusion `plan` of `tenant`'s fence, under
+    /// `operations.dual_control`: the approval of a principal other than its planner.
+    fn approve_fence_plan(&self, tenant: &str, plan: &str) -> Result<FenceAnswer, Failure>;
+}
+
+/// A tenant's fence, as the Control Plane answers it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fence {
+    pub tenant: String,
+    /// `open`, `suspended` or `deleting`.
+    pub state: String,
+    pub generation: u64,
+    pub in_force: bool,
+    /// Under `deleting`: `pending`, `out_of_service` or `deleted`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletion: Option<String>,
+    pub participants: Vec<FenceParticipant>,
+    /// The `stopped` exclusions planned under `operations.dual_control`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plans: Vec<FencePlan>,
+}
+
+/// A `stopped` exclusion planned under `operations.dual_control`: what an approver approves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FencePlan {
+    pub plan_id: String,
+    pub data_plane: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+    pub barrier: String,
+    pub planned_by: String,
+    /// RFC 3339.
+    pub expires: String,
+    pub approvals_required: u64,
+    pub approvals: Vec<FencePlanApproval>,
+}
+
+/// One approval of a plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FencePlanApproval {
+    pub principal: String,
+    /// RFC 3339.
+    pub approved_at: String,
+}
+
+/// One participant replica of a fence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FenceParticipant {
+    pub data_plane: String,
+    pub host_id: String,
+    pub plane_id: String,
+    pub acknowledged_generation: u64,
+    /// Under `deleting`: `cleaned`, `excluded` or `pending`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusion: Option<FenceExclusion>,
+}
+
+/// A replica's exclusion: its barrier, who stated it and when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FenceExclusion {
+    pub barrier: String,
+    pub stated_by: String,
+    pub at: String,
+    /// Under `operations.dual_control`: the plan a second principal approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<FenceExclusionApproval>,
+}
+
+/// The plan an exclusion ran under, recorded whole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FenceExclusionApproval {
+    pub plan_id: String,
+    pub planned_by: String,
+    pub approved_by: Vec<String>,
+    /// RFC 3339.
+    pub approved_at: String,
+}
+
+/// What every change of a management API answers (Management APIs).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManagementAnswer {
+    pub operation_id: String,
+    pub state: String,
+    pub revision: u64,
+    pub tokens_revoked: u64,
+    pub propagation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounded_at: Option<String>,
+    pub witnessed: bool,
+}
+
+/// What a fence change answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FenceAnswer {
+    pub answer: ManagementAnswer,
+    pub fence: Fence,
+}
+
+/// An exclusion asked of a tenant's deletion.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Exclusion {
+    pub data_plane: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+    /// `stopped` or `expired`.
+    pub barrier: String,
+    /// Under `operations.dual_control`, with `stopped`: the plan another principal approved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+}
+
+#[cfg(feature = "http")]
+fn fence_path(tenant: &str) -> String {
+    format!("/catalog/v1/tenants/{}/fence", crate::encode::value(tenant))
+}
+
+#[cfg(feature = "http")]
+fn encoded(value: &impl Serialize) -> Result<String, Failure> {
+    serde_json::to_string(value).map_err(|error| Failure {
+        class: "internal".to_owned(),
+        reason: permguard_core::codes::client::ENCODE_FAILED.to_owned(),
+        detail: error.to_string(),
+        usage: false,
+    })
 }
 
 /// What an import hands the plane (WP-7.10).
@@ -510,13 +736,13 @@ pub struct Imported {
 pub fn import(
     client: &Client,
     endpoint: &Endpoint,
+    tenant: Option<&str>,
     zone: &str,
     request: &ImportRequest,
 ) -> Result<Imported, Failure> {
     use base64::Engine as _;
     let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
     let mut body = serde_json::json!({
-        "request_id": request_id()?,
         "mode": request.mode,
         "archive": b64(&request.archive),
         "bundle": {
@@ -528,12 +754,16 @@ pub fn import(
     if let Some(name) = &request.name {
         body["name"] = serde_json::Value::String(name.clone());
     }
-    call(
+    crate::rest::call_keyed(
         client,
         endpoint,
         "POST",
-        &format!("/catalog/v1/zones/{}/import", crate::encode::value(zone)),
+        &tenanted(
+            format!("/catalog/v1/zones/{}/import", crate::encode::value(zone)),
+            tenant,
+        ),
         Some(&body.to_string()),
+        &idempotency_key()?,
     )
 }
 
@@ -601,27 +831,39 @@ fn export(client: &Client, endpoint: &Endpoint, path: &str) -> Result<Export, Fa
 pub fn export_ledger(
     client: &Client,
     endpoint: &Endpoint,
+    tenant: Option<&str>,
     zone: &str,
     ledger: &str,
 ) -> Result<Export, Failure> {
     export(
         client,
         endpoint,
-        &format!(
-            "/catalog/v1/zones/{}/ledgers/{}/export",
-            crate::encode::value(zone),
-            crate::encode::value(ledger)
+        &tenanted(
+            format!(
+                "/catalog/v1/zones/{}/ledgers/{}/export",
+                crate::encode::value(zone),
+                crate::encode::value(ledger)
+            ),
+            tenant,
         ),
     )
 }
 
 #[cfg(feature = "http")]
 /// Exports a zone over HTTP.
-pub fn export_zone(client: &Client, endpoint: &Endpoint, zone: &str) -> Result<Export, Failure> {
+pub fn export_zone(
+    client: &Client,
+    endpoint: &Endpoint,
+    tenant: Option<&str>,
+    zone: &str,
+) -> Result<Export, Failure> {
     export(
         client,
         endpoint,
-        &format!("/catalog/v1/zones/{}/export", crate::encode::value(zone)),
+        &tenanted(
+            format!("/catalog/v1/zones/{}/export", crate::encode::value(zone)),
+            tenant,
+        ),
     )
 }
 
@@ -630,16 +872,29 @@ pub fn export_zone(client: &Client, endpoint: &Endpoint, zone: &str) -> Result<E
 pub struct HttpCatalog {
     client: Client,
     endpoint: Endpoint,
+    /// The tenant every call names; `None` names none, which the Control Plane reads as
+    /// `application`.
+    tenant: Option<String>,
 }
 
 #[cfg(feature = "http")]
 impl Catalog for HttpCatalog {
-    fn list_zones(&self, page: Option<u32>, size: Option<u32>) -> Result<Vec<Zone>, Failure> {
-        list_zones(&self.client, &self.endpoint, page, size)
+    fn list_zones(
+        &self,
+        page_size: Option<u32>,
+        page_token: Option<&str>,
+    ) -> Result<ZonePage, Failure> {
+        list_zones(
+            &self.client,
+            &self.endpoint,
+            self.tenant.as_deref(),
+            page_size,
+            page_token,
+        )
     }
 
     fn get_zone(&self, zone: &str) -> Result<Zone, Failure> {
-        get_zone(&self.client, &self.endpoint, zone)
+        get_zone(&self.client, &self.endpoint, self.tenant.as_deref(), zone)
     }
 
     fn list_ledgers(
@@ -648,27 +903,59 @@ impl Catalog for HttpCatalog {
         page: Option<u32>,
         size: Option<u32>,
     ) -> Result<Vec<Ledger>, Failure> {
-        list_ledgers(&self.client, &self.endpoint, zone, page, size)
+        list_ledgers(
+            &self.client,
+            &self.endpoint,
+            self.tenant.as_deref(),
+            zone,
+            page,
+            size,
+        )
     }
 
     fn get_ledger(&self, zone: &str, ledger: &str) -> Result<Ledger, Failure> {
-        get_ledger(&self.client, &self.endpoint, zone, ledger)
+        get_ledger(
+            &self.client,
+            &self.endpoint,
+            self.tenant.as_deref(),
+            zone,
+            ledger,
+        )
     }
 
     fn create_zone(&self, name: &str) -> Result<Zone, Failure> {
-        create_zone(&self.client, &self.endpoint, name)
+        create_zone(&self.client, &self.endpoint, self.tenant.as_deref(), name)
     }
 
     fn rename_zone(&self, zone: &str, name: &str, expected_revision: u64) -> Result<Zone, Failure> {
-        rename_zone(&self.client, &self.endpoint, zone, name, expected_revision)
+        rename_zone(
+            &self.client,
+            &self.endpoint,
+            self.tenant.as_deref(),
+            zone,
+            name,
+            expected_revision,
+        )
     }
 
     fn delete_zone(&self, zone: &str, expected_revision: u64) -> Result<Zone, Failure> {
-        delete_zone(&self.client, &self.endpoint, zone, expected_revision)
+        delete_zone(
+            &self.client,
+            &self.endpoint,
+            self.tenant.as_deref(),
+            zone,
+            expected_revision,
+        )
     }
 
     fn create_ledger(&self, zone: &str, name: &str) -> Result<Ledger, Failure> {
-        create_ledger(&self.client, &self.endpoint, zone, name)
+        create_ledger(
+            &self.client,
+            &self.endpoint,
+            self.tenant.as_deref(),
+            zone,
+            name,
+        )
     }
 
     fn rename_ledger(
@@ -681,6 +968,7 @@ impl Catalog for HttpCatalog {
         rename_ledger(
             &self.client,
             &self.endpoint,
+            self.tenant.as_deref(),
             zone,
             ledger,
             name,
@@ -697,6 +985,7 @@ impl Catalog for HttpCatalog {
         delete_ledger(
             &self.client,
             &self.endpoint,
+            self.tenant.as_deref(),
             zone,
             ledger,
             expected_revision,
@@ -712,6 +1001,7 @@ impl Catalog for HttpCatalog {
         set_ledger_state(
             &self.client,
             &self.endpoint,
+            self.tenant.as_deref(),
             zone,
             ledger,
             "archive",
@@ -720,15 +1010,93 @@ impl Catalog for HttpCatalog {
     }
 
     fn export_ledger(&self, zone: &str, ledger: &str) -> Result<Export, Failure> {
-        export_ledger(&self.client, &self.endpoint, zone, ledger)
+        export_ledger(
+            &self.client,
+            &self.endpoint,
+            self.tenant.as_deref(),
+            zone,
+            ledger,
+        )
     }
 
     fn export_zone(&self, zone: &str) -> Result<Export, Failure> {
-        export_zone(&self.client, &self.endpoint, zone)
+        export_zone(&self.client, &self.endpoint, self.tenant.as_deref(), zone)
     }
 
     fn import(&self, zone: &str, request: &ImportRequest) -> Result<Imported, Failure> {
-        import(&self.client, &self.endpoint, zone, request)
+        import(
+            &self.client,
+            &self.endpoint,
+            self.tenant.as_deref(),
+            zone,
+            request,
+        )
+    }
+
+    fn get_fence(&self, tenant: &str) -> Result<Fence, Failure> {
+        #[derive(Deserialize)]
+        struct Got {
+            fence: Fence,
+        }
+        let got: Got = call(
+            &self.client,
+            &self.endpoint,
+            "GET",
+            &fence_path(tenant),
+            None,
+        )?;
+        Ok(got.fence)
+    }
+
+    fn set_fence(
+        &self,
+        tenant: &str,
+        state: &str,
+        expected_revision: Option<u64>,
+    ) -> Result<FenceAnswer, Failure> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            state: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            expected_revision: Option<u64>,
+        }
+        crate::rest::call_keyed(
+            &self.client,
+            &self.endpoint,
+            "PUT",
+            &fence_path(tenant),
+            Some(&encoded(&Body {
+                state,
+                expected_revision,
+            })?),
+            &idempotency_key()?,
+        )
+    }
+
+    fn exclude(&self, tenant: &str, exclusion: &Exclusion) -> Result<FenceAnswer, Failure> {
+        crate::rest::call_keyed(
+            &self.client,
+            &self.endpoint,
+            "POST",
+            &format!("{}/exclusions", fence_path(tenant)),
+            Some(&encoded(exclusion)?),
+            &idempotency_key()?,
+        )
+    }
+
+    fn approve_fence_plan(&self, tenant: &str, plan: &str) -> Result<FenceAnswer, Failure> {
+        crate::rest::call_keyed(
+            &self.client,
+            &self.endpoint,
+            "POST",
+            &format!(
+                "{}/plans/{}:approve",
+                fence_path(tenant),
+                crate::encode::value(plan)
+            ),
+            None,
+            &idempotency_key()?,
+        )
     }
 
     fn restore_ledger(
@@ -740,6 +1108,7 @@ impl Catalog for HttpCatalog {
         set_ledger_state(
             &self.client,
             &self.endpoint,
+            self.tenant.as_deref(),
             zone,
             ledger,
             "restore",
@@ -748,7 +1117,8 @@ impl Catalog for HttpCatalog {
     }
 }
 
-/// Connects to a catalog: one URL, and the scheme decides the transport.
+/// Connects to a catalog: one URL, and the scheme decides the transport. Every call names
+/// `tenant`, the tenant of the zones it is about; none names `application`.
 ///
 /// The timeout is the client's own — a catalog call is a question with an
 /// answer, and a question that never returns is worse than one that fails.
@@ -756,12 +1126,16 @@ pub fn client(
     url: &str,
     tls: &crate::tls::TlsOptions,
     narrator: Box<dyn crate::narrate::Narrator>,
+    tenant: Option<&str>,
 ) -> Result<Box<dyn Catalog>, String> {
     if crate::transport::is_grpc(url) {
         #[cfg(feature = "grpc")]
         {
             let channel = crate::grpc::GrpcChannel::connect(url, tls, narrator)?;
-            return Ok(Box::new(crate::grpc::GrpcAdmin(channel)));
+            return Ok(Box::new(crate::grpc::GrpcAdmin(
+                channel,
+                tenant.unwrap_or_default().to_owned(),
+            )));
         }
         #[cfg(not(feature = "grpc"))]
         return Err(crate::transport::no_grpc(url));
@@ -778,7 +1152,11 @@ pub fn client(
         .map_err(|error| error.to_string())?
         .with_narrator(narrator);
 
-        Ok(Box::new(HttpCatalog { client, endpoint }))
+        Ok(Box::new(HttpCatalog {
+            client,
+            endpoint,
+            tenant: tenant.map(str::to_owned),
+        }))
     }
     #[cfg(not(feature = "http"))]
     return Err(crate::transport::no_http(url));

@@ -13,7 +13,7 @@
 //! ```
 //!
 //! Everything after the session is the membership task's path: the same pull, the head statements
-//! verified under the pinned set and naming their authority, the same journal and readiness. The
+//! verified under the coordinator's set and naming their authority, the same journal and readiness. The
 //! local task has no watch: the round polls it. A membership task is passed through untouched.
 //!
 //! The local `decisions.ship` and `events.ship` tasks are the same idea for the evidence: the Data
@@ -24,7 +24,7 @@
 //! LocalShipping::ship_due ─▶ a subscription per ship task; membership: the nil UUID, task `local`
 //!                            selector: `plane/data` and below
 //! each batch due ─▶ the Control Plane's ingest handler in-process, under the task's context
-//! local_pins(data.attest) ─▶ the pins the ingest verifies the batch under: this Host's own set
+//! LocalKeys(data.attest) ─▶ the keys the ingest verifies the batch under: this Host's own set
 //! ```
 //!
 //! The local task reads every run of a stream it covers, whatever fences it (DEC-0034 option A):
@@ -32,9 +32,8 @@
 //! `decisions.ship` or `events.ship` task fences. A membership's task takes the stream's runs from
 //! the local task, so a Host that runs both Planes and is a member ships to its coordinator and
 //! to its own Control Plane alike (BUG-0229). Nothing here is reachable by a peer: the nil UUID is
-//! never minted, so no membership's pins answer for it.
+//! never minted, so no membership's registration answers for it.
 
-use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -42,11 +41,11 @@ use permguard_core::BoxFuture;
 use permguard_core::authz::{Resource, Selector};
 
 use crate::composition::{
-    MirrorRefusal, MirrorSession, MirrorTask, MirrorTasks, MirrorWatch, PinnedRing, StreamCutovers,
-    StreamShipping, Subscribed,
+    MemberKeys, MirrorRefusal, MirrorSession, MirrorTask, MirrorTasks, MirrorWatch, StreamShipping,
+    Subscribed, VerifiedRing,
 };
 use crate::keys::ring::Ring;
-use crate::membership::record::{Limits, ProgressResource, RingPin, Role, TaskType};
+use crate::membership::record::{Limits, ProgressResource, TaskType};
 use crate::membership::task::{TaskContext, TaskHandler};
 
 /// The membership id the local task carries: the nil UUID, which no membership is ever minted
@@ -111,11 +110,11 @@ impl LocalMirrors {
         }
     }
 
-    /// This Host's `control.attest` set as a pin: its epoch, the digest of its keys, its binding
-    /// and its keys. `None` while the ring holds no key or no binding of its epoch.
-    fn pinned(&self) -> Option<PinnedRing> {
+    /// This Host's own `control.attest` set: its epoch, the digest of its keys, its binding and
+    /// its keys. `None` while the ring holds no key or no binding of its epoch.
+    fn own_ring(&self) -> Option<VerifiedRing> {
         let statement = super::statement_of(&self.control_attest).ok()?;
-        Some(PinnedRing {
+        Some(VerifiedRing {
             epoch: statement.epoch,
             key_set_digest: super::keys_digest(&statement).ok()?,
             binding: statement.binding.clone(),
@@ -162,7 +161,7 @@ impl MirrorTasks for LocalMirrors {
             let session: Box<dyn MirrorSession> = Box::new(LocalSession {
                 host_id: self.host_id,
                 handler: Arc::clone(&self.handler),
-                ring: self.pinned(),
+                ring: self.own_ring(),
                 calls: 0,
             });
             return Box::pin(async move { Ok(session) });
@@ -208,7 +207,7 @@ fn no_membership(task: &MirrorTask) -> MirrorRefusal {
 struct LocalSession {
     host_id: [u8; 16],
     handler: Arc<dyn TaskHandler>,
-    ring: Option<PinnedRing>,
+    ring: Option<VerifiedRing>,
     calls: u64,
 }
 
@@ -224,6 +223,7 @@ impl MirrorSession for LocalSession {
             resource: Resource::plane("control").to_string(),
             selector: Selector::under(Resource::plane("control")),
             member: self.host_id,
+            member_plane_id: *crate::spaces::PlaneId::HOST.as_bytes(),
             request_id: format!("local-{}", self.calls),
             limits: Limits {
                 max_body_bytes: LOCAL_MAX_BODY_BYTES,
@@ -247,7 +247,7 @@ impl MirrorSession for LocalSession {
         Box::pin(async move { answer })
     }
 
-    fn ring(&self) -> Option<PinnedRing> {
+    fn ring(&self) -> Option<VerifiedRing> {
         self.ring.clone()
     }
 
@@ -260,32 +260,52 @@ impl MirrorSession for LocalSession {
     }
 }
 
-/// The pins of the local ship tasks: this Host's own `ring` set, its current epoch. Empty while
-/// the ring holds no key or no binding of its epoch, so nothing verifies and nothing is kept.
-pub fn local_pins(ring: &Ring) -> Vec<RingPin> {
-    let Ok(statement) = super::statement_of(ring) else {
-        return Vec::new();
-    };
-    let Ok(key_set_digest) = super::keys_digest(&statement) else {
-        return Vec::new();
-    };
-    vec![RingPin {
-        owner: Role::Member,
-        ring: statement.ring,
-        epoch: statement.epoch,
-        key_set_digest,
-        binding: statement.binding,
-        retiring: false,
-    }]
+/// The keys of the local ship tasks: this Host's own `ring` set as it stands, for its own Data
+/// Plane's space alone: composed only for the local ingest, so it never verifies a peer's batch.
+pub struct LocalKeys {
+    pub ring: Arc<Ring>,
+}
+
+impl MemberKeys for LocalKeys {
+    fn check(&self, plane_id: &[u8; 16], _purpose: &str, public: &[u8]) -> Result<(), String> {
+        if crate::keys::ring::space_of(self.ring.id()).map(|space| *space.as_bytes())
+            != Some(*plane_id)
+        {
+            return Err("a local task verifies only this Host's own Data Plane".to_owned());
+        }
+        let statement = super::statement_of(&self.ring).map_err(|error| error.to_string())?;
+        if statement
+            .keys
+            .iter()
+            .filter_map(|text| super::public_of(text))
+            .any(|(_, _, key)| key == public)
+        {
+            Ok(())
+        } else {
+            Err("the key is not one this Host's own set publishes".to_owned())
+        }
+    }
+
+    fn identity(&self, _host_id: &[u8; 16]) -> Result<crate::identity::Verified, String> {
+        Err("a local task has no member Host to verify".to_owned())
+    }
+
+    fn keys(&self, plane_id: &[u8; 16], purpose: &str) -> Result<Vec<Vec<u8>>, String> {
+        let statement = super::statement_of(&self.ring).map_err(|error| error.to_string())?;
+        Ok(statement
+            .keys
+            .iter()
+            .filter_map(|text| super::public_of(text))
+            .map(|(_, _, public)| public)
+            .filter(|public| self.check(plane_id, purpose, public).is_ok())
+            .collect())
+    }
 }
 
 /// The local ship tasks of a Host that runs both Planes: its Data Plane's decisions and events
 /// shipped to its own Control Plane's consumers, in-process.
 pub struct LocalShipping {
     engine: Arc<dyn StreamShipping>,
-    /// The same streams' cutovers: this Host journals its own, being the member and the
-    /// coordinator.
-    cutovers: Arc<dyn StreamCutovers>,
     decisions: Arc<dyn TaskHandler>,
     events: Arc<dyn TaskHandler>,
     host_id: [u8; 16],
@@ -293,10 +313,6 @@ pub struct LocalShipping {
     calls: AtomicU64,
     /// Held by a pass: two never ship the same stream at once.
     passing: Mutex<()>,
-    /// The `(stream, kid)` cutovers this process journaled: the engine names a confirmed cutover
-    /// again at every pass, and it is journaled and logged once. A restart journals it once more,
-    /// which confirming makes harmless.
-    journaled: Mutex<BTreeSet<(String, String)>>,
 }
 
 impl LocalShipping {
@@ -309,7 +325,6 @@ impl LocalShipping {
     /// `events` (the Control Plane's ingest handlers), the subscription's epoch `data_attest`'s.
     pub fn new(
         engine: Arc<dyn StreamShipping>,
-        cutovers: Arc<dyn StreamCutovers>,
         decisions: Arc<dyn TaskHandler>,
         events: Arc<dyn TaskHandler>,
         host_id: [u8; 16],
@@ -317,14 +332,12 @@ impl LocalShipping {
     ) -> Self {
         Self {
             engine,
-            cutovers,
             decisions,
             events,
             host_id,
             data_attest,
             calls: AtomicU64::new(0),
             passing: Mutex::new(()),
-            journaled: Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -354,6 +367,8 @@ impl LocalShipping {
             resource: resource.to_owned(),
             selector: local_selector(),
             member: self.host_id,
+            member_plane_id: crate::keys::ring::space_of(self.data_attest.id())
+                .map_or([0; 16], |space| *space.as_bytes()),
             request_id: format!("local-ship-{calls}"),
             limits: Limits {
                 max_body_bytes: LOCAL_MAX_BODY_BYTES,
@@ -381,11 +396,13 @@ impl LocalShipping {
     }
 
     /// Ships every batch the local subscriptions have due to the Control Plane's handlers.
-    /// Answers how many batches were answered; a failure is logged, and the next pass retries.
-    pub fn ship_due(&self) -> usize {
+    /// Answers how many batches were answered and the runs dropped on `ledger_not_held`, which
+    /// the caller records; a failure is logged, and the next pass retries.
+    pub fn ship_due(&self) -> LocalRound {
         let _passing = self.passing.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut round = LocalRound::default();
         let Some(epoch) = self.epoch() else {
-            return 0;
+            return round;
         };
         let selector = local_selector();
         if let Err(error) = self
@@ -394,10 +411,6 @@ impl LocalShipping {
         {
             warn_failed(&error);
         }
-        if let Err(error) = self.cut_over() {
-            warn_failed(&error);
-        }
-        let mut shipped = 0;
         for (task_type, handler) in self.tasks() {
             let subscription = subscribed(task_type, epoch, &selector);
             let resources = match self.engine.due(&subscription) {
@@ -408,54 +421,14 @@ impl LocalShipping {
                 }
             };
             for resource in resources {
-                match self.ship_stream(&subscription, handler.as_ref(), &resource) {
-                    Ok(count) => shipped += count,
-                    Err(error) => warn_failed(&error),
+                if let Err(error) =
+                    self.ship_stream(&subscription, handler.as_ref(), &resource, &mut round)
+                {
+                    warn_failed(&error);
                 }
             }
         }
-        shipped
-    }
-
-    /// Journals the cutover every local stream waits for: once `data.attest` activated a new key,
-    /// a fenced run seals under it only from the sequence its cutover names (WP-4.5, WP-5.2). A
-    /// membership's coordinator journals a member's cutover; here this Host is both, so the pass
-    /// journals its own, as a coordinator would, before it ships. Without it every local stream
-    /// stops at the first rotation. The ingest verifies the batches under this Host's own set,
-    /// which publishes the new key from its prepublication on.
-    fn cut_over(&self) -> Result<(), String> {
-        use permguard_core::keys::Sign as _;
-        let kid = self
-            .data_attest
-            .active_key_id()
-            .map_err(|error| error.to_string())?
-            .as_str()
-            .to_owned();
-        let ring = self.data_attest.id();
-        let mut journaled = self
-            .journaled
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let due: Vec<(String, u64)> = self
-            .cutovers
-            .due(&LOCAL_MEMBERSHIP, ring, &kid)?
-            .into_iter()
-            .filter(|(stream, _)| !journaled.contains(&(stream.clone(), kid.clone())))
-            .collect();
-        if due.is_empty() {
-            return Ok(());
-        }
-        self.cutovers.journaled(ring, &kid, &due)?;
-        journaled.extend(due.iter().map(|(stream, _)| (stream.clone(), kid.clone())));
-        tracing::info!(
-            event.name = "host.local_cutover",
-            component = "host",
-            ring = %ring,
-            kid = %kid,
-            streams = due.len(),
-            "the local streams seal under the ring's new key"
-        );
-        Ok(())
+        round
     }
 
     /// Ships `resource`'s stream until the engine has nothing due or an answer stops it.
@@ -464,8 +437,8 @@ impl LocalShipping {
         subscription: &Subscribed<'_>,
         handler: &dyn TaskHandler,
         resource: &str,
-    ) -> Result<usize, String> {
-        let mut count = 0;
+        round: &mut LocalRound,
+    ) -> Result<(), String> {
         while let Some(shipment) = self.engine.next(
             subscription,
             resource,
@@ -475,7 +448,7 @@ impl LocalShipping {
             let context = self.context(subscription.task_type, subscription.epoch, resource);
             match handler.handle(&context, &shipment.body) {
                 Ok(answer) => {
-                    count += 1;
+                    round.shipped += 1;
                     if !self
                         .engine
                         .answered(subscription, resource, &shipment, &answer)?
@@ -483,8 +456,20 @@ impl LocalShipping {
                         break;
                     }
                 }
+                // A zone or a ledger the Control Plane does not hold, or a tenant it fences
+                // `deleting`: the run is dropped, never sent again (Tenants on the volume).
+                Err(refusal) if refusal.code == permguard_core::codes::stream::LEDGER_NOT_HELD => {
+                    let through = self.engine.dropped(subscription, resource, &shipment)?;
+                    round.dropped.push(Dropped {
+                        task_id: subscription.task_id.to_owned(),
+                        resource: resource.to_owned(),
+                        run: permguard_core::encoding::hex(&shipment.run),
+                        through,
+                    });
+                }
                 Err(refusal)
-                    if refusal.code == permguard_core::codes::stream::STORE_UNAVAILABLE =>
+                    if refusal.code == permguard_core::codes::stream::STORE_UNAVAILABLE
+                        || refusal.code == permguard_core::codes::iam::TENANT_FENCED =>
                 {
                     self.engine.deferred(subscription, resource)?;
                     break;
@@ -497,8 +482,27 @@ impl LocalShipping {
                 }
             }
         }
-        Ok(count)
+        Ok(())
     }
+}
+
+/// What one pass of the local ship tasks did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LocalRound {
+    /// The batches the Control Plane answered.
+    pub shipped: usize,
+    /// The runs it refused `ledger_not_held`, dropped: never sent again.
+    pub dropped: Vec<Dropped>,
+}
+
+/// A run dropped on `ledger_not_held`, for the Host's trail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dropped {
+    pub task_id: String,
+    pub resource: String,
+    pub run: String,
+    /// The last sequence dropped.
+    pub through: u64,
 }
 
 /// What the local ship tasks cover: every stream of the Data Plane.
@@ -538,7 +542,8 @@ mod tests {
 
     use super::*;
     use crate::identity::{self, Identity, Suite};
-    use crate::keys::ring::{CONTROL_ATTEST, Policy};
+    use crate::keys::ring::Policy;
+    use crate::keys::ring::testing::CONTROL_ATTEST;
     use crate::session::Refusal;
     use crate::storage::volume::Volume;
     use crate::time::TimeGuard;
@@ -655,7 +660,7 @@ mod tests {
             task_id: "policy-mirror".to_owned(),
             coordinator: [9; 16],
             revision: 3,
-            resource: "plane/control/zone/acme/*".to_owned(),
+            resource: "plane/control/tenant/application/profile/native/zone/acme/*".to_owned(),
             required: false,
             max_body_bytes: 1024,
             max_concurrency: 4,
@@ -796,45 +801,6 @@ mod tests {
     struct Batches {
         sent: Mutex<u64>,
         log: Mutex<Vec<String>>,
-        /// The streams that wait for a cutover to the ring's active key.
-        waiting: Mutex<Vec<(String, u64)>>,
-    }
-
-    impl StreamCutovers for Batches {
-        fn due(
-            &self,
-            membership_id: &[u8; 16],
-            ring: &str,
-            _kid: &str,
-        ) -> Result<Vec<(String, u64)>, String> {
-            assert_eq!(*membership_id, LOCAL_MEMBERSHIP);
-            self.log
-                .lock()
-                .expect("the log")
-                .push(format!("cutovers due {ring}"));
-            Ok(self.waiting.lock().expect("the waiting").clone())
-        }
-
-        fn journaled(
-            &self,
-            ring: &str,
-            kid: &str,
-            streams: &[(String, u64)],
-        ) -> Result<(), String> {
-            let waiting = self.waiting.lock().expect("the waiting");
-            assert_eq!(
-                streams,
-                waiting.as_slice(),
-                "the streams that wait, journaled"
-            );
-            assert!(kid.starts_with(&format!("{ring}:")), "the ring's own key");
-            self.log
-                .lock()
-                .expect("the log")
-                .push(format!("journaled {ring} {}", streams.len()));
-            // A confirmed cutover is named again by the next `due`, as the engine names it.
-            Ok(())
-        }
     }
 
     impl StreamShipping for Batches {
@@ -844,7 +810,9 @@ mod tests {
                 subscription.task_type, subscription.task_id, subscription.required
             ));
             Ok(match subscription.task_type {
-                TaskType::DecisionsShip => vec!["plane/data/zone/z/ledger/l".to_owned()],
+                TaskType::DecisionsShip => {
+                    vec!["plane/data/tenant/application/profile/native/zone/z/ledger/l".to_owned()]
+                }
                 _ => Vec::new(),
             })
         }
@@ -932,17 +900,15 @@ mod tests {
         let events = Arc::new(Echo::default());
         let local = LocalShipping::new(
             Arc::clone(&engine) as Arc<dyn StreamShipping>,
-            Arc::clone(&engine) as Arc<dyn StreamCutovers>,
             Arc::clone(&decisions) as Arc<dyn TaskHandler>,
             Arc::clone(&events) as Arc<dyn TaskHandler>,
             identity.host_id(),
             Arc::clone(&ring),
         );
-        assert_eq!(local.ship_due(), 2);
+        assert_eq!(local.ship_due().shipped, 2);
         assert_eq!(
             *engine.log.lock().expect("the log"),
             [
-                "cutovers due control.attest",
                 "due DecisionsShip local true",
                 "answered 1",
                 "answered 2",
@@ -957,7 +923,10 @@ mod tests {
             assert_eq!(context.task_type, TaskType::DecisionsShip);
             assert_eq!(context.epoch, epoch);
             assert_eq!(context.member, identity.host_id());
-            assert_eq!(context.resource, "plane/data/zone/z/ledger/l");
+            assert_eq!(
+                context.resource,
+                "plane/data/tenant/application/profile/native/zone/z/ledger/l"
+            );
             assert_eq!(context.selector, Selector::under(Resource::plane("data")));
         }
         assert_ne!(seen[0].request_id, seen[1].request_id);
@@ -966,73 +935,47 @@ mod tests {
         let engine = Arc::new(Batches::default());
         let deferring = LocalShipping::new(
             Arc::clone(&engine) as Arc<dyn StreamShipping>,
-            Arc::clone(&engine) as Arc<dyn StreamCutovers>,
             Arc::new(Unavailable),
             Arc::new(Unavailable),
             identity.host_id(),
             ring,
         );
-        assert_eq!(deferring.ship_due(), 0);
+        assert_eq!(deferring.ship_due().shipped, 0);
         assert_eq!(
             *engine.log.lock().expect("the log"),
             [
-                "cutovers due control.attest",
                 "due DecisionsShip local true",
-                "deferred plane/data/zone/z/ledger/l",
+                "deferred plane/data/tenant/application/profile/native/zone/z/ledger/l",
                 "due EventsShip local true",
             ]
         );
     }
 
-    /// A local stream waiting for its cutover to the ring's active key is journaled by the pass
-    /// itself, before anything ships: this Host is the member and the coordinator.
+    /// The local keys are the ring's own set, for its own space alone: every key it publishes
+    /// verifies, another key or another space's batch does not.
     #[test]
-    fn the_local_pass_journals_the_cutover_its_streams_wait_for() {
-        let (_volume, identity, ring) = host("cutover");
-        let engine = Arc::new(Batches::default());
-        *engine.waiting.lock().expect("the waiting") = vec![("data/decisions/r/run".to_owned(), 7)];
-        let local = LocalShipping::new(
-            Arc::clone(&engine) as Arc<dyn StreamShipping>,
-            Arc::clone(&engine) as Arc<dyn StreamCutovers>,
-            Arc::new(Echo::default()),
-            Arc::new(Echo::default()),
-            identity.host_id(),
-            Arc::clone(&ring),
-        );
-        assert_eq!(local.ship_due(), 2);
-        let log = engine.log.lock().expect("the log").clone();
-        assert_eq!(
-            log[..3],
-            [
-                "cutovers due control.attest",
-                "journaled control.attest 1",
-                "due DecisionsShip local true",
-            ]
-        );
-        // Journaled once: the engine names the confirmed cutover again, and the pass journals it
-        // no more.
-        engine.log.lock().expect("the log").clear();
-        local.ship_due();
-        assert!(
-            !engine
-                .log
-                .lock()
-                .expect("the log")
-                .iter()
-                .any(|line| line.starts_with("journaled"))
-        );
-    }
-
-    /// The local pins are the ring's current set, as a membership's manifest would pin it.
-    #[test]
-    fn the_local_pins_are_the_rings_own_set() {
-        let (_volume, _identity, ring) = host("pins");
+    fn the_local_keys_are_the_rings_own_set_for_its_own_space() {
+        let (_volume, _identity, ring) = host("keys");
         let statement = super::super::statement_of(&ring).expect("a statement");
-        let pins = local_pins(&ring);
-        assert_eq!(pins.len(), 1);
-        assert_eq!(pins[0].ring, CONTROL_ATTEST);
-        assert_eq!(pins[0].epoch, statement.epoch);
-        assert!(!pins[0].retiring);
-        super::super::statement_matches(&statement, &pins[0]).expect("the statement matches");
+        let space = *crate::keys::ring::space_of(ring.id())
+            .expect("a space's ring")
+            .as_bytes();
+        let keys = LocalKeys {
+            ring: Arc::clone(&ring),
+        };
+        let published: Vec<Vec<u8>> = statement
+            .keys
+            .iter()
+            .filter_map(|text| super::super::public_of(text))
+            .map(|(_, _, public)| public)
+            .collect();
+        assert!(!published.is_empty());
+        for public in &published {
+            keys.check(&space, CONTROL_ATTEST, public)
+                .expect("a key the ring publishes");
+        }
+        assert!(keys.check(&space, CONTROL_ATTEST, &[7; 32]).is_err());
+        assert!(keys.check(&[9; 16], CONTROL_ATTEST, &published[0]).is_err());
+        assert!(keys.identity(&[1; 16]).is_err(), "no member Host");
     }
 }

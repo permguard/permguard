@@ -33,7 +33,7 @@ async fn an_embedded_data_plane_decides_records_and_shuts_down_in_order() {
     let config = config(&working, &[]);
     // The ids the decision log keys its tags and pseudonyms by are UUIDs, as a catalog gives them.
     examples::provision_as(
-        &config.mirrors_directory(),
+        &support::embedded::mirrors(config.working_dir()),
         "basics",
         "01a1a166-5743-7014-b7bf-197ed0437363",
         "01a1a166-5747-7d8c-a96a-6e17f5281a37",

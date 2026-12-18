@@ -198,6 +198,10 @@ impl<C: RecordCodec> permguard_host::composition::StreamConsumerReads for Consum
         self.add_reader(wake);
     }
 
+    fn remove_tenant(&self, tenant: permguard_core::identifier::Tenant) -> Result<bool, String> {
+        self.forget_tenant(tenant).map_err(wrap)
+    }
+
     fn runs(
         &self,
         resource: &Resource,
@@ -231,9 +235,14 @@ impl<C: RecordCodec> permguard_host::composition::StreamConsumerReads for Consum
         Ok(found.into_iter().map(|(.., run)| run).collect())
     }
 
-    fn locate(&self, producer: &[u8; 16], run: &[u8; 16]) -> Result<Option<Resource>, String> {
+    fn locate(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+        producer: &[u8; 16],
+        run: &[u8; 16],
+    ) -> Result<Option<Resource>, String> {
         let Some((key, _)) = self
-            .runs()
+            .runs_of_tenant(tenant)
             .map_err(wrap)?
             .into_iter()
             .find(|(key, held)| key.producer_host_id == *producer && held == run)
@@ -260,6 +269,39 @@ impl<C: RecordCodec> permguard_host::composition::StreamConsumerReads for Consum
             records: page.records,
             low_watermark: page.gap.map(|gap| gap.low_watermark),
         })
+    }
+
+    fn records_at(
+        &self,
+        resource: &Resource,
+        producer: &[u8; 16],
+        run: &[u8; 16],
+        seqs: &[u64],
+    ) -> Result<Vec<(u64, Vec<u8>)>, String> {
+        let mut wanted = seqs.to_vec();
+        wanted.sort_unstable();
+        wanted.dedup();
+        let (Some(&low), Some(&high)) = (wanted.first(), wanted.last()) else {
+            return Ok(Vec::new());
+        };
+        let key = self.descriptor.key(resource, *producer).map_err(wrap)?;
+        // One hold and one read of the run, from the first position to the last: the records in
+        // between are passed over as bytes, never decoded.
+        let found = self
+            .with_held(&key, *run, false, |held| {
+                let from = low.max(held.oldest_retained).max(1);
+                let to = high.min(held.acked);
+                if from > to {
+                    return Ok(Vec::new());
+                }
+                held.records(from, to)
+            })
+            .map_err(wrap)?
+            .unwrap_or_default();
+        Ok(found
+            .into_iter()
+            .filter(|(seq, _)| wanted.binary_search(seq).is_ok())
+            .collect())
     }
 
     fn batch(

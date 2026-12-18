@@ -15,7 +15,7 @@
 
 use std::fmt;
 
-use permguard_core::authz::{Actor, ActorContext, Authenticator, Credential, Principal};
+use permguard_core::authz::{Actor, ActorContext, Authenticator, Credential, Presented, Principal};
 use permguard_core::{AccessDenial, PeerIdentity};
 
 /// Why the mapper did not build: a configuration mistake, named.
@@ -60,7 +60,7 @@ impl PrincipalMapper {
                         "the bootstrap fingerprint `{fingerprint}` is not `sha256:<64 hex>`"
                     ))
                 })?;
-                let principal = Principal::new(format!("cert:sha256:{hex}"))
+                let principal = Principal::bootstrap(&hex)
                     .map_err(|error| MapperError::Invalid(error.to_string()))?;
                 Ok((hex, principal))
             })
@@ -91,17 +91,13 @@ impl PrincipalMapper {
 }
 
 impl Authenticator for PrincipalMapper {
-    fn authenticate(
-        &self,
-        peer: Option<&PeerIdentity>,
-        bearer: Option<&str>,
-    ) -> Result<Actor, AccessDenial> {
-        if bearer.is_some() {
+    fn authenticate(&self, presented: &Presented<'_>) -> Result<Actor, AccessDenial> {
+        if presented.bearer.is_some() {
             return Err(AccessDenial::unauthenticated(
                 "this surface holds no key set of the Authority Plane to verify a bearer token with",
             ));
         }
-        if let Some(peer) = peer {
+        if let Some(peer) = presented.peer {
             if let Some(context) = self.map_peer(peer) {
                 return Ok(Actor::Authenticated(context));
             }
@@ -144,28 +140,32 @@ mod tests {
             PrincipalMapper::new(Some(&format!("sha256:{}", "BB".repeat(32)))).expect("builds");
         assert_eq!(mapper.rules(), 1);
         let actor = mapper
-            .authenticate(Some(&peer(&"bb".repeat(32))), None)
+            .authenticate(&Presented::new(Some(&peer(&"bb".repeat(32))), None))
             .expect("answers");
         let Actor::Authenticated(context) = actor else {
             panic!("authenticated");
         };
         assert_eq!(
-            context.authorization_principal().as_str(),
+            context.authorization_principal().to_string(),
             format!("cert:sha256:{}", "bb".repeat(32))
         );
         assert_eq!(context.credential(), Credential::Certificate);
         assert_eq!(context.display(), Some("operator"));
         let stranger = mapper
-            .authenticate(Some(&peer(&"cc".repeat(32))), None)
+            .authenticate(&Presented::new(Some(&peer(&"cc".repeat(32))), None))
             .expect("answers");
         assert!(matches!(stranger, Actor::Unmapped { .. }));
         assert_eq!(stranger.without_grant().http_status(), 401);
         assert_eq!(
-            mapper.authenticate(None, None).expect("answers"),
+            mapper
+                .authenticate(&Presented::new(None, None))
+                .expect("answers"),
             Actor::Anonymous
         );
         assert!(
-            mapper.authenticate(None, Some("eyJ...")).is_err(),
+            mapper
+                .authenticate(&Presented::new(None, Some("eyJ...")))
+                .is_err(),
             "a bearer is the token authenticator's"
         );
         assert!(PrincipalMapper::new(Some("nonsense")).is_err());

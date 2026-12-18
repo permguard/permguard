@@ -39,8 +39,6 @@ pub fn data_plane_section(config: Config, value: &Value) -> Result<Config> {
 
 /// The streams one selected Plane declares, with how its records name it.
 pub struct DeclaredStreams {
-    /// The component name the Plane's records carry.
-    pub component: &'static str,
     /// The Plane, as a refusal names it.
     pub description: &'static str,
     /// Every stream it declares under the configuration, enabled or not.
@@ -48,17 +46,14 @@ pub struct DeclaredStreams {
 }
 
 /// Registers every stream every selected Plane declares, once — a validation pass, by design: the
-/// registry lives for this check and is dropped with it. What it buys is that the first directory
-/// collision is a refusal at startup rather than a runtime surprise on a volume.
+/// registry lives for this check and is dropped with it. What it buys is that the first collision
+/// between two declared streams is a refusal at startup rather than a runtime surprise on a volume.
 ///
-/// A nesting between two directories that predate the versioned layout is tolerated and logged —
-/// an existing volume keeps starting — and anything involving a new stream is refused outright.
-/// The versioned layout is then claimed before any stream serves: the marker under `data/streams`
-/// says which rule the directories below it follow, and a root laid out by a rule this build does
-/// not know is refused rather than guessed at.
-pub fn register_streams(config: &Config, planes: Vec<DeclaredStreams>) -> Result<()> {
+/// Every stream is named by the versioned layout, and a nesting between two names is refused
+/// outright. Nothing is written: the Host's stream engine keeps each stream in its Plane's space
+/// (`req1-iam-community.md` Files on the volume).
+pub fn register_streams(planes: Vec<DeclaredStreams>) -> Result<()> {
     let mut registry = permguard_stream::StreamRegistry::new();
-    let mut serving_any = false;
     for plane in planes {
         for descriptor in plane.streams {
             // A disabled stream is declared — discovery lists it as disabled — but it owns no
@@ -66,29 +61,13 @@ pub fn register_streams(config: &Config, planes: Vec<DeclaredStreams>) -> Result
             if !descriptor.enabled {
                 continue;
             }
-            serving_any = true;
-            let identity = descriptor.identity.to_string();
-            match registry.register(descriptor) {
-                Ok(permguard_stream::Registered::Clean) => {}
-                Ok(permguard_stream::Registered::Tolerated { with }) => tracing::warn!(
-                    event.name = "streams.legacy_nesting",
-                    component = plane.component,
-                    stream = %identity,
-                    beside = %with,
-                    "two pre-layout streams nest their directories; the versioned \
-                     layout under data/streams separates what a future migration moves"
-                ),
-                Err(refused) => anyhow::bail!(
+            registry.register(descriptor).map_err(|refused| {
+                anyhow::anyhow!(
                     "registering the streams of the {}: {refused}",
                     plane.description
-                ),
-            }
+                )
+            })?;
         }
-    }
-
-    if serving_any {
-        permguard_stream::layout::claim(&config.data_directory())
-            .map_err(|error| anyhow::anyhow!("claiming the stream layout: {error}"))?;
     }
 
     Ok(())

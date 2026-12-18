@@ -18,7 +18,7 @@ use permguard_offline::migrate;
 use super::{App, VerifiedTree};
 use crate::banner::Banner;
 use crate::command::{
-    Action, AuditCommand, Cli, Command, KeysCommand, MigrateCommand, StreamsCommand, VolumeCommand,
+    Action, AuditCommand, Cli, Command, KeysCommand, StreamsCommand, VolumeCommand,
 };
 use crate::logging;
 
@@ -208,30 +208,6 @@ impl App {
             Action::Named(Command::Volume {
                 what: VolumeCommand::Verify { volume, sample },
             }) => verify_volume(volume, *sample, &self.verified_trees, out),
-            Action::Named(Command::Migrate {
-                what: MigrateCommand::Events { volume, backup, .. },
-            }) => {
-                // The store releases before kept inside the history by default moves out first,
-                // under the volume's hold, as at start (BUG-0122, BUG-0124).
-                if config.event_store_directory_is_default() {
-                    let _held = permguard_host::storage::volume::hold(volume)
-                        .with_context(|| format!("holding the volume at {}", volume.display()))?;
-                    crate::legacy_events::relocate_event_store(
-                        &config
-                            .working_dir()
-                            .join(permguard_core::config::LEGACY_EVENT_STORE_DIRECTORY),
-                        &config.event_store_directory(),
-                    )?;
-                }
-                crate::legacy_events::migrate_events(
-                    volume,
-                    backup,
-                    config.working_dir(),
-                    &config.events_directory(),
-                    crate::legacy_events::bounds_of(config),
-                    out,
-                )
-            }
             Action::Named(Command::Migrate { what }) => migrate(what, out),
             Action::Named(Command::Drain { pid, wait }) => {
                 crate::prestop::drain(*pid, std::time::Duration::from_secs(*wait), out).await
@@ -282,11 +258,6 @@ impl App {
     pub fn config_for(&self, action: &Action) -> Result<Config> {
         let file = match action {
             Action::Serve(args) => Some(args.config_file()),
-            // The offline archive of the legacy event history reads the server's configuration as
-            // the server does (WP-6.2d): where the history is, and what it is measured against.
-            Action::Named(Command::Migrate {
-                what: MigrateCommand::Events { config, .. },
-            }) => Some(config.as_path()),
             Action::Named(_) => None,
         };
 
@@ -441,7 +412,7 @@ fn advance_volume_claim(root: &Path, create: bool, out: &mut dyn Write) -> Resul
 /// planes declare, and fails when anything is found. Holds the volume's lock throughout, so it never
 /// reads beside a process that writes.
 /// A path from the configuration file, resolved against the file's own directory when relative:
-/// a key set travels with the file that names it, as a realm file does.
+/// a key set travels with the file that names it.
 fn verify_volume(
     root: &Path,
     sample: Option<u16>,
@@ -542,17 +513,7 @@ mod tests {
                 Some("a volume verification"),
             ),
             (
-                &[
-                    "permguard",
-                    "migrate",
-                    "events",
-                    "--volume",
-                    "v",
-                    "--backup",
-                    "b",
-                    "--config",
-                    "c",
-                ][..],
+                &["permguard", "migrate", "status", "--volume", "v"][..],
                 Some("a migration"),
             ),
             (&["permguard", "version"][..], None),

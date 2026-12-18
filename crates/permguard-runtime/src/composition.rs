@@ -14,7 +14,7 @@
 //! | Adapter                                 | Without it                                           |
 //! | --------------------------------------- | ---------------------------------------------------- |
 //! | [`Composition::with_peer_connector`]    | this Host reaches no coordinator: a join is refused  |
-//! | [`Composition::with_authority_refresh`] | an Authority Plane named elsewhere refuses the start |
+//! | [`Composition::with_authority_refresh`] | the Platform Plane is never read: the start is refused |
 //! | [`Composition::with_process_shutdown`]  | the start needs a composed shutdown signal           |
 //! | [`Composition::with_hangup_listener`]   | no reload is heard                                   |
 //! | [`Composition::with_listeners`]         | the Host publishes no listener                       |
@@ -31,8 +31,8 @@ use anyhow::{Context, Result, bail};
 
 use permguard_core::{
     AuditRecorder, AuditSink, BoxFuture, BuildSettings, Catalog, Config, ConfigFile, ConfigSection,
-    KeyManager, Layers, LogFormat, Metrics, ProductIdentity, Pseudonymizer, Realm, RealmConfig,
-    Realms, SecretStore, ServerContext, ServerHost, Service, Storage, Value,
+    KeyManager, Layers, LogFormat, Metrics, ProductIdentity, Pseudonymizer, SecretStore,
+    ServerContext, ServerHost, Service, Storage, Value,
 };
 
 use permguard_offline::custodian_for;
@@ -46,27 +46,67 @@ pub type ReloadHandler = Arc<dyn Fn() + Send + Sync>;
 /// Listens for the request to reload and calls the handler each time, until its task is aborted.
 type HangupListener = Box<dyn Fn(ReloadHandler) -> tokio::task::JoinHandle<()> + Send + Sync>;
 
-/// Builds how this Host, as a member, reaches its coordinators, from the Host listener's
-/// configuration and the session context it initiates with; nothing when the configuration gives
-/// it no certificate to reach them with.
-type PeerConnectorFactory = Box<
+/// Builds how this Host, as a member, reaches the Control Planes its spaces follow, from its
+/// configuration and what its composition holds: its platform record, its spaces' attestations and
+/// the authorities the Authority Plane publishes.
+/// How the Host reaches the Audit and Inventory Plane its platform record names when they run
+/// elsewhere, built from the composed context.
+type SharedPeersFactory = Box<
     dyn Fn(
             &Config,
-            &permguard_host::session::Context,
-        ) -> Result<Option<Arc<dyn permguard_host::membership::member::Connector>>>
+            &permguard_core::ServerContext<'_>,
+        ) -> Result<Arc<dyn permguard_host::membership::registration::host::SharedPeers>>
         + Send
         + Sync,
 >;
 
-/// Where the Authority Plane's key set and status lists are fetched from.
+type PeerConnectorFactory = Box<
+    dyn Fn(
+            &Config,
+            &permguard_core::ServerContext<'_>,
+        ) -> Result<Arc<dyn permguard_host::membership::member::Connector>>
+        + Send
+        + Sync,
+>;
+
+/// Where the platform record is read from, and through it the Authority Plane's key sets and
+/// status lists (`req1-iam-community.md` Platform Plane, Who the server is).
 #[derive(Debug, Clone)]
 pub struct AuthoritySource {
-    /// `authority.endpoint`, else `authority.url`, without a trailing slash.
+    /// The record the Host holds, which the fetch offers every document it reads.
+    pub platform: Arc<permguard_host::platform::HeldPlatform>,
+    /// `platform.url`, without a trailing slash.
     pub url: String,
-    /// `authority.tls.ca`, beside the system's authorities.
-    pub ca: Option<std::path::PathBuf>,
-    /// Whether a clear transport is accepted: under `development` alone.
-    pub allow_http: bool,
+    /// `platform.anchor`, below the working directory: what attests the Platform Plane and the
+    /// Authority Plane.
+    pub anchor: std::path::PathBuf,
+    /// `platform.refresh`: how often the document is read again.
+    pub platform_refresh: std::time::Duration,
+    /// `revocation.refresh`: how often the key set and the status lists are read.
+    pub refresh: std::time::Duration,
+    /// Whether the Authority Plane's key sets and lists are fetched: not when it runs in this
+    /// process, which hands them over.
+    pub fetch_authority: bool,
+}
+
+/// What a Host reads for a space attested by an X.509-SVID (`req1-iam-community.md` Authority
+/// Plane and SPIFFE), through the client its binary supplies: the runtime reaches no socket and no
+/// network of its own. Each call blocks, and is made off the runtime's threads.
+pub trait SvidClient: permguard_host::first_contact::SvidKeys {
+    /// The chain of the SVID `id` the Workload API at `socket` gives, DER, the SVID first.
+    fn svid(&self, socket: &str, id: &str) -> Result<Vec<Vec<u8>>, String>;
+
+    /// The Authority Plane's published authorities, verified at `now`: from the Authority Plane
+    /// `record` names, or, with no record held, the one the Platform Plane at `url`, attested as
+    /// `platform`, names; each server proved under `anchor`, `platform.anchor`.
+    fn published(
+        &self,
+        url: &str,
+        platform: &permguard_core::identifier::Identifier,
+        anchor: Arc<permguard_host::authz::server::PlatformAnchor>,
+        record: Option<&permguard_core::platform::PlatformRecord>,
+        now: u64,
+    ) -> Result<permguard_host::authz::published::PublishedDocument, String>;
 }
 
 /// Where the standing of what was fetched is reported.
@@ -121,9 +161,8 @@ struct HostAuthz {
     bootstrap: Arc<dyn permguard_host::authz::BootstrapStore>,
 }
 
-/// Builds one of the Host's rings (WP-3.1): laid out on the volume, a legacy ring migrated
-/// first, opened, bound by the identity and recorded by the audit; its rotation reads the Host's
-/// time guard (WP-2.12).
+/// Builds one of the Host's rings (WP-3.1): laid out on the volume, opened, bound by the identity
+/// and recorded by the audit; its rotation reads the Host's time guard (WP-2.12).
 type RingFactory = Box<
     dyn Fn(
             &Config,
@@ -133,8 +172,21 @@ type RingFactory = Box<
         + Sync,
 >;
 
+/// Builds the key set of one Plane's space (`req1-iam-community.md` Keys): the ring of that space
+/// alone, `spaces/<plane_id>/keys/<set>`, opened, bound by the identity naming the space and
+/// recorded by the audit.
+type SpaceRingFactory = Box<
+    dyn Fn(
+            &Config,
+            &permguard_host::keys::registry::Opener<'_>,
+            permguard_host::spaces::PlaneId,
+        ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>>
+        + Send
+        + Sync,
+>;
+
 /// Builds the catalog of zones and ledgers a deployment keeps, from its effective configuration.
-type CatalogFactory = Box<dyn Fn(&Config) -> Result<Option<Arc<dyn Catalog>>> + Send + Sync>;
+type CatalogFactory = Box<dyn Fn(&Config, &Path) -> Result<Option<Arc<dyn Catalog>>> + Send + Sync>;
 
 /// Opens the stores of a backend that is not a volume (iteration 03, WP-28.1), from the
 /// configuration and the secret store: what a build that serves `postgresql-s3` registers.
@@ -152,14 +204,6 @@ type SharedBackendFactory = Box<
 /// The Host's rings are composed after the audit engine, which records their transitions
 /// (WP-3.1): a destination is built before them and is handed none.
 type AuditSinkFactory = Box<dyn Fn(&Config) -> Result<Option<Arc<dyn AuditSink>>> + Send + Sync>;
-
-/// Builds one realm — its keys, its trail, its pseudonymisation — from its resolved configuration.
-///
-/// A single factory rather than one per collaborator, because a realm is those collaborators wired to
-/// its own directories, and assembling them is exactly the concrete-construction work that belongs in
-/// the composition root and nowhere else. The app calls it once per realm the file declares and puts
-/// the results in a registry; it never names a key manager or a sink itself.
-type RealmFactory = Box<dyn Fn(&Config, &RealmConfig) -> Result<Realm> + Send + Sync>;
 
 /// What a Plane declares to the Host under a configuration, when the configuration selects it.
 type PlaneDeclarationFactory = Box<
@@ -186,6 +230,10 @@ type ShutdownFactory = Box<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
 /// in the same words whether it was generated or supplied.
 type Provisioner = Box<dyn Fn(&Config) -> Result<()> + Send + Sync>;
 
+/// Writes the Host's own attestation once its identity is open, its name being the `host_id`: the
+/// development provisioning a build that serves registers, so the runtime links none itself.
+type HostAttestationProvisioner = Box<dyn Fn(&Config, &str) -> Result<()> + Send + Sync>;
+
 /// A composed Host: one identity, one set of collaborators, and the adapters that reach outside it.
 pub struct Composition {
     identity: ProductIdentity,
@@ -211,10 +259,9 @@ pub struct Composition {
     keys_factory: Option<RingFactory>,
     catalog_factory: Option<CatalogFactory>,
     shared_backend: Option<SharedBackendFactory>,
-    control_signing_keys_factory: Option<RingFactory>,
-    data_signing_keys_factory: Option<RingFactory>,
+    control_signing_keys_factory: Option<SpaceRingFactory>,
+    data_signing_keys_factory: Option<SpaceRingFactory>,
     audit_factory: Option<AuditSinkFactory>,
-    realm_factory: Option<RealmFactory>,
     checkpoint_witness: Option<Arc<dyn permguard_host::audit::checkpoint::CheckpointWitness>>,
     /// Every subsystem laid out by the storage library this build reads, and at which versions
     /// (WP-1.9): what a volume's manifests are checked against before the server serves.
@@ -222,15 +269,20 @@ pub struct Composition {
     plane_declarations: Vec<PlaneDeclarationFactory>,
     reload_handler: Option<ReloadHandler>,
     provisioner: Option<Provisioner>,
+    host_attestation: Option<HostAttestationProvisioner>,
     declared_settings: Vec<String>,
     claimed_sections: Vec<String>,
     section_readers: Vec<(String, SectionReader)>,
     section_parsers: Vec<(&'static str, SectionParser)>,
+    /// The sections a list may give, one entry per space, each with the Plane kind it configures.
+    instanced_sections: Vec<(&'static str, &'static str)>,
     /// The process's own stop signals, when whoever owns the process listens for them.
     process_shutdown: Option<ShutdownFactory>,
     hangup_listener: Option<HangupListener>,
     peer_connector: Option<PeerConnectorFactory>,
+    shared_peers: Option<SharedPeersFactory>,
     authority_refresh: Option<AuthorityRefresh>,
+    svid_client: Option<Arc<dyn SvidClient>>,
     listeners: Option<ListenerReports>,
     /// The planes the server registered, when one did: every configuration this composition
     /// builds carries them (HX-1).
@@ -267,20 +319,23 @@ impl Composition {
             control_signing_keys_factory: None,
             data_signing_keys_factory: None,
             audit_factory: None,
-            realm_factory: None,
             checkpoint_witness: None,
             layouts: Vec::new(),
             plane_declarations: Vec::new(),
             reload_handler: None,
             provisioner: None,
+            host_attestation: None,
             declared_settings: Vec::new(),
             claimed_sections: Vec::new(),
             section_readers: Vec::new(),
             section_parsers: Vec::new(),
+            instanced_sections: Vec::new(),
             process_shutdown: None,
             hangup_listener: None,
             peer_connector: None,
+            shared_peers: None,
             authority_refresh: None,
+            svid_client: None,
             listeners: None,
             planes: None,
         }
@@ -337,6 +392,19 @@ impl Composition {
         self
     }
 
+    /// Supplies the step that writes the Host's own attestation once its identity is open, before
+    /// the identifiers of the Host and its Planes are read from their attestations.
+    ///
+    /// A build that registers none never writes one: its Host is given its attestation.
+    pub fn with_host_attestation_provisioner<F>(mut self, provisioner: F) -> Self
+    where
+        F: Fn(&Config, &str) -> Result<()> + Send + Sync + 'static,
+    {
+        self.host_attestation = Some(Box::new(provisioner));
+
+        self
+    }
+
     /// Supplies the secret store this build resolves references from.
     ///
     /// A build that registers none can still run: it simply has nowhere to resolve a secret, and
@@ -370,12 +438,13 @@ impl Composition {
     }
 
     /// Supplies how this build keeps zones and ledgers.
-    /// Names how the control plane's signing ring is built.
+    /// Names how the `attest` set of each Control Plane's space is built.
     pub fn with_control_signing_keys_factory<F>(mut self, factory: F) -> Self
     where
         F: Fn(
                 &Config,
                 &permguard_host::keys::registry::Opener<'_>,
+                permguard_host::spaces::PlaneId,
             ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>>
             + Send
             + Sync
@@ -386,12 +455,13 @@ impl Composition {
         self
     }
 
-    /// Names how the data plane's signing ring is built.
+    /// Names how the `attest` set of each Data Plane's space is built.
     pub fn with_data_signing_keys_factory<F>(mut self, factory: F) -> Self
     where
         F: Fn(
                 &Config,
                 &permguard_host::keys::registry::Opener<'_>,
+                permguard_host::spaces::PlaneId,
             ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>>
             + Send
             + Sync
@@ -404,7 +474,7 @@ impl Composition {
 
     pub fn with_catalog_factory<F>(mut self, factory: F) -> Self
     where
-        F: Fn(&Config) -> Result<Option<Arc<dyn Catalog>>> + Send + Sync + 'static,
+        F: Fn(&Config, &Path) -> Result<Option<Arc<dyn Catalog>>> + Send + Sync + 'static,
     {
         self.catalog_factory = Some(Box::new(factory));
 
@@ -420,20 +490,6 @@ impl Composition {
         F: Fn(&Config) -> Result<Option<Arc<dyn AuditSink>>> + Send + Sync + 'static,
     {
         self.audit_factory = Some(Box::new(factory));
-
-        self
-    }
-
-    /// Supplies how this build assembles one realm from its resolved configuration.
-    ///
-    /// A build that composes this can host realms; one that does not, cannot — and if a configuration
-    /// declares a realm anyway, [`App::realms_for`] refuses to start rather than silently hosting
-    /// none, because a realm nobody serves is a client's token nobody will verify.
-    pub fn with_realm_factory<F>(mut self, factory: F) -> Self
-    where
-        F: Fn(&Config, &RealmConfig) -> Result<Realm> + Send + Sync + 'static,
-    {
-        self.realm_factory = Some(Box::new(factory));
 
         self
     }
@@ -464,35 +520,41 @@ impl Composition {
         &self,
         config: &Config,
         opener: &permguard_host::keys::registry::Opener<'_>,
+        spaces: Option<&std::collections::BTreeMap<&'static str, permguard_host::spaces::Space>>,
     ) -> Result<
         Vec<(
+            permguard_host::spaces::PlaneId,
             permguard_host::composition::RingId,
             Arc<permguard_host::keys::ring::Ring>,
         )>,
     > {
-        let mut rings: Vec<permguard_host::composition::RingId> = self
+        let mut opened = Vec::new();
+        for (plane, _, declaration) in self
             .plane_declarations
             .iter()
             .filter_map(|declare| declare(config))
-            .flat_map(|(_, _, declaration)| declaration.own_rings())
-            .collect();
-        rings.sort();
-        rings.dedup();
-
-        rings
-            .into_iter()
-            .map(|ring| {
-                let opened = opener
-                    .open(
-                        ring.as_str(),
-                        permguard_host::identity::Suite::Ed25519Sha256V1,
-                        permguard_offline::factories::ring_policy(config),
-                        None,
-                    )
-                    .with_context(|| format!("opening the {} key ring", ring.as_str()))?;
-                Ok((ring, opened))
-            })
-            .collect()
+        {
+            // Each space the Plane runs in holds its own copy of each of its rings.
+            let held_in = spaces
+                .into_iter()
+                .flatten()
+                .filter(|(key, _)| key.split('/').next() == Some(plane))
+                .map(|(_, space)| space.plane_id());
+            for plane_id in held_in {
+                for ring in declaration.own_rings() {
+                    let name = permguard_host::keys::ring::in_space(plane_id, ring.as_str());
+                    let ring_of_space = opener
+                        .open(
+                            name,
+                            permguard_host::identity::Suite::Ed25519Sha256V1,
+                            permguard_offline::factories::ring_policy(config),
+                        )
+                        .with_context(|| format!("opening the {name} key ring"))?;
+                    opened.push((plane_id, ring, ring_of_space));
+                }
+            }
+        }
+        Ok(opened)
     }
 
     /// The audit actions the selected Planes register themselves (HX-5), which the audit trails
@@ -706,6 +768,24 @@ impl Composition {
         self
     }
 
+    /// Lets the section `name`, the one Plane of the kind `plane` reads, be a list: one entry per
+    /// space, each Plane of the kind configured by its entry alone, which [`Config::plane_instances`]
+    /// answers (`req1-iam-community.md` Host, several Planes of one kind).
+    pub fn with_instanced_section(mut self, name: &'static str, plane: &'static str) -> Self {
+        self.instanced_sections.push((name, plane));
+
+        self
+    }
+
+    /// Whether `value`, the section `name`, is a list of spaces, read entry by entry.
+    fn instanced(&self, name: &str, value: &Value) -> bool {
+        value.is_sequence()
+            && self
+                .instanced_sections
+                .iter()
+                .any(|(instanced, _)| *instanced == name)
+    }
+
     /// Supplies the process's own stop signals: what the start waits for when no shutdown signal
     /// was composed and the configuration asks for no recovery drain.
     pub fn with_process_shutdown<F>(mut self, listen: F) -> Self
@@ -728,14 +808,14 @@ impl Composition {
         self
     }
 
-    /// Supplies how this Host, as a member, reaches its coordinators (WP-2.3).
+    /// Supplies how this Host, as a member, reaches the Control Planes its spaces follow: each
+    /// session with the token of the space it acts for (`req1-iam-community.md` Memberships).
     pub fn with_peer_connector<F>(mut self, connect: F) -> Self
     where
         F: Fn(
                 &Config,
-                &permguard_host::session::Context,
-            )
-                -> Result<Option<Arc<dyn permguard_host::membership::member::Connector>>>
+                &permguard_core::ServerContext<'_>,
+            ) -> Result<Arc<dyn permguard_host::membership::member::Connector>>
             + Send
             + Sync
             + 'static,
@@ -745,8 +825,38 @@ impl Composition {
         self
     }
 
-    /// Supplies the fetch of the Authority Plane's key set and status lists, for a Host whose
-    /// Authority Plane runs in another process.
+    /// Supplies how this Host reaches the Audit and Inventory Plane its platform record names when
+    /// they run in another process: enrollment, registrations, `audit.ship` and
+    /// `inventory.report` on their Peer API (`req1-iam-community.md` Audit Plane, Inventory Plane).
+    pub fn with_shared_peers<F>(mut self, reach: F) -> Self
+    where
+        F: Fn(
+                &Config,
+                &permguard_core::ServerContext<'_>,
+            )
+                -> Result<Arc<dyn permguard_host::membership::registration::host::SharedPeers>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.shared_peers = Some(Box::new(reach));
+
+        self
+    }
+
+    /// Supplies the client that reads a space's X.509-SVID from the Workload API, and the published
+    /// authorities whose mapping gives that space its identifier: without it, a space attested by
+    /// an SVID stops the start.
+    pub fn with_svid_client(mut self, client: Arc<dyn SvidClient>) -> Self {
+        self.svid_client = Some(client);
+
+        self
+    }
+
+    /// Supplies the client that reads the Platform Plane's document into the platform record, and
+    /// the Authority Plane's key set and status lists it names, for a Host whose Authority Plane
+    /// runs in another process: every Host reads the document, so a composition without it does
+    /// not start.
     pub fn with_authority_refresh<F>(mut self, refresh: F) -> Self
     where
         F: Fn(
@@ -867,34 +977,37 @@ impl Composition {
         Ok(chosen.unwrap_or_else(|| Arc::clone(&self.audit)))
     }
 
-    /// Builds the catalog the effective configuration names, when this build composes one.
-    pub fn catalog_for(&self, config: &Config) -> Result<Option<Arc<dyn Catalog>>> {
+    /// Builds the catalog the effective configuration names, kept in `data`, the Control Plane's
+    /// data in its space, when this build composes one.
+    pub fn catalog_for(&self, config: &Config, data: &Path) -> Result<Option<Arc<dyn Catalog>>> {
         match &self.catalog_factory {
-            Some(factory) => factory(config),
+            Some(factory) => factory(config, data),
             None => Ok(None),
         }
     }
 
-    /// Builds the control plane's signing ring, `control.attest`, when this build composes one.
+    /// Builds the `attest` set of the Control Plane's space `space`, when this build composes one.
     pub fn control_signing_keys_for(
         &self,
         config: &Config,
         rings: &permguard_host::keys::registry::Opener<'_>,
+        space: permguard_host::spaces::PlaneId,
     ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>> {
         match &self.control_signing_keys_factory {
-            Some(factory) => factory(config, rings),
+            Some(factory) => factory(config, rings, space),
             None => Ok(None),
         }
     }
 
-    /// Builds the data plane's signing ring, `data.attest`, when this build composes one.
+    /// Builds the `attest` set of the Data Plane's space `space`, when this build composes one.
     pub fn data_signing_keys_for(
         &self,
         config: &Config,
         rings: &permguard_host::keys::registry::Opener<'_>,
+        space: permguard_host::spaces::PlaneId,
     ) -> Result<Option<Arc<permguard_host::keys::ring::Ring>>> {
         match &self.data_signing_keys_factory {
-            Some(factory) => factory(config, rings),
+            Some(factory) => factory(config, rings, space),
             None => Ok(None),
         }
     }
@@ -917,32 +1030,6 @@ impl Composition {
         factory(config, rings)
     }
 
-    /// Builds the registry of realms this deployment hosts.
-    ///
-    /// Empty for a plain single-issuer server, which is the ordinary case and needs no factory. When
-    /// realms *are* declared, a build without a realm factory is refused rather than started serving
-    /// none — a declared realm nobody serves is a client's token nobody can verify, discovered far
-    /// from here. Each realm is assembled once, in order, by the same factory; nothing is spawned.
-    pub fn realms_for(&self, config: &Config) -> Result<Realms> {
-        if config.realms().is_empty() {
-            return Ok(Realms::default());
-        }
-
-        let factory = self.realm_factory.as_ref().context(
-            "the configuration declares realms but this build composes no realm factory",
-        )?;
-
-        let mut realms = Vec::with_capacity(config.realms().len());
-        for realm in config.realms() {
-            realms.push(
-                factory(config, realm)
-                    .with_context(|| format!("assembling the realm `{}`", realm.name()))?,
-            );
-        }
-
-        Ok(Realms::new(realms))
-    }
-
     /// The Host identity of `volume`: opened when provisioned; provisioned here only under the
     /// `development` profile, refused otherwise until `permguard host identity provision` ran
     /// (owner decision of 2026-10-08); matched to `host.identity.witness`, which the
@@ -960,7 +1047,8 @@ impl Composition {
         permguard_host::storage::qualify::Standing,
         permguard_host::storage::quota::Quota,
     )> {
-        // A volume restored for forensics is never served; another restore is logged (WP-7.9).
+        // A volume restored for forensics is never served, nor one a `clone` run left under way
+        // (D-1166); another restore is logged (WP-7.9).
         if let Some(reason) = permguard_host::restore::serving_refused(volume)
             .with_context(|| format!("reading the restore of {}", config.working_dir().display()))?
         {
@@ -1021,10 +1109,7 @@ impl Composition {
         // command, a downgrade is possible only where every active layout is understood.
         // The rings' own layouts are always read here: this build lays them out (WP-3.1).
         let mut layouts = self.layouts.clone();
-        layouts.extend(permguard_host::keys::migration::layouts());
-        layouts.extend(permguard_host::audit::jsonl::layouts());
-        layouts.extend(permguard_decisions::archive::layouts());
-        layouts.extend(permguard_events::archive::layouts());
+        layouts.extend(permguard_host::keys::home::layouts());
         permguard_host::storage::migrate::check_servable(volume, &layouts).with_context(|| {
             format!("checking the layouts on {}", config.working_dir().display())
         })?;
@@ -1205,106 +1290,83 @@ impl Composition {
     }
 
     /// The stream engine of this Host on `volume`, the decision log and the event journal
-    /// registered on it as producers (WP-5.1, owner decision), sealing their batches under
-    /// `data_attest` when the Host holds it (WP-5.2), each batch kept `acknowledged_retention`
-    /// after its coordinators acknowledged it (WP-7.9b).
+    /// registered on it as producers in each space of `producing` (WP-5.1, owner decision),
+    /// sealing their batches under `data_attest` when the Host holds it (WP-5.2), each batch kept
+    /// `acknowledged_retention` after its coordinators acknowledged it (WP-7.9b), and their
+    /// consumers in each space of `consuming` (Host Space Capabilities, Streams: each space its
+    /// own streams).
     #[allow(clippy::too_many_arguments)]
     fn stream_engine(
         &self,
         volume: &permguard_host::storage::volume::Volume,
+        producing: &[permguard_host::spaces::PlaneId],
+        consuming: &[permguard_host::spaces::PlaneId],
         identity: &permguard_host::identity::Identity,
         operations: &Arc<permguard_host::keys::ring::Ring>,
         data_attest: Option<&Arc<permguard_host::keys::ring::Ring>>,
         time: &Arc<permguard_host::time::TimeGuard>,
-        members: &Arc<std::sync::OnceLock<Arc<permguard_host::membership::Store>>>,
+        members: &Arc<std::sync::OnceLock<permguard_host::membership::Sides>>,
         acknowledged_retention: std::time::Duration,
         ceiling: Option<permguard_core::decisions::IncludeSection>,
-    ) -> Result<StreamParts, permguard_stream::engine::StreamError> {
+    ) -> Result<HostStreams, permguard_stream::engine::StreamError> {
         let engine = permguard_stream::engine::Streams::open(
             volume,
             identity,
             Arc::clone(operations),
             Arc::clone(time),
         )?;
-        let mut decisions = engine.register_producer(
-            permguard_decisions::stream::descriptor(),
-            permguard_decisions::stream::Codec,
-        )?;
-        // The event log is a `history` stream: kept whole until the Data Plane registers the
-        // floor its loaded contracts read from (WP-6.2a).
-        let mut events = engine
-            .register_producer(
-                permguard_events::stream::descriptor(),
-                permguard_events::stream::Codec,
-            )?
-            .with_retention_floor(Arc::new(permguard_stream::engine::retention::KeepWhole));
-        if let Some(ring) = data_attest {
-            decisions = decisions.with_signer(Arc::clone(ring))?;
-            events = events.with_signer(Arc::clone(ring))?;
-        }
-        // Each batch kept after its coordinators acknowledged it, so one restored from a
-        // snapshot is resent what it lost (WP-7.9b).
-        decisions = decisions.with_acknowledged_retention(acknowledged_retention);
-        events = events.with_acknowledged_retention(acknowledged_retention);
-        let (decision_consumer, event_consumer) = configured_consumers(
-            engine.register_consumer(
+        let mut streams = HostStreams::default();
+        for &space in producing {
+            let mut decisions = engine.register_producer(
+                space,
                 permguard_decisions::stream::descriptor(),
                 permguard_decisions::stream::Codec,
-            )?,
-            engine.register_consumer(
-                permguard_events::stream::descriptor(),
-                permguard_events::stream::Codec,
-            )?,
-            members,
-            ceiling,
-        );
-        Ok((
-            permguard_stream::engine::Served::default()
-                .with(permguard_decisions::stream::STREAM, Arc::new(decisions))
-                .with(permguard_events::stream::STREAM, Arc::new(events))
-                // What the Control Plane's public decision reads answer from (WP-6.1b).
-                .with_consumer(
-                    permguard_decisions::stream::STREAM,
-                    Arc::clone(&decision_consumer),
-                )
-                // And its public event reads (WP-6.2b).
-                .with_consumer(
-                    permguard_events::stream::STREAM,
-                    Arc::clone(&event_consumer),
-                ),
-            decision_consumer,
-            event_consumer,
-        ))
-    }
-
-    /// The coordinator root (WP-3.3), when `operations.secrets.coordinator_root_ref` names one:
-    /// resolved, at least 256 bits, witnessed, at `operations.secrets.zone_key_version`, with this
-    /// Host as the authority of the zones it coordinates.
-    pub fn coordinator_for(
-        &self,
-        config: &Config,
-        secrets: Option<&dyn SecretStore>,
-        witnesses: &permguard_host::secrets::Witnesses,
-        host_id: [u8; 16],
-    ) -> Result<Option<permguard_host::secrets::Coordinator>> {
-        let Some(reference) = config.secrets_coordinator_root_ref() else {
-            return Ok(None);
-        };
-        let secrets = secrets.context(
-            "`operations.secrets.coordinator_root_ref` is set and this build resolved no secret \
-             store",
-        )?;
-        let root = resolve_root(
-            secrets,
-            witnesses,
-            reference,
-            config.secrets_zone_key_version(),
-            "the coordinator root",
-            "coordinator",
-        )?;
-        Ok(Some(permguard_host::secrets::Coordinator::new(
-            root, host_id,
-        )))
+            )?;
+            // The event log is a `history` stream: kept whole until the Data Plane registers the
+            // floor its loaded contracts read from (WP-6.2a).
+            let mut events = engine
+                .register_producer(
+                    space,
+                    permguard_events::stream::descriptor(),
+                    permguard_events::stream::Codec,
+                )?
+                .with_retention_floor(Arc::new(permguard_stream::engine::retention::KeepWhole));
+            if let Some(ring) = data_attest {
+                decisions = decisions.with_signer(Arc::clone(ring))?;
+                events = events.with_signer(Arc::clone(ring))?;
+            }
+            // Each batch kept after its coordinators acknowledged it, so one restored from a
+            // snapshot is resent what it lost (WP-7.9b).
+            let decisions = Arc::new(decisions.with_acknowledged_retention(acknowledged_retention));
+            let events = Arc::new(events.with_acknowledged_retention(acknowledged_retention));
+            streams.all = std::mem::take(&mut streams.all)
+                .with(permguard_decisions::stream::STREAM, Arc::clone(&decisions))
+                .with(permguard_events::stream::STREAM, Arc::clone(&events));
+            streams.spaces.insert(
+                space,
+                permguard_stream::engine::Served::default()
+                    .with(permguard_decisions::stream::STREAM, decisions)
+                    .with(permguard_events::stream::STREAM, events),
+            );
+        }
+        for &space in consuming {
+            let (decision_consumer, event_consumer) = configured_consumers(
+                engine.register_consumer(
+                    space,
+                    permguard_decisions::stream::descriptor(),
+                    permguard_decisions::stream::Codec,
+                )?,
+                engine.register_consumer(
+                    space,
+                    permguard_events::stream::descriptor(),
+                    permguard_events::stream::Codec,
+                )?,
+                members,
+                ceiling.clone(),
+            );
+            streams.consume(space, decision_consumer, event_consumer);
+        }
+        Ok(streams)
     }
 
     /// Builds the secret store the effective configuration names.
@@ -1330,44 +1392,106 @@ impl Composition {
             Some(path) => Some((path, self.load(path)?)),
             None => None,
         };
+        let environment: Vec<(String, String)> = env::vars().collect();
+        let command_line: Vec<(String, String)> = command_line.into_iter().collect();
+        let layered =
+            |file: Option<(&Path, &ConfigFile)>| self.layered(file, &environment, &command_line);
+        let mut config = layered(file.as_ref().map(|(path, parsed)| (*path, parsed)))?;
 
+        // A kind's section given as a list runs one Plane per entry, each in its own space
+        // (`req1-iam-community.md` Host, several Planes of one kind): each entry is that Plane's
+        // configuration, resolved as the file would be with the kind's section that entry alone.
+        let mut instances: Vec<Config> = Vec::new();
+        if let Some((path, parsed)) = &file {
+            for (name, plane) in &self.instanced_sections {
+                let Some(Value::Sequence(entries)) = parsed.section(name) else {
+                    continue;
+                };
+                if entries.is_empty() {
+                    bail!(
+                        "in the configuration file {}: `{name}` is an empty list, which runs no \
+                         Plane: give one entry per space, or leave the section out",
+                        path.display()
+                    );
+                }
+                let mut each = Vec::new();
+                for (at, entry) in entries.iter().enumerate() {
+                    let one = parsed.with_section(name, entry.clone());
+                    each.push(layered(Some((path, &one))).with_context(|| {
+                        format!("in entry {at} of `{name}`, the configuration of one space")
+                    })?);
+                }
+                instances.extend(each.iter().cloned());
+                config = config.with_plane_instances(plane, each);
+            }
+        }
+
+        // A `PERMGUARD_*` variable no setting reads is a typo or a retired name: refused by name
+        // rather than ignored (WP-2.9).
+        let names: Vec<String> = env::vars().map(|(name, _)| name).collect();
+        config.check_environment(names.iter().map(String::as_str))?;
+
+        // A plane's own checks read settings too, and name a file value by its key the same way
+        // (BUG-0422): on the process's configuration, and on each space's own.
         let file_inputs = match &file {
             Some((path, parsed)) => self.file_inputs(path, parsed)?,
             None => Vec::new(),
         };
+        for checked in std::iter::once(&config).chain(&instances) {
+            for check in &self.startup_checks {
+                check(checked).map_err(|error| {
+                    named_by_file(
+                        error,
+                        file.as_ref().map(|(path, _)| *path),
+                        &file_inputs,
+                        &environment,
+                        &command_line,
+                    )
+                })?;
+            }
+        }
 
-        let environment: Vec<(String, String)> = env::vars().collect();
-        let command_line: Vec<(String, String)> = command_line.into_iter().collect();
+        Ok(config)
+    }
+
+    /// The configuration of every precedence layer, `file` read as its sections say: what
+    /// [`Composition::config_from`] resolves once for the process and once for each space of a
+    /// kind whose section is a list.
+    fn layered(
+        &self,
+        file: Option<(&Path, &ConfigFile)>,
+        environment: &[(String, String)],
+        command_line: &[(String, String)],
+    ) -> Result<Config> {
+        let file_inputs = match file {
+            Some((path, parsed)) => self.file_inputs(path, parsed)?,
+            None => Vec::new(),
+        };
+
         let mut config = Config::from_layers(
             self.build_settings,
             self.declared_settings.clone(),
             Layers::new()
                 .with_file(file_inputs.clone())
-                .with_environment(environment.clone())
-                .with_command_line(command_line.clone()),
+                .with_environment(environment.to_vec())
+                .with_command_line(command_line.to_vec()),
         )
         .map_err(|error| {
             named_by_file(
                 error,
-                file.as_ref().map(|(path, _)| *path),
+                file.map(|(path, _)| path),
                 &file_inputs,
-                &environment,
-                &command_line,
+                environment,
+                command_line,
             )
         })?;
         if let Some(planes) = &self.planes {
             config = config.with_planes(planes.iter().copied());
         }
 
-        // Realms are structured, not flat settings, so they are attached here rather than merged
-        // through the layered pipeline above. They come only from the file today; a database is the
-        // same seam tomorrow. Resolution against the server's values happens inside `with_realms`.
-        // Anything else structured — the tasks a mirroring plane narrows — arrives through
+        // Anything structured — the tasks a mirroring plane narrows — arrives through
         // `with_structured_section`, claimed by whoever owns the section.
-        if let Some((path, parsed)) = &file {
-            config = config
-                .with_realms(parsed.realms())
-                .with_context(|| format!("in the configuration file {}", path.display()))?;
+        if let Some((path, parsed)) = file {
             // The public grants are relaxations like any other (BUG-0202, BUG-0318): checked
             // against the profile before anything binds, naming the entry the profile refuses,
             // and published in the assurance block when they stand.
@@ -1382,31 +1506,10 @@ impl Composition {
             }
         }
 
-        let config = match &file {
-            Some((path, parsed)) => self.apply_sections(config, path, parsed)?,
-            None => config,
-        };
-
-        // A `PERMGUARD_*` variable no setting reads is a typo or a retired name: refused by name
-        // rather than ignored (WP-2.9). After the realms, whose secret prefixes it exempts.
-        let names: Vec<String> = env::vars().map(|(name, _)| name).collect();
-        config.check_environment(names.iter().map(String::as_str))?;
-
-        // A plane's own checks read settings too, and name a file value by its key the same way
-        // (BUG-0422).
-        for check in &self.startup_checks {
-            check(&config).map_err(|error| {
-                named_by_file(
-                    error,
-                    file.as_ref().map(|(path, _)| *path),
-                    &file_inputs,
-                    &environment,
-                    &command_line,
-                )
-            })?;
+        match file {
+            Some((path, parsed)) => self.apply_sections(config, path, parsed),
+            None => Ok(config),
         }
-
-        Ok(config)
     }
 
     /// The Host's authorization (`2-security/8` Authorization): the access tokens of the
@@ -1427,17 +1530,10 @@ impl Composition {
         let auth = file
             .host_auth_knowing(&self.plane_operations(config))
             .with_context(|| format!("in the configuration file {}", config_file.display()))?;
-        // A coordinator is never a member of another: only a member joins from an invitation
-        // (TD-5).
-        if config.host_join().is_some() && !self.is_member(config) {
-            bail!(
-                "host.join is a member's: this Host runs a Control Plane, or no Data Plane, and \
-                 never joins another coordinator; remove host.join"
-            );
-        }
         let AuthzStores {
             bootstrap,
             held: kept,
+            trail,
         } = stores;
         // A commitment a crash left open is committed or failed before anything reads it.
         mutations
@@ -1446,44 +1542,6 @@ impl Composition {
             ))
             .map_err(anyhow::Error::msg)
             .context("recovering the bootstrap commitment a crash left open")?;
-        // A development volume this server provisions: the operator certificate `autogenerate`
-        // wrote, `tls/client.pem`, is the bootstrap principal when the volume commits none, so the
-        // client it hands out acts (BUG-0066). Never above `development`: there the bootstrap is
-        // committed offline, by an operator, with `permguard host grants bootstrap`.
-        let operator = config.working_dir().join("tls").join("client.pem");
-        if config.autogenerate()
-            && config.assurance().profile()
-                == permguard_core::assurance::AssuranceProfile::Development
-            && bootstrap
-                .bootstrap()
-                .context("reading the bootstrap commitment")?
-                .is_none()
-            && operator.is_file()
-        {
-            let pem = std::fs::read(&operator)
-                .with_context(|| format!("reading {}", operator.display()))?;
-            if let Some(held) = permguard_host::operations::grants::bootstrap_development_operator(
-                mutations.as_ref(),
-                bootstrap.as_ref(),
-                &pem,
-                time.now_secs(),
-            )
-            .map_err(|error| anyhow::anyhow!("{error}"))
-            .with_context(|| {
-                format!(
-                    "committing {} as the development volume's bootstrap principal",
-                    operator.display()
-                )
-            })? {
-                tracing::warn!(
-                    event.name = "authz.bootstrap_development",
-                    component = "server",
-                    fingerprint = %held.fingerprint,
-                    "the operator certificate autogenerate wrote is the bootstrap principal of this \
-                     development volume"
-                );
-            }
-        }
         let held = bootstrap
             .bootstrap()
             .context("reading the bootstrap commitment")?;
@@ -1511,45 +1569,28 @@ impl Composition {
                 "the configuration declares public grants: what they name needs no credential"
             );
         }
-        // The Authority Plane this Host verifies tokens for: its URL, and the audience every
-        // token names. Without a URL, the Authority Plane of this process announces itself; with
-        // none in it either, every token is refused.
-        let issuer = config
-            .setting(permguard_core::planes::settings::SETTING_AUTHORITY_URL)
-            .map(str::trim)
-            .filter(|url| !url.is_empty());
-        let development = config.assurance().profile()
-            == permguard_core::assurance::AssuranceProfile::Development;
-        if let Some(url) = issuer {
-            permguard_core::authz::check_service_url(url, development)
-                .map_err(|error| anyhow::anyhow!("authority.url: {error}"))?;
-        }
-        check_external_authority(config, issuer.is_some())?;
-        // Where the keys and lists are fetched, when not at the issuer: either transport.
-        if let Some(endpoint) = config
-            .setting(permguard_core::planes::settings::SETTING_AUTHORITY_ENDPOINT)
-            .map(str::trim)
-            .filter(|endpoint| !endpoint.is_empty())
-        {
-            permguard_core::authz::check_authority_endpoint(endpoint, development)
-                .map_err(|error| anyhow::anyhow!("authority.endpoint: {error}"))?;
-        }
-        let audience = config
-            .setting(permguard_core::planes::settings::SETTING_AUTHORITY_AUDIENCE)
-            .map(str::trim)
-            .filter(|audience| !audience.is_empty())
-            .unwrap_or(permguard_host::authz::authority::DEFAULT_AUDIENCE);
+        // `authorityPlane.operations` is checked whatever Planes this process runs: a malformed
+        // entry stops the start where it is written, not only where an Authority Plane reads it
+        // (BUG-0464).
+        permguard_core::planes::settings::authority_operations(config)?;
+        // The Authority Plane this Host verifies tokens for: the one the platform record names, or
+        // the one in this process, which announces itself; until either, every token is refused.
         let trust = Arc::new(
-            AuthorityTrust::kept_in(kept, issuer, audience, time.now_secs()).bound_only(
-                config.assurance().profile()
-                    == permguard_core::assurance::AssuranceProfile::Regulated,
-            ),
+            AuthorityTrust::kept_in(kept, None, time.now_secs())
+                // The Authority Plane's Host identity trusted at first contact, in the Host's
+                // trail before it is held (`req1-iam-community.md` Who the server is).
+                .recording(Arc::new(permguard_host::authz::authority::TrailRecorder(
+                    trail,
+                )))
+                .regulated(
+                    config.assurance().profile()
+                        == permguard_core::assurance::AssuranceProfile::Regulated,
+                )
+                .max_staleness(config.revocation_max_staleness()),
         );
         tracing::info!(
             event.name = "authz.opened",
             component = "server",
-            issuer = issuer.unwrap_or("this process"),
-            audience,
             keys = trust.keys().len(),
             bootstrap = held.is_some(),
             "the Host verifies the Authority Plane's tokens"
@@ -1568,6 +1609,12 @@ impl Composition {
                 trust: Arc::clone(&trust) as Arc<dyn permguard_host::authz::access_tokens::Trust>,
                 inner: Arc::new(mapper),
                 time: Arc::clone(time),
+                // This replica's DPoP nonce and `jti` cache, new at every start.
+                dpop: Arc::new(permguard_host::authz::dpop::Replica::new(
+                    permguard_host::authz::dpop::Settings::of(config),
+                    self.metrics.clone(),
+                    time.now_secs(),
+                )),
             });
         Ok(HostAuthz {
             authorization,
@@ -1575,6 +1622,176 @@ impl Composition {
             trust,
             bootstrap,
         })
+    }
+
+    /// The Planes this Host runs under `config`, each with its configuration and its space's
+    /// attestation settings: one for a kind whose section is a mapping, one per entry of a kind
+    /// whose section is a list (`req1-iam-community.md` Host, several Planes of one kind).
+    fn plane_configs(
+        &self,
+        config: &Config,
+    ) -> Vec<(
+        &'static str,
+        permguard_host::attestation::Space,
+        Arc<Config>,
+    )> {
+        use permguard_host::attestation::Space;
+
+        let mut planes = Vec::new();
+        for plane in [
+            "platform",
+            "authority",
+            "audit",
+            "control",
+            "data",
+            "inventory",
+        ] {
+            let Some(space) = Space::of_plane(plane) else {
+                continue;
+            };
+            if !self.runs_plane(config, plane)
+                || !permguard_core::planes::discovery::plane_enabled(config, plane)
+            {
+                continue;
+            }
+            match config.plane_instances(plane) {
+                [] => planes.push((plane, space, Arc::new(config.clone()))),
+                instances => planes.extend(
+                    instances
+                        .iter()
+                        .map(|instance| (plane, space, Arc::new(instance.clone()))),
+                ),
+            }
+        }
+        planes
+    }
+
+    /// The identifier of the Host, `…/host/<host_id>`, and of each Plane this Host serves, each the
+    /// one URI SAN of its attestation, with the configuration it is read from; in development,
+    /// under `autogenerate`, the one provisioning wrote when none is configured. Every space needs
+    /// one at start (`req1-iam-community.md` Run a Plane with its attestation): a space without an
+    /// attestation, or a Host whose attestation names another `host_id`, stops the start.
+    fn attested(
+        &self,
+        config: &Config,
+        host_id: &str,
+        svids: &SvidIdentities<'_>,
+    ) -> Result<Vec<Attested>> {
+        use permguard_host::attestation::{HOST, attested_identifier, check_key, svid_of};
+
+        if let Some(provisioner) = &self.host_attestation {
+            provisioner(config, host_id).context("preparing the Host's development attestation")?;
+        }
+        let mut spaces = vec![(
+            permguard_core::server::HOST_IDENTIFIER,
+            HOST,
+            Arc::new(config.clone()),
+        )];
+        spaces.extend(self.plane_configs(config));
+        let mut attested = Vec::new();
+        for (key, space, config) in spaces {
+            // A space attested by an X.509-SVID takes the identifier its authority's published
+            // mapping gives its SPIFFE ID (Authority Plane and SPIFFE, One SVID per space).
+            let identifier = match svid_of(&config, &space).map_err(anyhow::Error::msg)? {
+                Some((socket, id)) => Some(svids.identifier(&space, &socket, &id)?),
+                None => attested_identifier(&config, &space).map_err(anyhow::Error::msg)?,
+            };
+            let Some(identifier) = identifier else {
+                bail!(
+                    "{} has no attestation: every space starts with its own, its certificate and \
+                     key in `{}.cert` and `{}.key` (or the development one `autogenerate` writes)",
+                    space.what,
+                    space.section,
+                    space.section
+                );
+            };
+            if space.kind == permguard_core::identifier::Kind::Host
+                && identifier.name().map(|name| name.as_str()) != Some(host_id)
+            {
+                bail!(
+                    "the Host's attestation names `{identifier}`, not this Host, whose \
+                     `host_id` is {host_id}: give it an attestation of its own \
+                     (attestation.cert and .key)"
+                );
+            }
+            // The Platform Plane of the Host's own org and partition, and the authority that
+            // attests it and the Authority Plane, read now so a wrong one stops the start
+            // (`req1-iam-community.md` Run a Plane with its attestation, Who the server is): every
+            // Host names it, the only Plane its configuration names.
+            if space.kind == permguard_core::identifier::Kind::Host {
+                let platform = config.platform().context(
+                    "`platform` names no Platform Plane: every Host reads the partition's \
+                     Authority, Audit and Inventory Plane from its Platform Plane, named by its \
+                     `url`, its `identifier` and the `anchor` its attestation chains to",
+                )?;
+                platform.check_host(&identifier)?;
+                permguard_host::authz::server::PlatformAnchor::read(
+                    &config.resolve(platform.anchor()),
+                )
+                .map_err(anyhow::Error::msg)?;
+            }
+            // A Data Plane follows a Control Plane of its own org and partition, in any region
+            // (`req1-iam-community.md` Run a Plane with its attestation, Memberships).
+            if space.kind == permguard_core::identifier::Kind::DataPlane
+                && let Some(control) = permguard_core::planes::settings::followed_control(&config)?
+                && (control.identifier.org() != identifier.org()
+                    || control.identifier.partition() != identifier.partition())
+            {
+                bail!(
+                    "`dataPlane.control.identifier` is `{}`, of another org or partition than \
+                     the Data Plane `{identifier}`: a Data Plane follows a Control Plane of its \
+                     own org and partition",
+                    control.identifier
+                );
+            }
+            // No private key is readable by anyone but its owner, on every platform (SEC-015).
+            if let Some(report) = check_key(&config, &space, config.assurance().profile())
+                .map_err(anyhow::Error::msg)?
+            {
+                tracing::warn!(
+                    event.name = "host.attestation_key_mode",
+                    component = "server",
+                    code = permguard_core::codes::storage::MODE,
+                    "{report}"
+                );
+            }
+            attested.push(Attested {
+                plane: key,
+                space,
+                config,
+                identifier,
+            });
+        }
+        Ok(attested)
+    }
+
+    /// The attestations of this Host and of each Plane it runs, configured or provisioned, a
+    /// certificate or an X.509-SVID, watched for their end (`req1-iam-community.md` Run a Plane with its
+    /// attestation).
+    fn attestations(&self, config: &Config) -> Result<crate::attestation::Attestations> {
+        use crate::attestation::Watched;
+        use permguard_host::attestation::{HOST, certificate_of, svid_of};
+
+        let mut spaces = vec![(HOST, Arc::new(config.clone()))];
+        spaces.extend(
+            self.plane_configs(config)
+                .into_iter()
+                .map(|(_, space, config)| (space, config)),
+        );
+        let mut watched = Vec::new();
+        for (space, config) in spaces {
+            if let Some((socket, id)) = svid_of(&config, &space).map_err(anyhow::Error::msg)? {
+                watched.push((space.kind.as_str(), Watched::Svid { socket, id }));
+            } else if let Some(path) =
+                certificate_of(&config, &space).map_err(anyhow::Error::msg)?
+            {
+                watched.push((space.kind.as_str(), Watched::Certificate(path)));
+            }
+        }
+        Ok(crate::attestation::Attestations::new(
+            watched,
+            self.svid_client.clone(),
+        ))
     }
 
     /// Reads and parses the configuration file, rejecting sections nothing in this build accounts for.
@@ -1598,6 +1815,9 @@ impl Composition {
             let Some(value) = file.section(name) else {
                 continue;
             };
+            if self.instanced(name, value) {
+                continue;
+            }
 
             config = parse(config, value)
                 .with_context(|| format!("in the configuration file {}", config_file.display()))?;
@@ -1614,6 +1834,10 @@ impl Composition {
             let Some(section) = file.section(name) else {
                 continue;
             };
+            // A list of spaces is read entry by entry, each into a configuration of its own.
+            if self.instanced(name, section) {
+                continue;
+            }
 
             settings.extend(reader(section).with_context(|| {
                 format!(
@@ -1797,6 +2021,30 @@ impl Composition {
                         config.storage_backend().as_str()
                     )
                 })?;
+                // A shared backend restored for forensics is never served, nor one a `clone`
+                // run left under way, as a volume is not (`req1-iam-community.md` Restore and
+                // clone; D-1166).
+                if let Some(reason) =
+                    permguard_host::restore::refused_start(shared.restore.as_ref())
+                        .map_err(anyhow::Error::msg)
+                        .context("reading the restore of the shared backend")?
+                {
+                    bail!("the `{}` backend: {reason}", shared.backend);
+                }
+                let marker = shared
+                    .restore
+                    .load()
+                    .map_err(anyhow::Error::msg)
+                    .context("reading the restore of the shared backend")?;
+                if let Some(marker) = &marker {
+                    tracing::info!(
+                        event.name = "volume.restored",
+                        mode = marker.mode.as_str(),
+                        generation = marker.generation,
+                        "this backend was restored: every remote task opens its session for a \
+                         fresh lease"
+                    );
+                }
                 let time = time_guard(config, Arc::clone(&shared.clock_mark))
                     .context("opening the clock's high-water mark in the database")?;
                 (None, time, None, None, Some(shared))
@@ -1811,20 +2059,13 @@ impl Composition {
                 permguard_host::jobs::Jobs::clone(&jobs)
             });
         // The backups' recovery key (TS-5): resolved, its id its fingerprint, which every snapshot
-        // manifest binds from here on; from `production` the whole backup policy is declared. A
-        // backend with no volume takes no snapshot: its database's and bucket's own mechanisms.
-        let recovery_key_id = match &volume {
-            Some(_) => permguard_offline::volume::recovery_key_id_from(config, secrets)
-                .context("resolving the backups' recovery key")?,
-            None => None,
-        };
-        let shortfalls = match &volume {
-            Some(_) => permguard_offline::volume::backup_policy_shortfalls(
-                config,
-                recovery_key_id.as_deref(),
-            ),
-            None => Vec::new(),
-        };
+        // manifest binds from here on; from `production` the whole backup policy is declared. On
+        // a volume and on `postgresql-s3` alike, whose backups bind it the same way (One
+        // semantics on both backends).
+        let recovery_key_id = permguard_offline::volume::recovery_key_id_from(config, secrets)
+            .context("resolving the backups' recovery key")?;
+        let shortfalls =
+            permguard_offline::volume::backup_policy_shortfalls(config, recovery_key_id.as_deref());
         if !shortfalls.is_empty() {
             if config
                 .assurance()
@@ -1902,6 +2143,51 @@ impl Composition {
         };
         let config = &config;
 
+        // Who this Host and each Plane it runs are, from their attestations, before any Plane's
+        // state opens: every space starts with its own (`req1-iam-community.md` Run a Plane with
+        // its attestation).
+        let svids = SvidIdentities {
+            client: self.svid_client.as_deref(),
+            config,
+            volume: volume.as_ref(),
+            shared: shared.as_ref(),
+            now: time.now_secs(),
+            read: std::sync::OnceLock::new(),
+        };
+        let attested = self.attested(config, &host_identity.host_id_text(), &svids)?;
+        let host_attested = attested
+            .iter()
+            .find(|attested| attested.plane == permguard_core::server::HOST_IDENTIFIER)
+            .context("the Host's own attestation is read first")?;
+        // The Host's spaces (`req1-iam-community.md` Host, Configuration and runtime state): the
+        // registry, reconciled with the Planes this configuration runs, the one record every
+        // component reads them from: `host/spaces.cbor` on the volume, a table of the Host's
+        // shared state on `postgresql-s3`, written under the Host's lease; a start whose
+        // configuration names other spaces is refused `spaces_mismatch`.
+        let registry = match (&volume, &shared) {
+            (Some(volume), _) => opened_spaces(
+                &permguard_host::spaces::VolumeSpaces::new(volume),
+                &attested,
+                &time,
+            )?,
+            (None, Some(shared)) => opened_spaces(&*(shared.spaces)(), &attested, &time)?,
+            (None, None) => unreachable!("a process is on a volume or on a shared backend"),
+        };
+        // Each Plane under its key and in its space: several of one kind, each in its own.
+        let placed = placed(&attested, &registry)?;
+        let spaces: Option<
+            std::collections::BTreeMap<&'static str, permguard_host::spaces::Space>,
+        > = Some(
+            placed
+                .iter()
+                .map(|placed| (placed.key, placed.space.clone()))
+                .collect(),
+        );
+        // Each space's attestation as the Host serves and shows it, a key the custody holds opened
+        // and matched to its certificate now, so one the custody does not hold stops the start
+        // (`req1-iam-community.md` The key is the identity).
+        let space_attestations = space_attestations(host_attested, &placed, &custodian)?;
+
         tracing::info!(
             event.name = "host.identity_opened",
             host_id = %host_identity.host_id_text(),
@@ -1931,9 +2217,6 @@ impl Composition {
             )),
             None => None,
         };
-        // The coordinator root (WP-3.3): the zone keys this Host derives as its own authority.
-        let coordinator =
-            self.coordinator_for(config, secrets, &witnesses, host_identity.host_id())?;
 
         // Before the first record is written, not after: the damage a silent key change does is
         // done by the records made under it.
@@ -1958,50 +2241,11 @@ impl Composition {
 
         let destination = self.audit_for(config)?;
         // The audit engine (WP-3.5): every record of the process in a trail per (class,
-        // resource) under `host/audit/trails`, whatever `audit.destination` says; the sink the
-        // destination chose sees every record too, the log stream by default, nothing under
-        // `file` (owner decisions of 2026-10-07).
-        // What releases before kept on the volume, taken over before anything opens it: on files
-        // alone, where it is.
-        if let Some(volume) = &volume {
-            // The legacy JSON-lines audit chain in `audit.directory` (WP-3.8).
-            crate::checkpoints::lay_out_legacy(
-                volume,
-                &config.audit_directory(),
-                config.assurance().profile(),
-                config.working_dir(),
-                time.now_secs(),
-            )?;
-            // A version 1 decision spool its shipper sent whole (WP-6.1c), before any plane opens it.
-            permguard_offline::legacy_spool::archive_at_start(
-                volume,
-                config.working_dir(),
-                config.log_spool_directory(),
-                config.assurance().profile(),
-                time.now_secs(),
-            );
-            // The Control Plane's event store, where releases before kept it by default inside the
-            // legacy event history, moved to where it is kept now before anything opens either
-            // (BUG-0122, BUG-0124).
-            if config.event_store_directory_is_default() {
-                permguard_offline::legacy_events::relocate_event_store(
-                    &config
-                        .working_dir()
-                        .join(permguard_core::config::LEGACY_EVENT_STORE_DIRECTORY),
-                    &config.event_store_directory(),
-                )?;
-            }
-            // The legacy event journals and the retired pull's store once shipped and older than every
-            // window (WP-6.2d), before the Data Plane opens them.
-            permguard_offline::legacy_events::archive_at_start(
-                volume,
-                &config.events_directory(),
-                permguard_offline::legacy_events::bounds_of(config),
-                config_file,
-                config.assurance().profile(),
-                time.now_secs(),
-            );
-        }
+        // resource), in the space that acted: the Host's own under `host/audit/trails`, each
+        // Plane's under `spaces/<plane_id>/audit/trails` as the registry opened above names the
+        // spaces, whatever `audit.destination` says; the sink the destination chose sees every
+        // record too, the log stream by default, nothing under `file` (owner decisions of
+        // 2026-10-07).
         let audit_engine = {
             use permguard_host::audit::{Engine, Stamp, config_revision};
 
@@ -2039,6 +2283,24 @@ impl Composition {
                 .context("opening the audit trails")?,
             )
         };
+        // Every record names the Audit Plane the record held names when it is written
+        // (`req1-iam-community.md` Audit Plane, Bound), from the first record of this start: an
+        // engine on a volume names the one the volume holds as it opens; one on a shared backend
+        // is told here, before any record, the platform record itself followed once the trail
+        // signs (below), so its own records name a key.
+        if let (None, Some(shared)) = (&volume, &shared)
+            && let Ok(Some(record)) =
+                permguard_host::platform::PlatformStore::load(shared.platform.as_ref())
+        {
+            audit_engine.name_audit_plane(record.audit().identifier.to_string());
+        }
+        // The Audit Plane's own space keeps its trail in its own store, never shipped (Audit Plane,
+        // One per Host): the records of its registrations stay there.
+        for placed in &placed {
+            if placed.space.kind() == permguard_core::identifier::Kind::AuditPlane {
+                audit_engine.keep_unshipped(*placed.space.plane_id().as_bytes());
+            }
+        }
         // On a shared backend the cursors of an audit query are issued under one root every
         // instance holds, sealed by the `file` custody's key-encryption key bound to this Host: the
         // next page is answered by whichever instance it reaches (WP-28.6).
@@ -2067,7 +2329,6 @@ impl Composition {
         }
         let also = match config.audit_destination() {
             permguard_core::AuditDestination::Tracing => Some(destination),
-            permguard_core::AuditDestination::File => None,
         };
         // The security-mutation journal (WP-3.6), its records written as every other record is:
         // the audit engine under the privacy policy, and the destination too. Its open intents
@@ -2185,21 +2446,116 @@ impl Composition {
             Arc::clone(&audit_engine),
             also,
         ));
-        let catalog = match &shared {
-            Some(shared) => Some(Arc::clone(&shared.catalog)),
-            None => self.catalog_for(config)?,
+        // The catalog is the Control Plane's, in its space, on a volume and in the shared state
+        // alike: a Host running none keeps no catalog.
+        let catalog = match (
+            &shared,
+            &volume,
+            spaces.as_ref().and_then(|spaces| spaces.get("control")),
+        ) {
+            (Some(shared), _, Some(control)) => Some((shared.catalog)(control.plane_id())),
+            (None, Some(volume), Some(control)) => self.catalog_for(
+                config,
+                &volume
+                    .root()
+                    .join(control.directory())
+                    .join(permguard_host::spaces::DATA),
+            )?,
+            (None, None, Some(_)) => {
+                unreachable!("a process is on a volume or on a shared backend")
+            }
+            (_, _, None) => None,
         };
-        // The Host's rings (WP-3.1): laid out under `host/keys`, a legacy `ring.json` directory
-        // migrated first, every set bound by the identity and every transition recorded by the
-        // audit engine; an operator's rotation or revocation a crash left open resolved now.
+        // Beside other Control Planes, each keeps its catalog in its own space, on a volume and
+        // in the shared state alike.
+        let mut catalogs: std::collections::BTreeMap<&'static str, Arc<dyn Catalog>> =
+            std::collections::BTreeMap::new();
+        for placed in &placed {
+            if placed.attested.plane != "control" || placed.key == "control" {
+                continue;
+            }
+            let space = &placed.space;
+            let catalog = match (&shared, &volume) {
+                (Some(shared), _) => Some((shared.catalog)(space.plane_id())),
+                (None, Some(volume)) => self.catalog_for(
+                    &placed.attested.config,
+                    &volume
+                        .root()
+                        .join(space.directory())
+                        .join(permguard_host::spaces::DATA),
+                )?,
+                (None, None) => unreachable!("a process is on a volume or on a shared backend"),
+            };
+            if let Some(catalog) = catalog {
+                catalogs.insert(placed.key, catalog);
+            }
+        }
+        // Which stream runs each space keeps of what it receives: the Plane that receives them, a
+        // Control Plane, decides once it registers (Tenants on the volume, Filed on receipt).
+        let receipts_of = |kind| {
+            placed
+                .iter()
+                .filter(|placed| placed.space.kind() == kind)
+                .map(|placed| {
+                    (
+                        placed.space.plane_id(),
+                        Arc::new(permguard_host::composition::RunReceipts::default()),
+                    )
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let run_receipts = receipts_of(permguard_core::identifier::Kind::ControlPlane);
+        // Which batches of the history each space imports over `events.import` it keeps: the
+        // Plane that keeps it, a Data Plane, decides once it registers (Filed on receipt).
+        let import_receipts = receipts_of(permguard_core::identifier::Kind::DataPlane);
+        // The tenant fences the memberships each Control Plane's space coordinates are held to:
+        // that Control Plane, which keeps them, fills its gate once it registers (Tenants).
+        let fence_gates = placed
+            .iter()
+            .filter(|placed| placed.space.kind() == permguard_core::identifier::Kind::ControlPlane)
+            .map(|placed| {
+                (
+                    placed.space.plane_id(),
+                    Arc::new(permguard_host::composition::FenceGate::default()),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        // Where each Control Plane hands the Hosts the Authority Plane revoked: the coordinator of
+        // the memberships its space coordinates, which suspends theirs (Revocation).
+        let revocation_slots = fence_gates
+            .keys()
+            .map(|plane_id| {
+                (
+                    *plane_id,
+                    Arc::new(permguard_host::composition::RevocationSlot::default()),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        // Where each Control Plane hands the registrations its space coordinates, which the Peer
+        // API serves by the space the token's `aud` names (Key registration).
+        let registration_slots = placed
+            .iter()
+            .filter(|placed| placed.space.kind() == permguard_core::identifier::Kind::ControlPlane)
+            .map(|placed| {
+                (
+                    placed.space.plane_id(),
+                    (
+                        placed.space.identifier().clone(),
+                        Arc::new(permguard_host::composition::RegistrationSlot::default()),
+                    ),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        // The Host's rings (WP-3.1): its own under `host/keys`, every set bound by the identity and
+        // every transition recorded by the audit engine; an operator's rotation or revocation a
+        // crash left open resolved now.
         let opener = permguard_host::keys::registry::Opener {
             home: match (&volume, &shared) {
-                (Some(volume), _) => Box::new(permguard_host::keys::migration::VolumeHome {
+                (Some(volume), _) => Box::new(permguard_host::keys::home::VolumeHome {
                     volume,
-                    profile: config.assurance().profile(),
                     time: Arc::clone(&time),
                 }),
-                (None, Some(shared)) => Box::new(SharedRings(Arc::clone(&shared.rings))),
+                (None, Some(shared)) => Box::new(Arc::clone(&shared.rings)),
                 (None, None) => unreachable!("a process is on a volume or on a shared backend"),
             },
             host_id: host_identity.host_id(),
@@ -2220,42 +2576,99 @@ impl Composition {
                 .seal_with(Arc::clone(ring)
                     as Arc<dyn permguard_host::audit::checkpoint::CheckpointSigner>);
         }
-        let control_signing_keys = self
-            .control_signing_keys_for(config, &opener)
-            .context("opening the control.attest key ring")?;
-        let data_signing_keys = self
-            .data_signing_keys_for(config, &opener)
-            .context("opening the data.attest key ring")?;
-        // The access tokens' ring, on the Host of a Server running the Authority Plane alone: no
-        // other Host signs a token.
         let authority_host = self.runs_plane(config, "authority");
-        let authority_tokens_keys = if authority_host {
-            Some(
-                permguard_offline::factories::authority_tokens_keys_for(config, &opener)
-                    .context("opening the authority.tokens key ring")?,
-            )
-        } else {
-            None
+        // Each space's key sets (`req1-iam-community.md` Keys): opened in its space,
+        // `spaces/<plane_id>/keys/<set>`, named `<plane_id>.<kind>` and bound by the identity naming
+        // the space, so two Planes, even of one kind, never share keys or signatures.
+        let mut space_rings: Vec<(
+            permguard_host::spaces::PlaneId,
+            permguard_host::composition::RingId,
+            Arc<permguard_host::keys::ring::Ring>,
+        )> = Vec::new();
+        for space in spaces.iter().flat_map(std::collections::BTreeMap::values) {
+            use permguard_core::identifier::Kind;
+            use permguard_host::composition::{
+                AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST,
+            };
+            let plane_id = space.plane_id();
+            let opened = match space.kind() {
+                Kind::ControlPlane => vec![(
+                    CONTROL_ATTEST,
+                    self.control_signing_keys_for(config, &opener, plane_id)
+                        .with_context(|| format!("opening the attest key set of {plane_id}"))?,
+                )],
+                Kind::DataPlane => vec![(
+                    DATA_ATTEST,
+                    self.data_signing_keys_for(config, &opener, plane_id)
+                        .with_context(|| format!("opening the attest key set of {plane_id}"))?,
+                )],
+                // The access tokens' ring and the one the published authorities are signed with,
+                // never a token: on the Host of a Server running the Authority Plane alone.
+                Kind::AuthorityPlane => vec![
+                    (
+                        AUTHORITY_TOKENS,
+                        Some(
+                            permguard_offline::factories::authority_tokens_keys_for(
+                                config, &opener, plane_id,
+                            )
+                            .with_context(|| format!("opening the tokens key set of {plane_id}"))?,
+                        ),
+                    ),
+                    (
+                        AUTHORITY_TRUST,
+                        Some(
+                            permguard_offline::factories::authority_trust_keys_for(
+                                config, &opener, plane_id,
+                            )
+                            .with_context(|| format!("opening the trust key set of {plane_id}"))?,
+                        ),
+                    ),
+                ],
+                _ => Vec::new(),
+            };
+            space_rings.extend(
+                opened
+                    .into_iter()
+                    .filter_map(|(id, ring)| ring.map(|ring| (plane_id, id, ring))),
+            );
+        }
+        // The rings the selected Planes sign under of their own (HX-3), each named under its Plane,
+        // in each of its spaces: opened as the Host's are, so they rotate, journal, audit and
+        // answer `/host/v1/keys` like them.
+        space_rings.extend(
+            self.plane_rings(config, &opener, spaces.as_ref())
+                .context("opening the Planes' own key rings")?,
+        );
+        // The ring of the set `id` of the one space of `kind`: what the Host's streams and a
+        // process running both Planes sign and verify with.
+        let ring_of_kind = |kind: permguard_core::identifier::Kind,
+                            id: permguard_host::composition::RingId| {
+            let space = spaces
+                .iter()
+                .flat_map(std::collections::BTreeMap::values)
+                .find(|space| space.kind() == kind)?
+                .plane_id();
+            space_rings
+                .iter()
+                .find(|(held, ring, _)| *held == space && *ring == id)
+                .map(|(_, _, ring)| Arc::clone(ring))
         };
-        // The rings the selected Planes sign under of their own (HX-3), each named under its Plane:
-        // opened as the Host's are, so they rotate, journal, audit and answer `/host/v1/keys` like
-        // them.
-        let plane_rings = self
-            .plane_rings(config, &opener)
-            .context("opening the Planes' own key rings")?;
+        let control_signing_keys = ring_of_kind(
+            permguard_core::identifier::Kind::ControlPlane,
+            permguard_host::composition::CONTROL_ATTEST,
+        );
+        let data_signing_keys = ring_of_kind(
+            permguard_core::identifier::Kind::DataPlane,
+            permguard_host::composition::DATA_ATTEST,
+        );
+        // The Host's own operations ring, which the Host registers with its own space.
+        let host_operations = keys.clone();
         let key_registry = Arc::new(permguard_host::keys::registry::Registry::new(
             Some(Arc::clone(&host_identity)),
-            [
-                &keys,
-                &control_signing_keys,
-                &data_signing_keys,
-                &authority_tokens_keys,
-            ]
-            .into_iter()
-            .flatten()
-            .cloned()
-            .chain(plane_rings.iter().map(|(_, ring)| Arc::clone(ring)))
-            .collect(),
+            keys.iter()
+                .cloned()
+                .chain(space_rings.iter().map(|(_, _, ring)| Arc::clone(ring)))
+                .collect(),
         ));
         mutations
             .recover(key_registry.as_ref())
@@ -2275,12 +2688,35 @@ impl Composition {
         let mut prunables: Vec<Arc<dyn permguard_stream::engine::retention::Prunable>> = Vec::new();
         // What the Host API reads of the streams (WP-5.7a).
         let mut stream_reads: Option<Arc<dyn permguard_host::api::streams::StreamReads>> = None;
-        let (streams, ingests) = match keys.as_ref() {
+        // On a volume each stream lives in a space (Files on the volume; Host Space Capabilities,
+        // Streams: each space its own): the producers in each Data Plane's, the consumers in each
+        // Control Plane's, which receives the runs, and in each Data Plane's, which keeps the
+        // history it imports; a Host running neither keeps no stream.
+        let of_kind = |kind| -> Vec<permguard_host::spaces::PlaneId> {
+            placed
+                .iter()
+                .filter(|placed| placed.space.kind() == kind)
+                .map(|placed| placed.space.plane_id())
+                .collect()
+        };
+        let data_spaces = of_kind(permguard_core::identifier::Kind::DataPlane);
+        let control_spaces = of_kind(permguard_core::identifier::Kind::ControlPlane);
+        let producing = if data_spaces.is_empty() {
+            control_spaces.clone()
+        } else {
+            data_spaces.clone()
+        };
+        let consuming: Vec<_> = control_spaces.iter().chain(&data_spaces).copied().collect();
+        // Streams live in a Plane's space, on a volume and in the shared state alike: a Host
+        // running neither a Control Plane nor a Data Plane keeps none.
+        let host_streams = match keys.as_ref().filter(|_| !consuming.is_empty()) {
             Some(operations) => {
-                let (served, decisions, events) = match (&volume, &shared) {
+                let built = match (&volume, &shared) {
                     (Some(volume), _) => self
                         .stream_engine(
                             volume,
+                            &producing,
+                            &consuming,
                             &host_identity,
                             operations,
                             data_signing_keys.as_ref(),
@@ -2293,6 +2729,7 @@ impl Composition {
                         .context("opening the stream engine")?,
                     (None, Some(shared)) => shared_stream_parts(
                         shared,
+                        &consuming,
                         &time,
                         &retention_members,
                         config.decision_ceiling(),
@@ -2303,114 +2740,283 @@ impl Composition {
                     }
                 };
                 // What the garbage collection runs (WP-5.6b): every producer and consumer.
-                prunables = served.prunables();
-                prunables.push(Arc::clone(&decisions) as _);
-                prunables.push(Arc::clone(&events) as _);
-                stream_reads = Some(Arc::new(
-                    served
-                        .reads()
-                        .with(Arc::clone(&decisions) as _)
-                        .with(Arc::clone(&events) as _),
-                ));
-                (Some(Arc::new(served)), Some((decisions, events)))
-            }
-            None => (None, None),
-        };
-        // The memberships (WP-4.1): the store on the volume, whatever surface serves it, so a
-        // membership mutation a crash left open is resolved before anything reads it.
-        let members = match (&volume, &shared) {
-            (Some(volume), _) => {
-                permguard_host::membership::Store::open(volume).with_context(|| {
-                    format!(
-                        "opening the memberships on {}",
-                        volume.host().path().display()
-                    )
-                })?
-            }
-            (None, Some(shared)) => {
-                permguard_host::membership::Store::open_in(Arc::clone(&shared.members), None)
-                    .context("opening the memberships")?
-            }
-            (None, None) => unreachable!("a process is on a volume or on a shared backend"),
-        };
-        // A Host running a Control Plane is its own `control` coordinator: every remote one it
-        // holds is ignored (iteration 05, decision C6).
-        members.hold_control_plane(self.runs_plane(config, "control"));
-        // A member's leases are written once a backup barrier lowers, as the rings' maintenance
-        // waits: the snapshot holds the memberships it was inventoried with (BUG-0475).
-        if let Some(engine) = &file_mutations {
-            members.set_hold(Arc::new(engine.barrier()));
-        }
-        // The root version keys are delivered at, what the member view compares a receipt with
-        // (BUG-0097).
-        if let Some(coordinator) = &coordinator {
-            members.hold_root_version(coordinator.version().get());
-        }
-        mutations
-            .recover(&permguard_host::membership::Memberships(&members))
-            .map_err(anyhow::Error::msg)
-            .context("recovering the membership mutations a crash left open")?;
-        let members_joined: Arc<dyn permguard_host::authz::bootstrap::Joined> =
-            Arc::clone(&members) as _;
-        // The volume's backups (WP-7.8): a prepare a restart cut short is aborted, and recorded.
-        // Recovery first: an ending a crash left open is judged on its own write, then what is
-        // still prepared is cut.
-        // A backend with no volume takes no snapshot (E5): there are no backups to recover.
-        let backups = match (&volume, &file_mutations) {
-            (Some(volume), Some(engine)) => {
-                let backups = permguard_host::operations::backup::Backups::open(volume)
-                    .with_context(|| {
-                        format!("opening the backups on {}", volume.host().path().display())
-                    })?;
-                engine
-                    .recover(&backups)
-                    .context("recovering the backup mutations a crash left open")?;
-                let cut = backups
-                    .cut(time.now_secs())
-                    .context("aborting the backups a restart cut short")?;
-                if !cut.is_empty() {
-                    let recorded = backups.record_cut(engine, &cut, time.now_secs());
-                    tracing::warn!(
-                        event.name = "host.backup_cut",
-                        component = "server",
-                        backups = cut.len(),
-                        recorded,
-                        "a restart cut a prepared backup short: it is aborted"
-                    );
+                prunables = built.all.prunables();
+                let mut reads = built.all.reads();
+                for (decisions, events) in built.consumers.values() {
+                    prunables.push(Arc::clone(decisions) as _);
+                    prunables.push(Arc::clone(events) as _);
+                    reads = reads
+                        .with(Arc::clone(decisions) as _)
+                        .with(Arc::clone(events) as _);
                 }
-                Some(Arc::new(backups))
+                stream_reads = Some(Arc::new(reads));
+                Some(built)
+            }
+            None => None,
+        };
+        // Each space's streams, the consumers of each consuming space, and every producer of the
+        // Host together.
+        let (streams, space_streams, ingests) = match host_streams {
+            Some(built) => (
+                Some(Arc::new(built.all)),
+                built
+                    .spaces
+                    .into_iter()
+                    .map(|(space, served)| (space, Arc::new(served)))
+                    .collect::<std::collections::BTreeMap<_, _>>(),
+                built.consumers,
+            ),
+            None => (
+                None,
+                std::collections::BTreeMap::new(),
+                std::collections::BTreeMap::new(),
+            ),
+        };
+        // The memberships (WP-4.1): each space's own side, a Control Plane's the memberships it
+        // coordinates, a Data Plane's those it follows its Control Plane with
+        // (`req1-iam-community.md` Host Space Capabilities, Membership sides): its store in the
+        // space on the volume, rows keyed by its plane id on the shared backend, so a membership
+        // mutation a crash left open is resolved before anything reads it.
+        // A coordinator restored for disaster recovery on the shared backend re-anchors each
+        // membership's chain at its first revision since, as a volume's does (BUG-0199).
+        let restored = match &shared {
+            Some(shared) if volume.is_none() => {
+                permguard_host::restore::anchor(shared.restore.as_ref())
+                    .map_err(anyhow::Error::msg)
+                    .context("reading the restore of the shared backend")?
             }
             _ => None,
         };
-        let _ = retention_members.set(Arc::clone(&members));
-        // Retention deletes a day of an exported trail only once its seal is acknowledged
-        // (WP-5.9, owner decision).
-        audit_engine.gate_retention_with(Arc::new(
-            permguard_host::membership::egress::ExportFloor {
-                store: Arc::clone(&members),
-            },
+        let sides = permguard_host::membership::Sides::new(
+            placed
+                .iter()
+                .filter(|placed| permguard_host::membership::keeps_a_side(placed.space.kind()))
+                .map(|placed| {
+                    let plane_id = placed.space.plane_id();
+                    let store = match (&volume, &shared) {
+                        (Some(volume), _) => permguard_host::membership::Store::open(
+                            volume, plane_id,
+                        )
+                        .with_context(|| {
+                            format!(
+                                "opening the memberships of {} on {}",
+                                placed.space.identifier(),
+                                volume.root().display()
+                            )
+                        })?,
+                        (None, Some(shared)) => permguard_host::membership::Store::open_in(
+                            (shared.members)(plane_id),
+                            restored.clone(),
+                        )
+                        .with_context(|| {
+                            format!("opening the memberships of {}", placed.space.identifier())
+                        })?,
+                        (None, None) => {
+                            unreachable!("a process is on a volume or on a shared backend")
+                        }
+                    };
+                    Ok(permguard_host::membership::Side {
+                        space: placed.space.clone(),
+                        store,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?,
+        );
+        // A Control Plane's space follows none: it is its own `control` coordinator, so a remote
+        // one it held is ignored; every other space follows the one its configuration names, local
+        // or remote (iteration 05, decision C6; CL Memberships).
+        sides.hold_control_planes();
+        for side in sides.iter() {
+            // A member's leases are written once a backup barrier lowers, as the rings' maintenance
+            // waits: the snapshot holds the memberships it was inventoried with (BUG-0475).
+            if let Some(engine) = &file_mutations {
+                side.store.set_hold(Arc::new(engine.barrier()));
+            }
+            mutations
+                .recover(&permguard_host::membership::Memberships(&side.store))
+                .map_err(anyhow::Error::msg)
+                .with_context(|| {
+                    format!(
+                        "recovering the membership mutations of {} a crash left open",
+                        side.space.identifier()
+                    )
+                })?;
+            // No new invitation, enrollment or approval naming a tenant its fence does not serve
+            // (Tenants): the fences of the Control Plane whose side it is.
+            if let Some(gate) = fence_gates.get(&side.space.plane_id()) {
+                side.store.hold_fences(Arc::clone(gate));
+            }
+            // The Control Plane reads the Authority Plane's revocations for the memberships it
+            // coordinates: until its first successful read since this start, and past
+            // `revocation.max_staleness` with none since the last, nothing is admitted (the one
+            // rule of `membership::registration::revocations`).
+            if side.coordinates() {
+                // Every change of the memberships it coordinates is a security mutation of the
+                // Control Plane's space, replayed by `restore reconcile` (Restore and clone).
+                side.store
+                    .number_security(Arc::clone(&mutations), side.space.plane_id());
+                side.store.require_revocations(Arc::new(
+                    permguard_host::membership::registration::revocations::Freshness::new(
+                        config.revocation_max_staleness(),
+                    ),
+                ));
+            }
+        }
+        // Each side's space keeps its secrets by tenant (`req1-iam-community.md` Files on the
+        // volume, Secrets; Tenants on the volume): `spaces/<plane_id>/secrets/tenants/<tenant>/`
+        // on the volume, rows keyed by its plane id and tenant on the shared backend, sealed by
+        // the `file` custody's key-encryption key, bound to this Host. A Control Plane's space
+        // keeps there the zone root it mints per tenant, a Data Plane's the zone keys its Control
+        // Plane delivered to it.
+        let space_secrets: std::collections::BTreeMap<
+            permguard_host::spaces::PlaneId,
+            Arc<dyn permguard_host::secrets::SpaceSecrets>,
+        > = {
+            let sealer = match &shared {
+                Some(_) if volume.is_none() => Some(Arc::new(
+                    custodian
+                        .sealer(host_identity.host_id())
+                        .map_err(anyhow::Error::msg)
+                        .context("sealing the spaces' secrets")?,
+                )),
+                _ => None,
+            };
+            sides
+                .iter()
+                .map(|side| {
+                    let plane_id = side.space.plane_id();
+                    let secrets: Arc<dyn permguard_host::secrets::SpaceSecrets> =
+                        match (&volume, &shared, &sealer) {
+                            (Some(volume), ..) => Arc::new(
+                                permguard_host::secrets::files::FileSpaceSecrets::open(
+                                    volume, plane_id,
+                                )
+                                .with_context(|| {
+                                    format!("opening the secrets of {}", side.space.identifier())
+                                })?,
+                            ),
+                            (None, Some(shared), Some(sealer)) => {
+                                (shared.secrets)(Arc::clone(sealer), plane_id)
+                            }
+                            _ => unreachable!("a process is on a volume or on a shared backend"),
+                        };
+                    Ok((plane_id, secrets))
+                })
+                .collect::<Result<_>>()?
+        };
+        // Each Control Plane's space coordinates the zones of its tenants with the roots it keeps,
+        // at `operations.secrets.zone_key_version`, this Host the authority of their keys (WP-3.3).
+        let zone_key_version: permguard_host::secrets::KeyVersion = config
+            .secrets_zone_key_version()
+            .parse()
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        let coordinators: std::collections::BTreeMap<
+            permguard_host::spaces::PlaneId,
+            permguard_host::secrets::Coordinator,
+        > = sides
+            .coordinating()
+            .filter_map(|side| {
+                let plane_id = side.space.plane_id();
+                space_secrets.get(&plane_id).map(|secrets| {
+                    (
+                        plane_id,
+                        permguard_host::secrets::Coordinator::new(
+                            Arc::clone(secrets),
+                            host_identity.host_id(),
+                            zone_key_version,
+                        ),
+                    )
+                })
+            })
+            .collect();
+        for side in sides.coordinating() {
+            // The version keys are delivered at, what the member view compares a receipt with
+            // (BUG-0097).
+            side.store.hold_root_version(zone_key_version.get());
+        }
+        let members_joined: Arc<dyn permguard_host::authz::bootstrap::Joined> =
+            Arc::new(sides.clone());
+        // The Host's backups (WP-7.8). On a volume a prepare a restart cut short is aborted, and
+        // recorded: recovery first, so an ending a crash left open is judged on its own write,
+        // then what is still prepared is cut. On `postgresql-s3` the barrier is the Host's, kept
+        // in its database for every instance until its backup ends or it expires: a start
+        // records aborted what expired while no instance ran.
+        let backups: Option<Arc<dyn permguard_host::operations::backup::BackupStore>> =
+            match (&volume, &file_mutations, &shared) {
+                (Some(volume), Some(engine), _) => {
+                    let backups = permguard_host::operations::backup::Backups::open(volume)
+                        .with_context(|| {
+                            format!("opening the backups on {}", volume.host().path().display())
+                        })?;
+                    engine
+                        .recover(&backups)
+                        .context("recovering the backup mutations a crash left open")?;
+                    let cut = backups
+                        .cut(time.now_secs())
+                        .context("aborting the backups a restart cut short")?;
+                    if !cut.is_empty() {
+                        let recorded = backups.record_cut(engine, &cut, time.now_secs());
+                        tracing::warn!(
+                            event.name = "host.backup_cut",
+                            component = "server",
+                            backups = cut.len(),
+                            recorded,
+                            "a restart cut a prepared backup short: it is aborted"
+                        );
+                    }
+                    Some(Arc::new(permguard_host::operations::backup::OnVolume::new(
+                        Arc::new(backups),
+                        Arc::clone(engine),
+                    )))
+                }
+                (None, None, Some(shared)) => {
+                    let backups = (shared.backups)(Arc::clone(&mutations));
+                    if let Some(ended) = backups.expire(time.now_secs()) {
+                        tracing::warn!(
+                            event.name = "host.backup_cut",
+                            component = "server",
+                            backup = %ended.backup,
+                            "a prepared backup's barrier expired with no instance to end it: it is \
+                             aborted"
+                        );
+                    }
+                    Some(backups)
+                }
+                _ => None,
+            };
+        let _ = retention_members.set(sides.clone());
+        // What the Audit Plane acknowledged of the Host's trails, kept by the Host (Audit Plane,
+        // Kept first): `host/shipped.cbor` on a volume, a row of the shared state on
+        // `postgresql-s3`. Retention deletes a day only once its seal is acknowledged (Audit
+        // Plane, Retention), and the audit watch measures the trails against it.
+        let shipped_store: Arc<dyn permguard_host::audit::ship::ShippedStore> =
+            match (&volume, &shared) {
+                (Some(volume), _) => Arc::new(permguard_host::audit::ship::VolumeShipped::new(
+                    volume.root(),
+                )),
+                (None, Some(shared)) => Arc::clone(
+                    &shared
+                        .handle::<permguard_host::audit::ship::ShippedState>()
+                        .context("the shared backend keeps no audit.ship acknowledgements")?
+                        .0,
+                ),
+                (None, None) => unreachable!("a process is on a volume or on a shared backend"),
+            };
+        audit_engine.gate_retention_with(Arc::new(permguard_host::audit::ship::ShippedFloor {
+            engine: Arc::clone(&audit_engine),
+            shipped: Arc::clone(&shipped_store),
+        }));
+        // How far the trails stand behind the Audit Plane: the shipper tells it each
+        // acknowledgement (`ShipLag::acknowledged`), the objectives' pass measures it.
+        let ship_lag = Arc::new(permguard_host::audit::lag::ShipLag::new(
+            Arc::clone(&audit_engine),
+            Arc::clone(&shipped_store),
+            time.now_secs(),
         ));
         let keys: Option<Arc<dyn KeyManager>> = keys.map(|ring| ring as Arc<dyn KeyManager>);
         let operations_ring = keys.clone();
 
-        // Every issuer this deployment hosts, each with its own keys and trail, built once here. A
-        // plain single-issuer server has none and this is the empty registry.
-        let realms = self.realms_for(config)?;
-
-        // The same silent-key-change guard the server just passed, once per realm against its own
-        // witness — before any realm record is written, for the same reason.
-        for realm in realms.all() {
-            crate::witness::check_realm(versions, realm, None)?;
-        }
-
         record_build(&self.identity, config, self.server.name());
-        if let Some(deprecated) = crate::checkpoints::destination_deprecation(config) {
-            tracing::warn!(
-                event.name = "audit.destination_deprecated",
-                component = "host",
-                "{deprecated}"
-            );
-        }
 
         // Registered for exactly as long as the server runs. An app may serve more than once in a
         // process — a test certainly does — and a handler left behind by the previous run would be
@@ -2424,7 +3030,6 @@ impl Composition {
         let mut context = self
             .context(config, pseudonymizer.as_deref(), keys)
             .with_audit(audit.as_ref())
-            .with_realms(realms)
             // The operations the Planes declared of their own, which the Authority Plane in this
             // process lets a scope name (HX-6).
             .with_extension(Arc::new(self.plane_operations(config)));
@@ -2520,10 +3125,12 @@ impl Composition {
                             },
                         )?,
                     ),
+                    trail: Arc::clone(&audit_engine),
                 },
                 (None, Some(shared)) => AuthzStores {
                     bootstrap: Arc::clone(&shared.bootstrap),
                     held: Arc::clone(&shared.held),
+                    trail: Arc::clone(&audit_engine),
                 },
                 (None, None) => unreachable!("a process is on a volume or on a shared backend"),
             },
@@ -2531,19 +3138,184 @@ impl Composition {
             &mutations,
         )?;
         context = context.with_authenticator(authenticator);
+        // The platform record (`req1-iam-community.md` Platform Plane): every space reads the
+        // partition's Authority, Audit and Inventory Plane there, never from the configuration.
+        let platform = Arc::new(self.platform_record(
+            config,
+            volume.as_ref(),
+            shared.as_ref(),
+            &audit_engine,
+        )?);
+        // Every record names the Audit Plane the record held names when it is written
+        // (`req1-iam-community.md` Audit Plane, Bound): told again at each record the Host
+        // follows.
+        {
+            let engine = Arc::clone(&audit_engine);
+            platform.follow(Box::new(move |record| {
+                engine.name_audit_plane(record.audit().identifier.to_string());
+            }));
+        }
+        {
+            let trust = Arc::clone(&trust);
+            platform.follow(Box::new(move |record| {
+                let named = record.authority();
+                match trust.authority() {
+                    // The Authority Plane in this process is the partition's, or it is not this
+                    // Host's to trust: a record never names another (Platform Plane, Refresh).
+                    Some(held) if authority_host && held != named.identifier => {
+                        tracing::error!(
+                            event.name = "host.platform_authority_mismatch",
+                            component = "server",
+                            named = %named.identifier,
+                            in_process = %held,
+                            "the Authority Plane of this process is not the one the platform \
+                             record names: tokens are verified for the one in this process"
+                        );
+                    }
+                    _ if authority_host => {}
+                    _ => trust.announce(&named.issuer, &named.identifier),
+                }
+            }));
+        }
+        context =
+            context.with_extension(Arc::clone(&platform) as Arc<dyn std::any::Any + Send + Sync>);
+        // A restored Host: its Authority Plane issues no token toward an Audit or Inventory Plane
+        // until it has read the Platform Plane's document again (Changing the Audit Plane), and
+        // the Planes a `dr` restore left awaiting `restore reconcile` start not ready (Restore and
+        // clone): the marker `host/RESTORE` on a volume, a row of the Host's shared state on
+        // `postgresql-s3`.
+        let restored = match (&volume, &shared) {
+            (Some(volume), _) => {
+                use permguard_host::restore::RestoreStore as _;
+                permguard_host::restore::VolumeRestore(volume)
+                    .load()
+                    .map_err(|error| anyhow::anyhow!("{error}"))
+                    .with_context(|| {
+                        format!("reading the restore of {}", config.working_dir().display())
+                    })?
+            }
+            (None, Some(shared)) => shared
+                .restore
+                .load()
+                .map_err(anyhow::Error::msg)
+                .context("reading the restore of the shared backend")?,
+            (None, None) => unreachable!("a process is on a volume or on a shared backend"),
+        };
+        if let Some(restored) = &restored {
+            context = context.with_extension(Arc::new(permguard_host::restore::Restored(
+                restored.generation,
+            )));
+        }
+        // Who this Host and each Plane it runs are, from their attestations: what a token's `aud`
+        // must name for their listeners to admit it (One audience a Plane).
+        context = context.with_identifier(
+            permguard_core::server::HOST_IDENTIFIER,
+            host_attested.identifier.clone(),
+        );
+        for placed in &placed {
+            context = context.with_identifier(placed.key, placed.attested.identifier.clone());
+        }
+        // What the Audit Plane acknowledged of the Host's trails, and how far they stand behind
+        // it: the one store and the one measure the shipper and the audit watch share.
+        context = context.with_extension(Arc::new(permguard_host::audit::ship::ShippedState(
+            Arc::clone(&shipped_store),
+        )));
+        context =
+            context.with_extension(Arc::clone(&ship_lag) as Arc<dyn std::any::Any + Send + Sync>);
+        // Whether the Audit Plane witnessed a space's security mutations (Restore and clone,
+        // `witnessed`): read by every answer under `regulated`, which wakes the shipper
+        // (`ship_nudged`) and waits for the acknowledgement; an Audit Plane that is a space of this
+        // Host witnesses nothing.
+        let ship_nudged = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let witness = Arc::new(permguard_host::audit::witness::Witness::new(
+            Arc::clone(&audit_engine),
+            Arc::clone(&shipped_store),
+            Arc::clone(&platform),
+            config.assurance().profile() == permguard_core::assurance::AssuranceProfile::Regulated,
+            placed
+                .iter()
+                .map(|placed| placed.attested.identifier.clone())
+                .collect(),
+            {
+                let nudged = Arc::clone(&ship_nudged);
+                Arc::new(move || nudged.store(true, std::sync::atomic::Ordering::SeqCst))
+            },
+            permguard_host::audit::witness::BOUND,
+        ));
+        context =
+            context.with_extension(Arc::clone(&witness) as Arc<dyn std::any::Any + Send + Sync>);
+        // The spaces the Peer API serves, each by its attestation.
+        context = context.with_extension(Arc::new(permguard_host::attestation::PeerApiSpaces::of(
+            &space_attestations,
+        )));
+        // Every space's attestation, what a Plane proves who it is with.
+        context = context.with_extension(Arc::new(permguard_host::attestation::SpaceAttestations(
+            space_attestations.clone(),
+        )));
+        // The coordinators of this process, each published by its Plane once composed: the Host
+        // enrolls and registers at them in process (`registering`).
+        let in_process = Arc::new(
+            permguard_host::membership::registration::host::InProcess::new(
+                context
+                    .authenticator()
+                    .context("the process composes no authenticator")?,
+            ),
+        );
+        context =
+            context.with_extension(Arc::clone(&in_process) as Arc<dyn std::any::Any + Send + Sync>);
+        // The Audit and Inventory Planes of this process, each published by its module once
+        // composed: what the Peer API serves every other Host's shipping, reports and
+        // registrations at, by the token's `aud`.
+        let peer_planes = Arc::new(permguard_host::api::peer_planes::PeerServedPlanes::default());
+        context = context
+            .with_extension(Arc::clone(&peer_planes) as Arc<dyn std::any::Any + Send + Sync>);
+        // The decisions and events each space counts this boot, by tenant: what the Host's
+        // Inventory report carries as each tenant's usage (`reporting`).
+        let counted = Arc::new(permguard_host::inventory::Counted::default());
+        context =
+            context.with_extension(Arc::clone(&counted) as Arc<dyn std::any::Any + Send + Sync>);
+        // What each space holds, by tenant, each published by its Plane once composed and
+        // measured through its own stores on either backend: what the report carries as each
+        // tenant's zones and bytes (`reporting`).
+        let holdings = Arc::new(permguard_host::inventory::SpaceHoldings::default());
+        context =
+            context.with_extension(Arc::clone(&holdings) as Arc<dyn std::any::Any + Send + Sync>);
+        // The Control Plane each space follows, on its Peer API, each published by the Plane of
+        // its space once composed: the Host registers the space's keys there (`registering`).
+        let followed =
+            Arc::new(permguard_host::membership::registration::host::Followed::default());
+        context =
+            context.with_extension(Arc::clone(&followed) as Arc<dyn std::any::Any + Send + Sync>);
+        // The authorities the Authority Plane publishes, as this Host holds them: what proves a
+        // peer server to be the identifier expected (Who the server is).
+        context =
+            context.with_extension(Arc::clone(&trust) as Arc<dyn std::any::Any + Send + Sync>);
+        // The SVIDs' keys, read from the Workload API by the client library: what a space attested
+        // by an X.509-SVID signs its first-contact proof and its registrations with.
+        let svid_keys = self.svid_client.as_ref().map(|client| {
+            permguard_host::first_contact::SvidKeysOf(
+                Arc::clone(client) as Arc<dyn permguard_host::first_contact::SvidKeys>
+            )
+        });
+        if let Some(keys) = &svid_keys {
+            context = context.with_extension(Arc::new(keys.clone()));
+        }
         let bootstrap_principal = bootstrap
             .bootstrap()
             .context("reading the bootstrap commitment")?
             .map(|held| held.principal);
         // The Authority Plane this Host trusts, what each `control` relationship compares
         // (iteration 05, decision C7): held before any membership session is served.
-        members.hold_authority(Arc::clone(&trust));
-        // Where this Host is reached, as its discovery publishes it, for its coordinators
-        // (iteration 05, decisions C8 and I6).
-        members.hold_endpoints(permguard_host::membership::record::Endpoints::dialable(
-            permguard_core::planes::discovery::host_api_base(config),
-            permguard_core::planes::discovery::host_http_base(config),
-        ));
+        for side in sides.iter() {
+            side.store.hold_authority(Arc::clone(&trust));
+            // Where this Host is reached, as its discovery publishes it, for its coordinators
+            // (iteration 05, decisions C8 and I6).
+            side.store
+                .hold_endpoints(permguard_host::membership::record::Endpoints::dialable(
+                    permguard_core::planes::discovery::host_api_base(config),
+                    permguard_core::planes::discovery::host_http_base(config),
+                ));
+        }
 
         // The Host API facade (WP-2.5), when the deployment has a Host listener: the replay
         // journal on the volume, the grant store, every ring this process composes and the
@@ -2555,12 +3327,28 @@ impl Composition {
         // The handler of `policy.mirror` is the Control Plane's, which is composed after the task
         // sessions: they route to a slot it fills (WP-7.12). The watches' hub is shared the same
         // way, so a commit's hint reaches every watch of the ledger.
-        let mirror_slot = Arc::new(permguard_host::membership::task::Deferred::default());
-        // The same slot serves the local task of a Host running both Planes (WP-7.7).
-        let local_mirror_slot = Arc::clone(&mirror_slot);
+        // Each Control Plane's space its own slot: its side's task sessions route to it.
+        let slots_of = || {
+            sides
+                .coordinating()
+                .map(|side| {
+                    (
+                        side.space.plane_id(),
+                        Arc::new(permguard_host::membership::task::Deferred::default()),
+                    )
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let mirror_slots = slots_of();
+        // The slot of the one Control Plane of a Host serves the local task of a Host running
+        // both Planes (WP-7.7).
+        let local_mirror_slot = match mirror_slots.values().collect::<Vec<_>>().as_slice() {
+            [only] => Some(Arc::clone(only)),
+            _ => None,
+        };
         // And `events.import`'s, which the Control Plane serves from the event consumer
         // (WP-6.2c1).
-        let import_slot = Arc::new(permguard_host::membership::task::Deferred::default());
+        let import_slots = slots_of();
         let watch_hub = Arc::new(permguard_host::membership::watch::Hub::default());
         // On a backend other instances share, a hint published here reaches the watches they
         // hold, and theirs the ones held here (WP-28.4); the listening lasts as the Host serves.
@@ -2573,35 +3361,57 @@ impl Composition {
             });
         // On a backend other instances share, a batch a consumer here acknowledges wakes the tails
         // waiting on them, and theirs the ones waiting here (iteration 04, WP-33.2).
-        let _arrivals = match (&shared, &ingests) {
-            (Some(shared), Some((decisions, events))) => shared
-                .handle::<permguard_host::composition::ArrivalsRelayed>()
-                .map(|relayed| {
+        let _arrivals: Vec<_> = match &shared {
+            Some(shared) => ingests
+                .values()
+                .filter_map(|(decisions, events)| {
+                    let relayed =
+                        shared.handle::<permguard_host::composition::ArrivalsRelayed>()?;
                     let relay = Arc::clone(&relayed.0);
                     decisions.add_relay(Arc::new(move || relay.send("decisions")));
                     let relay = Arc::clone(&relayed.0);
                     events.add_relay(Arc::new(move || relay.send("events")));
                     let (decisions, events) = (Arc::clone(decisions), Arc::clone(events));
-                    relayed.0.listen(Box::new(move |stream| match stream {
+                    Some(relayed.0.listen(Box::new(move |stream| match stream {
                         "decisions" => decisions.heard(),
                         "events" => events.heard(),
                         _ => {}
-                    }))
-                }),
-            _ => None,
+                    })))
+                })
+                .collect(),
+            None => Vec::new(),
         };
-        // The coordinator side of the re-pin pass, with the Host API's member side (WP-4.5).
+        // The coordinating sides, whose silent members the dormancy pass suspends (WP-4.6).
         let mut local_shipper: Option<Arc<permguard_host::membership::local::LocalShipping>> = None;
-        let mut repinning_coordinator: Option<
-            Arc<permguard_host::membership::service::Coordinating>,
-        > = None;
+        let mut coordinating_sides: Vec<Arc<permguard_host::membership::service::Coordinating>> =
+            Vec::new();
+        // The open task sessions of each Control Plane's space: what its registrar reads to tell
+        // another boot beside a live session (Key registration, SEC-007).
+        let mut live_sessions = std::collections::BTreeMap::new();
+        // The Control Plane each Data Plane's space follows, `dataPlane.control` of its own entry:
+        // the entry's configuration, one of a list as well as the only one.
+        let followed_of = |space: &permguard_host::spaces::Space| -> Result<
+            Option<permguard_core::planes::settings::FollowedControl>,
+        > {
+            match placed
+                .iter()
+                .find(|placed| placed.space.plane_id() == space.plane_id())
+            {
+                Some(placed) if space.kind() == permguard_core::identifier::Kind::DataPlane => {
+                    permguard_core::planes::settings::followed_control(&placed.attested.config)
+                }
+                _ => Ok(None),
+            }
+        };
         // A member opens every session, so it needs no listener to be one (`1-architecture/3`, A
         // member with no listener): a Host embedded in an application composes the same membership
-        // side with no ingress, when the Host listener's TLS block names the client identity it
-        // dials out with. A served Host composes it beside its listener, as before.
-        let dials_out =
-            config.is_embedded() && config.admin_tls().is_some_and(|tls| tls.is_mutual());
-        if config.admin_addr().is_some() || dials_out {
+        // side with no ingress when one of its Data Planes follows a Control Plane, each session
+        // showing that space's attestation. A served Host composes it beside its listener.
+        let dials_out = config.is_embedded()
+            && placed.iter().try_fold(false, |follows, placed| {
+                followed_of(&placed.space).map(|followed| follows || followed.is_some())
+            })?;
+        if config.admin_addr().is_some() || config.peer_addr().is_some() || dials_out {
             use permguard_host::api::{Assurance, Composition, Effective, HostApi};
 
             let (replay, truncated): (Arc<dyn permguard_host::api::replay::ReplayStore>, u64) =
@@ -2639,30 +3449,6 @@ impl Composition {
                 recovered_truncated_bytes = truncated,
                 "the replay journal is open"
             );
-            // The peers a session accepts: the configured pins and the memberships' (WP-4.1).
-            let seen: Arc<dyn permguard_host::session::peers::SeenStore> =
-                match (&volume, &shared) {
-                    (Some(volume), _) => Arc::new(
-                        permguard_host::session::peers::files::FileSeen::open(volume)
-                            .with_context(|| {
-                                format!(
-                                    "opening the pinned peers on {}",
-                                    volume.host().path().display()
-                                )
-                            })?,
-                    ),
-                    (None, Some(shared)) => Arc::clone(&shared.seen),
-                    (None, None) => {
-                        unreachable!("a process is on a volume or on a shared backend")
-                    }
-                };
-            let peers = Arc::new(permguard_host::session::peers::Peers::new(
-                seen,
-                config.host_peers(),
-            ));
-            peers.with_source(
-                Arc::clone(&members) as Arc<dyn permguard_host::session::peers::PinSource>
-            );
             // The task contracts this Host registered: its own and those its selected Planes
             // declare (WP-4.4), so an approval names no task this Host cannot serve.
             let capabilities = self
@@ -2673,10 +3459,10 @@ impl Composition {
                     permguard_host::membership::Capabilities::host(),
                     |capabilities, (_, _, declaration)| capabilities.with_declared(&declaration),
                 );
-            // Without a coordinator root this Host serves no zone keys: it does not offer the
+            // Without a Control Plane's space this Host serves no zone keys: it does not offer the
             // coordinator's side of `zone.secrets`, so an approval naming it is refused
             // `task_unserved` instead of signing a task nothing can deliver (BUG-0096).
-            let capabilities = if coordinator.is_none() {
+            let capabilities = if coordinators.is_empty() {
                 use permguard_host::membership::record::TaskType;
                 capabilities.without(TaskType::ZoneSecrets, TaskType::ZoneSecrets.provider())
             } else {
@@ -2693,144 +3479,179 @@ impl Composition {
             );
             // The open task sessions, shared by the PeerChannel and the sessions route. A contract
             // the Planes declared answers `not_served_yet` until its package registers the handler
-            // (WP-4.4, owner decision).
-            // The Host serves `zone.secrets` itself once it holds a coordinator root (WP-4.7).
-            let handlers = match coordinator.clone() {
-                Some(coordinator) => permguard_host::membership::task::TaskHandlers::default()
-                    .register(
-                        permguard_host::membership::record::TaskType::ZoneSecrets,
-                        permguard_host::membership::zone::VERSION,
-                        Arc::new(permguard_host::membership::zone::ZoneSecrets {
-                            coordinator,
-                            store: Arc::clone(&members),
-                            time: Arc::clone(&time),
-                        }),
-                    )
-                    .map_err(|error| anyhow::anyhow!("{error}"))?,
-                None => permguard_host::membership::task::TaskHandlers::default(),
-            };
-            // The Host keeps the checkpoints its members export (WP-5.9).
-            let handlers = handlers
-                .register(
-                    permguard_host::membership::record::TaskType::AuditCheckpoints,
-                    permguard_host::membership::egress::VERSION,
-                    Arc::new(permguard_host::membership::egress::AuditCheckpoints {
-                        store: Arc::clone(&members),
-                        time: Arc::clone(&time),
-                    }),
-                )
-                .map_err(|error| anyhow::anyhow!("{error}"))?;
-            // The ship tasks' ingest, on the stream engine's consumers (WP-5.3).
-            let handlers = match ingests.clone() {
-                Some((decisions, events)) => handlers
-                    .register(
-                        permguard_host::membership::record::TaskType::DecisionsShip,
-                        permguard_stream::engine::ingest::VERSION,
-                        Arc::new(permguard_stream::engine::ingest::Ingest {
-                            zones: catalog.clone().map(|catalog| {
-                                Arc::new(permguard_stream::engine::ingest::CatalogZones(catalog))
-                                    as Arc<dyn permguard_stream::engine::ingest::KnownZones>
-                            }),
-                            consumer: decisions,
-                            pins: Arc::clone(&members)
-                                as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
-                        }),
-                    )
-                    .and_then(|handlers| {
-                        handlers.register(
-                            permguard_host::membership::record::TaskType::EventsShip,
-                            permguard_stream::engine::ingest::VERSION,
-                            Arc::new(permguard_stream::engine::ingest::Ingest {
-                                zones: catalog.clone().map(|catalog| {
-                                    Arc::new(permguard_stream::engine::ingest::CatalogZones(
-                                        catalog,
-                                    ))
-                                        as Arc<dyn permguard_stream::engine::ingest::KnownZones>
-                                }),
-                                consumer: events,
-                                pins: Arc::clone(&members)
-                                    as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
+            // (WP-4.4, owner decision). Each Control Plane's space its own: its handlers, its
+            // slots and its sessions, over its own side of the memberships (Host Space
+            // Capabilities, Membership sides).
+            let mut coordinating_spaces = Vec::new();
+            let mut tasks_of = std::collections::BTreeMap::new();
+            for side in sides.coordinating() {
+                let plane_id = side.space.plane_id();
+                // The keys this space's members registered here: what their batches and
+                // checkpoints verify under (Key registration).
+                let member_keys: Arc<dyn permguard_host::composition::MemberKeys> =
+                    registration_slots
+                        .get(&plane_id)
+                        .map(|(_, slot)| Arc::clone(slot) as _)
+                        .with_context(|| {
+                            format!("no registrations composed for {}", side.space.identifier())
+                        })?;
+                // The tenant fences of the Control Plane whose side this is.
+                let fences = fence_gates.get(&plane_id).cloned().with_context(|| {
+                    format!("no tenant fences composed for {}", side.space.identifier())
+                })?;
+                // The Host serves `zone.secrets` itself, each Control Plane's space with the zone
+                // roots it keeps by tenant (WP-4.7).
+                let handlers = match coordinators.get(&plane_id).cloned() {
+                    Some(coordinator) => permguard_host::membership::task::TaskHandlers::default()
+                        .register(
+                            permguard_host::membership::record::TaskType::ZoneSecrets,
+                            permguard_host::membership::zone::VERSION,
+                            Arc::new(permguard_host::membership::zone::ZoneSecrets {
+                                coordinator,
+                                store: Arc::clone(&side.store),
+                                time: Arc::clone(&time),
+                                fences,
                             }),
                         )
+                        .map_err(|error| anyhow::anyhow!("{error}"))?,
+                    None => permguard_host::membership::task::TaskHandlers::default(),
+                };
+                // The ship tasks' ingest, on this space's consumers (WP-5.3).
+                let handlers = match (ingests.get(&plane_id), run_receipts.get(&plane_id)) {
+                    (Some((decisions, events)), Some(receipts)) => handlers
+                        .register(
+                            permguard_host::membership::record::TaskType::DecisionsShip,
+                            permguard_stream::engine::ingest::VERSION,
+                            Arc::new(permguard_stream::engine::ingest::Ingest {
+                                receipt: Some(Arc::clone(receipts)
+                                    as Arc<dyn permguard_host::composition::RunReceipt>),
+                                consumer: Arc::clone(decisions),
+                                keys: Arc::clone(&member_keys),
+                            }),
+                        )
+                        .and_then(|handlers| {
+                            handlers.register(
+                                permguard_host::membership::record::TaskType::EventsShip,
+                                permguard_stream::engine::ingest::VERSION,
+                                Arc::new(permguard_stream::engine::ingest::Ingest {
+                                    receipt: Some(Arc::clone(receipts)
+                                        as Arc<dyn permguard_host::composition::RunReceipt>),
+                                    consumer: Arc::clone(events),
+                                    keys: Arc::clone(&member_keys),
+                                }),
+                            )
+                        })
+                        .map_err(|error| anyhow::anyhow!("{error}"))?,
+                    _ => handlers,
+                };
+                let handlers = match (mirror_slots.get(&plane_id), import_slots.get(&plane_id)) {
+                    (Some(mirror), Some(import)) => handlers
+                        .register(
+                            permguard_host::membership::record::TaskType::PolicyMirror,
+                            1,
+                            Arc::clone(mirror)
+                                as Arc<dyn permguard_host::membership::task::TaskHandler>,
+                        )
+                        .and_then(|handlers| {
+                            handlers.register(
+                                permguard_host::membership::record::TaskType::EventsImport,
+                                permguard_host::membership::import::VERSION,
+                                Arc::clone(import)
+                                    as Arc<dyn permguard_host::membership::task::TaskHandler>,
+                            )
+                        })
+                        .map_err(|error| anyhow::anyhow!("{error}"))?,
+                    _ => handlers,
+                };
+                // On a backend other instances share, the open sessions are every instance's: the
+                // clone alarm meets an incarnation another instance holds (WP-28.4).
+                let live = shared
+                    .as_ref()
+                    .and_then(|shared| {
+                        shared.handle::<permguard_host::membership::task::SharedSessions>()
                     })
-                    .map_err(|error| anyhow::anyhow!("{error}"))?,
-                None => handlers,
-            };
-            let handlers = handlers
-                .register(
-                    permguard_host::membership::record::TaskType::PolicyMirror,
-                    1,
-                    Arc::clone(&mirror_slot)
-                        as Arc<dyn permguard_host::membership::task::TaskHandler>,
-                )
-                .and_then(|handlers| {
-                    handlers.register(
-                        permguard_host::membership::record::TaskType::EventsImport,
-                        permguard_host::membership::import::VERSION,
-                        Arc::clone(&import_slot)
-                            as Arc<dyn permguard_host::membership::task::TaskHandler>,
-                    )
-                })
-                .map_err(|error| anyhow::anyhow!("{error}"))?;
-            // On a backend other instances share, the open sessions are every instance's: the clone
-            // alarm meets an incarnation another instance holds (WP-28.4).
-            let live = shared
-                .as_ref()
-                .and_then(|shared| {
-                    shared.handle::<permguard_host::membership::task::SharedSessions>()
-                })
-                .map_or_else(Arc::default, |sessions| {
-                    Arc::new(permguard_host::membership::task::LiveSessions::shared(
-                        Arc::clone(&sessions.0),
-                    ))
+                    .map_or_else(Arc::default, |sessions| {
+                        Arc::new(permguard_host::membership::task::LiveSessions::shared(
+                            (sessions.0)(plane_id),
+                        ))
+                    });
+                let tasks = Arc::new(permguard_host::membership::task::Tasks {
+                    live,
+                    appraisal: Arc::new(appraisal.clone()),
+                    handlers,
+                    hub: Arc::clone(&watch_hub),
+                    // A member restarted while a cut path kept its old sessions open is refused
+                    // until the Host listener drops them, not taken for a clone (BUG-0411).
+                    clone_grace: config.limits().dead_peer_noticed_within(),
+                    ..permguard_host::membership::task::Tasks::default()
                 });
-            let tasks = Arc::new(permguard_host::membership::task::Tasks {
-                live,
-                appraisal: Arc::new(appraisal.clone()),
-                handlers,
-                hub: Arc::clone(&watch_hub),
-                // A member restarted while a cut path kept its old sessions open is refused until
-                // the Host listener drops them, not taken for a clone (BUG-0411).
-                clone_grace: config.limits().dead_peer_noticed_within(),
-                ..permguard_host::membership::task::Tasks::default()
-            });
-            // What a coordinator serves on a proven session: an enrollment, a manifest fetch, a
-            // revocation asked by its member, and its task sessions.
-            let coordinating = Arc::new(permguard_host::membership::service::Coordinating {
-                store: Arc::clone(&members),
-                mutations: Arc::clone(&mutations),
-                identity: Arc::clone(&host_identity),
-                keys: Arc::clone(&key_registry),
-                capabilities: capabilities.clone(),
-                time: Arc::clone(&time),
-                tasks: Arc::clone(&tasks),
-            });
-            // No ring of this Host activates a prepublished key before every membership pins its
-            // epoch (WP-4.5).
-            for ring in key_registry.rings() {
-                ring.set_gate(Arc::new(permguard_host::membership::repin::PinGate {
-                    store: Arc::clone(&members),
-                }));
+                tasks_of.insert(plane_id, Arc::clone(&tasks));
+                live_sessions.insert(plane_id, Arc::clone(&tasks.live));
+                // What a coordinator serves on a proven session: an enrollment, a manifest fetch,
+                // a revocation asked by its member, and its task sessions.
+                let coordinating = Arc::new(permguard_host::membership::service::Coordinating {
+                    space: side.space.clone(),
+                    store: Arc::clone(&side.store),
+                    mutations: Arc::clone(&mutations),
+                    identity: Arc::clone(&host_identity),
+                    keys: Arc::clone(&key_registry),
+                    capabilities: capabilities.clone(),
+                    time: Arc::clone(&time),
+                    tasks,
+                });
+                // The Hosts its Control Plane learns are revoked, suspended here.
+                if let Some(slot) = revocation_slots.get(&plane_id) {
+                    slot.fill(Arc::clone(&coordinating)
+                        as Arc<dyn permguard_host::composition::RevokedHosts>)
+                        .map_err(anyhow::Error::msg)?;
+                }
+                // The space as its Peer API routes a session to it by the token's `aud`: its
+                // registrations, its side of the memberships, and its attestation, what signs the
+                // first-contact proof each session opens with.
+                let registrations = registration_slots
+                    .get(&plane_id)
+                    .map(|(_, slot)| Arc::clone(slot))
+                    .with_context(|| {
+                        format!("no registrations composed for {}", side.space.identifier())
+                    })?;
+                let attesting = space_attestations
+                    .iter()
+                    .find(|attestation| attestation.space == Some(plane_id))
+                    .and_then(|attestation| {
+                        permguard_host::first_contact::Attesting::of(
+                            attestation,
+                            svid_keys.as_ref(),
+                        )
+                    })
+                    .with_context(|| {
+                        format!(
+                            "{} has no attestation to prove its identifier with in its sessions",
+                            side.space.identifier()
+                        )
+                    })?;
+                coordinating_spaces.push(permguard_host::session::CoordinatingSpace {
+                    identifier: side.space.identifier().clone(),
+                    plane_id,
+                    registrations,
+                    service: Arc::clone(&coordinating) as Arc<dyn permguard_host::session::Service>,
+                    attesting,
+                });
+                coordinating_sides.push(coordinating);
             }
-            repinning_coordinator = Some(Arc::clone(&coordinating));
             let session_context = permguard_host::session::Context {
-                identity: Arc::clone(&host_identity),
-                peers,
                 time: Arc::clone(&time),
-                declared_assurance: config.assurance().profile(),
                 audit: Some(Arc::clone(&audit_engine)),
                 metrics: context.metrics().clone(),
-                service: Some(coordinating as Arc<dyn permguard_host::session::Service>),
             };
-            // How this Host, as a member, reaches its coordinators: over the Host listener's own
-            // certificate, verifying them against its client CA; without one, a join is refused.
-            // The connection itself is an adapter's: without one composed, as without a
-            // certificate, this Host reaches no coordinator.
-            let connector = match &self.peer_connector {
-                Some(connect) => connect(config, &session_context)
-                    .context("building the peer client of the Host listener")?,
-                None => None,
-            };
+            // How this Host, as a member, reaches the Control Planes its spaces follow: each
+            // session with the token of the space it acts for. The connection itself is an
+            // adapter's: without one composed, this Host reaches no coordinator.
+            let connector = self
+                .peer_connector
+                .as_ref()
+                .map(|connect| connect(config, &context))
+                .transpose()
+                .context("building how this Host reaches the Control Planes its spaces follow")?;
             let api = HostApi::new(Composition {
                 authorization: Arc::clone(&authorization),
                 replay,
@@ -2866,11 +3687,13 @@ impl Composition {
                 mutations: Some(Arc::clone(&mutations)),
                 identity: Some(Arc::clone(&host_identity)),
                 time: Arc::clone(&time),
-                // Peer Host sessions (WP-2.3): the pinned peers and what the listener's
-                // configuration amounts to; the PeerChannel refuses when it serves none.
+                // Membership sessions: what the listener's configuration amounts to, the
+                // PeerChannel refusing when it serves none, and the Control Plane spaces a
+                // session reaches by its token's `aud`.
                 peer_sessions: permguard_host::api::sessions::PeerSessions {
                     report: config.peer_sessions(),
-                    context: Some(session_context.clone()),
+                    context: Some(session_context),
+                    spaces: coordinating_spaces,
                 },
                 // Every listener and what it demands of its clients (WP-2.11), as discovery
                 // publishes them.
@@ -2879,44 +3702,81 @@ impl Composition {
                     None => Vec::new(),
                 },
                 audit: Some(Arc::clone(&audit_engine)),
-                memberships: Some(Arc::new(permguard_host::api::members::MembershipService {
-                    store: Arc::clone(&members),
-                    capabilities: capabilities.clone(),
-                    connector,
-                    appraisal,
-                    live: Arc::clone(&tasks.live),
-                    // The streams a re-pin cuts over (WP-5.2).
-                    streams: streams.clone().map(|engine| {
-                        engine as Arc<dyn permguard_host::composition::StreamCutovers>
-                    }),
-                    // The batches its ship tasks deliver (WP-5.4).
-                    shipping: streams.clone().map(|engine| {
-                        engine as Arc<dyn permguard_host::composition::StreamShipping>
-                    }),
-                    // The origins' history its `events.import` tasks deliver, into the event
-                    // consumer, for the ledgers a shared consistency mode names (WP-6.2c2a).
-                    importing: ingests.as_ref().and_then(|(_, events)| {
-                        import_ledgers(config).map(|ledgers| {
-                            Arc::new(permguard_host::membership::member::import::Importing {
-                                engine: Arc::clone(events)
-                                    as Arc<dyn permguard_host::composition::StreamImport>,
-                                ledgers,
-                            })
-                        })
-                    }),
-                })),
+                // The membership side of each space: a Control Plane's coordinates, a Data
+                // Plane's follows its Control Plane (Host Space Capabilities, Membership sides).
+                memberships: sides
+                    .iter()
+                    .map(|side| {
+                        let plane_id = side.space.plane_id();
+                        let served = space_streams.get(&plane_id);
+                        Ok(Arc::new(permguard_host::api::members::MembershipService {
+                            space: side.space.clone(),
+                            // The Control Plane a Data Plane's side follows and joins.
+                            control: followed_of(&side.space)?,
+                            store: Arc::clone(&side.store),
+                            capabilities: capabilities.clone(),
+                            connector: connector.clone(),
+                            appraisal: appraisal.clone(),
+                            live: tasks_of
+                                .get(&plane_id)
+                                .map_or_else(Arc::default, |tasks| Arc::clone(&tasks.live)),
+                            // The batches its ship tasks deliver (WP-5.4).
+                            shipping: served.map(|engine| {
+                                Arc::clone(engine)
+                                    as Arc<dyn permguard_host::composition::StreamShipping>
+                            }),
+                            // The origins' history its `events.import` tasks deliver, into this
+                            // space's event consumer, for the ledgers a shared consistency mode
+                            // names (WP-6.2c2a).
+                            importing: ingests
+                                .get(&plane_id)
+                                .zip(import_receipts.get(&plane_id))
+                                .and_then(|((_, events), receipts)| {
+                                    import_ledgers(config).map(|ledgers| {
+                                        Arc::new(
+                                            permguard_host::membership::member::import::Importing {
+                                                engine: Arc::clone(events)
+                                                    as Arc<
+                                                        dyn permguard_host::composition::StreamImport,
+                                                    >,
+                                                ledgers,
+                                                receipt: Arc::clone(receipts)
+                                                    as Arc<dyn permguard_host::composition::RunReceipt>,
+                                            },
+                                        )
+                                    })
+                                }),
+                        }))
+                    })
+                    .collect::<Result<_>>()?,
             });
             let api = match stream_reads.clone() {
                 Some(reads) => api.with_streams(reads),
                 None => api,
             };
-            // The gaps of the history this Host imports, which an operator accepts (BUG-0128).
-            let api = match ingests.as_ref() {
-                Some((_, events)) => api.with_imports(
-                    Arc::clone(events) as Arc<dyn permguard_host::composition::StreamImport>
+            // The Audit and Inventory Planes of this Host, as its Peer API serves them.
+            let api = api.with_peer_planes(Arc::clone(&peer_planes));
+            // The spaces of this Host, what a call about a space's own key sets is checked against.
+            let api = api.with_spaces(
+                spaces
+                    .iter()
+                    .flat_map(std::collections::BTreeMap::values)
+                    .cloned()
+                    .collect(),
+            );
+            // Every stream the Host ships, judged by a drain, a reset and the shipping watch.
+            let api = match &streams {
+                Some(streams) => api.with_shipping(
+                    Arc::clone(streams) as Arc<dyn permguard_host::composition::StreamShipping>
                 ),
                 None => api,
             };
+            // The gaps of the history each space imports, which an operator accepts (BUG-0128).
+            let api = ingests.values().fold(api, |api, (_, events)| {
+                api.with_imports(
+                    Arc::clone(events) as Arc<dyn permguard_host::composition::StreamImport>
+                )
+            });
             // The volume a drain receipt names (TD-2).
             let api = match &volume {
                 Some(volume) => api.with_volume(volume.id(), volume.generation()),
@@ -2927,16 +3787,18 @@ impl Composition {
                 config.dual_control_approval_ttl(),
                 Arc::clone(&trust) as Arc<dyn permguard_host::authz::access_tokens::TokenStanding>,
             );
-            // The application-consistent snapshot's barrier (WP-7.8).
-            let api = api.with_backend(config.storage_backend());
-            let api = match (&backups, &file_mutations) {
-                (Some(backups), Some(engine)) => api.with_backups(
+            // The Authority Plane's Host identity an operator confirms (`host authority trust`).
+            let api = api.with_authority(Arc::clone(&trust));
+            // Each space's attestation (`permguard host attestation show`).
+            let api = api.with_attestations(space_attestations.clone());
+            // The application-consistent snapshot's barrier (WP-7.8), on either backend.
+            let api = match &backups {
+                Some(backups) => api.with_backups(
                     Arc::clone(backups),
-                    Arc::clone(engine),
                     config.backup_recovery_key_id().map(str::to_owned),
                     config.backup_encryption_profile().map(str::to_owned),
                 ),
-                _ => api,
+                None => api,
             };
             // A Host running both Planes ships its Data Plane's decisions and events to its own
             // Control Plane through local tasks, verified under its own `data.attest`: what the
@@ -2950,43 +3812,47 @@ impl Composition {
                     .collect();
                 selected.contains(&"control") && selected.contains(&"data")
             };
-            let local_shipping = match (both_planes, &streams, &ingests, &data_signing_keys) {
-                (true, Some(engine), Some((decisions, events)), Some(data_attest)) => {
-                    let pins = Arc::new(permguard_stream::engine::ingest::LocalPins {
-                        ring: Arc::clone(data_attest),
-                    });
-                    Some(Arc::new(
-                        permguard_host::membership::local::LocalShipping::new(
-                            Arc::clone(engine)
-                                as Arc<dyn permguard_host::composition::StreamShipping>,
-                            Arc::clone(engine)
-                                as Arc<dyn permguard_host::composition::StreamCutovers>,
-                            Arc::new(permguard_stream::engine::ingest::Ingest {
-                                zones: catalog.clone().map(|catalog| {
-                                    Arc::new(permguard_stream::engine::ingest::CatalogZones(
-                                        catalog,
-                                    ))
-                                        as Arc<dyn permguard_stream::engine::ingest::KnownZones>
+            // A Host running one of each: a Data Plane beside several Control Planes follows one
+            // of them through a membership of its own space, never a local task.
+            let local_shipping = match (
+                both_planes,
+                control_spaces.as_slice(),
+                data_spaces.as_slice(),
+                &data_signing_keys,
+            ) {
+                (true, [control], [data], Some(data_attest)) => match (
+                    space_streams.get(data),
+                    ingests.get(control),
+                    run_receipts.get(control),
+                ) {
+                    (Some(engine), Some((decisions, events)), Some(receipts)) => {
+                        let keys: Arc<dyn permguard_host::composition::MemberKeys> =
+                            Arc::new(permguard_host::membership::local::LocalKeys {
+                                ring: Arc::clone(data_attest),
+                            });
+                        Some(Arc::new(
+                            permguard_host::membership::local::LocalShipping::new(
+                                Arc::clone(engine)
+                                    as Arc<dyn permguard_host::composition::StreamShipping>,
+                                Arc::new(permguard_stream::engine::ingest::Ingest {
+                                    receipt: Some(Arc::clone(receipts)
+                                        as Arc<dyn permguard_host::composition::RunReceipt>),
+                                    consumer: Arc::clone(decisions),
+                                    keys: Arc::clone(&keys),
                                 }),
-                                consumer: Arc::clone(decisions),
-                                pins: Arc::clone(&pins)
-                                    as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
-                            }),
-                            Arc::new(permguard_stream::engine::ingest::Ingest {
-                                zones: catalog.clone().map(|catalog| {
-                                    Arc::new(permguard_stream::engine::ingest::CatalogZones(
-                                        catalog,
-                                    ))
-                                        as Arc<dyn permguard_stream::engine::ingest::KnownZones>
+                                Arc::new(permguard_stream::engine::ingest::Ingest {
+                                    receipt: Some(Arc::clone(receipts)
+                                        as Arc<dyn permguard_host::composition::RunReceipt>),
+                                    consumer: Arc::clone(events),
+                                    keys,
                                 }),
-                                consumer: Arc::clone(events),
-                                pins: pins as Arc<dyn permguard_stream::engine::ingest::StreamPins>,
-                            }),
-                            host_identity.host_id(),
-                            Arc::clone(data_attest),
-                        ),
-                    ))
-                }
+                                host_identity.host_id(),
+                                Arc::clone(data_attest),
+                            ),
+                        ))
+                    }
+                    _ => None,
+                },
                 _ => None,
             };
             let api = match local_shipping.clone() {
@@ -3009,8 +3875,188 @@ impl Composition {
             Some(recorder.clone()),
         )));
         let _ticking = crate::time::tick(Arc::clone(&time));
-        // The ended days a stopped process left unsealed, sealed now and every hour after.
-        let _sweeping = crate::checkpoints::sweep(Arc::clone(&audit_engine), jobs.clone());
+        // The Host's attestation and its spaces', warned of near their end and recorded, then
+        // recorded once expired.
+        let _attesting = crate::attestation::watch(
+            self.attestations(config)?
+                .metered(context.metrics().clone()),
+            recorder.clone(),
+            Arc::clone(&time),
+        );
+        // The Host's work at the Audit and Inventory Plane its platform record names, in this
+        // process or on their Peer API: enrolled, its spaces' keys registered, its trails shipped
+        // and its report sent; and each Data Plane's keys registered at the Control Plane it
+        // follows. At once each is reached, then every `audit.ship_interval` and
+        // `inventory.report_interval`, with the record held while the Platform Plane is
+        // unreachable. An embedded Host publishes no coordinator of its own, its Planes being
+        // facades its application calls (D-584): it runs the pass when its Data Plane follows a
+        // Control Plane, as a member registers there before any session, and when its record names
+        // an Audit or Inventory Plane in another process, which it reaches on its Peer API as a
+        // server Host does; one its application composes beside it is a facade, registered
+        // nowhere.
+        let peers = self
+            .shared_peers
+            .as_ref()
+            .map(|reach| reach(config, &context))
+            .transpose()
+            .context("building how this Host reaches its Audit and Inventory Plane")?;
+        let local: Vec<permguard_core::identifier::Identifier> = if config.is_embedded() {
+            placed
+                .iter()
+                .map(|placed| placed.attested.identifier.clone())
+                .filter(|identifier| {
+                    matches!(
+                        identifier.kind(),
+                        permguard_core::identifier::Kind::AuditPlane
+                            | permguard_core::identifier::Kind::InventoryPlane
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if config.is_embedded() && peers.is_none() {
+            embedded_reaches_its_shared_planes(&platform, &local, context.health())?;
+        }
+        let ships = !config.is_embedded() || peers.is_some();
+        // How many spaces the registering pass registered at the Control Plane each follows: what
+        // a join at start waits for (SEC-002).
+        let (at_control_planes, registered_at_control) = tokio::sync::watch::channel(0_usize);
+        let registering = (ships || dials_out)
+        .then(|| -> Result<crate::registering::Driven> {
+            use crate::registering::{Driving, Registers};
+            use permguard_host::membership::registration::host::Registrant;
+            let store: Arc<dyn permguard_host::membership::registration::host::RegisteredStore> =
+                match (&volume, &shared) {
+                    (Some(volume), _) => Arc::new(
+                        permguard_host::membership::registration::store::VolumeRegistered::new(
+                            volume.root(),
+                        ),
+                    ),
+                    (None, Some(shared)) => {
+                        shared
+                            .handle::<permguard_host::membership::registration::store::SharedRegistrations>()
+                            .context("the shared backend keeps no registrations of the Host")?
+                            .host
+                            .clone()
+                    }
+                    (None, None) => {
+                        unreachable!("a process is on a volume or on a shared backend")
+                    }
+                };
+            // A space registers its own sets, the Host its operations ring.
+            let ring = |space: Option<permguard_host::spaces::PlaneId>,
+                        id: permguard_host::composition::RingId| {
+                match space {
+                    Some(space) => space_rings
+                        .iter()
+                        .find(|(held, ring, _)| *held == space && *ring == id)
+                        .map(|(_, _, ring)| Arc::clone(ring)),
+                    None => host_operations
+                        .as_ref()
+                        .filter(|_| id == permguard_host::composition::HOST_OPERATIONS)
+                        .cloned(),
+                }
+            };
+            let spaces = space_attestations
+                .iter()
+                .filter_map(|attestation| {
+                    Registers::of(
+                        attestation
+                            .space
+                            .map_or(Registrant::Host, Registrant::Space),
+                        attestation.identifier.clone(),
+                        permguard_host::first_contact::Attesting::of(
+                            attestation,
+                            svid_keys.as_ref(),
+                        ),
+                        &ring,
+                    )
+                })
+                .collect();
+            Ok(crate::registering::drive(Driving {
+                identity: Arc::clone(&host_identity),
+                store,
+                jobs: jobs.clone(),
+                coordinators: Arc::clone(&in_process),
+                peers: peers.clone(),
+                platform: Arc::clone(&platform),
+                followed: Arc::clone(&followed),
+                spaces,
+                // The acknowledgements the Host keeps, the one store retention and the audit watch
+                // read: `host/shipped.cbor` on a volume, a row of the shared state on
+                // `postgresql-s3`.
+                local: local.clone(),
+                shipping: ships.then(|| crate::audit_ship::Shipped {
+                    shipping: permguard_host::audit::ship::Shipping::new(
+                        Arc::clone(&audit_engine),
+                        Arc::clone(&shipped_store),
+                        host_identity.host_id(),
+                    ),
+                    engine: Arc::clone(&audit_engine),
+                    host_id: host_identity.host_id(),
+                    metrics: context.metrics().clone(),
+                    lag: Arc::clone(&ship_lag),
+                    lifecycle: context.health().lifecycle().clone(),
+                    rollback: crate::audit_ship::Rollback::default(),
+                }),
+                nudged: Arc::clone(&ship_nudged),
+                reporting: space_attestations
+                    .iter()
+                    .find(|attestation| attestation.space.is_none())
+                    .filter(|_| ships)
+                    .map(|host| {
+                        crate::reporting::Reporting::new(
+                            host.identifier.clone(),
+                            host_identity.host_id(),
+                            host_identity.boot_id(),
+                            config.peer_public_url(),
+                            placed
+                                .iter()
+                                .map(|placed| crate::reporting::Space {
+                                    plane_id: placed.space.plane_id(),
+                                    identifier: placed.attested.identifier.clone(),
+                                    endpoint: config
+                                        .planes()
+                                        .iter()
+                                        .find(|plane| plane.id().as_str() == placed.attested.plane)
+                                        .and_then(|plane| {
+                                            permguard_core::planes::discovery::advertised(
+                                                &placed.attested.config,
+                                                plane,
+                                            )
+                                        })
+                                        // A listener without TLS is reached from nowhere but
+                                        // its own loopback: reported absent, as one not
+                                        // reachable from outside (Inventory Plane, Endpoints).
+                                        .filter(|url| url.starts_with("https://")),
+                                    component: placed.key.to_owned(),
+                                })
+                                .collect(),
+                            sides.clone(),
+                            Arc::clone(&counted),
+                            context.health().lifecycle().clone(),
+                            Arc::clone(&holdings),
+                            context.metrics().clone(),
+                        )
+                    }),
+                every: config.audit_ship_interval(),
+                report_every: config.inventory_report_interval(),
+                time: Arc::clone(&time),
+                at_control_planes,
+                lifecycle: context.health().lifecycle().clone(),
+                metrics: context.metrics().clone(),
+            }))
+        })
+        .transpose()?;
+        // Every trail checkpointed now and every `audit.checkpoint_interval` after, a trail with
+        // nothing new with a silent checkpoint, and the ended days a stopped process left unsealed
+        // sealed with it.
+        let _sweeping = crate::checkpoints::sweep(
+            Arc::clone(&audit_engine),
+            jobs.clone(),
+            config.audit_checkpoint_interval(),
+        );
         // Readiness held while a measured lag or headroom is past its objective's margin (TS-5).
         let _objectives = crate::objectives::drive(
             objectives.clone(),
@@ -3042,6 +4088,11 @@ impl Composition {
                     .as_ref()
                     .filter(|api| api.ships_streams())
                     .map(Arc::clone),
+                audit: Some(Arc::clone(&ship_lag)),
+                audit_enforced: config
+                    .assurance()
+                    .requires(permguard_core::assurance::Control::AuditExternalCheckpoints)
+                    .then(|| config.audit_ship_max_lag()),
             },
         );
         // Readiness held while free space is at the emergency floor; the quota measured and reported.
@@ -3065,115 +4116,136 @@ impl Composition {
             Arc::clone(&time),
             jobs.clone(),
         );
-        // The Authority Plane's key set and lists, fetched from `authority.endpoint`, else from
-        // `authority.url`, off the request path, when the Authority Plane runs in another process
-        // (`2-security/8` Keys and lists on a Plane), over the transport its scheme names. Beside
-        // it, the Authority Plane hands them over in-process.
-        let _authority = (!authority_host)
-            .then(|| {
-                [
-                    permguard_core::planes::settings::SETTING_AUTHORITY_ENDPOINT,
-                    permguard_core::planes::settings::SETTING_AUTHORITY_URL,
-                ]
-                .into_iter()
-                .find_map(|setting| {
-                    config
-                        .setting(setting)
-                        .map(str::trim)
-                        .filter(|url| !url.is_empty())
-                        .map(|url| url.trim_end_matches('/').to_owned())
+        // The Platform Plane's document, read into the platform record at once and every
+        // `platform.refresh`, and the Authority Plane's key set and lists it names, fetched off
+        // the request path when the Authority Plane runs in another process (`2-security/8` Keys
+        // and lists on a Plane). Beside it, the Authority Plane hands them over in-process.
+        let _platform_client = {
+            let refresh = self.authority_refresh.as_ref().context(
+                "this composition has no client to read the Platform Plane's document with: \
+                 every Host reads it",
+            )?;
+            let named = config
+                .platform()
+                .context("`platform` names no Platform Plane")?;
+            refresh(
+                Arc::clone(&trust),
+                AuthoritySource {
+                    platform: Arc::clone(&platform),
+                    url: named.url().trim_end_matches('/').to_owned(),
+                    // Relative to the volume, as every TLS path of the configuration is.
+                    anchor: config.resolve(named.anchor()),
+                    platform_refresh: config.platform_refresh(),
+                    refresh: config.revocation_refresh(),
+                    fetch_authority: !authority_host,
+                },
+                AuthorityObserving {
+                    health: context.health().clone(),
+                    metrics: context.metrics().clone(),
+                    time: Arc::clone(&time),
+                },
+            )?
+        };
+        // Members silent past their thresholds suspended, then revoked (WP-4.6).
+        let _dormancy = (!coordinating_sides.is_empty())
+            .then(|| crate::dormancy::drive(coordinating_sides, jobs.clone()));
+        // A Data Plane's space whose `dataPlane.control` now names another Control Plane drops
+        // everything it kept of the cluster it left, before it serves, receives a zone key or
+        // joins (`req1-iam-community.md` Moving a Data Plane to another cluster, step 5): the join
+        // at start comes after this, toward the Control Plane named.
+        if let Some(api) = serving.as_ref() {
+            for side in sides.following() {
+                let plane_id = side.space.plane_id();
+                let cluster = permguard_host::composition::ClusterData {
+                    tenants: permguard_host::composition::TenantData::of_space(
+                        volume.as_ref().map(|volume| volume.root().to_path_buf()),
+                        side.space.clone(),
+                        space_secrets.get(&plane_id).cloned(),
+                    ),
+                    consumers: ingests
+                        .get(&plane_id)
+                        .map(|(decisions, events)| {
+                            vec![
+                                Arc::clone(decisions)
+                                    as Arc<dyn permguard_host::composition::StreamConsumerReads>,
+                                Arc::clone(events)
+                                    as Arc<dyn permguard_host::composition::StreamConsumerReads>,
+                            ]
+                        })
+                        .unwrap_or_default(),
+                };
+                api.leave_other_cluster(plane_id, &cluster)
+                    .map_err(|refusal| {
+                        anyhow::anyhow!(
+                            "{}",
+                            refusal.error().map(ToString::to_string).unwrap_or_default()
+                        )
+                    })
+                    .with_context(|| {
+                        format!(
+                            "dropping what `{}` kept of the cluster it left",
+                            side.space.identifier()
+                        )
+                    })?;
+            }
+        }
+        // The zone keys each side that follows a Control Plane is granted as a member, received
+        // and confirmed into its own space's secrets, under each key's tenant (WP-4.7).
+        let zone_keys: std::collections::BTreeMap<_, _> = sides
+            .following()
+            .filter_map(|side| {
+                let plane_id = side.space.plane_id();
+                space_secrets.get(&plane_id).map(|secrets| {
+                    let witnesses = match (&volume, &shared) {
+                        (Some(volume), _) => permguard_host::secrets::Witnesses::open(volume),
+                        (None, Some(shared)) => Ok(permguard_host::secrets::Witnesses::new(
+                            Arc::clone(&shared.witnesses),
+                        )),
+                        (None, None) => {
+                            unreachable!("a process is on a volume or on a shared backend")
+                        }
+                    };
+                    witnesses.map(|witnesses| {
+                        (
+                            plane_id,
+                            Arc::new(permguard_host::secrets::ZoneKeys::new(
+                                Arc::clone(secrets),
+                                witnesses,
+                            )),
+                        )
+                    })
                 })
             })
-            .flatten()
-            .map(|url| {
-                // The fetch is an adapter's: a composition that names an Authority Plane elsewhere
-                // and has no client to fetch its keys with would refuse every token, silently.
-                let refresh = self.authority_refresh.as_ref().context(
-                    "the configuration names an Authority Plane elsewhere, and this composition \
-                     has no client to fetch its key set and status lists with",
-                )?;
-                refresh(
-                    Arc::clone(&trust),
-                    AuthoritySource {
-                        url,
-                        // Relative to the volume, as every TLS path of the configuration is.
-                        ca: config
-                            .setting(permguard_core::planes::settings::SETTING_AUTHORITY_TLS_CA)
-                            .map(|path| config.resolve(path)),
-                        allow_http: config.assurance().profile()
-                            == permguard_core::assurance::AssuranceProfile::Development,
-                    },
-                    AuthorityObserving {
-                        health: context.health().clone(),
-                        metrics: context.metrics().clone(),
-                        time: Arc::clone(&time),
-                    },
-                )
-            })
-            .transpose()?;
-        if !authority_host
-            && config
-                .setting(permguard_core::planes::settings::SETTING_AUTHORITY_URL)
-                .is_none()
-        {
-            tracing::warn!(
-                event.name = "authz.authority_unset",
-                component = "server",
-                "no Authority Plane runs in this process and authority.url names none elsewhere: \
-                 every access token is refused, and only public grants and the bootstrap \
-                 principal act here"
-            );
-        }
-        // Members silent past their thresholds suspended, then revoked (WP-4.6).
-        let _dormancy = repinning_coordinator
-            .as_ref()
-            .map(|coordinating| crate::dormancy::drive(Arc::clone(coordinating), jobs.clone()));
-        // The zone keys this Host's memberships as a member grant, received and confirmed (WP-4.7).
-        let zone_keys = Arc::new(match (&volume, &shared) {
-            (Some(volume), _) => permguard_host::secrets::ZoneKeys::open(volume)
-                .context("opening the delivered zone keys")?,
-            (None, Some(shared)) => {
-                // Sealed by the `file` custody's key-encryption key, bound to this Host.
-                let sealer = custodian
-                    .sealer(host_identity.host_id())
-                    .map_err(anyhow::Error::msg)
-                    .context("sealing the delivered zone keys")?;
-                permguard_host::secrets::ZoneKeys::new(
-                    (shared.delivered)(Arc::new(sealer)),
-                    permguard_host::secrets::Witnesses::new(Arc::clone(&shared.witnesses)),
-                )
-            }
-            (None, None) => unreachable!("a process is on a volume or on a shared backend"),
-        });
+            .collect::<Result<_, _>>()
+            .context("opening the delivered zone keys")?;
         // The zone keys this Host's Planes use, read at each use (iteration 05, decision C11): those
-        // delivered to it as a member, reloaded at every zone pass, and for every purpose none
-        // delivered those its coordinator root derives (BUG-0344).
-        let zone_keyring = Arc::new(permguard_host::secrets::ZoneKeyring::default());
+        // delivered to each space as a member, reloaded at every zone pass, and for every purpose
+        // none delivered those the Control Plane's space of this Host derives, when it runs one
+        // (BUG-0344). Each space its own keyring (Host Space Capabilities, Secrets).
+        let own_coordinator = match coordinators.values().collect::<Vec<_>>().as_slice() {
+            [only] => Some((*only).clone()),
+            _ => None,
+        };
+        let zone_keyrings = crate::zone::Keyrings::of(&sides);
         let _receiving = serving.as_ref().map(|api| {
             crate::zone::drive(
                 Arc::clone(api),
-                Arc::clone(&zone_keys),
-                Arc::clone(&zone_keyring),
-                coordinator.clone(),
+                sides.clone(),
+                zone_keys.clone(),
+                zone_keyrings.clone(),
+                own_coordinator.clone(),
             )
         });
-        // A member joins the coordinator its configured invitation names, by itself (TD-5).
-        let _joining = match (config.host_join(), serving.as_ref()) {
-            (Some(join), Some(api)) => Some(crate::join::drive(
+        // Each Data Plane joins, at start, the Control Plane `dataPlane.control` names, inside the
+        // grants there (Memberships, step 2), once its space registered there (SEC-002), and only
+        // after it dropped what it kept of a cluster it left (step 5, above).
+        let _joining = match serving.as_ref() {
+            Some(api) => crate::join::drive(
                 Arc::clone(api),
-                join.clone(),
                 context.health().clone(),
-            )?),
-            (Some(_), None) if config.is_embedded() => bail!(
-                "host.join needs the client identity this Host dials out with: set \
-                 `admin.tls.cert`, `admin.tls.key` and `admin.tls.client_ca`; an embedded Host \
-                 binds no listener and joins through its membership side"
-            ),
-            (Some(_), None) => bail!(
-                "host.join needs this Host's listener (`admin.addr` and its TLS): the join is \
-                 made through its membership side"
-            ),
-            (None, _) => None,
+                registering.as_ref().map(|_| registered_at_control),
+            )?,
+            None => None,
         };
         // Streams an incomplete drain left are shipped again before the Host leaves Load
         // (WP-5.8, owner decision): one pass within the drain budget.
@@ -3196,55 +4268,17 @@ impl Composition {
         });
         drop(local_shipper);
         // A `shared-bounded` member imports on a pass its bound can meet, every half of it, and
-        // the re-pin pass leaves the import to it (BUG-0130).
+        // the membership pass leaves the import to it (BUG-0130).
         let shared_bounded =
             config.events_pull_mode() == permguard_core::config::Consistency::SharedBounded;
         let _importing = serving
             .as_ref()
             .filter(|_| shared_bounded)
             .map(|api| crate::imports::drive(Arc::clone(api), config.events_pull_max_staleness()));
-        let _repinning = match (repinning_coordinator, serving.as_ref()) {
-            (Some(coordinating), Some(api)) => Some(crate::repin::drive(
-                coordinating,
-                Arc::clone(api),
-                crate::repin::Egress {
-                    enforce: config
-                        .assurance()
-                        .requires(permguard_core::assurance::Control::AuditExternalCheckpoints),
-                    max_lag: config.audit_checkpoints_max_lag(),
-                },
-                !shared_bounded,
-                jobs.clone(),
-            )),
-            _ => None,
-        };
-        // Where the profile requires the checkpoints to leave the volume and nothing here can
-        // send them, the Host says so from the start (WP-5.9, after the review).
-        if _repinning.is_none()
-            && config
-                .assurance()
-                .requires(permguard_core::assurance::Control::AuditExternalCheckpoints)
-        {
-            context.health().lifecycle().degrade(
-                permguard_core::lifecycle::HOST,
-                "audit_egress",
-                "no Host listener composes a membership side: the audit checkpoints cannot leave \
-                 the volume",
-            );
-        }
-        // The version in force of every layout, as the start steps left them: a Plane reads those
-        // it declared (WP-6.2d).
-        // A backend with no volume lays nothing out: its schema is the database's, one version.
-        let laid_out: Vec<_> = match &volume {
-            Some(volume) => permguard_host::storage::migrate::status(volume)
-                .context("reading the layouts")?
-                .into_iter()
-                .map(|status| (status.manifest.subsystem, status.manifest.active.version))
-                .collect(),
-            None => Vec::new(),
-        };
+        let _passing = serving
+            .as_ref()
+            .map(|api| crate::memberships::drive(Arc::clone(api), !shared_bounded));
         let mut host = permguard_host::composition::Host::builder()
-            .layouts(laid_out)
             .audit(recorder)
             .authorization(authorization)
             .time(Arc::clone(&time))
@@ -3267,29 +4301,25 @@ impl Composition {
                 },
                 Arc::clone(&audit_engine) as Arc<dyn permguard_host::holds::trail::SecurityTrail>,
             )))
-            .task_slot(
-                permguard_host::membership::record::TaskType::PolicyMirror,
-                1,
-                mirror_slot,
-            )
-            .task_slot(
-                permguard_host::membership::record::TaskType::EventsImport,
-                permguard_host::membership::import::VERSION,
-                import_slot,
-            )
             .watch_hub(watch_hub);
-        if let Some(streams) = streams {
-            host = host.streams(streams);
+        // On a volume each stream lives in its space (Host Space Capabilities, Streams): the
+        // producers in each Data Plane's, the consumers in each Control Plane's, and only the
+        // Plane of that space reaches them; on a shared backend each Control Plane's consumers in
+        // its space alike.
+        for (space, served) in &space_streams {
+            host = host.space_streams(
+                *space,
+                Arc::clone(served) as Arc<dyn permguard_host::composition::StreamEngine>,
+            );
         }
-        // The zone keys this Host received as a member as its receipts stand now, and those its
-        // coordinator root derives for every purpose none delivered: a Data Plane keys with its
-        // coordinator's keys, so its records compare with that coordinator's (BUG-0344, DEC-0035).
-        // The zone pass reloads them at every change (iteration 05, decision C11), so a key
-        // received later serves at once.
-        members
-            .reload_zone_keys(&zone_keys, &zone_keyring, coordinator.as_ref())
+        // The zone keys each side received as a member as its receipts stand now, and those the
+        // Control Plane's space of this Host derives for every purpose none delivered: a Data
+        // Plane keys with its coordinator's keys, so its records compare with that coordinator's
+        // (BUG-0344, DEC-0035). The zone pass reloads them at every change (iteration 05,
+        // decision C11), so a key received later serves at once.
+        crate::zone::reload(&sides, &zone_keys, &zone_keyrings, own_coordinator.as_ref())
             .context("reading the delivered zone keys")?;
-        host = host.zone_keyring(Arc::clone(&zone_keyring));
+        host = host.zone_keyring(Arc::clone(&zone_keyrings.host));
         // The Host's own ring, for the one Plane artifact on it whose payload the Host writes, an
         // export manifest (WP-7.10): the composition refuses any other.
         if let Some(keys) = operations_ring {
@@ -3316,60 +4346,108 @@ impl Composition {
                  `control.attest` ring: its own ledgers cannot be verified, so it does not mirror them"
             );
         }
-        // The access tokens' ring rotates with the Host's other rings, and signs for the Authority
-        // Plane alone.
-        if let Some(keys) = authority_tokens_keys.clone() {
-            let keys: Arc<dyn KeyManager> = keys;
-            context = context.with_maintained_ring("authority-tokens", Arc::clone(&keys));
-            host = host.ring(permguard_host::composition::AUTHORITY_TOKENS, keys);
-        }
         host = host.authority_trust(Arc::clone(&trust));
         if let Some(volume) = &volume {
             host = host.volume(volume);
         }
-        if let Some(keys) = control_signing_keys {
-            let keys: Arc<dyn KeyManager> = keys;
-            context = context.with_maintained_ring("control-signing", Arc::clone(&keys));
-            host = host.ring(permguard_host::composition::CONTROL_ATTEST, keys);
+        // Each Plane's space, from the Host's registry: every handle a Plane is given acts in it.
+        for (plane, space) in spaces.iter().flatten() {
+            host = host.space(*plane, space.clone());
         }
-        // Each Plane's own rings rotate with the Host's, and sign for that Plane alone.
-        for (ring, keys) in plane_rings {
+        // Each space's key sets rotate with the Host's other rings, and sign for the Plane of that
+        // space alone.
+        for (plane_id, ring, keys) in space_rings {
             let keys: Arc<dyn KeyManager> = keys;
-            context = context.with_maintained_ring(ring.as_str(), Arc::clone(&keys));
-            host = host.ring(ring, keys);
+            context = context.with_maintained_ring(
+                permguard_host::keys::ring::in_space(plane_id, ring.as_str()),
+                Arc::clone(&keys),
+            );
+            host = host.space_ring(plane_id, ring, keys);
         }
-        if let Some(keys) = data_signing_keys {
-            let keys: Arc<dyn KeyManager> = keys;
-            context = context.with_maintained_ring("data-signing", Arc::clone(&keys));
-            host = host.ring(permguard_host::composition::DATA_ATTEST, keys);
-        }
-        // The member side of `policy.mirror` too (WP-7.2a): the Data Plane's mirror round opens
-        // its task sessions through it, and the local task's beside them (WP-7.7).
-        let members = serving
-            .as_ref()
-            .map(|api| Arc::clone(api) as Arc<dyn permguard_host::composition::MirrorTasks>);
-        let mirror_tasks = match local_mirror {
-            Some(control_attest) => Some(Arc::new(
-                permguard_host::membership::local::LocalMirrors::new(
-                    members,
-                    host_identity.host_id(),
-                    local_mirror_slot as Arc<dyn permguard_host::membership::task::TaskHandler>,
-                    control_attest,
-                ),
-            )
-                as Arc<dyn permguard_host::composition::MirrorTasks>),
-            None => members,
-        };
-        if let Some(tasks) = mirror_tasks {
-            host = host.mirror_tasks(tasks);
+        // Each space its own side of the memberships (Host Space Capabilities, Membership sides):
+        // a Control Plane's space serves its members through its own slots, its own receipts and
+        // the members it coordinates; a Data Plane's space mirrors through the tasks of its own
+        // memberships, and the local task's beside them when the Host runs one Control Plane
+        // (WP-7.2a, WP-7.7), and keys with what its side received.
+        for side in sides.iter() {
+            let plane_id = side.space.plane_id();
+            let own = serving.as_ref().map(|api| {
+                Arc::new(permguard_host::composition::SpaceSide {
+                    api: Arc::clone(api),
+                    space: plane_id,
+                })
+            });
+            let mut members = permguard_host::composition::SpaceMembers {
+                zone_keys: zone_keyrings
+                    .spaces
+                    .iter()
+                    .find(|(space, _)| *space == plane_id)
+                    .map(|(_, keyring)| Arc::clone(keyring)),
+                // On the shared backend a tenant's secrets are rows the space's deletion removes;
+                // on a volume its directory goes whole.
+                secrets: volume
+                    .is_none()
+                    .then(|| space_secrets.get(&plane_id).cloned())
+                    .flatten(),
+                ..permguard_host::composition::SpaceMembers::default()
+            };
+            if side.coordinates() {
+                if let Some(slot) = mirror_slots.get(&plane_id) {
+                    members.task_slots.insert(
+                        (
+                            permguard_host::membership::record::TaskType::PolicyMirror,
+                            1,
+                        ),
+                        Arc::clone(slot),
+                    );
+                }
+                if let Some(slot) = import_slots.get(&plane_id) {
+                    members.task_slots.insert(
+                        (
+                            permguard_host::membership::record::TaskType::EventsImport,
+                            permguard_host::membership::import::VERSION,
+                        ),
+                        Arc::clone(slot),
+                    );
+                }
+                members.serving =
+                    own.map(|own| own as Arc<dyn permguard_host::composition::ServingMembers>);
+                members.run_receipts = run_receipts.get(&plane_id).cloned();
+                members.tenant_fences = fence_gates.get(&plane_id).cloned();
+                members.revoked_hosts = revocation_slots.get(&plane_id).cloned();
+                members.registrations = registration_slots
+                    .get(&plane_id)
+                    .map(|(_, slot)| Arc::clone(slot));
+                // Its open task sessions, what its registrar tells a clone by (SEC-007).
+                members.sessions = live_sessions.get(&plane_id).map(|live| {
+                    Arc::clone(live)
+                        as Arc<dyn permguard_host::membership::registration::registrar::Sessions>
+                });
+            } else {
+                let tasks = own.map(|own| own as Arc<dyn permguard_host::composition::MirrorTasks>);
+                members.mirror_tasks = match (&local_mirror, &local_mirror_slot) {
+                    (Some(control_attest), Some(slot)) => Some(Arc::new(
+                        permguard_host::membership::local::LocalMirrors::new(
+                            tasks,
+                            host_identity.host_id(),
+                            Arc::clone(slot)
+                                as Arc<dyn permguard_host::membership::task::TaskHandler>,
+                            Arc::clone(control_attest),
+                        ),
+                    )
+                        as Arc<dyn permguard_host::composition::MirrorTasks>),
+                    _ => tasks,
+                };
+                members.import_receipts = import_receipts.get(&plane_id).cloned();
+            }
+            host = host.space_members(plane_id, members);
         }
         if let Some(api) = serving {
             host = host
                 // The garbage-collection jobs the Planes provide to the Host API (WP-7.11b).
                 .gc_jobs(api.gc_jobs())
                 // The presentation and ring statements a pinning caller reads (iteration 06, D9).
-                .presenter(Arc::clone(&api) as Arc<dyn permguard_host::composition::Presenter>)
-                .memberships(api);
+                .presenter(Arc::clone(&api) as Arc<dyn permguard_host::composition::Presenter>);
         } else {
             // No Host API listener: the Host is still presented, from the identity and the rings
             // the key registry holds, or no workspace pinning it could pull from this Server.
@@ -3413,25 +4491,83 @@ impl Composition {
             }
         }
         // Every selected Plane registers before any service starts, so its state opens with its
-        // handles in place, and two Planes claiming one thing stop the start.
+        // handles in place, and two Planes claiming one thing stop the start. A kind whose
+        // section is a list registers once per entry, each Plane under its key and in its space.
         for declare in &self.plane_declarations {
-            let Some((plane, required, declaration)) = declare(config) else {
+            let Some((plane, _, _)) = declare(config) else {
                 continue;
             };
-            // Listed from here on, in Bootstrap: a Plane is never omitted from what the Host
-            // reports, whatever it binds later.
-            context.health().lifecycle().enter(
-                plane,
-                permguard_core::lifecycle::Kind::Plane,
-                required,
-                permguard_core::lifecycle::Phase::Bootstrap,
-            );
-            let registration = host
-                .register(declaration)
-                .with_context(|| format!("registering the {plane} plane with the Host"))?;
-            context = context.with_plane_handles(plane, Arc::new(registration));
+            let mut instances: Vec<permguard_core::PlaneInstance> = placed
+                .iter()
+                .filter(|placed| placed.attested.plane == plane)
+                .map(|placed| permguard_core::PlaneInstance {
+                    key: placed.key,
+                    config: Arc::clone(&placed.attested.config),
+                    catalog: catalogs
+                        .get(placed.key)
+                        .cloned()
+                        .or_else(|| catalog.clone()),
+                })
+                .collect();
+            // A Plane this release gives no space, an extension's, runs once, as the process.
+            if instances.is_empty() {
+                instances.push(permguard_core::PlaneInstance {
+                    key: plane,
+                    config: Arc::new(config.clone()),
+                    catalog: catalog.clone(),
+                });
+            }
+            for instance in instances {
+                let Some((_, required, declaration)) = declare(&instance.config) else {
+                    continue;
+                };
+                let key = instance.key;
+                // Listed from here on, in Bootstrap: a Plane is never omitted from what the Host
+                // reports, whatever it binds later.
+                context.health().lifecycle().enter(
+                    key,
+                    permguard_core::lifecycle::Kind::Plane,
+                    required,
+                    permguard_core::lifecycle::Phase::Bootstrap,
+                );
+                // A Plane whose space a `dr` restore left awaiting `restore reconcile` stays in
+                // Load, its domain routes answering `restore_not_reconciled`, until reconcile has
+                // run.
+                if let (Some(restored), Some(space)) = (
+                    &restored,
+                    spaces.as_ref().and_then(|spaces| spaces.get(key)),
+                ) && restored.awaits(space.plane_id())
+                {
+                    context.health().lifecycle().wait(
+                        key,
+                        permguard_host::restore::RESTORE_NOT_RECONCILED,
+                        format!(
+                            "restored from a snapshot ({}): the space {} serves only once \
+                             `restore reconcile` has run",
+                            restored.mode.as_str(),
+                            space.plane_id()
+                        ),
+                        std::time::SystemTime::now(),
+                    );
+                }
+                let registration = host
+                    .register_in(key, declaration)
+                    .with_context(|| format!("registering the {key} plane with the Host"))?;
+                context = context
+                    .with_plane_handles(key, Arc::new(registration))
+                    .with_plane_instance(plane, instance);
+            }
         }
 
+        // A graceful stop ends this boot's `audit.ship` sessions first, while the Planes still
+        // serve, an Audit Plane of this process among them, so the next boot registers at once; a
+        // crash says nothing and keeps the clone window (D-941).
+        let shutdown = Box::pin(async move {
+            shutdown.await;
+            if let Some(registering) = registering {
+                registering.close().await;
+            }
+        }) as permguard_core::BoxFuture<'_, ()>;
         let outcome = self.server.run(&context, shutdown).await;
 
         if let Some(hangup) = hangup {
@@ -3490,7 +4626,8 @@ fn objectives_checked(
         mirrors_stale_after: (data && config.mirrors_enabled())
             .then(|| config.mirrors_stale_after()),
         decision_spool_age: (data && config.log_enabled()).then(|| config.log_spool_age()),
-        audit_checkpoints_max_lag: config.audit_checkpoints_max_lag(),
+        audit_ship_max_lag: config.audit_ship_max_lag(),
+        audit_ship_interval: config.audit_ship_interval(),
         backup_retention: config.backup_retention(),
         host_quota_bytes: storage.quotas.host.bytes,
         ship_linger: Some(config.ship_linger()),
@@ -3538,6 +4675,233 @@ fn objectives_checked(
     } else {
         "incomplete"
     })
+}
+
+/// A space this Host serves, the Host's own or a Plane's: what its attestation names, read from the
+/// configuration of that space.
+struct Attested {
+    /// The kind's Plane id (`control`), or [`permguard_core::server::HOST_IDENTIFIER`].
+    plane: &'static str,
+    space: permguard_host::attestation::Space,
+    config: Arc<Config>,
+    identifier: permguard_core::identifier::Identifier,
+}
+
+/// The identifiers of this Host's spaces attested by an X.509-SVID (`req1-iam-community.md`
+/// Authority Plane and SPIFFE, One SVID per space; Who the server is): what the published mapping
+/// gives each SPIFFE ID, read from the published authorities the Host holds in force, else once
+/// from the Authority Plane its platform record names, or, with none held, the Platform Plane's
+/// document names, each server proved under `platform.anchor`.
+struct SvidIdentities<'a> {
+    client: Option<&'a dyn SvidClient>,
+    config: &'a Config,
+    volume: Option<&'a permguard_host::storage::volume::Volume>,
+    shared: Option<&'a permguard_host::backend::Shared>,
+    now: u64,
+    read: std::sync::OnceLock<Result<permguard_host::authz::published::PublishedDocument, String>>,
+}
+
+impl SvidIdentities<'_> {
+    /// The identifier of `space`, attested by the SVID `id` the Workload API at `socket` gives.
+    fn identifier(
+        &self,
+        space: &permguard_host::attestation::Space,
+        socket: &str,
+        id: &str,
+    ) -> Result<permguard_core::identifier::Identifier> {
+        use permguard_core::identifier::Kind;
+
+        // The Platform Plane and the Authority Plane are proved under `platform.anchor` by a URI
+        // SAN of their own identifier, before any mapping can be read (Who the server is).
+        if matches!(space.kind, Kind::PlatformPlane | Kind::AuthorityPlane) {
+            bail!(
+                "{}'s attestation is an SVID: every Host and client proves it under                  `platform.anchor` by the identifier its certificate names, before any SPIFFE                  mapping is read; give it a certificate ({}.cert and .key)",
+                space.what,
+                space.section
+            );
+        }
+        let client = self.client.context(
+            "this build reads no SVID from the Workload API: give the space a certificate",
+        )?;
+        let chain = off_the_runtime(|| client.svid(socket, id))
+            .map_err(|why| anyhow::anyhow!("reading {}'s SVID {id}: {why}", space.what))?;
+        let document = self
+            .read
+            .get_or_init(|| self.published())
+            .as_ref()
+            .map_err(|why| anyhow::anyhow!("{why}"))
+            .with_context(|| {
+                format!(
+                    "{}'s identifier is what its authority's published mapping gives the SVID                      {id}",
+                    space.what
+                )
+            })?;
+        permguard_host::authz::server::mapped_identifier(document, &chain, space.kind, self.now)
+            .map_err(|why| anyhow::anyhow!("{why}"))
+            .with_context(|| format!("{}'s SVID {id} maps to no identifier of it", space.what))
+    }
+
+    /// The published authorities in force: the ones the Host holds, else read now.
+    fn published(&self) -> Result<permguard_host::authz::published::PublishedDocument, String> {
+        let store: Arc<dyn permguard_host::authz::held::HeldStore> =
+            match (self.volume, self.shared) {
+                (Some(volume), _) => Arc::new(
+                    permguard_host::authz::held::files::FileHeld::open(volume)
+                        .map_err(|error| error.to_string())?,
+                ),
+                (None, Some(shared)) => Arc::clone(&shared.held),
+                (None, None) => unreachable!("a process is on a volume or on a shared backend"),
+            };
+        let held = permguard_host::authz::AuthorityTrust::kept_in(store, None, self.now)
+            .authorities(self.now);
+        if let Some(held) = held {
+            return Ok(held);
+        }
+        let record = match (self.volume, self.shared) {
+            (Some(volume), _) => {
+                use permguard_host::platform::PlatformStore as _;
+                permguard_host::platform::VolumePlatform::new(volume.root()).load()?
+            }
+            (None, Some(shared)) => shared.platform.load()?,
+            (None, None) => unreachable!("a process is on a volume or on a shared backend"),
+        };
+        let named = self
+            .config
+            .platform()
+            .ok_or("`platform` names no Platform Plane")?;
+        let anchor = Arc::new(permguard_host::authz::server::PlatformAnchor::read(
+            &self.config.resolve(named.anchor()),
+        )?);
+        let client = self.client.ok_or("no SVID client")?;
+        off_the_runtime(|| {
+            client.published(
+                named.url(),
+                named.identifier(),
+                anchor,
+                record.as_ref(),
+                self.now,
+            )
+        })
+    }
+}
+
+/// Runs `work`, which blocks on a runtime of its own, on a thread outside the one the caller runs
+/// on: a runtime is never started inside another.
+pub(crate) fn off_the_runtime<T: Send>(
+    work: impl FnOnce() -> Result<T, String> + Send,
+) -> Result<T, String> {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(work)
+            .join()
+            .unwrap_or_else(|_| Err("the read stopped unexpectedly".to_owned()))
+    })
+}
+
+/// A Plane this Host runs: the key its handles, identifier and lifecycle are kept under, the kind's
+/// Plane id when the Host runs one Plane of the kind, else one of its space's own; and its space,
+/// from the registry.
+struct Placed<'a> {
+    attested: &'a Attested,
+    key: &'static str,
+    space: permguard_host::spaces::Space,
+}
+
+/// The Planes `attested` names, each given its key and its space in `registry`. Several Planes of
+/// one kind are told apart by their plane id alone, on a volume and on the shared backend alike:
+/// each keeps its state, and its audit trails, under its own plane id.
+fn placed<'a>(
+    attested: &'a [Attested],
+    registry: &permguard_host::spaces::Spaces,
+) -> Result<Vec<Placed<'a>>> {
+    let planes: Vec<&Attested> = attested
+        .iter()
+        .filter(|attested| attested.plane != permguard_core::server::HOST_IDENTIFIER)
+        .collect();
+    planes
+        .iter()
+        .map(|attested| {
+            let space = registry
+                .of(&attested.identifier)
+                .cloned()
+                .with_context(|| {
+                    format!(
+                        "{} has no space in the Host's registry",
+                        attested.space.what
+                    )
+                })?;
+            let several = planes
+                .iter()
+                .filter(|other| other.plane == attested.plane)
+                .count()
+                > 1;
+            let key = if several {
+                permguard_host::spaces::qualified(attested.plane, space.plane_id())
+            } else {
+                attested.plane
+            };
+            Ok(Placed {
+                attested,
+                key,
+                space,
+            })
+        })
+        .collect()
+}
+
+/// Each space's attestation, the Host's first: `attested` read again with its source and key, in
+/// the space the registry holds for it, a key `custodian` holds opened and matched to its certificate.
+fn space_attestations(
+    host: &Attested,
+    planes: &[Placed<'_>],
+    custodian: &permguard_host::keys::custody::Custodian,
+) -> Result<Vec<permguard_host::attestation::SpaceAttestation>> {
+    use permguard_host::attestation::SpaceAttestation;
+
+    std::iter::once((host, None))
+        .chain(
+            planes
+                .iter()
+                .map(|placed| (placed.attested, Some(placed.space.plane_id()))),
+        )
+        .map(|(attested, plane_id)| {
+            SpaceAttestation::read(
+                &attested.config,
+                &attested.space,
+                plane_id,
+                attested.identifier.clone(),
+                custodian,
+            )
+            .map_err(anyhow::Error::msg)
+        })
+        .collect()
+}
+
+/// The Host's spaces kept in `registry`: reconciled with the Planes `attested` names, each added
+/// space recorded in the log.
+fn opened_spaces(
+    registry: &dyn permguard_host::spaces::SpaceStore,
+    attested: &[Attested],
+    time: &permguard_host::time::TimeGuard,
+) -> Result<permguard_host::spaces::Spaces> {
+    let configured: Vec<_> = attested
+        .iter()
+        .filter(|attested| attested.plane != permguard_core::server::HOST_IDENTIFIER)
+        .map(|attested| attested.identifier.clone())
+        .collect();
+    let reconciled =
+        permguard_host::spaces::open(registry, &configured, time.now_secs().saturating_mul(1000))
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+    for space in &reconciled.added {
+        tracing::info!(
+            event.name = "host.space_added",
+            component = "host",
+            plane_id = %space.plane_id(),
+            identifier = %space.identifier(),
+            "a new space, recorded in the Host's registry"
+        );
+    }
+    Ok(reconciled.spaces)
 }
 
 /// When the volume was created, in seconds: its `VOLUME_ID`, written once, at creation. Read from
@@ -3719,7 +5083,7 @@ fn host_identity_shared(
 fn configured_consumers(
     decision_consumer: permguard_stream::engine::Consumer<permguard_decisions::stream::Codec>,
     event_consumer: permguard_stream::engine::Consumer<permguard_events::stream::Codec>,
-    members: &Arc<std::sync::OnceLock<Arc<permguard_host::membership::Store>>>,
+    members: &Arc<std::sync::OnceLock<permguard_host::membership::Sides>>,
     ceiling: Option<permguard_core::decisions::IncludeSection>,
 ) -> (
     Arc<permguard_stream::engine::Consumer<permguard_decisions::stream::Codec>>,
@@ -3768,72 +5132,93 @@ fn configured_consumers(
     (decision_consumer, event_consumer)
 }
 
-/// The consumers of a coordinator on a backend that is not a volume (iteration 03, WP-28.1):
-/// their runs where the backend keeps them. No producer: a Data Plane, the only producer, keeps
-/// its state on files (E6).
+/// The consumers of each space of `consuming` on a backend that is not a volume (iteration 03,
+/// WP-28.1): their runs where the backend keeps them, under the plane id of the space that
+/// consumes them. No producer: a Data Plane, the only producer, keeps its state on files (E6).
 fn shared_stream_parts(
     shared: &permguard_host::backend::Shared,
+    consuming: &[permguard_host::spaces::PlaneId],
     time: &Arc<permguard_host::time::TimeGuard>,
-    members: &Arc<std::sync::OnceLock<Arc<permguard_host::membership::Store>>>,
+    members: &Arc<std::sync::OnceLock<permguard_host::membership::Sides>>,
     ceiling: Option<permguard_core::decisions::IncludeSection>,
-) -> Result<StreamParts> {
+) -> Result<HostStreams> {
     let runs = shared
         .handle::<permguard_stream::engine::consumer::store::ConsumerRuns>()
         .context("the shared backend keeps no stream consumer's runs")?;
     let decisions = permguard_decisions::stream::descriptor();
     let events = permguard_events::stream::descriptor();
-    let (decision_consumer, event_consumer) = configured_consumers(
-        permguard_stream::engine::Consumer::over(
-            (runs.0)(&decisions),
-            decisions,
-            permguard_decisions::stream::Codec,
-            Arc::clone(time),
-        )?,
-        permguard_stream::engine::Consumer::over(
-            (runs.0)(&events),
-            events,
-            permguard_events::stream::Codec,
-            Arc::clone(time),
-        )?,
-        members,
-        ceiling,
-    );
-    Ok((
-        permguard_stream::engine::Served::default()
-            .with_consumer(
-                permguard_decisions::stream::STREAM,
-                Arc::clone(&decision_consumer),
-            )
-            .with_consumer(
-                permguard_events::stream::STREAM,
-                Arc::clone(&event_consumer),
-            ),
-        decision_consumer,
-        event_consumer,
-    ))
+    let mut streams = HostStreams::default();
+    for &space in consuming {
+        let (decision_consumer, event_consumer) = configured_consumers(
+            permguard_stream::engine::Consumer::over(
+                (runs.0)(space, &decisions),
+                decisions.clone(),
+                permguard_decisions::stream::Codec,
+                Arc::clone(time),
+            )?,
+            permguard_stream::engine::Consumer::over(
+                (runs.0)(space, &events),
+                events.clone(),
+                permguard_events::stream::Codec,
+                Arc::clone(time),
+            )?,
+            members,
+            ceiling.clone(),
+        );
+        streams.consume(space, decision_consumer, event_consumer);
+    }
+    Ok(streams)
 }
 
-/// The stores the Host's authorization reads: the recovery principal's commitment, and what it
-/// holds of the Authority Plane.
+/// A space's decision and event consumers.
+type Consumers = (
+    Arc<permguard_stream::engine::Consumer<permguard_decisions::stream::Codec>>,
+    Arc<permguard_stream::engine::Consumer<permguard_events::stream::Codec>>,
+);
+
+/// The streams of a Host (Host Space Capabilities, Streams): each space's own, served to the Plane
+/// of that space alone, and every producer together, what the Host ships, cuts over and reads.
+#[derive(Default)]
+struct HostStreams {
+    /// Every producer of the Host, whatever space it lives in.
+    all: permguard_stream::engine::Served,
+    /// Each space's producers and consumers.
+    spaces: std::collections::BTreeMap<
+        permguard_host::spaces::PlaneId,
+        permguard_stream::engine::Served,
+    >,
+    /// Each consuming space's consumers.
+    consumers: std::collections::BTreeMap<permguard_host::spaces::PlaneId, Consumers>,
+}
+
+impl HostStreams {
+    /// Serves `decisions` and `events` as the consumers of `space`.
+    fn consume(
+        &mut self,
+        space: permguard_host::spaces::PlaneId,
+        decisions: Arc<permguard_stream::engine::Consumer<permguard_decisions::stream::Codec>>,
+        events: Arc<permguard_stream::engine::Consumer<permguard_events::stream::Codec>>,
+    ) {
+        let served = self.spaces.remove(&space).unwrap_or_default();
+        self.spaces.insert(
+            space,
+            served
+                // What the Control Plane's public decision reads answer from (WP-6.1b).
+                .with_consumer(permguard_decisions::stream::STREAM, Arc::clone(&decisions))
+                // And its public event reads (WP-6.2b).
+                .with_consumer(permguard_events::stream::STREAM, Arc::clone(&events)),
+        );
+        self.consumers.insert(space, (decisions, events));
+    }
+}
+
+/// The stores the Host's authorization reads: the recovery principal's commitment, what it
+/// holds of the Authority Plane, and the trail its first contact with the Authority Plane's Host
+/// identity is recorded in.
 struct AuthzStores {
     bootstrap: Arc<dyn permguard_host::authz::BootstrapStore>,
     held: Arc<dyn permguard_host::authz::held::HeldStore>,
-}
-
-/// The rings of a shared backend, as the registry's opener takes them.
-struct SharedRings(Arc<dyn permguard_host::keys::registry::Home + Send + Sync>);
-
-impl permguard_host::keys::registry::Home for SharedRings {
-    fn stores(
-        &self,
-        ring: &'static str,
-        legacy: Option<&std::path::Path>,
-    ) -> std::result::Result<
-        permguard_host::keys::registry::Stores,
-        permguard_host::keys::registry::OpenError,
-    > {
-        self.0.stores(ring, legacy)
-    }
+    trail: Arc<permguard_host::audit::Engine>,
 }
 
 /// The Host's one time service over `mark`, the high-water mark its backend keeps.
@@ -3980,14 +5365,6 @@ fn identity_witness_checked(
     Ok(witness)
 }
 
-/// The stream engine as the server composes it: the producers it serves, and the decision and
-/// event consumers the ship tasks' ingest keeps (WP-5.3).
-type StreamParts = (
-    permguard_stream::engine::Served,
-    Arc<permguard_stream::engine::Consumer<permguard_decisions::stream::Codec>>,
-    Arc<permguard_stream::engine::Consumer<permguard_events::stream::Codec>>,
-);
-
 /// The ledgers the member side imports (WP-6.2c2a, owner decision of 2026-10-19): `ledgers[]` of
 /// the pull configuration, under a shared consistency mode; `None` when there are none. A ledger
 /// whose zone or ledger is not an identifier is left out, said once.
@@ -3999,7 +5376,10 @@ fn import_ledgers(config: &Config) -> Option<Vec<permguard_core::authz::Resource
         .events_pull_ledgers()
         .iter()
         .filter_map(|held| {
-            let named = format!("plane/data/zone/{}/ledger/{}", held.zone, held.ledger);
+            let named = format!(
+                "plane/data/tenant/application/profile/native/zone/{}/ledger/{}",
+                held.zone, held.ledger
+            );
             match permguard_core::authz::Resource::parse(&named) {
                 Ok(resource) => Some(resource),
                 Err(error) => {
@@ -4018,46 +5398,85 @@ fn import_ledgers(config: &Config) -> Option<Vec<permguard_core::authz::Resource
     (!ledgers.is_empty()).then_some(ledgers)
 }
 
-/// What `authority.external` asks of the rest of the configuration (HX-4): an issuer to trust
-/// elsewhere, and no selection of this process's own Authority Plane beside it.
-///
-/// `authority.operations` is checked first, whatever Planes this process runs: the `authority`
-/// section is every Server's, and a malformed entry stops the start where it is written, not only
-/// where an Authority Plane reads it (BUG-0464).
-fn check_external_authority(config: &Config, issuer: bool) -> Result<()> {
-    use permguard_core::planes::settings::{
-        SETTING_RUNTIME_PLANES, authority_external, authority_operations,
-    };
+impl Composition {
+    /// The platform record the Host holds (`req1-iam-community.md` Platform Plane, Held): on a
+    /// volume `host/platform.cbor`; on the shared backend a row of the Host's shared state,
+    /// written under its lease. Each document it follows, and each it refuses, is in the Host's
+    /// trail.
+    fn platform_record(
+        &self,
+        config: &Config,
+        volume: Option<&permguard_host::storage::volume::Volume>,
+        shared: Option<&permguard_host::backend::Shared>,
+        trail: &Arc<permguard_host::audit::Engine>,
+    ) -> Result<permguard_host::platform::HeldPlatform> {
+        use permguard_host::platform::{HeldPlatform, TrailRecorder, VolumePlatform};
+        let named = config
+            .platform()
+            .context("`platform` names no Platform Plane")?;
+        let store: Arc<dyn permguard_host::platform::PlatformStore> = match (volume, shared) {
+            (Some(volume), _) => Arc::new(VolumePlatform::new(volume.root())),
+            (None, Some(shared)) => Arc::clone(&shared.platform),
+            (None, None) => unreachable!("a process is on a volume or on a shared backend"),
+        };
+        let held = HeldPlatform::kept_in(named.identifier().clone(), store);
+        Ok(held.recording(Arc::new(TrailRecorder(Arc::clone(trail)))))
+    }
+}
 
-    authority_operations(config)?;
-    if !authority_external(config)? {
-        return Ok(());
-    }
-    if !issuer {
-        anyhow::bail!(
-            "authority.external is true and authority.url names no Authority Plane: set \
-             authority.url to the issuer this Server trusts, or leave authority.external out to \
-             run this binary's own"
-        );
-    }
-    // Named in `runtime.planes`, this process's own Authority Plane is refused; left out, it is
-    // not selected by default, as `plane_enabled` answers (BUG-0463).
-    let selects_its_own = config
-        .setting(SETTING_RUNTIME_PLANES)
-        .is_some_and(|planes| {
-            planes
-                .split(',')
-                .map(str::trim)
-                .any(|plane| plane == permguard_host::composition::AUTHORITY_PLANE)
-        });
-    if selects_its_own {
-        anyhow::bail!(
-            "authority.external is true and runtime.planes selects this process's own Authority \
-             Plane: one issuer is trusted, so leave `authority` out of runtime.planes or \
-             authority.external out of the configuration"
-        );
-    }
+/// What `permguard-embedded` must be built with to reach an Audit or Inventory Plane in another
+/// process.
+const SHARED_PLANES_FEATURE: &str = "`permguard-embedded`'s `shared-planes` feature";
 
+/// The Audit and Inventory Plane `record` names that this process does not run among `local`.
+fn remote_shared_planes(
+    record: &permguard_core::platform::PlatformRecord,
+    local: &[permguard_core::identifier::Identifier],
+) -> Vec<String> {
+    [&record.audit().identifier, &record.inventory().identifier]
+        .into_iter()
+        .filter(|named| !local.contains(named))
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// An embedded Host composed with no way to reach a shared Plane in another process
+/// (`req1-iam-community.md` Audit Plane: "Every Host ships"; Key registration; D-889): refused at
+/// start when the record it holds names an Audit or Inventory Plane this process does not run,
+/// naming the feature; a record that comes later and names one is reported, `degraded:
+/// shared_planes`, so the gap is never silent.
+fn embedded_reaches_its_shared_planes(
+    platform: &Arc<permguard_host::platform::HeldPlatform>,
+    local: &[permguard_core::identifier::Identifier],
+    health: &permguard_core::Health,
+) -> Result<()> {
+    if let Some(record) = platform.current() {
+        let remote = remote_shared_planes(&record, local);
+        if !remote.is_empty() {
+            bail!(
+                "the platform record names {} in another process: this embedded Host ships and \
+                 reports there only when built with {SHARED_PLANES_FEATURE}",
+                remote.join(" and ")
+            );
+        }
+    }
+    let (lifecycle, local) = (health.lifecycle().clone(), local.to_vec());
+    platform.follow(Box::new(move |record| {
+        let remote = remote_shared_planes(record, &local);
+        if remote.is_empty() {
+            lifecycle.restore(permguard_core::lifecycle::HOST, "shared_planes");
+        } else {
+            lifecycle.degrade(
+                permguard_core::lifecycle::HOST,
+                "shared_planes",
+                format!(
+                    "the platform record names {} in another process: this embedded Host ships \
+                     and reports there only when built with {SHARED_PLANES_FEATURE}",
+                    remote.join(" and ")
+                ),
+            );
+        }
+    }));
     Ok(())
 }
 
@@ -4130,4 +5549,137 @@ fn whole_name_at(text: &str, name: &str) -> Option<usize> {
         from = at + name.len();
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    fn attested(path: &str) -> Attested {
+        Attested {
+            plane: "control",
+            space: permguard_host::attestation::Space::of_plane("control").expect("a space"),
+            config: Arc::new(Config::default()),
+            identifier: permguard_core::identifier::Identifier::parse(&format!(
+                "permguard://localhost/global/local/{path}"
+            ))
+            .expect("an identifier"),
+        }
+    }
+
+    /// Two Control Planes of one Host, in the registry of a volume.
+    fn two_control_planes(
+        root: &std::path::Path,
+    ) -> (Vec<Attested>, permguard_host::spaces::Spaces) {
+        let volume = permguard_host::storage::volume::Volume::claim(
+            root,
+            permguard_core::assurance::AssuranceProfile::Development,
+        )
+        .expect("claimed");
+        let attested = vec![
+            attested("control-plane/billing"),
+            attested("control-plane/payments"),
+        ];
+        let configured: Vec<_> = attested.iter().map(|a| a.identifier.clone()).collect();
+        let registry = permguard_host::spaces::open(
+            &permguard_host::spaces::VolumeSpaces::new(&volume),
+            &configured,
+            1_800_000_000_000,
+        )
+        .expect("the registry")
+        .spaces;
+        (attested, registry)
+    }
+
+    /// SEC-018, Instances (`req1-iam-community.md`): two Planes of one kind are each kept under its
+    /// own plane id, on a volume and on `postgresql-s3` alike, and one Plane of a kind keeps the
+    /// kind's key.
+    #[test]
+    fn sec_018_several_planes_of_one_kind_are_each_kept_under_its_plane_id() {
+        let root = std::env::temp_dir().join(format!("pg-placed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("a folder");
+        let (attested, registry) = two_control_planes(&root);
+        let kept = placed(&attested, &registry).expect("kept apart");
+        let keys: Vec<_> = kept.iter().map(|placed| placed.key).collect();
+        for (placed, key) in kept.iter().zip(&keys) {
+            assert_eq!(
+                *key,
+                permguard_host::spaces::qualified("control", placed.space.plane_id()),
+                "each under its own plane id"
+            );
+        }
+        assert_ne!(keys[0], keys[1]);
+        // One Plane of a kind keeps the kind's key.
+        let one = placed(&attested[..1], &registry).expect("one Plane of a kind");
+        assert_eq!(one[0].key, "control");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// D-889 (Audit Plane: "Every Host ships"; Key registration): an embedded Host composed with
+    /// no way to reach a shared Plane in another process is refused at start when the record it
+    /// holds names one this process does not run, naming the feature; one whose Planes it composes
+    /// beside it starts and registers nowhere; a record naming one that comes later is reported,
+    /// `degraded: shared_planes`, never silent.
+    #[test]
+    fn an_embedded_host_without_the_client_refuses_a_remote_shared_plane() {
+        use permguard_core::identifier::Identifier;
+        let platform = Identifier::parse("permguard://localhost/global/local/platform-plane")
+            .expect("an identifier");
+        let record =
+            permguard_host::platform::testing::record("https://localhost:8443").expect("a record");
+        let local = vec![record.audit().identifier.clone()];
+
+        let held = Arc::new(permguard_host::platform::HeldPlatform::in_memory(
+            platform.clone(),
+        ));
+        held.offer(record.clone());
+        let refused =
+            embedded_reaches_its_shared_planes(&held, &local, &permguard_core::Health::new())
+                .expect_err("the Inventory Plane runs in another process");
+        let said = refused.to_string();
+        assert!(said.contains("shared-planes"), "{said}");
+        assert!(
+            said.contains(&record.inventory().identifier.to_string())
+                && !said.contains(&record.audit().identifier.to_string()),
+            "{said}"
+        );
+
+        let both = vec![
+            record.audit().identifier.clone(),
+            record.inventory().identifier.clone(),
+        ];
+        embedded_reaches_its_shared_planes(&held, &both, &permguard_core::Health::new())
+            .expect("both run in this process: nothing to reach");
+
+        let later = Arc::new(permguard_host::platform::HeldPlatform::in_memory(platform));
+        let health = permguard_core::Health::new();
+        health.lifecycle().enter(
+            permguard_core::lifecycle::HOST,
+            permguard_core::lifecycle::Kind::Host,
+            true,
+            permguard_core::lifecycle::Phase::Serving,
+        );
+        let degraded = || {
+            health
+                .lifecycle()
+                .component(permguard_core::lifecycle::HOST)
+                .expect("the Host")
+                .degraded
+        };
+        embedded_reaches_its_shared_planes(&later, &local, &health)
+            .expect("no record held yet: nothing to refuse");
+        assert!(degraded().is_empty());
+        later.offer(record);
+        assert!(
+            degraded()
+                .iter()
+                .any(|held| held.capability == "shared_planes"
+                    && held.reason.contains("shared-planes")),
+            "{:?}",
+            degraded()
+        );
+    }
 }

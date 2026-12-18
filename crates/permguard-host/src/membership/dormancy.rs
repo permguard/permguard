@@ -28,11 +28,16 @@
 
 use super::record::{Role, Status};
 use super::service::Coordinating;
-use super::{AUDIT_DORMANT, AUDIT_REVOKED, DORMANT, MembershipError, REVOKE_DORMANT, Store};
+use super::{
+    AUDIT_DORMANT, AUDIT_HOST_REVOKED, AUDIT_REVOKED, AUDIT_SUSPENDED, DORMANT, MembershipError,
+    RECORD_REVOKED_HOST, REVOKE_DORMANT, SUSPEND_REVOKED_HOST, Store,
+};
 use crate::operations::journal::Initiator;
 
 /// The initiator of dormancy's transitions, naming their reason.
 pub const INITIATOR: &str = "dormancy";
+/// The initiator of the suspensions a Host's revocation makes, naming their reason.
+pub const REVOCATION: &str = "revocation";
 
 /// What a membership's dormancy calls for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,6 +166,110 @@ impl Coordinating {
             },
         )?;
         Ok(true)
+    }
+}
+
+impl Coordinating {
+    /// Suspends every active membership this Host coordinates whose member is one of `hosts`,
+    /// Hosts the Authority Plane revoked, each its own mutation, and refuses their enrollments,
+    /// leases and resumptions from now on (`req1-iam-community.md` Revocation, Host compromised:
+    /// "Control, Audit and Inventory Planes suspend every membership of that `host_id` and refuse
+    /// every enrollment of it"). Each Host is held at once, then recorded in the journal, so it
+    /// stays revoked across a restart, on either backend. A suspended membership gets no lease, so
+    /// its task sessions end at their lease. The revocations count as read now. Answers how many
+    /// Hosts it learnt are revoked and how many memberships it suspended; a record or a suspension
+    /// that fails is logged and tried again at the next reading.
+    pub fn revoked_hosts(
+        &self,
+        hosts: &std::collections::BTreeSet<[u8; 16]>,
+    ) -> crate::composition::HostsRevoked {
+        let learnt = self.store.hold_revoked_hosts(hosts, self.time.now_secs());
+        for host_id in hosts {
+            if self.store.host_recorded_revoked(host_id) {
+                continue;
+            }
+            if let Err(error) = self.record_revoked(host_id) {
+                tracing::warn!(
+                    event.name = "host.membership.revoked_host_unrecorded",
+                    component = "host",
+                    host_id = %crate::identity::record::uuid_text(host_id),
+                    error = %error,
+                    "a revoked Host could not be recorded, only held until the process stops; the \
+                     next reading tries again"
+                );
+            }
+        }
+        let mut suspended = 0;
+        for (id, held) in self.store.memberships() {
+            if held.role != Role::Coordinator
+                || held.status != Status::Active
+                || !hosts.contains(&held.request.member.host_id)
+            {
+                continue;
+            }
+            match self.suspend_revoked(&id) {
+                Ok(()) => suspended += 1,
+                Err(error) => tracing::warn!(
+                    event.name = "host.membership.revoked_host_unsuspended",
+                    component = "host",
+                    membership = %crate::identity::record::uuid_text(&id),
+                    error = %error,
+                    "a membership of a revoked Host could not be suspended; the next reading \
+                     tries again"
+                ),
+            }
+        }
+        crate::composition::HostsRevoked {
+            hosts: learnt,
+            memberships: suspended,
+        }
+    }
+
+    fn record_revoked(&self, host_id: &[u8; 16]) -> Result<(), MembershipError> {
+        let now = self.time.now_secs();
+        self.change(
+            RECORD_REVOKED_HOST,
+            AUDIT_HOST_REVOKED,
+            Initiator::System(REVOCATION.to_owned()),
+            host_id,
+            |applying| {
+                self.store
+                    .record_revoked_host(applying, host_id, now)
+                    .map(|_| ())
+            },
+        )
+    }
+
+    fn suspend_revoked(&self, id: &[u8; 16]) -> Result<(), MembershipError> {
+        let now = self.time.now_secs();
+        let coordinator = self.coordinator();
+        let next = self
+            .store
+            .check_successor(&coordinator, id, Status::Suspended, None, now)?;
+        self.change(
+            SUSPEND_REVOKED_HOST,
+            AUDIT_SUSPENDED,
+            Initiator::System(REVOCATION.to_owned()),
+            id,
+            |applying| {
+                self.store
+                    .transition(applying, &coordinator, &next, now)
+                    .map(|_| ())
+            },
+        )
+    }
+}
+
+impl crate::composition::RevokedHosts for Coordinating {
+    fn revoked(
+        &self,
+        hosts: &std::collections::BTreeSet<[u8; 16]>,
+    ) -> crate::composition::HostsRevoked {
+        self.revoked_hosts(hosts)
+    }
+
+    fn degraded(&self) -> bool {
+        self.store.revocations_degraded(self.time.now_secs())
     }
 }
 

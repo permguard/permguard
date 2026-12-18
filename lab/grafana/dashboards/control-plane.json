@@ -913,7 +913,7 @@
     },
     {
       "type": "stat",
-      "title": "Decision batches / s",
+      "title": "Decisions acknowledged / s",
       "datasource": {
         "type": "prometheus",
         "uid": "permguard-prometheus"
@@ -924,14 +924,14 @@
         "x": 0,
         "y": 59
       },
-      "description": "Batches accepted and made durable. Each one is acknowledged only after its records and their index entries survive a host restart — the producer deletes its only other copy on the strength of that number.",
+      "description": "Records the Control Plane acknowledged durable, from every Data Plane that ships to it over `decisions.ship`. Each is acknowledged only after it survives a restart of the Control Plane's Host — the producer deletes its only other copy on the strength of that number.",
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum(rate(permguard_decisions_batches_total{outcome=\"ok\"}[5m]))",
+          "expr": "sum(deriv(permguard_decisions_acked_sequence[5m]))",
           "legendFormat": "decision batches / s",
           "refId": "A"
         }
@@ -952,7 +952,7 @@
     },
     {
       "type": "stat",
-      "title": "Records / s",
+      "title": "Records acknowledged / s",
       "datasource": {
         "type": "prometheus",
         "uid": "permguard-prometheus"
@@ -963,14 +963,14 @@
         "x": 4,
         "y": 59
       },
-      "description": "Decision records stored, across every tenant.",
+      "description": "Decision records the Control Plane acknowledged durable, across every tenant.",
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum(rate(permguard_decisions_records_total[5m]))",
+          "expr": "sum(deriv(permguard_decisions_acked_sequence[5m]))",
           "legendFormat": "records / s",
           "refId": "A"
         }
@@ -1002,14 +1002,14 @@
         "x": 8,
         "y": 59
       },
-      "description": "Batches this plane would not take: an unattributable signature, a chain that does not hold, a conflict. Every one of them is a producer that needs looking at.",
+      "description": "Batches the Control Plane would not take: refused on their merits (`rejected`), or for a zone or ledger it does not hold (`ledger_not_held`), whose runs the producer drops. Every one is a producer that needs looking at.",
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum(increase(permguard_decisions_refusals_total[1h]))",
+          "expr": "sum(increase(permguard_decisions_shipped_total{outcome=\"rejected\"}[1h])) + sum(increase(permguard_stream_ship_dropped_total[1h]))",
           "legendFormat": "refused batches",
           "refId": "A"
         }
@@ -1044,7 +1044,7 @@
     },
     {
       "type": "stat",
-      "title": "Streams closed",
+      "title": "Shipping stalled",
       "datasource": {
         "type": "prometheus",
         "uid": "permguard-prometheus"
@@ -1055,14 +1055,14 @@
         "x": 12,
         "y": 59
       },
-      "description": "Closed permanently after two different records claimed one sequence. What is stored stays as evidence; the producer must open a new incarnation.",
+      "description": "Seconds the longest stream behind its required subscriptions has gone with no acknowledgement from its Control Plane.",
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum(increase(permguard_decisions_streams_closed_total[24h]))",
+          "expr": "max(permguard_stream_shipping_stalled_seconds)",
           "legendFormat": "streams closed",
           "refId": "A"
         }
@@ -1081,7 +1081,8 @@
                 "value": 1
               }
             ]
-          }
+          },
+          "unit": "s"
         },
         "overrides": []
       },
@@ -1147,14 +1148,14 @@
         "x": 0,
         "y": 63
       },
-      "description": "Per zone and ledger, because retention, export and audit are all per zone. This is also where a tenant's volume becomes visible before its retention bill does.",
+      "description": "Decision records the Control Plane acknowledged durable, as each Data Plane reads its acknowledgements back.",
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
             "uid": "permguard-prometheus"
           },
-          "expr": "sum(rate(permguard_decisions_records_total[5m]))",
+          "expr": "sum(deriv(permguard_decisions_acked_sequence[5m]))",
           "legendFormat": "decisions received",
           "refId": "A"
         }

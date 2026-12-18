@@ -84,7 +84,7 @@ fn engine(error: MutationError<MembershipError>) -> MembershipError {
 }
 
 /// Checks, before anything is written, that every membership this Host coordinates can be ended
-/// here: its successor issues, the rings it pins answer. A reset that would stop halfway stops
+/// here: its successor issues, the ring that signs it answers. A reset that would stop halfway stops
 /// before it starts.
 pub fn preflight(
     store: &Store,
@@ -97,62 +97,10 @@ pub fn preflight(
             Step::RejectLocal => Status::Rejected,
             Step::RevokeLocal => Status::Revoked,
         };
-        let manifest = store.check_successor(coordinator, &id, to, None, now)?;
-        coordinator.ring(super::HOST_OPERATIONS)?;
-        for pin in manifest
-            .ring_pins
-            .iter()
-            .filter(|pin| pin.owner == Role::Coordinator)
-        {
-            coordinator.statement(&pin.ring)?;
-        }
+        store.check_successor(coordinator, &id, to, None, now)?;
+        super::statement_of(coordinator.ring(super::HOST_OPERATIONS)?)?;
     }
     Ok(())
-}
-
-/// Revokes every invitation still issued: the identity that offered them leaves.
-pub fn revoke_invites(
-    store: &Store,
-    mutations: &dyn crate::operations::mutation::Engine,
-    initiator: &Initiator,
-    now: u64,
-) -> Result<usize, MembershipError> {
-    let issued: Vec<[u8; 16]> = store
-        .invitations(now)
-        .into_iter()
-        .filter(|(_, status)| *status == "issued")
-        .map(|(invitation, _)| invitation.invite_id)
-        .collect();
-    for invite_id in &issued {
-        let outcome = mutations
-            .run(
-                Begin {
-                    domain: DOMAIN,
-                    operation: super::INVITE_REVOKE,
-                    action: super::AUDIT_INVITE_REVOKED,
-                    initiator: initiator.clone(),
-                    request: None,
-                    target: Some(uuid_text(invite_id)),
-                },
-                |applying| {
-                    store
-                        .revoke_invite(applying, invite_id, now)
-                        .map_err(failure)?;
-                    Ok(Applied {
-                        revision: 0,
-                        target: Some(uuid_text(invite_id)),
-                        value: (),
-                    })
-                },
-            )
-            .map_err(engine)?;
-        if !matches!(outcome, Outcome::Applied(())) {
-            return Err(MembershipError::Storage(
-                "a revoked invitation answered without applying".to_owned(),
-            ));
-        }
-    }
-    Ok(issued.len())
 }
 
 /// Ends here every live membership this Host coordinates: a pending one rejected, any other
@@ -294,11 +242,12 @@ impl std::fmt::Display for EmergencyError {
 impl std::error::Error for EmergencyError {}
 
 /// The emergency reset with no coordinator reached (owner decision of 2026-10-09): every live
-/// membership this Host is a member of `orphaned`, every one it coordinates ended here, then the
-/// identity reset. `rings` holds `host.operations` when a coordinated membership is live.
-/// `evidence` checkpoints the local evidence before the identity and its rings retire (WP-4.9).
+/// membership this Host is a member of `orphaned`, every one it coordinates ended here, on every
+/// side of its spaces, `stores`, then the identity reset. `rings` holds `host.operations` when a
+/// coordinated membership is live. `evidence` checkpoints the local evidence before the identity
+/// and its rings retire (WP-4.9).
 pub fn emergency(
-    store: &Store,
+    stores: &[&Store],
     mutations: &dyn crate::operations::mutation::Engine,
     identity: &crate::identity::Identity,
     rings: &[std::sync::Arc<crate::keys::ring::Ring>],
@@ -306,29 +255,43 @@ pub fn emergency(
     now: u64,
     evidence: &dyn Fn() -> Result<(), String>,
 ) -> Result<Emergency, EmergencyError> {
-    let members: Vec<[u8; 16]> = plan(store)
-        .into_iter()
-        .filter(|(_, _, step)| *step == Step::RevokeRemote)
-        .map(|(id, _, _)| id)
-        .collect();
     let coordinator = Coordinator { identity, rings };
-    // Nothing irreversible before every step is known to be possible.
-    preflight(store, &coordinator, now).map_err(EmergencyError::Membership)?;
+    // Nothing irreversible before every step is known to be possible, on every side.
+    for store in stores {
+        preflight(store, &coordinator, now).map_err(EmergencyError::Membership)?;
+    }
     // From here nothing new is taken under this identity; what was offered goes first.
-    store.fence().map_err(EmergencyError::Membership)?;
-    // Nothing irreversible once the fence every instance sees is lost (X171).
-    store.fence_holds().map_err(EmergencyError::Membership)?;
-    revoke_invites(store, mutations, initiator, now).map_err(EmergencyError::Membership)?;
-    let ended = end_coordinated(store, mutations, &coordinator, initiator, now)
-        .map_err(EmergencyError::Membership)?;
-    let orphaned =
-        orphan(store, mutations, &members, initiator, now).map_err(EmergencyError::Membership)?;
+    for store in stores {
+        store.fence().map_err(EmergencyError::Membership)?;
+    }
+    let (mut ended, mut orphaned) = (Vec::new(), Vec::new());
+    for store in stores {
+        // Nothing irreversible once the fence every instance sees is lost (X171).
+        store.fence_holds().map_err(EmergencyError::Membership)?;
+        let members: Vec<[u8; 16]> = plan(store)
+            .into_iter()
+            .filter(|(_, _, step)| *step == Step::RevokeRemote)
+            .map(|(id, _, _)| id)
+            .collect();
+        ended.extend(
+            end_coordinated(store, mutations, &coordinator, initiator, now)
+                .map_err(EmergencyError::Membership)?,
+        );
+        orphaned.extend(
+            orphan(store, mutations, &members, initiator, now)
+                .map_err(EmergencyError::Membership)?,
+        );
+    }
     evidence().map_err(EmergencyError::Evidence)?;
-    store.fence_holds().map_err(EmergencyError::Membership)?;
+    for store in stores {
+        store.fence_holds().map_err(EmergencyError::Membership)?;
+    }
     let reset = crate::identity::reset::run(mutations, identity, rings, initiator.clone(), now)
         .map_err(EmergencyError::Identity)?;
     // The identity retired: the other instances take changes again, under the next one.
-    store.release_shared_fence();
+    for store in stores {
+        store.release_shared_fence();
+    }
     Ok(Emergency {
         ended,
         orphaned,

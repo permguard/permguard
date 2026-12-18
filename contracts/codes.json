@@ -3,7 +3,8 @@
     "The stable-code ownership report of WP-0.8: every code of `permguard_core::codes`, the one contract document that owns it, how it travels and the class it is answered with.",
     "`contract` is a path under the architecture knowledge base; `kind` is `refusal` (a wire `{class, code, message}`), `denial` (the access gate's `{code, message}`), `reason` (a code inside a successful answer or its evidence), `ack` (a stream acknowledgement word), `log` (a log and metric reason only), `local` (a command-line failure that never travels on a wire) or `unused` (registered and documented, produced by no path yet).",
     "A code with two classes lists both under `classes`; each such code is an open finding of the status file.",
-    "`http` overrides the status a class maps to where the wire answers another one today; each override is an open finding of the status file."
+    "`http` overrides the status a class maps to where the wire answers another one today; each override is an open finding of the status file.",
+    "`planned` is how a code registered `unused` travels once a path produces it, as the specification that owns it states: its `kind`, the `class` of a refusal and the `status` of a denial, `401` or `403`. The package that first produces the code gives the entry that kind and class, and drops `planned`."
   ],
   "codes": {
     "catalog.CATALOG_FAILED": {
@@ -521,12 +522,6 @@
       "kind": "refusal",
       "class": "unavailable"
     },
-    "host.REQUEST_ID_REQUIRED": {
-      "code": "request_id_required",
-      "contract": "7-contracts/8-contract-host-api.md",
-      "kind": "refusal",
-      "class": "validation"
-    },
     "host.REQUEST_ID_REUSED": {
       "code": "request_id_reused",
       "contract": "7-contracts/8-contract-host-api.md",
@@ -586,12 +581,6 @@
       "contract": "7-contracts/8-contract-host-api.md",
       "kind": "refusal",
       "class": "conflict"
-    },
-    "host.INVITE_UNKNOWN": {
-      "code": "invite_unknown",
-      "contract": "7-contracts/8-contract-host-api.md",
-      "kind": "refusal",
-      "class": "not_found"
     },
     "host.MEMBERSHIP_UNKNOWN": {
       "code": "membership_unknown",
@@ -749,16 +738,200 @@
       "kind": "refusal",
       "class": "conflict"
     },
-    "host.INVITE_TOKEN_SHOWN": {
-      "code": "invite_token_shown",
-      "contract": "7-contracts/8-contract-host-api.md",
-      "kind": "refusal",
-      "class": "conflict"
-    },
     "host.SESSION_REFUSED": {
       "code": "session_refused",
       "contract": "7-contracts/8-contract-host-api.md",
       "kind": "denial"
+    },
+    "iam.AUTHORITY_FORBIDDEN": {
+      "code": "authority_forbidden",
+      "contract": "req1-iam-community.md",
+      "kind": "denial",
+      "status": 403
+    },
+    "iam.BARRIER_UNMET": {
+      "code": "barrier_unmet",
+      "contract": "req1-iam-community.md",
+      "kind": "refusal",
+      "class": "conflict"
+    },
+    "iam.CLUSTER_CONFLICT": {
+      "code": "cluster_conflict",
+      "contract": "req1-iam-community.md",
+      "kind": "refusal",
+      "class": "conflict"
+    },
+    "iam.DELETION_INCOMPLETE": {
+      "code": "deletion_incomplete",
+      "contract": "req1-iam-community.md",
+      "kind": "refusal",
+      "class": "conflict"
+    },
+    "iam.DPOP_PROOF_REPLAYED": {
+      "code": "dpop_proof_replayed",
+      "contract": "req1-iam-community.md",
+      "kind": "denial",
+      "status": 401
+    },
+    "iam.FENCE_TRANSITION": {
+      "code": "fence_transition",
+      "contract": "req1-iam-community.md",
+      "kind": "refusal",
+      "class": "conflict"
+    },
+    "iam.GRANT_OUTSIDE_LINEAGE": {
+      "code": "grant_outside_lineage",
+      "contract": "req1-iam-community.md",
+      "kind": "refusal",
+      "class": "validation"
+    },
+    "iam.IDEMPOTENCY_CONFLICT": {
+      "code": "idempotency_conflict",
+      "contract": "req1-iam-community.md",
+      "kind": "refusal",
+      "class": "conflict"
+    },
+    "iam.INFRASTRUCTURE_MISMATCH": {
+      "code": "infrastructure_mismatch",
+      "contract": "req1-iam-community.md",
+      "kind": "refusal",
+      "class": "validation"
+    },
+    "iam.INVALID_AUTHORIZATION_DETAILS": {
+      "code": "invalid_authorization_details",
+      "contract": "req1-iam-community.md",
+      "kind": "refusal",
+      "class": "validation"
+    },
+    "iam.INVALID_CLIENT": {
+      "code": "invalid_client",
+      "contract": "req1-iam-community.md",
+      "kind": "denial",
+      "status": 401
+    },
+    "iam.INVALID_DPOP_PROOF": {
+      "code": "invalid_dpop_proof",
+      "contract": "req1-iam-community.md",
+      "kind": "denial",
+      "status": 401
+    },
+    "iam.INVALID_SCOPE": {
+      "code": "invalid_scope",
+      "contract": "req1-iam-community.md",
+      "kind": "refusal",
+      "class": "validation"
+    },
+    "iam.INVALID_TARGET": {
+      "code": "invalid_target",
+      "contract": "req1-iam-community.md",
+      "kind": "refusal",
+      "class": "validation"
+    },
+    "iam.INVALID_TOKEN": {
+      "code": "invalid_token",
+      "contract": "req1-iam-community.md",
+      "kind": "denial",
+      "status": 401
+    },
+    "iam.OWNER_FORBIDDEN": {
+      "code": "owner_forbidden",
+      "contract": "req1-iam-community.md",
+      "kind": "denial",
+      "status": 403
+    },
+    "iam.PLATFORM_CHANGED": {
+      "code": "platform_changed",
+      "contract": "req1-iam-community.md",
+      "kind": "log"
+    },
+    "iam.REGISTRATION_CLONE": {
+      "code": "registration_clone",
+      "contract": "req1-iam-community.md",
+      "kind": "refusal",
+      "class": "conflict"
+    },
+    "iam.REGISTRATION_STALE": {
+      "code": "registration_stale",
+      "contract": "req1-iam-community.md",
+      "kind": "refusal",
+      "class": "conflict"
+    },
+    "iam.RESTORE_NOT_RECONCILED": {
+      "code": "restore_not_reconciled",
+      "contract": "req1-iam-community.md",
+      "kind": "refusal",
+      "class": "unavailable"
+    },
+    "iam.RIGHTS_CEILING": {
+      "code": "rights_ceiling",
+      "contract": "req1-iam-community.md",
+      "kind": "denial",
+      "status": 403
+    },
+    "iam.RIGHTS_LOCKOUT": {
+      "code": "rights_lockout",
+      "contract": "req1-iam-community.md",
+      "kind": "refusal",
+      "class": "conflict"
+    },
+    "iam.RIGHTS_WIDENING": {
+      "code": "rights_widening",
+      "contract": "req1-iam-community.md",
+      "kind": "refusal",
+      "class": "conflict"
+    },
+    "iam.ROLE_FORBIDDEN": {
+      "code": "role_forbidden",
+      "contract": "req1-iam-community.md",
+      "kind": "denial",
+      "status": 403
+    },
+    "iam.ROLE_UNKNOWN": {
+      "code": "role_unknown",
+      "contract": "req1-iam-community.md",
+      "kind": "refusal",
+      "class": "validation"
+    },
+    "iam.SPACES_MISMATCH": {
+      "code": "spaces_mismatch",
+      "contract": "req1-iam-community.md",
+      "kind": "log"
+    },
+    "iam.TENANT_DELETED": {
+      "code": "tenant_deleted",
+      "contract": "req1-iam-community.md",
+      "kind": "refusal",
+      "class": "conflict"
+    },
+    "iam.TENANT_FENCED": {
+      "code": "tenant_fenced",
+      "contract": "req1-iam-community.md",
+      "kind": "denial",
+      "status": 403
+    },
+    "iam.TENANT_FORBIDDEN": {
+      "code": "tenant_forbidden",
+      "contract": "req1-iam-community.md",
+      "kind": "denial",
+      "status": 403
+    },
+    "iam.TENANT_UNKNOWN": {
+      "code": "tenant_unknown",
+      "contract": "req1-iam-community.md",
+      "kind": "refusal",
+      "class": "validation"
+    },
+    "iam.TRUST_WIDENING": {
+      "code": "trust_widening",
+      "contract": "req1-iam-community.md",
+      "kind": "refusal",
+      "class": "conflict"
+    },
+    "iam.USE_DPOP_NONCE": {
+      "code": "use_dpop_nonce",
+      "contract": "req1-iam-community.md",
+      "kind": "denial",
+      "status": 401
     },
     "legacy.REJECTED": {
       "code": "rejected",
@@ -1324,12 +1497,6 @@
       "contract": "7-contracts/2-contract-pdp-temporal-v1alpha1.md",
       "kind": "refusal",
       "class": "conflict"
-    },
-    "pdp_temporal.EVENT_JOURNAL_AMBIGUOUS": {
-      "code": "event_journal_ambiguous",
-      "contract": "7-contracts/2-contract-pdp-temporal-v1alpha1.md",
-      "kind": "refusal",
-      "class": "unavailable"
     },
     "pdp_temporal.EVENT_KIND_DISAGREES": {
       "code": "event_kind_disagrees",

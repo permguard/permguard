@@ -15,6 +15,7 @@
 //! under `membership.admin`, with a reason: the gap stays on the record, marked when and by whom,
 //! and the acceptance is audited. The run is still not imported past it.
 
+use permguard_core::idempotency::Idempotency;
 use serde::{Deserialize, Serialize};
 
 use permguard_core::authz::{Actor, Resource, operations};
@@ -32,9 +33,11 @@ pub const AUDIT_GAP_ACCEPTED: &str = "host.imports.gap_accepted";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AcceptImportGaps {
-    #[serde(default)]
-    pub request_id: String,
-    /// The ledger the gaps are of: `plane/data/zone/<zone id>/ledger/<ledger id>`.
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
+    /// The ledger the gaps are of: `plane/data/tenant/<tenant>/profile/native/zone/<zone id>/ledger/<ledger id>`.
     pub resource: String,
     /// The origin Host: its UUID text, as `host.membership.import_gap` logs it, or 32 hex digits.
     pub origin: String,
@@ -83,6 +86,16 @@ fn id16(text: &str, what: &str) -> Result<[u8; 16], Refusal> {
         .map_err(|_| invalid(format!("`{what}` is 32 hex digits")))
 }
 
+/// The Data Plane ledger `text` names, the only resource a gap of imported history is about.
+fn data_ledger(text: &str) -> Result<Resource, Refusal> {
+    Resource::parse(text)
+        .ok()
+        .filter(|resource| matches!(resource, Resource::Ledger { plane, .. } if plane == "data"))
+        .ok_or_else(|| {
+            invalid("`resource` is a Data Plane ledger, `plane/data/tenant/<tenant>/profile/native/zone/<id>/ledger/<id>`")
+        })
+}
+
 impl HostApi {
     /// `POST /host/v1/imports/gaps/accept`: the open gaps of `accept.origin`'s run `accept.run`
     /// over the ledger `accept.resource`, accepted by the caller, under `membership.admin`.
@@ -91,9 +104,20 @@ impl HostApi {
         actor: &Actor,
         accept: AcceptImportGaps,
     ) -> Result<ImportGapsAccepted, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
+        // With a token toward a space, the Data Plane that imports the ledger (`--space`), the
+        // right is asked on the ledger, where the Authority Plane gives that space's token its
+        // selectors; else on the Host.
+        let toward_space = self
+            .token_toward(actor)
+            .is_some_and(|toward| toward.kind() != permguard_core::identifier::Kind::Host);
+        let admitted = if toward_space {
+            let ledger = data_ledger(&accept.resource)?;
+            self.admit_on(actor, operations::MEMBERSHIP_ADMIN, &ledger)?
+        } else {
+            self.admit(actor, operations::MEMBERSHIP_ADMIN)?
+        };
         let mutation = Mutation {
-            request_id: accept.request_id.clone(),
+            idempotency: accept.idempotency.clone(),
             expected_revision: None,
         };
         // Every mutation names its request id before anything else of it is judged.
@@ -107,23 +131,23 @@ impl HostApi {
         if crate::audit::looks_secret(&accept.reason) {
             return Err(invalid(super::members::REASON_SECRET));
         }
-        let resource = Resource::parse(&accept.resource)
-            .ok()
-            .filter(
-                |resource| matches!(resource, Resource::Ledger { plane, .. } if plane == "data"),
-            )
-            .ok_or_else(|| {
-                invalid("`resource` is a Data Plane ledger, `plane/data/zone/<id>/ledger/<id>`")
-            })?;
+        let resource = data_ledger(&accept.resource)?;
         let origin = host_id(&accept.origin)?;
         let run = id16(&accept.run, "run")?;
-        let imports = self.imports.as_ref().ok_or_else(|| {
-            Refusal::new(
-                ErrorClass::Unavailable,
-                codes::common::UNAVAILABLE,
-                "this Host imports no history: it has no gap to accept",
-            )
-        })?;
+        // The space that imports the ledger: a ledger is one Control Plane's, followed by the
+        // spaces of one cluster.
+        let imports = self
+            .imports
+            .iter()
+            .find(|imports| matches!(imports.import_state(&resource), Ok(Some(_))))
+            .or_else(|| self.imports.first())
+            .ok_or_else(|| {
+                Refusal::new(
+                    ErrorClass::Unavailable,
+                    codes::common::UNAVAILABLE,
+                    "this Host imports no history: it has no gap to accept",
+                )
+            })?;
         let open = || -> Result<u64, Refusal> {
             let state = imports
                 .import_state(&resource)
@@ -167,7 +191,7 @@ impl HostApi {
                     .import_state(&resource)
                     .map_err(|error| Failure::Refused(invalid(error)))?
                     .ok_or_else(|| Failure::Refused(invalid("the import vanished")))?;
-                let accepted = state.accept_gaps(&origin, &run, now, principal.as_str());
+                let accepted = state.accept_gaps(&origin, &run, now, &principal.to_string());
                 imports
                     .keep_import_state(&resource, &state)
                     .map_err(|error| {
@@ -218,8 +242,7 @@ mod tests {
     use crate::composition::{ImportOrigin, Imported, StreamImport};
     use crate::membership::import::{Gap, RETENTION, State};
 
-    const LEDGER: &str =
-        "plane/data/zone/0198f2aa000070008000000000000001/ledger/0198f3bb000070008000000000000002";
+    const LEDGER: &str = "plane/data/tenant/application/profile/native/zone/0198f2aa000070008000000000000001/ledger/0198f3bb000070008000000000000002";
 
     /// The member's consumer, as far as its import state.
     #[derive(Default)]
@@ -257,7 +280,7 @@ mod tests {
 
     fn accept(request_id: &str, run: u8, reason: &str) -> AcceptImportGaps {
         AcceptImportGaps {
-            request_id: request_id.to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
             resource: LEDGER.to_owned(),
             origin: "01".repeat(16),
             run: format!("{run:02x}").repeat(16),
@@ -318,9 +341,13 @@ mod tests {
             .await
             .expect_err("no reason");
         assert!(matches!(refused, Refusal::Api(_)), "{refused:?}");
-        grant_to("sa:reader", &[operations::LIFECYCLE_READ], "host/*");
+        grant_to(
+            "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/reader",
+            &[operations::LIFECYCLE_READ],
+            "host/*",
+        );
         let refused = api
-            .accept_import_gaps(&actor("sa:reader"), accept("a4", 5, "mine"))
+            .accept_import_gaps(&actor("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/reader"), accept("a4", 5, "mine"))
             .await
             .expect_err("no grant");
         assert!(matches!(refused, Refusal::Denied(_)), "{refused:?}");

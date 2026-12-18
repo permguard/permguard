@@ -1,0 +1,60 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+# The Audit Plane on its own, beside the Platform Plane `task run:platform` serves: it serves while
+# that Platform Plane names `…/local/audit-plane`. Its listener is HTTPS, served with the development
+# attestation `autogenerate` writes.
+development_mode: true
+autogenerate: true
+
+# A developer's machine: every relaxation this file amounts to is permitted and published
+# (WP-2.8). A deployment states nothing here, which means `production`.
+assurance:
+  profile: development
+
+working_dir: .volume/audit-plane
+
+log:
+  level: debug
+  format: terminal
+
+experimental:
+  dogwood:
+    # The Audit Plane serves no ledger; written out, as in every shipped configuration.
+    enabled: "false"
+
+host:
+  addr: 127.0.0.1:5453
+
+runtime:
+  planes:
+    - audit
+
+# This Host reads the Platform Plane `task run:platform` serves, under the local authority of the
+# Platform Plane's volume.
+platform:
+  url: "https://localhost:11443"
+  identifier: "permguard://localhost/global/local/platform-plane"
+  anchor: ../platform-plane/tls/ca.pem
+
+audit:
+  ship_interval: 60s
+  host_dead_after: 15m
+
+auditPlane:
+  public:
+    http:
+      addr: 127.0.0.1:9443
+      public_url: "https://localhost:9443"
+      tls:
+        cert: tls/audit-plane.pem
+        key: tls/audit-plane.key
+
+operations:
+  keys:
+    enabled: true
+    publish_ahead: 5m
+    rotate_every: 1h
+    retain: 1d
+  audit:
+    retention: 7d

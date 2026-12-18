@@ -215,7 +215,7 @@ impl FileReplay {
     ) -> Result<(), ReplayError> {
         let now = permguard_core::time::unix_now();
         let stored = StoredResult {
-            principal: principal.as_str().to_owned(),
+            principal: principal.to_string(),
             request_id: request_id.to_owned(),
             operation: operation.to_owned(),
             digest: digest.to_owned(),

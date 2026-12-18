@@ -4,24 +4,20 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use permguard_host::api::host_input::{InvitationHandoff, PinStore};
-use permguard_host::api::members::{AssuranceOffer, NarrowView, TaskView};
+use permguard_host::api::members::{AssuranceOffer, CreateGrant, NarrowView, TaskView};
 
 fuzz_target!(|data: &[u8]| {
     let Some((&kind, document)) = data.split_first() else {
         return;
     };
-    match kind % 5 {
+    match kind % 4 {
         0 => {
-            let _ = permguard_host::api::decode_external_json::<InvitationHandoff>(document);
+            let _ = permguard_host::api::decode_external_json::<CreateGrant>(document);
         }
         1 => {
-            let _ = permguard_host::api::decode_external_json::<PinStore>(document);
-        }
-        2 => {
             let _ = permguard_host::api::decode_external_json::<Vec<TaskView>>(document);
         }
-        3 => {
+        2 => {
             let _ = permguard_host::api::decode_external_json::<NarrowView>(document);
         }
         _ => {

@@ -40,6 +40,9 @@ message GetDecisionSignersRequest {
   // Inclusive offset range; leave both zero for the whole history.
   uint64 from_seq = 3;
   uint64 until_seq = 4;
+  // The tenant whose runs alone are looked in: `administration`,
+  // `application` or a UUID in lower case; `application` when empty.
+  string tenant = 5;
 }
 
 // One stretch of the stream and the key that signed it.
@@ -90,6 +93,10 @@ message ReadRequest {
   // default, answers at once; clamped to the server's `max_wait_ms`; refused
   // beside `until`, since an export never waits.
   uint64 wait_ms = 11;
+  // The tenant the zone belongs to, or the producer stream's records are of:
+  // `administration`, `application` or a UUID in lower case; `application`
+  // when empty. Only that tenant's records are read.
+  string tenant = 12;
 }
 
 message ReadResponse {
@@ -100,7 +107,7 @@ message ReadResponse {
   // Whether the scope holds more right now.
   bool more = 3;
   // The envelopes attesting these records, when asked for, as JSON, each
-  // naming its `format`: `legacy-jws-v1` or `host-batch-v1`.
+  // naming its `format`: `host-batch-v1`.
   repeated bytes proof = 4;
   // One inclusion path per record, as JSON, when asked for. What a
   // tenant-scoped reader verifies with: its page is a subsequence of a

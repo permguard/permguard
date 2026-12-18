@@ -17,8 +17,7 @@ use std::path::PathBuf;
 use http::Request;
 use http_body_util::BodyExt as _;
 use permguard_core::config::{
-    SETTING_EVENT_STORE_DIRECTORY, SETTING_EVENT_STORE_ENABLED, SETTING_EXPERIMENTAL_DOGWOOD,
-    SETTING_WORKING_DIR,
+    SETTING_EVENT_STORE_ENABLED, SETTING_EXPERIMENTAL_DOGWOOD, SETTING_WORKING_DIR,
 };
 use permguard_core::{Config, PlaneContext, ProductIdentity, ServerContext};
 use permguard_std::audit::RecordingAuditSink;
@@ -79,7 +78,6 @@ fn receiving(tag: &str) -> Config {
         (SETTING_WORKING_DIR, &root.to_string_lossy()),
         (SETTING_EVENT_STORE_ENABLED, "true"),
         (SETTING_EXPERIMENTAL_DOGWOOD, "true"),
-        (SETTING_EVENT_STORE_DIRECTORY, "events"),
     ])
 }
 
@@ -105,6 +103,30 @@ async fn get(router: axum::Router, path: &str) -> (u16, String) {
     (status, String::from_utf8_lossy(&body).into_owned())
 }
 
+/// `builder` on a volume below the configuration's working directory, with the Control Plane's
+/// space: where it keeps its fences and its tenants' data.
+fn in_its_space(
+    builder: permguard_host::composition::HostBuilder,
+    config: &permguard_core::Config,
+) -> permguard_host::composition::HostBuilder {
+    let volume = permguard_host::storage::volume::Volume::claim(
+        &config.working_dir().join("host-volume"),
+        permguard_core::assurance::AssuranceProfile::Development,
+    )
+    .expect("the volume is claimed");
+    let space = permguard_host::spaces::Space::new(
+        permguard_host::spaces::PlaneId::from_bytes([0x01; 16]),
+        permguard_core::identifier::Identifier::parse(
+            "permguard://localhost/global/local/control-plane/test",
+        )
+        .expect("an identifier"),
+    )
+    .expect("a Plane's space");
+    let builder = builder.volume(&volume).space("control", space);
+    std::mem::forget(volume);
+    builder
+}
+
 /// The path part of an absolute URL the document published.
 fn path_of(url: &str) -> String {
     let after_scheme = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
@@ -123,7 +145,7 @@ async fn the_chain_leads_from_the_plane_to_the_endpoints_a_producer_ships_to() {
     let audit = RecordingAuditSink::new();
     let module = permguard_control_plane_server::module();
     // Registered on a Host that knows its `host_id`, the salt of the store's cursor keys (WP-3.3).
-    let registration = permguard_host::composition::Host::builder()
+    let registration = in_its_space(permguard_host::composition::Host::builder(), &config)
         .host_id([1; 16])
         .build()
         .register(module.declaration(&config))
@@ -224,7 +246,7 @@ async fn the_event_routes_are_at_their_layout_paths_and_the_old_ones_are_gone() 
     let storage = MemoryStorage::new();
     let audit = RecordingAuditSink::new();
     let module = permguard_control_plane_server::module();
-    let registration = permguard_host::composition::Host::builder()
+    let registration = in_its_space(permguard_host::composition::Host::builder(), &config)
         .host_id([1; 16])
         .build()
         .register(module.declaration(&config))

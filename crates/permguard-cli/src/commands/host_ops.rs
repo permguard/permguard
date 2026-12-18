@@ -18,7 +18,7 @@ use permguard_host::api::keys::{KeyBundleQuery, PlanKeyRevoke, RotateRing, RunKe
 use permguard_host::api::plans::ApprovePlan;
 use serde::Serialize;
 
-use super::host::{Reserved, online_host, read_json, render_json, request_id, rooted_file};
+use super::host::{Reserved, idempotency, online_host_about, read_json, render_json, rooted_file};
 use crate::args::{
     AuditAction, BundleAction, Globals, HostConfigAction, KeyRevokeAction, KeysAction, PlansAction,
 };
@@ -67,10 +67,11 @@ struct RingShown {
 /// `permguard host keys …`.
 pub(super) fn keys(
     globals: &Globals,
+    about: &super::host::About,
     action: KeysAction,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
-    let host = online_host(globals, trace, false)?;
+    let host = online_host_about(globals, trace, about.resource())?;
     match action {
         KeysAction::List => render_json(&host.rings().map_err(failed)?, globals, trace)?,
         KeysAction::Show { ring } => {
@@ -100,7 +101,7 @@ pub(super) fn keys(
                 .rotate_ring(
                     &ring,
                     &RotateRing {
-                        request_id: request_id(),
+                        idempotency: idempotency(),
                         expected_epoch,
                     },
                 )
@@ -121,7 +122,7 @@ pub(super) fn keys(
                     .plan_key_revoke(
                         &ring,
                         &PlanKeyRevoke {
-                            request_id: request_id(),
+                            idempotency: idempotency(),
                             kid,
                             reason,
                             compromised_at,
@@ -139,7 +140,7 @@ pub(super) fn keys(
                     .run_key_revoke(
                         &ring,
                         &RunKeyRevoke {
-                            request_id: request_id(),
+                            idempotency: idempotency(),
                             receipt: plan.receipt,
                         },
                     )
@@ -263,10 +264,11 @@ struct ExportWritten {
 /// `permguard host audit …`.
 pub(super) fn audit(
     globals: &Globals,
+    about: &super::host::About,
     action: AuditAction,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
-    let host = online_host(globals, trace, false)?;
+    let host = online_host_about(globals, trace, about.resource())?;
     match action {
         AuditAction::Query {
             class,
@@ -295,18 +297,10 @@ pub(super) fn audit(
             class,
             resource,
             period,
-            membership,
             out,
         } => {
             let held = host
-                .audit_checkpoints(
-                    &class,
-                    &AuditCheckpointQuery {
-                        resource,
-                        period,
-                        membership,
-                    },
-                )
+                .audit_checkpoints(&class, &AuditCheckpointQuery { resource, period })
                 .map_err(failed)?;
             if let Some(out) = out {
                 write_checkpoints(globals, &out, &held)?;
@@ -434,10 +428,11 @@ fn audit_export(
 /// `permguard host config …`.
 pub(super) fn config(
     globals: &Globals,
+    about: &super::host::About,
     action: HostConfigAction,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
-    let host = online_host(globals, trace, false)?;
+    let host = online_host_about(globals, trace, about.resource())?;
     match action {
         HostConfigAction::Show { effective: _ } => {
             render_json(&host.effective_config().map_err(failed)?, globals, trace)?;
@@ -447,19 +442,117 @@ pub(super) fn config(
 }
 
 /// `permguard host status`.
-pub(super) fn status(globals: &Globals, trace: &Trace) -> Result<ExitCode, Failure> {
-    let host = online_host(globals, trace, false)?;
+pub(super) fn status(
+    globals: &Globals,
+    about: &super::host::About,
+    trace: &Trace,
+) -> Result<ExitCode, Failure> {
+    let host = online_host_about(globals, trace, about.resource())?;
     render_json(&host.status().map_err(failed)?, globals, trace)?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// `permguard host attestation show` (`req1-iam-community.md` Run a Plane with its attestation):
+/// each space's attestation, the Host's first, as a table, or whole as JSON or YAML.
+pub(super) fn attestations(
+    globals: &Globals,
+    about: &super::host::About,
+    trace: &Trace,
+) -> Result<ExitCode, Failure> {
+    let host = online_host_about(globals, trace, about.resource())?;
+    let listed = host.attestations().map_err(failed)?;
+    crate::session::render(&AttestationsReport(listed), globals.output, trace)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// What `host attestation show` prints.
+#[derive(Debug, serde::Serialize)]
+#[serde(transparent)]
+struct AttestationsReport(permguard_host::api::identity::AttestationsView);
+
+impl crate::output::Report for AttestationsReport {
+    fn render_terminal(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
+        let rows: Vec<[String; 6]> = self
+            .0
+            .attestations
+            .iter()
+            .map(|held| {
+                let or_dash = |value: &Option<String>| value.clone().unwrap_or_else(|| "-".into());
+                let source = match (&held.key, &held.spiffe_id) {
+                    (Some(key), _) if key != "file" => format!("{} ({key})", held.source),
+                    (_, Some(id)) => format!("{} ({id})", held.source),
+                    _ => held.source.clone(),
+                };
+                [
+                    held.space.clone(),
+                    held.identifier.clone(),
+                    source,
+                    or_dash(&held.authority),
+                    or_dash(&held.expires),
+                    or_dash(&held.x5t_s256),
+                ]
+            })
+            .collect();
+        let header = [
+            "SPACE",
+            "IDENTIFIER",
+            "SOURCE",
+            "AUTHORITY",
+            "EXPIRES",
+            "X5T#S256",
+        ];
+        let widths: Vec<usize> = (0..header.len())
+            .map(|column| {
+                rows.iter()
+                    .map(|row| row[column].chars().count())
+                    .chain([header[column].len()])
+                    .max()
+                    .unwrap_or_default()
+            })
+            .collect();
+        let line = |cells: Vec<String>| {
+            let last = cells.len() - 1;
+            cells
+                .into_iter()
+                .enumerate()
+                .map(|(column, cell)| {
+                    if column == last {
+                        cell
+                    } else {
+                        format!("{cell:<width$}", width = widths[column])
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("  ")
+        };
+        writeln!(
+            out,
+            "{}",
+            line(header.iter().map(|title| (*title).to_owned()).collect())
+        )?;
+        for row in rows {
+            writeln!(
+                out,
+                "{}",
+                line(
+                    row.iter()
+                        .map(|cell| crate::output::printable(cell).into_owned())
+                        .collect()
+                )
+            )?;
+        }
+        Ok(())
+    }
 }
 
 /// `permguard host plans …`.
 pub(super) fn plans(
     globals: &Globals,
+    about: &super::host::About,
     action: PlansAction,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
-    let host = online_host(globals, trace, false)?;
+    let host = online_host_about(globals, trace, about.resource())?;
     match action {
         PlansAction::List { status } => {
             render_json(
@@ -473,7 +566,7 @@ pub(super) fn plans(
                 .approve_plan(
                     &plan_id,
                     &ApprovePlan {
-                        request_id: request_id(),
+                        idempotency: idempotency(),
                     },
                 )
                 .map_err(failed)?;
@@ -483,13 +576,167 @@ pub(super) fn plans(
     Ok(ExitCode::SUCCESS)
 }
 
+/// `permguard host authority trust --host --identity` (`req1-iam-community.md` Who the server is):
+/// one command. The Host named by `--host`, the one reached, plans the trust of the Authority
+/// Plane's Host identity and runs the plan at once when it needs no approval. Under
+/// `operations.dual_control` the plan waits, at most `--wait` and never past its expiry, until
+/// another operator approves it (`host plans approve`); interrupted or out of time, the same
+/// command finds the caller's own pending plan of that identity and resumes it, never plans again.
+pub(super) fn authority(
+    globals: &Globals,
+    about: &super::host::About,
+    action: crate::args::HostAuthorityAction,
+    trace: &Trace,
+) -> Result<ExitCode, Failure> {
+    use crate::args::HostAuthorityAction;
+    use permguard_host::api::authority::PlanAuthorityTrust;
+
+    let HostAuthorityAction::Trust {
+        identity,
+        reason,
+        wait,
+    } = action;
+    permguard_host::authz::authority::check_fingerprint(&identity).map_err(Failure::usage)?;
+    // The token is asked for the Host `--host` names, the destination whose trust changes.
+    let named = about.host.as_ref().ok_or_else(|| {
+        Failure::usage(
+            "`host authority trust` changes the trust of one Host: name it with --host \
+             <identifier>, permguard://<org>/<partition>/<region>/host/<host_id>",
+        )
+    })?;
+    let host = super::host::online_host_toward(globals, trace, named)?;
+    the_host_named(host.as_ref(), named)?;
+    let deadline = std::time::Instant::now() + wait;
+    let mut plan = match own_trust_plan(host.as_ref(), &identity)? {
+        Some(held) => {
+            trace.say(format!("resuming the plan {} of {identity}", held.plan_id));
+            held
+        }
+        None => {
+            let planned = host
+                .plan_authority_trust(&PlanAuthorityTrust {
+                    idempotency: idempotency(),
+                    identity: identity.clone(),
+                    reason,
+                })
+                .map_err(failed)?;
+            trace.say(format!("planned {}", planned.plan_id));
+            if planned.approvals_required == 0 {
+                return run_trust(host.as_ref(), planned.receipt, globals, trace);
+            }
+            own_trust_plan(host.as_ref(), &identity)?.ok_or_else(|| {
+                Failure::internal(format!(
+                    "the plan {} the Host answered is not among its plans",
+                    planned.plan_id
+                ))
+            })?
+        }
+    };
+    let mut said = false;
+    loop {
+        match plan.status.as_str() {
+            "ready" => return run_trust(host.as_ref(), plan.receipt, globals, trace),
+            "pending" => {}
+            other => {
+                return Err(Failure::usage(format!(
+                    "the plan {} is {other}: run the command again to plan anew",
+                    plan.plan_id
+                )));
+            }
+        }
+        if !said {
+            crate::trace::warn(format!(
+                "the trust of {identity} is planned as {plan}, under dual control: another \
+                 operator holding identity.admin approves it with `permguard host plans approve \
+                 {plan}`; waiting until {expires} at most",
+                plan = plan.plan_id,
+                expires = plan.expires
+            ));
+            said = true;
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return Err(Failure::unavailable(format!(
+                "the plan {} is not approved yet: nothing was trusted; once another operator \
+                 approves it (`permguard host plans approve {}`), run the same command again, \
+                 which resumes it",
+                plan.plan_id, plan.plan_id
+            ))
+            .named("conflict", codes::host::PLAN_APPROVALS_MISSING));
+        }
+        std::thread::sleep(APPROVAL_POLL.min(deadline - now));
+        plan = own_trust_plan(host.as_ref(), &identity)?.ok_or_else(|| {
+            Failure::usage(format!(
+                "the plan {} is no longer pending: run the command again to plan anew",
+                plan.plan_id
+            ))
+        })?;
+    }
+}
+
+/// How often a plan under dual control is read again while its approval is awaited.
+const APPROVAL_POLL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The caller's own plan, pending or ready, to trust `identity`: the one whose receipt the Host
+/// shows, which it shows its planner alone.
+fn own_trust_plan(
+    host: &dyn permguard_client::host::Host,
+    identity: &str,
+) -> Result<Option<permguard_host::api::plans::PlanView>, Failure> {
+    Ok(host
+        .plans(None)
+        .map_err(failed)?
+        .plans
+        .into_iter()
+        .find(|plan| {
+            plan.operation == permguard_host::operations::plan::AUTHORITY_TRUST
+                && plan.target == identity
+                && matches!(plan.status.as_str(), "pending" | "ready")
+                && !plan.receipt.is_empty()
+        }))
+}
+
+/// Runs the plan whose receipt is `receipt`: the trust takes effect.
+fn run_trust(
+    host: &dyn permguard_client::host::Host,
+    receipt: String,
+    globals: &Globals,
+    trace: &Trace,
+) -> Result<ExitCode, Failure> {
+    let trusted = host
+        .run_authority_trust(&permguard_host::api::authority::RunAuthorityTrust {
+            idempotency: idempotency(),
+            receipt,
+        })
+        .map_err(failed)?;
+    render_json(&trusted, globals, trace)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Refuses to go on unless `host` is the Host `named`: a `host` identifier whose name, its
+/// `host_id`, is the one the Host reached answers with.
+fn the_host_named(
+    host: &dyn permguard_client::host::Host,
+    named: &permguard_core::identifier::Identifier,
+) -> Result<(), Failure> {
+    let reached = host.identity().map_err(failed)?.host_id;
+    if named.name().map(|name| name.as_str()) != Some(reached.as_str()) {
+        return Err(Failure::usage(format!(
+            "the Host reached is `{reached}`, not the one --host names, `{named}`: nothing was \
+             sent"
+        )));
+    }
+    Ok(())
+}
+
 /// `permguard host imports …` (BUG-0128).
 pub(super) fn imports(
     globals: &Globals,
+    about: &super::host::About,
     action: crate::args::HostImportsAction,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
-    let host = online_host(globals, trace, false)?;
+    let host = online_host_about(globals, trace, about.resource())?;
     match action {
         crate::args::HostImportsAction::Gaps {
             action:
@@ -502,7 +749,7 @@ pub(super) fn imports(
         } => {
             let accepted = host
                 .accept_import_gaps(&permguard_host::api::imports::AcceptImportGaps {
-                    request_id: request_id(),
+                    idempotency: idempotency(),
                     resource,
                     origin,
                     run,
@@ -547,13 +794,14 @@ fn token_of(globals: &Globals, path: &std::path::Path) -> Result<String, Failure
 /// `permguard host backup …` (TC-3).
 pub(super) fn backup(
     globals: &Globals,
+    about: &super::host::About,
     action: crate::args::HostBackupAction,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
     use crate::args::HostBackupAction;
     use permguard_host::api::backups::{AbortBackup, FinalizeBackup};
 
-    let host = online_host(globals, trace, false)?;
+    let host = online_host_about(globals, trace, about.resource())?;
     match action {
         HostBackupAction::Prepare { token_out } => {
             // The token's file first: a prepared backup always has its token somewhere, and a
@@ -612,16 +860,85 @@ const CONTROL_PLANE: &str = "control";
 /// Runs `permguard gc …` (TC-4).
 pub fn gc_command(
     globals: &Globals,
+    space: Option<&str>,
     action: crate::args::GcAction,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
-    use crate::args::{GcAction, GcObjectsAction};
+    use crate::args::{GcAction, GcObjectsAction, GcTenantAction};
     use permguard_host::api::gc::{GcPlanned, PlanGc, RunGc};
 
-    let GcAction::Objects { action } = action;
-    let host = online_host(globals, trace, false)?;
+    let about = super::host::About::parse(None, space)?;
+    let host = online_host_about(globals, trace, about.resource())?;
+    let action = match action {
+        GcAction::Objects { action } => action,
+        GcAction::Tenant { action } => {
+            let job = permguard_host::gc::TENANT;
+            // The Plane whose tenant is deleted: the space's, a Control Plane's when none is named.
+            let plane = match about.space.as_ref().map(|space| space.kind()) {
+                None | Some(permguard_core::identifier::Kind::ControlPlane) => CONTROL_PLANE,
+                Some(permguard_core::identifier::Kind::AuthorityPlane) => "authority",
+                Some(other) => {
+                    return Err(Failure::usage(format!(
+                        "--space names a Control Plane or the Authority Plane, not a `{other}`"
+                    )));
+                }
+            };
+            match action {
+                GcTenantAction::Plan { tenant, out } => {
+                    let tenant =
+                        permguard_core::identifier::Tenant::parse(&tenant).ok_or_else(|| {
+                            Failure::usage(format!(
+                                "--tenant takes a tenant, a UUID in lower case, and `{tenant}` \
+                                 is not one"
+                            ))
+                        })?;
+                    let reserved = reserve(globals, &out)?;
+                    let planned = host
+                        .plan_gc(
+                            job,
+                            &PlanGc {
+                                idempotency: idempotency(),
+                                resource: Some(
+                                    permguard_core::authz::Resource::plane_tenant(plane, tenant)
+                                        .to_string(),
+                                ),
+                            },
+                        )
+                        .map_err(failed)?;
+                    fill(reserved, &planned)?;
+                    render_json(&planned, globals, trace)?;
+                }
+                GcTenantAction::Run { confirm_file } => {
+                    let plan: GcPlanned =
+                        read_json(&rooted_file(globals, &confirm_file), "gc plan")?;
+                    if plan.job != job {
+                        return Err(Failure::usage(format!(
+                            "--confirm-file plans the `{}` job, not `{job}`",
+                            plan.job
+                        )));
+                    }
+                    let ran = host
+                        .run_gc(
+                            job,
+                            &RunGc {
+                                idempotency: idempotency(),
+                                receipt: plan.receipt,
+                            },
+                        )
+                        .map_err(failed)?;
+                    render_json(&ran, globals, trace)?;
+                }
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+    };
     match action {
-        GcObjectsAction::Plan { zone, ledger, out } => {
+        GcObjectsAction::Plan {
+            tenant,
+            zone,
+            ledger,
+            out,
+        } => {
             // An id is one component of the scope: anything else would move it (after the
             // review). A name is refused as one, never planned as a zone holding no ledger
             // (BUG-0297).
@@ -635,11 +952,15 @@ pub fn gc_command(
                      `permguard zones list` and `permguard ledgers list --zone <zone>` print them"
                 )));
             }
+            let tenant = crate::target::tenant(tenant.as_deref())?;
             let resource = match (zone, ledger) {
-                (Some(zone), Some(ledger)) => {
-                    Some(format!("plane/{CONTROL_PLANE}/zone/{zone}/ledger/{ledger}"))
-                }
-                (Some(zone), None) => Some(format!("plane/{CONTROL_PLANE}/zone/{zone}")),
+                (Some(zone), Some(ledger)) => Some(
+                    permguard_core::authz::Resource::ledger(CONTROL_PLANE, tenant, zone, ledger)
+                        .to_string(),
+                ),
+                (Some(zone), None) => Some(
+                    permguard_core::authz::Resource::zone(CONTROL_PLANE, tenant, zone).to_string(),
+                ),
                 _ => None,
             };
             let reserved = reserve(globals, &out)?;
@@ -647,7 +968,7 @@ pub fn gc_command(
                 .plan_gc(
                     permguard_host::gc::OBJECTS,
                     &PlanGc {
-                        request_id: request_id(),
+                        idempotency: idempotency(),
                         resource,
                     },
                 )
@@ -667,7 +988,7 @@ pub fn gc_command(
                 .run_gc(
                     permguard_host::gc::OBJECTS,
                     &RunGc {
-                        request_id: request_id(),
+                        idempotency: idempotency(),
                         receipt: plan.receipt,
                     },
                 )
@@ -717,6 +1038,7 @@ const DATA_PLANE: &str = "data";
 /// Runs `permguard evidence …` (TC-5).
 pub fn evidence_command(
     globals: &Globals,
+    space: Option<&str>,
     action: crate::args::EvidenceAction,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
@@ -724,7 +1046,12 @@ pub fn evidence_command(
     use permguard_client::host::StreamName;
 
     // The rotation is offline, on the backend's own store: the shell dispatches it apart.
-    let EvidenceAction::Anchors { zone, ledger } = action else {
+    let EvidenceAction::Anchors {
+        zone,
+        ledger,
+        tenant,
+    } = action
+    else {
         return Err(Failure::usage(
             "`evidence rotate-cursor-root` reads the backend offline, through no Host listener",
         ));
@@ -736,8 +1063,15 @@ pub fn evidence_command(
              `permguard zones list` and `permguard ledgers list --zone <zone>` print them"
         )));
     }
-    let resource = format!("plane/{DATA_PLANE}/zone/{zone}/ledger/{ledger}");
-    let host = online_host(globals, trace, false)?;
+    let resource = permguard_core::authz::Resource::ledger(
+        DATA_PLANE,
+        crate::target::tenant(tenant.as_deref())?,
+        &zone,
+        &ledger,
+    )
+    .to_string();
+    let about = super::host::About::parse(None, space)?;
+    let host = online_host_about(globals, trace, about.resource())?;
     // Which streams list the ledger among their resources.
     let listed = host.streams().map_err(failed)?;
     let held = |stream_type: &str| {

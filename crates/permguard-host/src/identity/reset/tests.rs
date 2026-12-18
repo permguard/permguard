@@ -105,7 +105,7 @@ fn a_reset_retires_the_identity_keeps_its_public_evidence_and_provisions_another
     assert!(identity.is_retired());
     assert!(matches!(
         identity.sign(
-            permguard_core::domains::protected::HOST_PROOF,
+            permguard_core::domains::protected::HOST_RING_BINDING,
             b"x".to_vec()
         ),
         Err(IdentityError::Retired)

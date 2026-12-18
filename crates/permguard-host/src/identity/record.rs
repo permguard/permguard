@@ -451,7 +451,16 @@ impl Labelled {
         }
     }
 
-    /// An optional byte string.
+    /// An optional boolean: absent is `None`.
+    pub(crate) fn optional_boolean(&mut self, label: i64) -> Result<Option<bool>, RecordError> {
+        if self.pairs.contains_key(&label) {
+            self.boolean(label).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// An optional array.
     pub(crate) fn optional_array(&mut self, label: i64) -> Result<Option<Vec<Value>>, RecordError> {
         if self.pairs.contains_key(&label) {
             self.array(label).map(Some)

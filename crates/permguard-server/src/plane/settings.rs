@@ -14,7 +14,6 @@ use super::{PlaneModule, PlaneService};
 
 pub(crate) fn declared_settings_for(planes: &[PlaneService]) -> Vec<&'static str> {
     let mut settings = vec![SETTING_RUNTIME_PLANES, SETTING_RUNTIME_OPTIONAL_PLANES];
-    settings.extend(AUTHORITY_SETTINGS);
 
     for (section, _) in sections_of(planes) {
         settings.extend(section.keys.settings());

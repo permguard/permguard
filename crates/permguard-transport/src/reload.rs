@@ -1,8 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Re-reading transport material without dropping a connection, except one whose client
-//! certificate the new revocation list names (BUG-0101).
+//! Re-reading transport material without dropping a connection.
 //!
 //! A certificate is renewed on a schedule nobody controls from inside this process. The alternatives
 //! to noticing are a restart every ninety days, or — far more often, because nobody wants the
@@ -16,9 +15,10 @@
 //! # Nothing breaks on a bad reload
 //!
 //! The new material is built into a complete `ServerConfig` *before* anything is swapped. If it does
-//! not build — half-written file, mismatched pair, revoked list that will not parse — the live
+//! not build — half-written file, mismatched pair, a key that does not read — the live
 //! configuration is untouched and the surface keeps serving with what it had. A reload that failed
-//! is a warning, never an outage.
+//! is a warning, never an outage. The connections already open keep the configuration they were
+//! accepted under; the next one is accepted under the new.
 //!
 //! # Why the watcher reads the bytes, not the clock
 //!
@@ -47,6 +47,7 @@ use std::time::Duration;
 use axum_server::tls_rustls::RustlsConfig;
 use tracing::{debug, info, warn};
 
+use permguard_core::tls::ClientTrust;
 use permguard_core::{Metrics, TlsSettings};
 
 /// The `component` every record of a reload carries.
@@ -63,8 +64,11 @@ pub struct Reloadable {
     seen: Mutex<Vec<Option<String>>>,
     surface: &'static str,
     metrics: Metrics,
-    /// The connections a client certificate authenticated: a reload ends the revoked ones.
-    held: Arc<crate::held::Held>,
+    /// What the Authority Plane's own listener verifies a client certificate against, kept
+    /// across a reload of its material.
+    trust: Option<Arc<dyn ClientTrust>>,
+    /// The key the Host's custody holds, kept across a reload of the certificate.
+    held: Option<crate::material::HeldKey>,
 }
 
 impl Reloadable {
@@ -79,13 +83,21 @@ impl Reloadable {
             seen: Mutex::new(seen),
             surface: "surface",
             metrics: Metrics::none(),
-            held: Arc::default(),
+            trust: None,
+            held: None,
         }
     }
 
-    /// Verifies the connections in `held` again at every reload (BUG-0101).
-    pub(crate) fn holding(mut self, held: Arc<crate::held::Held>) -> Self {
+    /// Builds every reload of the certificate with `held`, the key the custody holds.
+    pub(crate) fn holding(mut self, held: Option<crate::material::HeldKey>) -> Self {
         self.held = held;
+
+        self
+    }
+
+    /// Builds every reload of the material with `trust`, as the surface was built.
+    pub(crate) fn trusting(mut self, trust: Option<Arc<dyn ClientTrust>>) -> Self {
+        self.trust = trust;
 
         self
     }
@@ -110,8 +122,6 @@ pub struct Reloaded {
     pub reloaded: usize,
     /// Surfaces whose material could not be read, and which kept what they had.
     pub failed: usize,
-    /// Connections ended because the revocation list now read revokes their client certificate.
-    pub revoked: usize,
 }
 
 /// The surfaces this process is serving, weakly.
@@ -150,16 +160,14 @@ pub fn reload_all() -> Reloaded {
         remember(surface);
 
         match reload(surface) {
-            Ok((fingerprint, revoked)) => {
+            Ok(fingerprint) => {
                 outcome.reloaded += 1;
-                outcome.revoked += revoked;
                 info!(
                     event.name = "transport.tls_reloaded",
                     component = COMPONENT,
                     address = %surface.address,
                     reason = "signal",
                     tls.certificate.fingerprint = %fingerprint,
-                    connections.revoked = revoked,
                     "re-read the transport material"
                 );
             }
@@ -213,13 +221,12 @@ pub async fn watch(surface: Weak<Reloadable>, interval: Duration) {
         remember(&surface);
 
         match reload(&surface) {
-            Ok((fingerprint, revoked)) => info!(
+            Ok(fingerprint) => info!(
                 event.name = "transport.tls_reloaded",
                 component = COMPONENT,
                 address = %surface.address,
                 reason = "changed",
                 tls.certificate.fingerprint = %fingerprint,
-                connections.revoked = revoked,
                 "re-read the transport material"
             ),
             Err(error) => warn!(
@@ -234,29 +241,19 @@ pub async fn watch(surface: Weak<Reloadable>, interval: Duration) {
     }
 }
 
-/// Builds the material afresh and installs it, leaving the live configuration alone if it cannot;
-/// then ends the open connections whose client certificate the new list revokes (BUG-0101).
-/// Returns the fingerprint now served and how many connections were ended.
-fn reload(surface: &Reloadable) -> anyhow::Result<(String, usize)> {
-    let built = crate::material::build(&surface.settings)?;
+/// Builds the material afresh and installs it, leaving the live configuration alone if it cannot.
+/// Returns the fingerprint now served.
+fn reload(surface: &Reloadable) -> anyhow::Result<String> {
+    let built = crate::material::build(
+        &surface.settings,
+        surface.trust.as_ref(),
+        surface.held.as_ref(),
+    )?;
 
     surface.config.reload_from_config(built.config);
     crate::measure::record_certificate_expiry(surface.surface, &surface.metrics, &surface.settings);
-    let revoked = built
-        .verifier
-        .as_deref()
-        .map_or(0, |verifier| surface.held.end_revoked(verifier));
-    if revoked > 0 {
-        warn!(
-            event.name = "transport.connections_revoked",
-            component = COMPONENT,
-            address = %surface.address,
-            connections.revoked = revoked,
-            "ended the open connections whose client certificate the revocation list now names"
-        );
-    }
 
-    Ok((built.fingerprint, revoked))
+    Ok(built.fingerprint)
 }
 
 /// Reports whether any file this surface is made of has been touched since it was last looked at.

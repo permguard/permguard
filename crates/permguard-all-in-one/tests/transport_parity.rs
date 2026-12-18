@@ -9,10 +9,12 @@
 //! metrics. It names each plane's own document when the plane serves HTTP and its `grpc_endpoint`
 //! when it serves gRPC; from there every document of every plane is read through the client
 //! library's `documents` facade: the plane's document, its streams, its keys, the status lists,
-//! and every interface it publishes. With both transports served, the two answers are the same
-//! JSON.
+//! and every interface it publishes; of the Audit and Inventory Planes, their document and their
+//! health. With both transports served, the two answers are the same JSON.
 
 #![allow(clippy::expect_used)]
+
+mod support;
 
 use std::io::Read as _;
 use std::process::{Child, Command};
@@ -95,6 +97,7 @@ fn start_once(tag: &str, served: Served) -> Result<Running, String> {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("the scratch directory is created");
     let (authority, control, data, host) = (free_port(), free_port(), free_port(), free_port());
+    let (audit, inventory) = (free_port(), free_port());
     let public = |port: u16| match served {
         Served::Both => format!(
             "http: {{ enabled: true, addr: 127.0.0.1:{port} }}\n    grpc: {{ enabled: true, addr: 127.0.0.1:{port} }}"
@@ -107,9 +110,20 @@ fn start_once(tag: &str, served: Served) -> Result<Running, String> {
             "http: {{ enabled: false }}\n    grpc: {{ enabled: true, addr: 127.0.0.1:{port}, tls: {{ cert: tls/server.pem, key: tls/server.key }} }}"
         ),
     };
-    // The issuer every token names: a name, the same whichever transport serves the Authority
-    // Plane; in one process its keys and lists are handed over in memory, never fetched.
-    let authority_url = format!("http://127.0.0.1:{authority}");
+    // The Authority Plane serves its attestation on whichever transport it serves, at the address
+    // the Platform Plane publishes; in one process its keys and lists are handed over in memory,
+    // never fetched.
+    let attested = "tls: { cert: tls/authority-plane.pem, key: tls/authority-plane.key }";
+    let authority_url = format!("https://localhost:{authority}");
+    let authority_public = match served {
+        Served::Both | Served::GrpcOnly => format!(
+            "http: {{ enabled: true, addr: 127.0.0.1:{authority}, public_url: \"{authority_url}\", {attested} }}\n    grpc: {{ enabled: true, addr: 127.0.0.1:{authority}, {attested} }}"
+        ),
+        Served::HttpOnly => format!(
+            "http: {{ enabled: true, addr: 127.0.0.1:{authority}, public_url: \"{authority_url}\", {attested} }}\n    grpc: {{ enabled: false }}"
+        ),
+    };
+    let platform = support::platform(free_port(), &authority_url, &support::SHARED);
     // The Host listener over TLS names the material `autogenerate` writes, the authority and the
     // server's certificate, which the planes' gRPC listeners then serve with.
     let admin = match served {
@@ -127,22 +141,25 @@ fn start_once(tag: &str, served: Served) -> Result<Running, String> {
              experimental:\n  dogwood: {{ enabled: true }}\n\
              host:\n  addr: 127.0.0.1:{host}\n\
              {admin}\
-             runtime:\n  planes: [authority, control, data]\n\
-             authority:\n  url: {authority_url}\n\
-             authorityPlane:\n  public:\n    {}\n\
+             runtime:\n  planes: [platform, authority, audit, control, data, inventory]\n\
+             {platform}\
+             authorityPlane:\n  public:\n    {authority_public}\n\
              operations:\n\
              \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
-             \x20 secrets: {{ provider: directory, coordinator_root_ref: zone-root }}\n\
+             \x20 secrets: {{ provider: directory }}\n\
              \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
              controlPlane:\n  public:\n    {}\n\
              \x20 decisions: {{ enabled: \"true\" }}\n\
              \x20 events: {{ enabled: \"true\" }}\n\
              dataPlane:\n  public:\n    {}\n\
              \x20 decisions:\n    log: {{ enabled: \"true\" }}\n\
-             \x20 events:\n    enabled: \"true\"\n    directory: data/events\n",
-            public(authority),
+             \x20 events:\n    enabled: \"true\"\n\
+             auditPlane:\n  public:\n    {}\n\
+             inventoryPlane:\n  public:\n    {}\n",
             public(control),
             public(data),
+            public(audit),
+            public(inventory),
         ),
     )
     .expect("the config writes");
@@ -173,7 +190,38 @@ fn start_once(tag: &str, served: Served) -> Result<Running, String> {
     }
     // Drained from here on, so a full pipe never blocks the runtime.
     std::thread::spawn(move || std::io::copy(&mut stdout, &mut std::io::sink()));
-    Ok(Running { child, dir, host })
+    let running = Running { child, dir, host };
+    // Ready once the Host holds the platform record, read from its own Platform Plane once that
+    // listens: what every plane reports is compared from then on.
+    while std::time::Instant::now() < deadline && !ready(&running) {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    Ok(running)
+}
+
+/// Whether the Host answers ready on its listener.
+fn ready(running: &Running) -> bool {
+    Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "5",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+        ])
+        .arg(format!("http://127.0.0.1:{}/readyz", running.host))
+        .output()
+        .is_ok_and(|output| output.stdout == b"200")
+}
+
+/// The authority the runtime generated its certificates and attestations under.
+fn verified(running: &Running) -> TlsOptions {
+    TlsOptions {
+        ca_file: Some(running.dir.join("tls/ca.pem")),
+        ..TlsOptions::default()
+    }
 }
 
 /// The process registry: REST on the Server Host listener.
@@ -194,12 +242,14 @@ fn registry(running: &Running) -> Value {
     })
 }
 
-/// The planes of the registry: each one's REST base and gRPC URL, when it names them.
+/// The planes of the registry serving both transports: each one's REST base and gRPC URL, when it
+/// names them. The Platform Plane serves REST alone (`discovered` reaches it).
 fn planes(registry: &Value) -> Vec<(Plane, Option<String>, Option<String>)> {
     let mut planes: Vec<_> = registry["planes"]
         .as_object()
         .expect("the registry names planes")
         .iter()
+        .filter(|(name, _)| name.as_str() != "platform-plane")
         .map(|(name, link)| {
             let plane = Plane::of_name(name).unwrap_or_else(|| panic!("`{name}` is not a plane"));
             let rest = link["server_configuration"].as_str().map(|url| {
@@ -216,7 +266,7 @@ fn planes(registry: &Value) -> Vec<(Plane, Option<String>, Option<String>)> {
         })
         .collect();
     planes.sort_by_key(|(plane, ..)| plane.name());
-    assert_eq!(planes.len(), 3, "{registry}");
+    assert_eq!(planes.len(), 5, "{registry}");
     planes
 }
 
@@ -230,7 +280,27 @@ fn every_document(plane: Plane, url: &str, tls: &TlsOptions) -> Vec<(String, Val
         })
     };
     let configuration = answer("configuration", read.configuration());
-    let mut held = vec![("keys".to_owned(), answer("keys", read.keys()))];
+    assert_eq!(configuration["plane"], plane.name(), "{configuration}");
+    // The Audit and Inventory Planes' documents, as the contract describes them.
+    let schema = match plane {
+        Plane::Audit => Some(("audit.json", "AuditPlaneConfiguration")),
+        Plane::Inventory => Some(("inventory.json", "InventoryPlaneConfiguration")),
+        Plane::Control | Plane::Data | Plane::Authority => None,
+    };
+    if let Some((contract, schema)) = schema {
+        permguard_conformance::schema::Document::load(contract).check_json(schema, &configuration);
+        assert!(
+            configuration["identifier"]
+                .as_str()
+                .is_some_and(|identifier| identifier.ends_with(plane.name())),
+            "{configuration}"
+        );
+    }
+    // The Audit and Inventory Planes publish no key set.
+    let mut held = match plane {
+        Plane::Audit | Plane::Inventory => Vec::new(),
+        _ => vec![("keys".to_owned(), answer("keys", read.keys()))],
+    };
     // A plane's health moves with time: its liveness, readiness, phase and components compared,
     // never the instants a component last succeeded.
     let health = answer("health", read.health());
@@ -259,6 +329,7 @@ fn every_document(plane: Plane, url: &str, tls: &TlsOptions) -> Vec<(String, Val
         Plane::Control | Plane::Data => {
             held.push(("streams".to_owned(), answer("streams", read.streams())));
         }
+        Plane::Audit | Plane::Inventory => {}
     }
     let interfaces: Vec<Interface> = configuration["interfaces"]
         .as_object()
@@ -266,7 +337,7 @@ fn every_document(plane: Plane, url: &str, tls: &TlsOptions) -> Vec<(String, Val
         .flatten()
         .filter_map(|(id, _)| Interface::of_id(id))
         .collect();
-    if plane != Plane::Authority {
+    if matches!(plane, Plane::Control | Plane::Data) {
         assert!(
             !interfaces.is_empty(),
             "{} publishes interfaces",
@@ -283,14 +354,65 @@ fn every_document(plane: Plane, url: &str, tls: &TlsOptions) -> Vec<(String, Val
     held
 }
 
+/// `permguard discover` from the process registry: every Plane's document is reached, the Platform,
+/// Audit and Inventory Planes' included, over whichever transport each Plane serves.
+fn discovered(running: &Running) {
+    let ca = running.dir.join("tls/ca.pem").display().to_string();
+    let config = running.dir.join("cli/config.yml").display().to_string();
+    let registry = format!("http://127.0.0.1:{}", running.host);
+    let captured = permguard_cli::shell::run_captured(
+        [
+            "permguard",
+            "--config",
+            &config,
+            "-o",
+            "json",
+            "--tls-ca-file",
+            &ca,
+            "discover",
+            &registry,
+        ],
+        false,
+    );
+    let said = String::from_utf8_lossy(&captured.stderr).into_owned();
+    let report = String::from_utf8_lossy(&captured.stdout).into_owned();
+    assert_eq!(captured.status, 0, "{said}{report}");
+    let report: Value = serde_json::from_slice(&captured.stdout).expect("the report is JSON");
+    assert_eq!(report["complete"], true, "{report}");
+    for name in ["platform-plane", "audit-plane", "inventory-plane"] {
+        let view = report["planes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|view| view["plane"] == name)
+            .unwrap_or_else(|| panic!("`{name}` is in the report: {report}"));
+        assert!(view.get("unreachable").is_none(), "{view}");
+        assert!(
+            matches!(view["state"].as_str(), Some("ready" | "serving")),
+            "{view}"
+        );
+    }
+}
+
+/// The fewest documents `plane` publishes: its own and its health, and beside them its keys and
+/// its streams or status lists, but on the Audit and Inventory Planes.
+fn least(plane: Plane) -> usize {
+    match plane {
+        Plane::Audit | Plane::Inventory => 2,
+        Plane::Control | Plane::Data | Plane::Authority => 4,
+    }
+}
+
 #[test]
 fn every_document_of_every_plane_is_the_same_over_rest_and_grpc() {
     let running = start("both", Served::Both);
+    discovered(&running);
+    let verified = verified(&running);
     for (plane, rest, grpc) in planes(&registry(&running)) {
         let rest = rest.unwrap_or_else(|| panic!("{} names its document", plane.name()));
         let grpc = grpc.unwrap_or_else(|| panic!("{} names its gRPC endpoint", plane.name()));
-        let over_rest = every_document(plane, &rest, &TlsOptions::default());
-        let over_grpc = every_document(plane, &grpc, &TlsOptions::default());
+        let over_rest = every_document(plane, &rest, &verified);
+        let over_grpc = every_document(plane, &grpc, &verified);
         assert_eq!(
             over_rest.iter().map(|(name, _)| name).collect::<Vec<_>>(),
             over_grpc.iter().map(|(name, _)| name).collect::<Vec<_>>(),
@@ -311,24 +433,35 @@ fn every_document_of_every_plane_is_the_same_over_rest_and_grpc() {
 #[test]
 fn with_http_off_every_plane_is_found_and_read_over_grpc() {
     let running = start("grpc-only", Served::GrpcOnly);
-    // The authority the runtime generated its certificate under.
-    let verified = TlsOptions {
-        ca_file: Some(running.dir.join("tls/ca.pem")),
-        ..TlsOptions::default()
-    };
+    discovered(&running);
+    let verified = verified(&running);
     let mut endpoints = std::collections::BTreeMap::new();
     for (plane, rest, grpc) in planes(&registry(&running)) {
-        assert!(rest.is_none(), "{} serves no HTTP document", plane.name());
+        // The Authority Plane keeps its HTTP listener, where every Host reads its keys and lists.
+        assert!(
+            rest.is_none() || plane == Plane::Authority,
+            "{} serves no HTTP document",
+            plane.name()
+        );
         let grpc = grpc.unwrap_or_else(|| panic!("{} names its gRPC endpoint", plane.name()));
         assert!(grpc.starts_with("grpcs://"), "{grpc}");
         let read = every_document(plane, &grpc, &verified);
-        assert!(read.len() >= 3, "{}: {read:?}", plane.name());
+        assert!(read.len() >= least(plane), "{}: {read:?}", plane.name());
         endpoints.insert(plane.name(), grpc);
     }
-    // A token issued over gRPC, with the administrator's key, admits an operation over gRPC: the
-    // whole chain with HTTP off, from the Authority Plane to a Plane that verifies its tokens.
-    let text = std::fs::read_to_string(running.dir.join("planes/authority/admin.key"))
-        .expect("the administrator's key is written");
+    // A token issued over gRPC, with the administrator's key and for the Control Plane, admits an
+    // operation over gRPC: the whole chain with HTTP off, from the Authority Plane to a Plane that
+    // verifies its tokens.
+    let text = std::fs::read_to_string(
+        permguard_host::spaces::state_at(
+            &running.dir,
+            permguard_core::identifier::Kind::AuthorityPlane,
+        )
+        .expect("the space registry")
+        .expect("the Authority Plane's space")
+        .join("admin.key"),
+    )
+    .expect("the administrator's key is written");
     let field = |name: &str| {
         text.lines()
             .find_map(|line| line.strip_prefix(name).map(str::trim).map(str::to_owned))
@@ -342,10 +475,11 @@ fn with_http_off_every_plane_is_found_and_read_over_grpc() {
     .expect("the Authority Plane's client");
     let token = authority
         .issue_token(&permguard_client::authority::TokenAsk {
-            access_key: field("access_key:"),
+            client_id: field("access_key:"),
             secret_key: zeroize::Zeroizing::new(field("secret_key:")),
-            scope: None,
-            lifetime: None,
+            // The token is asked for the Plane it is sent to.
+            resource: Some("permguard://localhost/global/local/control-plane/local".to_owned()),
+            ..permguard_client::authority::TokenAsk::default()
         })
         .unwrap_or_else(|failure| panic!("a token over gRPC: {}", failure.detail))
         .access_token;
@@ -353,25 +487,39 @@ fn with_http_off_every_plane_is_found_and_read_over_grpc() {
         token: Some(permguard_client::tls::Credential::new(token.into_bytes())),
         ..verified.clone()
     };
-    let catalog =
-        permguard_client::catalog::client(&endpoints["control-plane"], &tls, Box::new(Silent))
-            .expect("the catalog's client");
+    let catalog = permguard_client::catalog::client(
+        &endpoints["control-plane"],
+        &tls,
+        Box::new(Silent),
+        None,
+    )
+    .expect("the catalog's client");
+    // The built-in `admin` entry gives `platform-admin`, `zone-manager`'s operations among them:
+    // it creates a zone, `zones.write` on the Control Plane, and reads it back.
     let zone = catalog
-        .create_zone("over-grpc")
-        .unwrap_or_else(|failure| panic!("a zone created over gRPC: {}", failure.detail));
+        .create_zone("billing")
+        .unwrap_or_else(|failure| panic!("a zone over gRPC: {}", failure.detail));
     let zones = catalog
         .list_zones(None, None)
         .unwrap_or_else(|failure| panic!("the zones over gRPC: {}", failure.detail));
-    assert!(zones.iter().any(|listed| listed.id == zone.id), "{zones:?}");
+    assert_eq!(
+        zones
+            .zones
+            .iter()
+            .map(|found| &found.id)
+            .collect::<Vec<_>>(),
+        vec![&zone.id]
+    );
 }
 
 #[test]
 fn with_grpc_off_every_plane_is_found_and_read_over_rest() {
     let running = start("http-only", Served::HttpOnly);
+    let verified = verified(&running);
     for (plane, rest, grpc) in planes(&registry(&running)) {
         assert!(grpc.is_none(), "{} names no gRPC endpoint", plane.name());
         let rest = rest.unwrap_or_else(|| panic!("{} names its document", plane.name()));
-        let read = every_document(plane, &rest, &TlsOptions::default());
-        assert!(read.len() >= 3, "{}: {read:?}", plane.name());
+        let read = every_document(plane, &rest, &verified);
+        assert!(read.len() >= least(plane), "{}: {read:?}", plane.name());
     }
 }

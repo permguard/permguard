@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The PostgreSQL backend of [`CursorRoots`]: the root of one evidence store's cursor keys,
-//! sealed, a row a store (iteration 03, WP-27.5).
+//! sealed, a row a store of a space (iteration 03, WP-27.5): the Control Plane's space's, as a
+//! volume keeps it under `spaces/<plane_id>/data/cursors/<api>/`, or the Host's own, under the
+//! Host's plane id, for its audit queries.
 //!
 //! The root is a secret every instance shares, so an offset one instance issued verifies at
 //! another: a row holds it sealed by the key-encryption key of the `file` custody, held outside
-//! the database, bound to this Host and to the store, so a row copied to another store, or
-//! edited, does not open. A rotation moves the issuing root to the previous one, in one
+//! the database, bound to this Host, to the space and to the store, so a row copied to another
+//! store or another space, or edited, does not open. A rotation moves the issuing root to the previous one, in one
 //! statement: the next ask mints a new root, and the previous is still accepted while the row
 //! keeps it.
 
@@ -15,6 +17,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use permguard_host::secrets::sealed::{Sealed, Sealer};
+use permguard_host::spaces::PlaneId;
 use permguard_postgres::{Database, Failure, Row, Unit};
 use zeroize::Zeroizing;
 
@@ -23,11 +26,12 @@ use super::{CursorRoots, KEY_BYTES, Roots};
 /// What the seal of a cursor root names it for.
 const PURPOSE: &str = permguard_core::domains::kdf::STREAM_CURSOR;
 
-/// The cursor roots of the evidence stores of one database.
+/// The cursor root of one evidence store of one space, in one database.
 #[derive(Debug, Clone)]
 pub struct PostgresCursorRoots {
     database: Database,
     sealer: Arc<Sealer>,
+    space: PlaneId,
     store: String,
 }
 
@@ -46,14 +50,20 @@ fn sealed_at(row: &Row, at: usize) -> Result<Option<Sealed>> {
 }
 
 impl PostgresCursorRoots {
-    /// The root of the evidence store `store`, kept in `database`, whose schema is this build's,
-    /// sealed by `sealer`.
-    pub fn new(database: Database, sealer: Arc<Sealer>, store: &str) -> Self {
+    /// The root of the evidence store `store` of the space `space`, kept in `database`, whose
+    /// schema is this build's, sealed by `sealer`.
+    pub fn new(database: Database, sealer: Arc<Sealer>, space: PlaneId, store: &str) -> Self {
         Self {
             database,
             sealer,
+            space,
             store: store.to_owned(),
         }
+    }
+
+    /// What the seal binds a root to: its space and its store.
+    fn bound_to(&self) -> String {
+        format!("{}/{}", self.space, self.store)
     }
 
     /// Rotates the root: the one issuing becomes the previous, accepted while it is kept, and
@@ -61,7 +71,7 @@ impl PostgresCursorRoots {
     /// one issuing: offsets issued under the oldest are refused from then on. Answers whether
     /// the store held a root to rotate.
     pub fn rotate(&self) -> Result<bool> {
-        rotate(&self.database, &self.store)
+        rotate(&self.database, self.space, &self.store)
     }
 
     /// Keeps `roots`, as another backend held them, sealed: the import of a volume (iteration
@@ -92,8 +102,8 @@ impl PostgresCursorRoots {
                     "INSERT INTO permguard_cursor_roots
                          (store, kek_ref, kek_version, wrap_algorithm, wrapped,
                           previous_kek_ref, previous_kek_version, previous_wrap_algorithm,
-                          previous_wrapped)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                          previous_wrapped, plane_id)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
                     &[
                         &self.store,
                         &issuing.kek_ref,
@@ -106,6 +116,7 @@ impl PostgresCursorRoots {
                             .as_ref()
                             .map(|sealed| sealed.wrap_algorithm.clone()),
                         &previous.as_ref().map(|sealed| sealed.wrapped.clone()),
+                        &self.space.as_bytes().as_slice(),
                     ],
                 )
             })
@@ -113,30 +124,31 @@ impl PostgresCursorRoots {
         Ok(())
     }
 
-    /// A root is bound to its store, not to where in its row it is: a rotation moves the sealed
-    /// bytes from the issuing root to the previous one as they are.
+    /// A root is bound to its space and its store, not to where in its row it is: a rotation
+    /// moves the sealed bytes from the issuing root to the previous one as they are.
     fn open(&self, sealed: &Sealed) -> Result<Zeroizing<Vec<u8>>, String> {
-        let opened = self.sealer.open(PURPOSE, &self.store, sealed)?;
+        let opened = self.sealer.open(PURPOSE, &self.bound_to(), sealed)?;
         Ok(Zeroizing::new(opened.secret.to_vec()))
     }
 
     fn seal(&self, root: &[u8; KEY_BYTES]) -> Result<Sealed, String> {
-        self.sealer.seal(PURPOSE, &self.store, root)
+        self.sealer.seal(PURPOSE, &self.bound_to(), root)
     }
 
     /// The roots held, the issuing one minted in `unit` when none is.
     fn roots_in(&self, unit: &Unit) -> std::result::Result<Roots, Failure<String>> {
         let refused = |error: String| Failure::Refused(error);
         unit.execute(
-            "INSERT INTO permguard_cursor_roots (store) VALUES ($1) ON CONFLICT DO NOTHING",
-            &[&self.store],
+            "INSERT INTO permguard_cursor_roots (plane_id, store) VALUES ($1, $2)
+             ON CONFLICT DO NOTHING",
+            &[&self.space.as_bytes().as_slice(), &self.store],
         )?;
         let row = unit.query_one(
             "SELECT kek_ref, kek_version, wrap_algorithm, wrapped,
                     previous_kek_ref, previous_kek_version, previous_wrap_algorithm,
                     previous_wrapped
-             FROM permguard_cursor_roots WHERE store = $1 FOR UPDATE",
-            &[&self.store],
+             FROM permguard_cursor_roots WHERE plane_id = $1 AND store = $2 FOR UPDATE",
+            &[&self.space.as_bytes().as_slice(), &self.store],
         )?;
         let previous = sealed_at(&row, 4)
             .map_err(|error| refused(error.to_string()))?
@@ -156,13 +168,14 @@ impl PostgresCursorRoots {
                 unit.execute(
                     "UPDATE permguard_cursor_roots
                      SET kek_ref = $2, kek_version = $3, wrap_algorithm = $4, wrapped = $5
-                     WHERE store = $1",
+                     WHERE store = $1 AND plane_id = $6",
                     &[
                         &self.store,
                         &sealed.kek_ref,
                         &i64::try_from(sealed.kek_version).unwrap_or(i64::MAX),
                         &sealed.wrap_algorithm,
                         &sealed.wrapped,
+                        &self.space.as_bytes().as_slice(),
                     ],
                 )?;
                 Zeroizing::new(root.to_vec())
@@ -181,11 +194,11 @@ impl CursorRoots for PostgresCursorRoots {
     }
 }
 
-/// Rotates the cursor root of the evidence store `store` kept in `database`, as
-/// [`PostgresCursorRoots::rotate`] does: the sealed bytes move as they are, so no key opens them.
-/// What the operator's command runs, with the servers stopped: an instance reads the roots at its
-/// start, and issues under the root it read until it starts again.
-pub fn rotate(database: &Database, store: &str) -> Result<bool> {
+/// Rotates the cursor root of the evidence store `store` of the space `space` kept in `database`,
+/// as [`PostgresCursorRoots::rotate`] does: the sealed bytes move as they are, so no key opens
+/// them. What the operator's command runs, with the servers stopped: an instance reads the roots
+/// at its start, and issues under the root it read until it starts again.
+pub fn rotate(database: &Database, space: PlaneId, store: &str) -> Result<bool> {
     let rotated = database
         .write(|unit| {
             unit.execute(
@@ -193,8 +206,8 @@ pub fn rotate(database: &Database, store: &str) -> Result<bool> {
                  SET previous_kek_ref = kek_ref, previous_kek_version = kek_version,
                      previous_wrap_algorithm = wrap_algorithm, previous_wrapped = wrapped,
                      kek_ref = NULL, kek_version = NULL, wrap_algorithm = NULL, wrapped = NULL
-                 WHERE store = $1 AND wrapped IS NOT NULL",
-                &[&store],
+                 WHERE plane_id = $1 AND store = $2 AND wrapped IS NOT NULL",
+                &[&space.as_bytes().as_slice(), &store],
             )
         })
         .map_err(|error| anyhow!("rotating the cursor root of `{store}`: {error}"))?;
@@ -209,6 +222,9 @@ mod tests {
 
     use super::*;
 
+    /// The Control Plane's space the roots are kept for.
+    const SPACE: PlaneId = PlaneId::from_bytes([0x5c; 16]);
+
     /// The PostgreSQL backend passes the contract's suite, each case in a database of its own.
     #[test]
     fn the_cursor_roots_keep_their_contract_sealed_on_postgresql() {
@@ -221,6 +237,7 @@ mod tests {
             Arc::new(PostgresCursorRoots::new(
                 cases.next(),
                 sealer(),
+                SPACE,
                 "decisions",
             ))
         });
@@ -235,13 +252,13 @@ mod tests {
         };
         let cases = Cases::new(server);
         let database = cases.next();
-        let store = PostgresCursorRoots::new(database.clone(), sealer(), "decisions");
+        let store = PostgresCursorRoots::new(database.clone(), sealer(), SPACE, "decisions");
         let first = store.roots().expect("minted");
         assert!(first.previous.is_none());
         assert!(store.rotate().expect("rotated"));
         // Nothing issues until the next ask mints a root: a second rotation has nothing to move,
         // and keeps the previous one.
-        assert!(!rotate(&database, "decisions").expect("answered"));
+        assert!(!rotate(&database, SPACE, "decisions").expect("answered"));
         let second = store.roots().expect("minted again");
         assert_ne!(second.issuing.as_slice(), first.issuing.as_slice());
         assert_eq!(
@@ -250,10 +267,37 @@ mod tests {
             "the root before is still accepted"
         );
         // Another store of the same database has its own.
-        let other = PostgresCursorRoots::new(database.clone(), sealer(), "events");
+        let other = PostgresCursorRoots::new(database.clone(), sealer(), SPACE, "events");
         assert_ne!(
             other.roots().expect("minted").issuing.as_slice(),
             second.issuing.as_slice()
+        );
+        // So has another space's store of the same name, and a row copied to it does not open.
+        let elsewhere = PlaneId::from_bytes([0x6d; 16]);
+        let theirs = PostgresCursorRoots::new(database.clone(), sealer(), elsewhere, "decisions");
+        assert_ne!(
+            theirs.roots().expect("minted").issuing.as_slice(),
+            second.issuing.as_slice()
+        );
+        database
+            .write(|unit| {
+                unit.execute(
+                    "UPDATE permguard_cursor_roots AS theirs
+                     SET kek_ref = ours.kek_ref, kek_version = ours.kek_version,
+                         wrap_algorithm = ours.wrap_algorithm, wrapped = ours.wrapped
+                     FROM permguard_cursor_roots AS ours
+                     WHERE theirs.plane_id = $1 AND theirs.store = 'decisions'
+                       AND ours.plane_id = $2 AND ours.store = 'decisions'",
+                    &[
+                        &elsewhere.as_bytes().as_slice(),
+                        &SPACE.as_bytes().as_slice(),
+                    ],
+                )
+            })
+            .expect("copied");
+        assert!(
+            theirs.roots().is_err(),
+            "a root sealed for one space opens in no other"
         );
         let rows: Vec<Vec<u8>> = database
             .write(|unit| {
@@ -306,7 +350,7 @@ mod tests {
         );
 
         let cases = Cases::new(server);
-        let store = PostgresCursorRoots::new(cases.next(), sealer(), "decisions");
+        let store = PostgresCursorRoots::new(cases.next(), sealer(), SPACE, "decisions");
         store
             .import(&files.export().expect("read").expect("held"))
             .expect("imported");

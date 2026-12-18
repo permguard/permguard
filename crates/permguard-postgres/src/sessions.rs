@@ -18,6 +18,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_host::membership::task::{Live, SessionStore, Unopened};
+use permguard_host::spaces::PlaneId;
 
 use crate::database::{Database, DbError, Failure, Hold, Unit};
 
@@ -42,21 +43,29 @@ fn boot(bytes: &[u8]) -> [u8; 16] {
     <[u8; 16]>::try_from(bytes).unwrap_or([0; 16])
 }
 
-/// The open sessions kept in one database.
+/// The open sessions of one coordinating space, kept in one database: every row names the space.
 #[derive(Debug, Clone)]
 pub struct PostgresSessions {
     database: Database,
+    /// The coordinating space whose sessions these are.
+    plane_id: PlaneId,
     /// This instance's presence: the boot id it is held for, and the scope held.
     presence: Presence,
 }
 
 impl PostgresSessions {
-    /// The sessions kept in `database`, whose schema is this build's.
-    pub fn new(database: Database) -> Self {
+    /// The sessions of the coordinating space `plane_id` kept in `database`, whose schema is this
+    /// build's.
+    pub fn new(database: Database, plane_id: PlaneId) -> Self {
         Self {
             database,
+            plane_id,
             presence: Arc::new(Mutex::new(None)),
         }
+    }
+
+    fn space(&self) -> &[u8] {
+        self.plane_id.as_bytes().as_slice()
     }
 
     /// Holds the presence of the instance whose boot id is `boot`, taken again when the
@@ -85,18 +94,20 @@ impl PostgresSessions {
         self.database.scope_key(PRESENCE)
     }
 
-    fn scope(membership_id: &[u8; 16]) -> String {
+    fn scope(&self, membership_id: &[u8; 16]) -> String {
         let hex: String = membership_id
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        format!("task-sessions/{hex}")
+        format!("task-sessions/{}/{hex}", self.plane_id)
     }
 }
 
-/// The sessions of `membership_id` open at `now` on instances that still run.
+/// The sessions of `membership_id` of the space `space` open at `now` on instances that still
+/// run.
 fn held(
     unit: &Unit,
+    space: &[u8],
     membership_id: &[u8; 16],
     now: u64,
     presences: &str,
@@ -104,20 +115,22 @@ fn held(
     Ok(unit
         .query(
             &format!(
-                "SELECT task_id, epoch, member_boot_id, coordinator_boot_id, opened_at, expires_at
+                "SELECT task_id, epoch, member_plane_id, member_boot_id, coordinator_boot_id,
+                        opened_at, expires_at
                  FROM permguard_task_sessions
-                 WHERE membership = $1 AND expires_at > $2 AND {PRESENT}"
+                 WHERE plane_id = $4 AND membership = $1 AND expires_at > $2 AND {PRESENT}"
             ),
-            &[&membership_id.as_slice(), &number(now), &presences],
+            &[&membership_id.as_slice(), &number(now), &presences, &space],
         )?
         .into_iter()
         .map(|row| Live {
             task_id: row.get(0),
             epoch: u64::try_from(row.get::<_, i64>(1)).unwrap_or(0),
-            member_boot_id: boot(&row.get::<_, Vec<u8>>(2)),
-            coordinator_boot_id: boot(&row.get::<_, Vec<u8>>(3)),
-            opened_at: u64::try_from(row.get::<_, i64>(4)).unwrap_or(0),
-            expires_at: u64::try_from(row.get::<_, i64>(5)).unwrap_or(0),
+            member_plane_id: boot(&row.get::<_, Vec<u8>>(2)),
+            member_boot_id: boot(&row.get::<_, Vec<u8>>(3)),
+            coordinator_boot_id: boot(&row.get::<_, Vec<u8>>(4)),
+            opened_at: u64::try_from(row.get::<_, i64>(5)).unwrap_or(0),
+            expires_at: u64::try_from(row.get::<_, i64>(6)).unwrap_or(0),
         })
         .collect())
 }
@@ -133,16 +146,18 @@ impl SessionStore for PostgresSessions {
         self.present(&live.coordinator_boot_id)
             .map_err(|error| Unopened::Unavailable(error.to_string()))?;
         let presences = self.presences();
+        let space = self.space();
         self.database
-            .under_scope(&Self::scope(membership_id), |unit| {
+            .under_scope(&self.scope(membership_id), |unit| {
                 unit.execute(
                     &format!(
                         "DELETE FROM permguard_task_sessions
-                         WHERE membership = $1 AND (expires_at <= $2 OR NOT {PRESENT})"
+                         WHERE plane_id = $4 AND membership = $1
+                           AND (expires_at <= $2 OR NOT {PRESENT})"
                     ),
-                    &[&membership_id.as_slice(), &number(now), &presences],
+                    &[&membership_id.as_slice(), &number(now), &presences, &space],
                 )?;
-                let open = held(unit, membership_id, now, &presences)?;
+                let open = held(unit, space, membership_id, now, &presences)?;
                 if let Some(other) = open
                     .iter()
                     .find(|other| other.member_boot_id != live.member_boot_id)
@@ -159,9 +174,9 @@ impl SessionStore for PostgresSessions {
                 let key: String = unit
                     .query_one(
                         "INSERT INTO permguard_task_sessions
-                             (membership, session, task_id, epoch, member_boot_id,
-                              coordinator_boot_id, opened_at, expires_at)
-                         VALUES ($1, gen_random_uuid()::text, $2, $3, $4, $5, $6, $7)
+                             (plane_id, membership, session, task_id, epoch, member_boot_id,
+                              coordinator_boot_id, opened_at, expires_at, member_plane_id)
+                         VALUES ($8, $1, gen_random_uuid()::text, $2, $3, $4, $5, $6, $7, $9)
                          RETURNING session",
                         &[
                             &membership_id.as_slice(),
@@ -171,6 +186,8 @@ impl SessionStore for PostgresSessions {
                             &live.coordinator_boot_id.as_slice(),
                             &number(live.opened_at),
                             &number(live.expires_at),
+                            &space,
+                            &live.member_plane_id.as_slice(),
                         ],
                     )?
                     .get(0);
@@ -181,21 +198,12 @@ impl SessionStore for PostgresSessions {
 
     fn close(&self, membership_id: &[u8; 16], key: &str) {
         // A row that could not be removed goes past its lease, and the next open removes it.
+        let space = self.space();
         let _ = self.database.write(|unit| {
             unit.execute(
-                "DELETE FROM permguard_task_sessions WHERE membership = $1 AND session = $2",
-                &[&membership_id.as_slice(), &key],
-            )
-            .map(|_| ())
-        });
-    }
-
-    fn set_epoch(&self, membership_id: &[u8; 16], key: &str, epoch: u64) {
-        let _ = self.database.write(|unit| {
-            unit.execute(
-                "UPDATE permguard_task_sessions SET epoch = $3
-                 WHERE membership = $1 AND session = $2",
-                &[&membership_id.as_slice(), &key, &number(epoch)],
+                "DELETE FROM permguard_task_sessions
+                 WHERE plane_id = $3 AND membership = $1 AND session = $2",
+                &[&membership_id.as_slice(), &key, &space],
             )
             .map(|_| ())
         });
@@ -203,8 +211,33 @@ impl SessionStore for PostgresSessions {
 
     fn of(&self, membership_id: &[u8; 16], now: u64) -> Vec<Live> {
         self.database
-            .write(|unit| held(unit, membership_id, now, &self.presences()))
+            .write(|unit| held(unit, self.space(), membership_id, now, &self.presences()))
             .unwrap_or_default()
+    }
+
+    fn live(&self, plane_id: &[u8; 16], boot_id: &[u8; 16], now: u64) -> bool {
+        let space = self.space();
+        let presences = self.presences();
+        self.database
+            .write(|unit| {
+                unit.query_one(
+                    &format!(
+                        "SELECT EXISTS (SELECT 1 FROM permguard_task_sessions
+                         WHERE plane_id = $4 AND member_plane_id = $1 AND member_boot_id = $5
+                           AND expires_at > $2 AND {PRESENT})"
+                    ),
+                    &[
+                        &plane_id.as_slice(),
+                        &number(now),
+                        &presences,
+                        &space,
+                        &boot_id.as_slice(),
+                    ],
+                )
+                .map(|row| row.get::<_, bool>(0))
+            })
+            // A store that cannot say is a session that may be live: no other boot replaces it.
+            .unwrap_or(true)
     }
 }
 
@@ -215,10 +248,16 @@ mod tests {
     use super::*;
     use crate::testing::{Cases, server};
 
+    /// The coordinating space the sessions of a test are of.
+    const SPACE: PlaneId = PlaneId::from_bytes([0x51; 16]);
+    /// The member's space its sessions name.
+    const MEMBER: [u8; 16] = [0x24; 16];
+
     fn live(task: &str, boot: u8) -> Live {
         Live {
             task_id: task.to_owned(),
             epoch: 1,
+            member_plane_id: MEMBER,
             member_boot_id: [boot; 16],
             coordinator_boot_id: [9; 16],
             opened_at: 100,
@@ -237,14 +276,20 @@ mod tests {
         let cases = Cases::new(server);
         let database = cases.next();
         let (one, other) = (
-            PostgresSessions::new(database.clone()),
-            PostgresSessions::new(database.clone()),
+            PostgresSessions::new(database.clone(), SPACE),
+            PostgresSessions::new(database.clone(), SPACE),
         );
         let membership = [1_u8; 16];
         let first = one
             .open(&membership, &live("decisions", 1), 100, 2)
             .expect("opened");
         assert_eq!(other.of(&membership, 100), vec![live("decisions", 1)]);
+        // The member space's boot is live at both instances, another boot of it at neither, and
+        // past the lease neither is (SEC-007: what the coordinating space's registrations read).
+        assert!(other.live(&MEMBER, &[1; 16], 100));
+        assert!(!other.live(&MEMBER, &[2; 16], 100));
+        assert!(!one.live(&[0x25; 16], &[1; 16], 100));
+        assert!(!one.live(&MEMBER, &[1; 16], 200));
         // Another incarnation, at the other instance: the clone alarm's case.
         assert_eq!(
             other.open(&membership, &live("decisions", 2), 100, 2),
@@ -258,12 +303,6 @@ mod tests {
             one.open(&membership, &live("decisions", 1), 100, 2),
             Err(Unopened::Busy)
         );
-        other.set_epoch(&membership, &second, 2);
-        assert!(
-            one.of(&membership, 100)
-                .iter()
-                .any(|session| session.epoch == 2)
-        );
         one.close(&membership, &first);
         other.close(&membership, &second);
         assert!(one.of(&membership, 100).is_empty());
@@ -274,6 +313,35 @@ mod tests {
         other
             .open(&membership, &live("decisions", 2), 200, 2)
             .expect("the incarnation before is gone past its lease");
+    }
+
+    /// `req1-iam-community.md` Instances, Host Space Capabilities (Membership sides): two
+    /// coordinating spaces of one Host keep their task sessions apart on `postgresql-s3`, so a
+    /// membership's sessions at one never meet, count against or list at the other's.
+    #[test]
+    fn sec_018_each_space_keeps_its_own_task_sessions_on_postgresql() {
+        let Some(server) = server("sec_018_each_space_keeps_its_own_task_sessions_on_postgresql")
+        else {
+            return;
+        };
+        let cases = Cases::new(server);
+        let database = cases.next();
+        let billing = PostgresSessions::new(database.clone(), SPACE);
+        let payments = PostgresSessions::new(database.clone(), PlaneId::from_bytes([0x52; 16]));
+        let membership = [1_u8; 16];
+        let opened = billing
+            .open(&membership, &live("decisions", 1), 100, 1)
+            .expect("opened");
+        assert_eq!(billing.of(&membership, 100), vec![live("decisions", 1)]);
+        assert!(payments.of(&membership, 100).is_empty());
+        // Another incarnation of the same membership id at the other space meets nothing there,
+        // and the task's concurrency there counts none of this space's sessions.
+        payments
+            .open(&membership, &live("decisions", 2), 100, 1)
+            .expect("the other space holds no session of it");
+        billing.close(&membership, &opened);
+        assert!(billing.of(&membership, 100).is_empty());
+        assert_eq!(payments.of(&membership, 100), vec![live("decisions", 2)]);
     }
 
     /// BUG-0405, BUG-0406: the sessions of an instance that is gone, its connections closed as a
@@ -301,8 +369,8 @@ mod tests {
         };
         let membership = [1_u8; 16];
         let (gone, running) = (
-            PostgresSessions::new(instance()),
-            PostgresSessions::new(instance()),
+            PostgresSessions::new(instance(), SPACE),
+            PostgresSessions::new(instance(), SPACE),
         );
         gone.open(&membership, &on(7, 1), 100, 1).expect("opened");
         // While its instance runs, the session meets another incarnation, counts against the

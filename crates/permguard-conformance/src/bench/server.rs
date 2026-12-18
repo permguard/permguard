@@ -1,9 +1,16 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The server under measurement: the release's own `permguard-all-in-one`, started on loopback with
-//! a configuration written for the run, and the example dataset applied to it with the release's own
-//! `permguard` CLI — the path an operator takes, not a shortcut into the planes' internals.
+//! The server under measurement: the release's own `permguard-all-in-one`, every Plane in one
+//! process with the Platform Plane first, started on loopback with a configuration written for the
+//! run, and the example dataset applied to it with the release's own `permguard` CLI — the path an
+//! operator takes, not a shortcut into the planes' internals.
+//!
+//! The CLI proves each Plane it talks to under the volume's development authority, the Platform
+//! Plane's anchor, and acts with the development administrator's certificate, which gives itself
+//! `zone-manager` on the Control Plane and creates the zone, then with the developer's, which
+//! holds every zone role of `application` and does the rest, as the README's first steps do. The
+//! Data Plane under measurement is served in the clear, where every caller may ask a decision.
 
 use std::collections::BTreeMap;
 use std::io::Read as _;
@@ -37,11 +44,12 @@ pub struct Server {
     child: Child,
     pub data_http: String,
     pub data_grpc: String,
-    pub control: String,
     pub host: String,
     pub directory: PathBuf,
+    /// Where the CLI reaches the Platform and Control Planes.
+    ports: Ports,
     /// The Host identity's first fingerprint, as its provisioning printed it: what the workspace
-    /// pins its remote to (iteration 06, D8).
+    /// accepts at its first contact with the Control Plane.
     pub identity: String,
     log: PathBuf,
 }
@@ -74,11 +82,41 @@ fn free_port() -> std::io::Result<u16> {
     Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
 }
 
-/// The configuration the run writes: the development profile on loopback, every listener in the
-/// clear, the catalog and decisions open to the run, and the evidence mode the run asks for. The
-/// capacity settings travel as environment, by the names the report records.
-pub fn configuration(ports: (u16, u16, u16), evidence: &str) -> String {
-    let (host, control, data) = ports;
+/// The ports the run's listeners bind on loopback.
+#[derive(Debug, Clone, Copy)]
+pub struct Ports {
+    pub host: u16,
+    pub platform: u16,
+    pub authority: u16,
+    pub audit: u16,
+    pub inventory: u16,
+    pub control: u16,
+    pub data: u16,
+}
+
+impl Ports {
+    fn free() -> std::io::Result<Self> {
+        Ok(Self {
+            host: free_port()?,
+            platform: free_port()?,
+            authority: free_port()?,
+            audit: free_port()?,
+            inventory: free_port()?,
+            control: free_port()?,
+            data: free_port()?,
+        })
+    }
+}
+
+/// The identifiers of the development partition `autogenerate` provisions.
+const PARTITION: &str = "permguard://localhost/global/local";
+
+/// The configuration the run writes: the development profile on loopback, every Plane in one
+/// process, the Platform Plane first; the Platform, Authority, Audit, Inventory and Control Planes
+/// each served over TLS with its development attestation, the Data Plane in the clear with
+/// decisions open to the run, and the evidence mode the run asks for. The capacity settings travel
+/// as environment, by the names the report records.
+pub fn configuration(ports: Ports, evidence: &str) -> String {
     // The Control Plane stores decision batches only from a Data Plane that ships them.
     let store = if evidence == "required" {
         "true"
@@ -90,13 +128,20 @@ pub fn configuration(ports: (u16, u16, u16), evidence: &str) -> String {
         "required" => concat!(
             "    log:\n",
             "      enabled: \"true\"\n",
-            "      spool: { directory: \"data/decisions/spool\", bytes: \"256M\", age: \"24h\" }\n",
+            "      spool: { bytes: \"256M\", age: \"24h\" }\n",
             "      mode: \"required\"\n",
             "      sample: { permits: \"1.0\" }\n",
             "      include: { subject_properties: [], resource_properties: [], context: [] }\n",
         )
         .to_owned(),
         _ => "    log: { enabled: \"false\" }\n".to_owned(),
+    };
+    // A shared Plane's section: its listener over TLS with its attestation, `tls/<file>.pem`,
+    // reached by the name that attestation carries.
+    let attested = |section: &str, file: &str, name: &str, port: u16| {
+        format!(
+            "{section}:\n  public:\n    http: {{ addr: 127.0.0.1:{port}, public_url: \"https://{name}:{port}\", tls: {{ cert: tls/{file}.pem, key: tls/{file}.key }} }}\n"
+        )
     };
     format!(
         concat!(
@@ -108,14 +153,34 @@ pub fn configuration(ports: (u16, u16, u16), evidence: &str) -> String {
             "  addr: 127.0.0.1:{host}\n",
             "  authz:\n",
             "    public:\n",
-            "      - {{ operations: [catalog.read, catalog.write, policy.push], selector: \"plane/control/*\" }}\n",
             "      - {{ operations: [decision.evaluate], selector: \"plane/data/*\" }}\n",
-            "runtime: {{ planes: [control, data] }}\n",
+            "runtime: {{ planes: [platform, authority, audit, control, data, inventory] }}\n",
+            "platform:\n",
+            "  url: \"https://localhost:{platform}\"\n",
+            "  identifier: \"{id}/platform-plane\"\n",
+            "  anchor: tls/ca.pem\n",
+            "platformPlane:\n",
+            "  public:\n",
+            "    http: {{ addr: 127.0.0.1:{platform}, public_url: \"https://localhost:{platform}\" }}\n",
+            "  authority: {{ identifier: \"{id}/authority-plane\", url: \"https://localhost:{authority}\" }}\n",
+            "  audit:\n",
+            "    identifier: \"{id}/audit-plane\"\n",
+            "    peer: \"https://audit-plane.localhost:{audit}\"\n",
+            "    url: \"https://audit-plane.localhost:{audit}\"\n",
+            "    history: []\n",
+            "  inventory:\n",
+            "    identifier: \"{id}/inventory-plane\"\n",
+            "    peer: \"https://inventory-plane.localhost:{inventory}\"\n",
+            "    url: \"https://inventory-plane.localhost:{inventory}\"\n",
+            "    history: []\n",
+            "{authority_plane}",
+            "{audit_plane}",
+            "{inventory_plane}",
             "controlPlane:\n",
             "  public:\n",
-            "    http: {{ enabled: true, addr: 127.0.0.1:{control} }}\n",
-            "    grpc: {{ enabled: true, addr: 127.0.0.1:{control} }}\n",
-            "  decisions: {{ enabled: \"{store}\", directory: \"data/decisions/store\", retention: \"7d\" }}\n",
+            "    http: {{ enabled: true, addr: 127.0.0.1:{control}, public_url: \"https://localhost:{control}\", tls: {{ cert: tls/control-plane.pem, key: tls/control-plane.key }} }}\n",
+            "    grpc: {{ enabled: true, addr: 127.0.0.1:{control}, tls: {{ cert: tls/control-plane.pem, key: tls/control-plane.key }} }}\n",
+            "  decisions: {{ enabled: \"{store}\" }}\n",
             "dataPlane:\n",
             "  public:\n",
             "    http: {{ enabled: true, addr: 127.0.0.1:{data} }}\n",
@@ -128,15 +193,37 @@ pub fn configuration(ports: (u16, u16, u16), evidence: &str) -> String {
             "{log}",
             "operations:\n",
             "  keys: {{ enabled: true, publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n",
-            "  secrets: {{ provider: directory, coordinator_root_ref: zone-root }}\n",
+            "  secrets: {{ provider: directory }}\n",
             "  audit:\n",
-            "    sink: file\n",
             "    retention: 7d\n",
             "    pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }}\n",
         ),
-        host = host,
-        control = control,
-        data = data,
+        host = ports.host,
+        platform = ports.platform,
+        authority = ports.authority,
+        audit = ports.audit,
+        inventory = ports.inventory,
+        control = ports.control,
+        data = ports.data,
+        id = PARTITION,
+        authority_plane = attested(
+            "authorityPlane",
+            "authority-plane",
+            "localhost",
+            ports.authority
+        ),
+        audit_plane = attested(
+            "auditPlane",
+            "audit-plane",
+            "audit-plane.localhost",
+            ports.audit
+        ),
+        inventory_plane = attested(
+            "inventoryPlane",
+            "inventory-plane",
+            "inventory-plane.localhost",
+            ports.inventory
+        ),
         store = store,
         log = log,
     )
@@ -171,11 +258,7 @@ pub fn start(
 ) -> Result<Server, String> {
     let _ = std::fs::remove_dir_all(directory);
     std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-    let ports = (
-        free_port().map_err(|error| error.to_string())?,
-        free_port().map_err(|error| error.to_string())?,
-        free_port().map_err(|error| error.to_string())?,
-    );
+    let ports = Ports::free().map_err(|error| error.to_string())?;
     let config = directory.join("config.yml");
     std::fs::write(&config, configuration(ports, evidence)).map_err(|error| error.to_string())?;
     let identity = provision(binaries, directory)?;
@@ -193,11 +276,11 @@ pub fn start(
         .map_err(|error| format!("starting {}: {error}", binaries.server.display()))?;
     let mut server = Server {
         child,
-        data_http: format!("http://127.0.0.1:{}", ports.2),
-        data_grpc: format!("grpc://127.0.0.1:{}", ports.2),
-        control: format!("http://127.0.0.1:{}", ports.1),
-        host: format!("127.0.0.1:{}", ports.0),
+        data_http: format!("http://127.0.0.1:{}", ports.data),
+        data_grpc: format!("grpc://127.0.0.1:{}", ports.data),
+        host: format!("127.0.0.1:{}", ports.host),
         directory: directory.to_path_buf(),
+        ports,
         identity,
         log,
     };
@@ -275,7 +358,7 @@ fn get_status(address: &str, path: &str) -> std::io::Result<u16> {
 
 /// Provisions the Host identity on the run's volume before the server's first start, as an
 /// operator does, and answers its first fingerprint: the server serves that identity, and the
-/// workspace pins its remote to it.
+/// workspace accepts it at its first contact with the Control Plane.
 fn provision(binaries: &Binaries, directory: &Path) -> Result<String, String> {
     let volume = directory.join("volume");
     let volume = volume.to_string_lossy();
@@ -319,32 +402,111 @@ fn cli(binaries: &Binaries, directory: &Path, args: &[&str]) -> Result<String, S
     }
 }
 
-/// Applies the example at `example` to the server's Control Plane, as `bench/main`.
+/// Who the CLI acts as: one of the people the development volume's authority attests.
+#[derive(Debug, Clone, Copy)]
+enum Person {
+    /// `…/tenants/administration/identity/administrator`, which `authority rights bootstrap`
+    /// gives `authority-admin`.
+    Administrator,
+    /// `…/tenants/application/identity/developer`, with every zone role of `application`.
+    Developer,
+}
+
+impl Person {
+    fn file(self) -> &'static str {
+        match self {
+            Self::Administrator => "administrator",
+            Self::Developer => "developer",
+        }
+    }
+}
+
+/// The CLI's configuration for the run, in the run's own file, as an operator writes it once: the
+/// Platform Plane and the anchor that proves it, the volume's authority every Plane's attestation
+/// is checked under, and the Control Plane by its identifier and address.
+fn configure(binaries: &Binaries, server: &Server) -> Result<(), String> {
+    let ca = server
+        .directory
+        .join("volume/tls/ca.pem")
+        .to_string_lossy()
+        .into_owned();
+    for (key, value) in [
+        (
+            "auth.client.platform",
+            format!("{PARTITION}/platform-plane"),
+        ),
+        (
+            "auth.client.platform_endpoint",
+            format!("https://localhost:{}", server.ports.platform),
+        ),
+        ("auth.client.platform_anchor", ca.clone()),
+        ("tls.ca_file", ca),
+        (
+            "control-plane.identifier",
+            format!("{PARTITION}/control-plane/local"),
+        ),
+        (
+            "control-plane.endpoint",
+            format!("https://localhost:{}", server.ports.control),
+        ),
+    ] {
+        cli(binaries, &server.directory, &["config", "set", key, &value])?;
+    }
+    Ok(())
+}
+
+/// The CLI's arguments that act as `person`, with its certificate.
+fn as_person(server: &Server, person: Person) -> Vec<String> {
+    let tls = server.directory.join("volume/tls");
+    let file = |extension: &str| {
+        tls.join(format!("{}.{extension}", person.file()))
+            .to_string_lossy()
+            .into_owned()
+    };
+    vec![
+        "--tls-cert-file".to_owned(),
+        file("pem"),
+        "--tls-key-file".to_owned(),
+        file("key"),
+    ]
+}
+
+/// Applies the example at `example` to the server's Control Plane, as `bench/main`: the
+/// administrator gives itself `zone-manager` there and creates the zone, the developer creates the
+/// ledger and applies the workspace through a remote named by the Control Plane's identifier,
+/// checked out in the native reference form.
 pub fn apply(
     binaries: &Binaries,
     server: &Server,
     example: &Path,
     languages: &str,
 ) -> Result<(), String> {
-    let endpoint = server.control.clone();
     let directory = &server.directory;
-    cli(
-        binaries,
-        directory,
-        &["--control-endpoint", &endpoint, "zones", "create", ZONE],
-    )?;
-    cli(
-        binaries,
-        directory,
+    let control = format!("{PARTITION}/control-plane/local");
+    configure(binaries, server)?;
+    let run = |person: Person, rest: &[&str]| -> Result<String, String> {
+        let mut args = as_person(server, person);
+        args.extend(rest.iter().map(|arg| (*arg).to_owned()));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        cli(binaries, directory, &args)
+    };
+    run(
+        Person::Administrator,
         &[
-            "--control-endpoint",
-            &endpoint,
-            "ledgers",
-            "create",
-            LEDGER,
-            "--zone",
-            ZONE,
+            "authority",
+            "rights",
+            "set",
+            &format!("{PARTITION}/authority-plane/tenants/administration/identity/administrator"),
+            "--resource",
+            &control,
+            "--scope",
+            "zone-manager@plane/control/*",
         ],
+    )?;
+    run(Person::Administrator, &["zones", "create", ZONE])?;
+    run(
+        Person::Developer,
+        &["ledgers", "create", LEDGER, "--zone", ZONE],
     )?;
     let workspace = directory.join("workspace");
     copy_tree(example, &workspace).map_err(|error| error.to_string())?;
@@ -362,21 +524,21 @@ pub fn apply(
     } else {
         w(&["init", LEDGER, "--language", languages])
     };
+    let control_url = format!("https://localhost:{}", server.ports.control);
     for args in [
         init,
+        w(&["remote", "add", "origin", &control, "--url", &control_url]),
+        // The first contact with the Control Plane accepts its Host identity, the one provisioned.
         w(&[
-            "remote",
-            "add",
-            "origin",
-            &endpoint,
-            "--identity",
+            "--accept-identity",
             &server.identity,
+            "checkout",
+            &format!("origin/tenants/application/profile/native/zones/{ZONE}/ledgers/{LEDGER}"),
         ]),
-        w(&["checkout", &format!("origin/{ZONE}/{LEDGER}")]),
         w(&["apply", "-m", "the benchmark's dataset"]),
     ] {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        cli(binaries, directory, &args)?;
+        run(Person::Developer, &args)?;
     }
     Ok(())
 }

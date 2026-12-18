@@ -161,13 +161,13 @@ impl permguard_core::keys::Sign for VectorSigner {
 
 /// WP-5.2: the two chained batches, built here from the stream key, the run's fence and the
 /// records, are the generator's bytes; each verifies and answers its envelope and records; the
-/// signer spans and the cutover are its CBOR.
+/// signer spans are its CBOR.
 #[test]
 fn the_sealed_batch_is_the_bytes_the_independent_generator_computed() {
     use permguard_stream::engine::batch::{
         Envelope, GENESIS_HEAD, KeyView, SealedBatch, digest_string,
     };
-    use permguard_stream::engine::{Cutover, Span, Spans, StreamKey};
+    use permguard_stream::engine::{Span, Spans, StreamKey};
     let v = vectors();
     let b = &v["batches"];
     let jwk: permguard_core::keys::Jwk =
@@ -261,25 +261,6 @@ fn the_sealed_batch_is_the_bytes_the_independent_generator_computed() {
         }
     );
     assert_eq!(spans.encode().expect("encodes"), signers);
-    let cutover = hex(&b["cutover"]);
-    let decoded = Cutover::decode(&cutover).expect("the cutover decodes");
-    assert_eq!(
-        decoded,
-        Cutover {
-            stream: format!(
-                "data/decisions/{}/{}",
-                key.resource_component(),
-                v["genesis"]["run_id"].as_str().expect("hex")
-            ),
-            membership_id: membership,
-            ring: "data.attest".to_owned(),
-            kid: "data.attest:next".to_owned(),
-            from_seq: 4,
-            confirmed: false,
-        }
-    );
-    assert_eq!(decoded.stream, b["stream"].as_str().expect("a stream"));
-    assert_eq!(decoded.encode().expect("encodes"), cutover);
 }
 
 /// WP-5.3: the ship message, the answers, a consumer's STATE and a fork mark are the bytes the
@@ -333,7 +314,7 @@ fn the_ingest_records_are_the_bytes_the_independent_generator_computed() {
     );
 }
 
-/// WP-5.4: a producer's subscriptions, active, paused and stopped, are the bytes the independent
+/// WP-5.4: a producer's subscriptions, active and stopped, are the bytes the independent
 /// generator computed.
 #[test]
 fn the_subscriptions_are_the_bytes_the_independent_generator_computed() {
@@ -353,18 +334,6 @@ fn the_subscriptions_are_the_bytes_the_independent_generator_computed() {
                 boots: Vec::new(),
                 points: Vec::new(),
                 state: SubscriptionState::Active,
-            },
-        ),
-        (
-            "subscription_paused",
-            Subscription {
-                membership_id: membership,
-                task_id: "decisions".to_owned(),
-                required: false,
-                runs: Vec::new(),
-                boots: Vec::new(),
-                points: Vec::new(),
-                state: SubscriptionState::Paused { epoch: 4 },
             },
         ),
         (

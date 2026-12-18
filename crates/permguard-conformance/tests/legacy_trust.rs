@@ -3,9 +3,10 @@
 
 //! WP-7.7: the configured URL and TLS trust, the first-contact ring and the per-plane key endpoints
 //! as authority are gone from every Plane. A Data Plane mirrors over `policy.mirror` task sessions
-//! only, its statements verified under a pinned `control.attest` set — a membership's, or the
-//! Host's own for its local task — so no Plane source reaches a Control Plane over a URL client,
-//! and the configuration no longer has a server list to carry. A path brought back fails here.
+//! only, its statements verified under a `control.attest` set bound to the coordinator's Host
+//! identity — the one its task session's first-contact proof presents, or the Host's own for its
+//! local task — so no Plane source reaches a Control Plane over a URL client, and the configuration
+//! no longer has a server list to carry. A path brought back fails here.
 
 #![allow(clippy::expect_used)]
 

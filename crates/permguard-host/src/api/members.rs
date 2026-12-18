@@ -5,9 +5,9 @@
 //!
 //! | Route                                          | Grant              | Answer                                   |
 //! | ---------------------------------------------- | ------------------ | ---------------------------------------- |
-//! | `POST /host/v1/members/invites`                | `membership.admin` | the invitation and its token, once       |
-//! | `GET /host/v1/members/invites`                 | `membership.read`  | the invitations, by hash, never a token  |
-//! | `DELETE /host/v1/members/invites/{id}`         | `membership.admin` | a receipt                                |
+//! | `POST /host/v1/members/grants`                 | `members.grant`    | the grant, with a management answer      |
+//! | `GET /host/v1/members/grants`, `…/{id}`        | `membership.read`  | the grants, paginated                    |
+//! | `POST …/grants/{id}/suspend`, `resume`, `revoke` | `members.revoke` | the grant and what the change reached    |
 //! | `GET /host/v1/members`, `…/{id}`               | `membership.read`  | status, selector, tasks, epoch, lease    |
 //! | `POST …/{id}/approve`, `reject`                | `membership.admin` | a receipt and the manifest               |
 //! | `POST …/{id}/suspend`, `resume`, `fence`       | `membership.admin` | a receipt and the manifest, a new epoch  |
@@ -15,8 +15,7 @@
 //! | `GET …/{id}/sessions`                          | `membership.read`  | the open task sessions, with boot ids    |
 //! | `POST …/{id}/verify`                           | `membership.admin` | proof now, or a durable scheduled proof  |
 //! | `POST …/{id}/revoke/plan`, `…/revoke/run`      | `membership.admin` | a plan; a receipt and the manifest       |
-//! | `POST /host/v1/memberships/join`, `…/{id}/sync`| `membership.admin` | the member's view of the membership      |
-//! | `POST /host/v1/memberships/control/replace`    | `membership.admin` | the memberships ended, the one joined    |
+//! | `POST /host/v1/memberships/{id}/sync`          | `membership.admin` | the member's view of the membership      |
 //! | `POST /host/v1/memberships/control/release`    | `membership.admin` | the memberships ended                    |
 //!
 //! `POST /host/v1/members/enroll` and `POST /host/v1/tasks/{task}/session` run only inside a
@@ -27,6 +26,7 @@
 //! (WP-4.2): `approve` and `appraise` take the operator's approvals and the evidence; the member
 //! view shows the binding and, while one is wanted, the appraisal state and its nonce.
 
+use permguard_core::idempotency::Idempotency;
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -42,19 +42,18 @@ use super::{HostApi, Mutation, Receipt, Refusal};
 use super::{Planned, rfc3339};
 use crate::identity::record::uuid_text;
 use crate::membership::appraisal::{self, Appraisal, Approval, Evidence};
-use crate::membership::member::{Connector, Join, Member, Target};
+use crate::membership::member::{Connector, Member, Target};
 use crate::membership::record::{
-    AssuranceBinding, HostRef, Invitation, LeasePolicy, Limits, Manifest, OperatorApproval, Role,
-    Status, Task, TaskType,
+    AssuranceBinding, LeasePolicy, Limits, Manifest, OperatorApproval, Role, SpaceRef, Status,
+    Task, TaskType,
 };
 use crate::membership::service::code_of;
 use crate::membership::{
     APPRAISE, APPROVE, AUDIT_APPRAISED, AUDIT_APPROVED, AUDIT_ASSURANCE_APPROVED,
-    AUDIT_ASSURANCE_REVOKED, AUDIT_FENCED, AUDIT_INVITE_REVOKED, AUDIT_INVITED,
-    AUDIT_MEMBER_RECORD, AUDIT_REJECTED, AUDIT_RESUMED, AUDIT_REVOKE_PLANNED, AUDIT_REVOKED,
-    AUDIT_SUSPENDED, AUDIT_VERIFIED, Capabilities, Coordinator, DOMAIN, FENCE, Held, INVITE,
-    INVITE_REVOKE, MEMBER_RECORD, MembershipError, Narrow, NewInvite, Offered, REJECT, RESUME,
-    REVOKE_PLAN, REVOKE_RUN, SUSPEND, Store, VERIFY,
+    AUDIT_ASSURANCE_REVOKED, AUDIT_FENCED, AUDIT_MEMBER_RECORD, AUDIT_REJECTED, AUDIT_RESUMED,
+    AUDIT_REVOKE_PLANNED, AUDIT_REVOKED, AUDIT_SUSPENDED, AUDIT_VERIFIED, Capabilities,
+    Coordinator, DOMAIN, FENCE, Held, MEMBER_RECORD, MembershipError, Narrow, Offered, REJECT,
+    RESUME, REVOKE_PLAN, REVOKE_RUN, SUSPEND, Store, VERIFY,
 };
 use crate::operations::journal::Initiator;
 use crate::operations::mutation::{Applied, Applying, Failure};
@@ -62,10 +61,13 @@ use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Fact, Subject};
 use permguard_objects::cose::Sign1;
 
 mod control;
+mod grants;
+
 pub use control::{
-    ControlEnded, ControlReleased, ControlReplaced, DRAIN_TIMEOUT_DEFAULT, DRAIN_TIMEOUT_MAX,
-    ReleaseControl, ReplaceControl, StreamAbandoned,
+    ClusterLeft, ControlEnded, ControlReleased, ControlReplaced, DRAIN_TIMEOUT_DEFAULT,
+    DRAIN_TIMEOUT_MAX, ReleaseControl, ReplaceControl, StreamAbandoned,
 };
+pub use grants::{ChangeGrant, CreateGrant, GrantChanged, GrantView, Grants, ManagementAnswer};
 
 /// The revocation a plan names.
 const REVOKE: &str = "members.revoke";
@@ -73,8 +75,6 @@ const REVOKE: &str = "members.revoke";
 const EVIDENCE: &str = "evidence";
 /// How many unshipped streams, or late trails, the readiness names; the rest are counted.
 const UNSHIPPED_NAMED: usize = 8;
-/// The capability a checkpoint that did not leave the volume in time degrades (WP-5.9).
-const AUDIT_EGRESS: &str = "audit_egress";
 /// The capability a subscription the coordinator refused degrades until it ships again (F-08).
 const EVIDENCE_SHIPPING: &str = "evidence_shipping";
 /// The capability an ignored `control` membership degrades until its operator ends it
@@ -86,6 +86,11 @@ const AUTHORITY_MISMATCH: &str = codes::host::AUTHORITY_MISMATCH;
 
 /// What the composition hands the facade for the memberships.
 pub struct MembershipService {
+    /// The space whose side this is: a Control Plane's coordinates, a Data Plane's follows.
+    pub space: crate::spaces::Space,
+    /// The Control Plane a Data Plane's side follows, as `dataPlane.control` names it: what it
+    /// joins; `None` on a Control Plane's side, which follows none.
+    pub control: Option<permguard_core::planes::settings::FollowedControl>,
     pub store: Arc<Store>,
     /// The task contracts this Host and its Planes registered (WP-4.4).
     pub capabilities: Capabilities,
@@ -96,9 +101,6 @@ pub struct MembershipService {
     pub appraisal: Appraisal,
     /// The open task sessions this Host coordinates (WP-4.3).
     pub live: Arc<crate::membership::task::LiveSessions>,
-    /// The streams this Host signs, as a re-pin cuts them over (WP-5.2); without an engine it
-    /// signs none.
-    pub streams: Option<Arc<dyn crate::composition::StreamCutovers>>,
     /// The streams this Host ships over its ship tasks (WP-5.4); without an engine it ships none.
     pub shipping: Option<Arc<dyn crate::composition::StreamShipping>>,
     /// The consumer and the ledgers the member side imports with, as its `events.import` tasks
@@ -235,8 +237,8 @@ impl TaskView {
 
 /// Refuses a ship task whose `max_body_bytes` is below the floor one batch needs (BUG-0441): its
 /// member could seal a batch no message of the task carries, and the membership would look
-/// healthy and ship nothing. Asked of an invitation, a join and an approval, never of a manifest
-/// already signed.
+/// healthy and ship nothing. Asked of a grant and an approval, never of a manifest already
+/// signed.
 fn check_ship_floor(task: &Task) -> Result<(), Refusal> {
     let Some(floor) = crate::membership::shipping::ship_floor(task.task_type) else {
         return Ok(());
@@ -254,8 +256,16 @@ fn check_ship_floor(task: &Task) -> Result<(), Refusal> {
     )))
 }
 
+/// A membership's or a task's selector, in the native form only (Resource profile): another
+/// profile, none where a zone follows, and `profile/*` are refused `invalid_selector`.
 fn selector(text: &str) -> Result<Selector, Refusal> {
-    Selector::parse(text).map_err(|error| invalid(format!("`{text}`: {error}")))
+    Selector::parse(text).map_err(|error| {
+        Refusal::new(
+            ErrorClass::Validation,
+            error.code(),
+            format!("`{text}`: {error}"),
+        )
+    })
 }
 
 fn tasks(views: &[TaskView]) -> Result<Vec<Task>, Refusal> {
@@ -273,7 +283,7 @@ fn time(text: &str, what: &str) -> Result<u64, Refusal> {
         .ok_or_else(|| invalid(format!("`{what}` is an RFC 3339 time")))
 }
 
-/// Reads a membership or invitation id in its UUID text.
+/// Reads a membership or grant id in its UUID text.
 pub(super) fn id_of(text: &str) -> Result<[u8; 16], Refusal> {
     if !text.is_ascii() {
         return Err(invalid("an id is the UUID's text"));
@@ -293,162 +303,49 @@ pub(super) fn id_of(text: &str) -> Result<[u8; 16], Refusal> {
     Ok(id)
 }
 
-/// `POST /host/v1/members/invites`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CreateInvite {
-    pub request_id: String,
-    pub selector: String,
-    pub tasks: Vec<TaskView>,
-    /// RFC 3339; 24 hours from now when absent, at most 7 days.
-    #[serde(default)]
-    pub expires: Option<String>,
-    #[serde(default)]
-    pub expected_fingerprint: Option<String>,
-    #[serde(default)]
-    pub min_assurance: Option<String>,
-    /// Always 1: an invitation is used once.
-    #[serde(default = "one")]
-    pub max_uses: u64,
-    /// The member name (WP-10.1): 1 to 63 of `a-z`, `0-9`, `-`, `_`, `.`.
-    #[serde(default)]
-    pub name: Option<String>,
-    /// The member's groups (WP-10.1), sorted, each once.
-    #[serde(default)]
-    pub groups: Option<Vec<String>>,
-}
-
-fn one() -> u64 {
-    1
-}
-
-/// What creating an invitation answers: the token, once.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InviteCreated {
-    pub receipt: Receipt,
-    pub invite_id: String,
-    /// 256 random bits, base64url without padding: shown now and never again.
-    pub token: String,
-    pub expires: String,
-    /// The Authority Plane this Host trusts (iteration 05, decisions C7 and I5): what the
-    /// handoff carries to the member; `null` when the Host holds no trust.
-    #[serde(default)]
-    pub authority: Option<AuthorityView>,
-}
-
 /// An Authority Plane a Host trusts (iteration 05, decision C7): its issuer, normalized, absent
-/// when it trusts none, and the audience.
+/// when it trusts none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuthorityView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issuer: Option<String>,
-    pub audience: String,
 }
 
 impl From<crate::membership::record::Authority> for AuthorityView {
     fn from(authority: crate::membership::record::Authority) -> Self {
         Self {
             issuer: authority.issuer,
-            audience: authority.audience,
         }
     }
 }
 
 impl From<&AuthorityView> for crate::membership::record::Authority {
     fn from(view: &AuthorityView) -> Self {
-        Self::new(view.issuer.as_deref(), &view.audience)
+        Self::new(view.issuer.as_deref())
     }
 }
 
-/// Never the token: a `{:?}` must not put an invitation's secret in a log.
-impl std::fmt::Debug for InviteCreated {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("InviteCreated")
-            .field("invite_id", &self.invite_id)
-            .field("expires", &self.expires)
-            .field("token", &"[redacted]")
-            .finish_non_exhaustive()
-    }
-}
-
-/// What the engine keeps of an invitation's issue: everything but the token.
+/// A membership's party, as the Host API spells it: a space, by its identifier and plane id, on
+/// its Host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct InviteIssued {
-    receipt: Receipt,
-    invite_id: String,
-    expires: String,
-}
-
-/// The refusal of a retried invitation: its token was shown once and is held nowhere.
-fn shown_once() -> Refusal {
-    Refusal::new(
-        ErrorClass::Conflict,
-        codes::host::INVITE_TOKEN_SHOWN,
-        "the invitation was issued and its token cannot be shown again: delete it and invite again",
-    )
-}
-
-/// One invitation, as listed: by its hash.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InviteView {
-    pub invite_id: String,
-    pub selector: String,
-    pub tasks: Vec<TaskView>,
-    pub expires: String,
-    pub expected_fingerprint: Option<String>,
-    pub min_assurance: Option<String>,
-    pub max_uses: u64,
-    /// `issued`, `consumed`, `expired` or `revoked`.
-    pub status: String,
-    pub created_at: String,
-    pub created_by: String,
-}
-
-impl InviteView {
-    fn of(invitation: &Invitation, status: &str) -> Self {
-        Self {
-            invite_id: uuid_text(&invitation.invite_id),
-            selector: invitation.selector.to_string(),
-            tasks: invitation.tasks.iter().map(TaskView::from).collect(),
-            expires: rfc3339(invitation.expires),
-            expected_fingerprint: invitation.expected_fingerprint.clone(),
-            min_assurance: invitation.min_assurance.map(|p| p.as_str().to_owned()),
-            max_uses: invitation.max_uses,
-            status: status.to_owned(),
-            created_at: rfc3339(invitation.created_at),
-            created_by: invitation.created_by.clone(),
-        }
-    }
-}
-
-/// `GET /host/v1/members/invites`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Invites {
-    pub invites: Vec<InviteView>,
-}
-
-/// What deleting an invitation answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InviteDeleted {
-    pub receipt: Receipt,
-}
-
-/// A Host as a membership pins it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HostView {
+pub struct SpaceView {
+    pub identifier: String,
+    pub plane_id: String,
     pub host_id: String,
     pub epoch: u64,
-    /// The first fingerprint: the identity's pin.
+    /// The fingerprint of the Host identity's first key.
     pub fingerprint: String,
 }
 
-impl From<&HostRef> for HostView {
-    fn from(host: &HostRef) -> Self {
+impl From<&SpaceRef> for SpaceView {
+    fn from(space: &SpaceRef) -> Self {
         Self {
-            host_id: uuid_text(&host.host_id),
-            epoch: host.epoch,
-            fingerprint: host.fingerprint.clone(),
+            identifier: space.identifier.to_string(),
+            plane_id: uuid_text(&space.plane_id),
+            host_id: uuid_text(&space.host_id),
+            epoch: space.epoch,
+            fingerprint: space.fingerprint.clone(),
         }
     }
 }
@@ -480,6 +377,8 @@ impl From<&LeasePolicy> for LeasePolicyView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberView {
     pub membership_id: String,
+    /// The grant the membership was made under.
+    pub grant_id: String,
     /// This Host's role in it.
     pub role: String,
     pub status: String,
@@ -487,8 +386,8 @@ pub struct MemberView {
     pub epoch: u64,
     /// What `expected_revision` names.
     pub revision: u64,
-    pub coordinator: HostView,
-    pub member: HostView,
+    pub coordinator: SpaceView,
+    pub member: SpaceView,
     pub selector: String,
     pub tasks: Vec<TaskView>,
     pub member_assurance: String,
@@ -515,10 +414,6 @@ pub struct MemberView {
     /// labelled member-reported (WP-4.4); empty on a member.
     #[serde(default)]
     pub task_progress: Vec<TaskObservedView>,
-    /// The member's audit trails whose last checkpoint the coordinator refused as a fork of the
-    /// trail it keeps: a sealed day rewritten (BUG-0154); empty on a member and when none.
-    #[serde(default)]
-    pub audit_forks: Vec<AuditForkView>,
     /// The member record the manifest signs (WP-10.1); `null` while pending.
     #[serde(default)]
     pub member_id: Option<String>,
@@ -868,19 +763,6 @@ impl AssuranceView {
     }
 }
 
-/// One audit trail of a member whose checkpoint the coordinator refused as a fork (BUG-0154).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuditForkView {
-    /// The trail: its class and resource.
-    pub trail: String,
-    /// `sha256:` hex of the last checkpoint the coordinator keeps of it.
-    pub kept_checkpoint: String,
-    /// `sha256:` hex of the checkpoint refused.
-    pub offered_checkpoint: String,
-    /// When the coordinator refused it, RFC 3339.
-    pub detected_at: String,
-}
-
 impl MemberView {
     fn of(held: &Held, viewing: &Viewing<'_>) -> Self {
         use crate::membership::record::MembershipKind;
@@ -963,32 +845,6 @@ impl MemberView {
             .iter()
             .filter_map(|task| task.last_session_at.clone())
             .max();
-        // The forks of its audit trails the coordinator found: a store that cannot be read shows
-        // nothing rather than a guess.
-        let audit_forks: Vec<AuditForkView> = match held.role {
-            Role::Coordinator => viewing
-                .store
-                .audit_forks(&held.request.membership_id)
-                .map(|forks| {
-                    forks
-                        .into_iter()
-                        .map(|fork| AuditForkView {
-                            trail: fork.trail,
-                            kept_checkpoint: format!(
-                                "sha256:{}",
-                                permguard_core::encoding::hex(&fork.kept)
-                            ),
-                            offered_checkpoint: format!(
-                                "sha256:{}",
-                                permguard_core::encoding::hex(&fork.offered)
-                            ),
-                            detected_at: rfc3339(fork.detected_at),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            Role::Member => Vec::new(),
-        };
         // Where each task stands by the lease this incarnation kept (BUG-0437): a lease that
         // cannot be read shows its task as nothing rather than a guess.
         let task_leases: Vec<TaskLeaseView> = match (&held.manifest, held.role, viewing.boot_id) {
@@ -1012,6 +868,7 @@ impl MemberView {
         };
         Self {
             membership_id: uuid_text(&held.request.membership_id),
+            grant_id: uuid_text(&held.request.grant_id),
             role: held.role.as_str().to_owned(),
             status: held.status.as_str().to_owned(),
             epoch: held.epoch(),
@@ -1035,7 +892,6 @@ impl MemberView {
             appraisal,
             held_epoch: held.held_epoch,
             task_progress,
-            audit_forks,
             member_id: held
                 .manifest
                 .as_ref()
@@ -1106,17 +962,22 @@ impl TaskLeaseView {
     }
 }
 
-/// `GET /host/v1/members`.
+/// `GET /host/v1/members`: a page of the memberships, by id.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Members {
     pub members: Vec<MemberView>,
+    /// Where the next page starts; empty on the last.
+    pub next_page_token: String,
 }
 
 /// `POST …/{id}/approve`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApproveMember {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     pub expected_revision: u64,
     /// A narrowing of the request: never wider.
     #[serde(default)]
@@ -1174,7 +1035,10 @@ pub struct AssuranceOffer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppraiseMember {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     pub expected_revision: u64,
     #[serde(default)]
     pub approvals: Vec<ApprovalView>,
@@ -1247,7 +1111,10 @@ pub struct NarrowView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChangeMember {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     pub expected_revision: u64,
     #[serde(default)]
     pub reason: Option<String>,
@@ -1257,7 +1124,10 @@ pub struct ChangeMember {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChangeMemberRecord {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     /// The revision of the membership `{id}` names.
     pub expected_revision: u64,
     #[serde(default)]
@@ -1266,11 +1136,11 @@ pub struct ChangeMemberRecord {
     pub groups: Option<Vec<String>>,
 }
 
-/// What a transition answers.
+/// What a transition answers: how far it went, as every management change (Management APIs),
+/// its revision the membership's, and the manifest it issued.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberChanged {
-    /// The receipt; its revision is the membership's.
-    pub receipt: Receipt,
+    pub answer: ManagementAnswer,
     pub status: String,
     pub epoch: u64,
     /// The manifest issued, COSE_Sign1 base64url.
@@ -1281,7 +1151,10 @@ pub struct MemberChanged {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanMemberRevoke {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     pub reason: String,
     #[serde(default)]
     pub expected_revision: Option<u64>,
@@ -1291,66 +1164,32 @@ pub struct PlanMemberRevoke {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunMemberRevoke {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
     /// The receipt the plan step answered.
     pub receipt: String,
-}
-
-/// `POST /host/v1/memberships/join`.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct JoinMembership {
-    pub request_id: String,
-    pub coordinator: CoordinatorView,
-    pub invite_id: String,
-    /// The token the coordinator's operator handed over, base64url; never kept.
-    pub token: String,
-    pub requested: NarrowView,
-    /// The member name (WP-10.1): 1 to 63 of `a-z`, `0-9`, `-`, `_`, `.`.
-    #[serde(default)]
-    pub name: Option<String>,
-    /// The member's groups (WP-10.1), sorted, each once.
-    #[serde(default)]
-    pub groups: Option<Vec<String>>,
-}
-
-/// Never the token: a `{:?}` must not put an invitation's secret in a log.
-impl std::fmt::Debug for JoinMembership {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("JoinMembership")
-            .field("request_id", &self.request_id)
-            .field("invite_id", &self.invite_id)
-            .field("token", &"[redacted]")
-            .finish_non_exhaustive()
-    }
-}
-
-/// Where and who the coordinator is: out of band, with the token.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CoordinatorView {
-    /// `https://<host>:<port>`.
-    pub address: String,
-    pub host_id: String,
-    pub fingerprint: String,
-    /// The Authority Plane the coordinator trusts, as its invitation named it (iteration 05,
-    /// decision C7); absent from an older coordinator.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub authority: Option<AuthorityView>,
 }
 
 /// `POST /host/v1/memberships/{id}/sync`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SyncMembership {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
 }
 
 /// `POST /host/v1/members/{id}/verify` on either side of a membership.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerifyMember {
-    pub request_id: String,
+    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
+    /// `idempotency_key` over gRPC, never a member of the body.
+    #[serde(skip)]
+    pub idempotency: Idempotency,
 }
 
 /// One verification operation: immediate proof by a member, or a durable challenge scheduled by
@@ -1400,19 +1239,18 @@ pub fn retryable(refusal: &Refusal) -> bool {
 pub(super) const REASON_SECRET: &str =
     "`reason` is shaped like a token, a key or a proof: it is recorded in the audit trail";
 
-/// Whether a coordinator's refusal, or this Host's of it, says the coordinator at the pinned
-/// address now answers as another Host or under a key no pin names: what a coordinator whose
-/// identity was reset looks like from its members (BUG-0164).
+/// Whether a coordinator's refusal, or this Host's of it, says the Control Plane the membership
+/// names was proved by another Host than the one it names: what a coordinator whose identity was
+/// reset looks like from its members (BUG-0164).
 pub fn coordinator_changed(reason: &str) -> bool {
     reason.contains(crate::session::ANOTHER_HOST)
-        || reason.contains(crate::session::peers::UNPINNED)
 }
 
 /// What a member is told when its coordinator answers as another Host (BUG-0164).
-const COORDINATOR_CHANGED: &str = "the coordinator at the pinned address answers as another Host, \
-     or under a key no pin names: if its identity was reset, its memberships ended there; end \
+const COORDINATOR_CHANGED: &str = "the Control Plane the membership names is proved by another \
+     Host than the one it names: if its identity was reset, its memberships ended there; end \
      this one on this Host with `permguard host members revoke plan <id>` and `revoke run`, which \
-     records it `orphaned`, and join the coordinator's new identity with a new invitation";
+     records it `orphaned`; the space joins the coordinator's new identity at its next start";
 
 pub fn refusal_of(error: MembershipError) -> Refusal {
     // What the coordinator refused keeps its code where the caller can act on it; a transport
@@ -1440,9 +1278,13 @@ pub fn refusal_of(error: MembershipError) -> Refusal {
             codes::host::MEMBERSHIP_UNKNOWN => {
                 (ErrorClass::NotFound, codes::host::MEMBERSHIP_UNKNOWN)
             }
-            // The name the join asked for is another live member Host's (BUG-0289).
-            codes::host::MEMBER_NAME_TAKEN => {
-                (ErrorClass::Conflict, codes::host::MEMBER_NAME_TAKEN)
+            // No grant there admits the space, or the one that does refused it.
+            codes::iam::GRANT_OUTSIDE_LINEAGE => {
+                (ErrorClass::Validation, codes::iam::GRANT_OUTSIDE_LINEAGE)
+            }
+            codes::host::TASK_UNSERVED => (ErrorClass::Validation, codes::host::TASK_UNSERVED),
+            codes::host::MEMBERSHIP_CONFLICT => {
+                (ErrorClass::Conflict, codes::host::MEMBERSHIP_CONFLICT)
             }
             codes::host::IDENTITY_RESET_INCOMPLETE => {
                 (ErrorClass::Conflict, codes::host::IDENTITY_RESET_INCOMPLETE)
@@ -1455,23 +1297,31 @@ pub fn refusal_of(error: MembershipError) -> Refusal {
             ),
             _ => (ErrorClass::Unavailable, codes::common::UNAVAILABLE),
         };
-        let message = if code == codes::host::MEMBER_NAME_TAKEN {
-            "the coordinator refused the member name asked for: another live member Host holds \
-             it; choose another name, or revoke that Host's memberships first"
-        } else {
-            "the coordinator did not complete it"
-        };
+        let message = "the coordinator did not complete it";
         return Refusal::Api(
             permguard_core::ApiError::new(class, code, message)
                 .with_internal(format!("`{said}`: {reason}")),
         );
     }
+    if let MembershipError::GrantUnstanding(message) = &error {
+        return Refusal::Denied(permguard_core::AccessDenial::Forbidden {
+            code: codes::common::FORBIDDEN,
+            message: message.clone(),
+        });
+    }
+    if let MembershipError::Fenced(message) = &error {
+        return Refusal::Denied(permguard_core::AccessDenial::Forbidden {
+            code: codes::iam::TENANT_FENCED,
+            message: message.clone(),
+        });
+    }
     let class = match &error {
-        MembershipError::Unknown(_) => ErrorClass::NotFound,
+        MembershipError::Unknown(_) | MembershipError::GrantUnknown(_) => ErrorClass::NotFound,
         MembershipError::Conflict { expected, current } => {
             return Refusal::revision_mismatch(*expected, *current);
         }
         MembershipError::Transition { .. }
+        | MembershipError::HostRevoked(_)
         | MembershipError::Equivocation(_)
         | MembershipError::NotSuccessor(_)
         | MembershipError::Held(_)
@@ -1479,9 +1329,11 @@ pub fn refusal_of(error: MembershipError) -> Refusal {
         | MembershipError::RecordConflict(_)
         | MembershipError::MembershipConflict(_)
         | MembershipError::AuthorityMismatch(_)
+        | MembershipError::GrantTerminal(_)
         | MembershipError::OutOfOrder(_) => ErrorClass::Conflict,
         MembershipError::AssuranceUnavailable(_)
         | MembershipError::Ring(_)
+        | MembershipError::Unavailable(_)
         | MembershipError::Storage(_) => ErrorClass::Unavailable,
         _ => ErrorClass::Validation,
     };
@@ -1508,22 +1360,162 @@ fn failure(error: MembershipError) -> Failure<Refusal> {
 }
 
 impl HostApi {
-    /// The memberships, as the store holds them now: what an operator's request reads, on a
-    /// store other instances share as on a volume (WP-28.6).
-    pub(super) fn memberships_now(&self) -> Result<&MembershipService, Refusal> {
-        let memberships = self.memberships()?;
+    /// The one membership side of this Host, when it keeps exactly one: what a call that names
+    /// no space is about.
+    pub(super) fn memberships(&self) -> Result<&MembershipService, Refusal> {
+        match self.memberships.as_slice() {
+            [] => Err(Refusal::new(
+                ErrorClass::Unavailable,
+                codes::common::UNAVAILABLE,
+                "no membership store is open on this process",
+            )),
+            [only] => Ok(only),
+            several => Err(invalid(format!(
+                "this Host keeps the memberships of several spaces ({}): ask the token for the \
+                 space the call is about (`--space`)",
+                several
+                    .iter()
+                    .map(|side| side.space.identifier().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+        }
+    }
+
+    /// The membership side a call is about: the space its token is for (`req1-iam-community.md`
+    /// APIs: a call to the Operations API carries a token for the space, for its memberships and
+    /// grants), or the one side of a Host that keeps one.
+    pub(super) fn memberships_of(&self, actor: &Actor) -> Result<&MembershipService, Refusal> {
+        let audience = match actor {
+            Actor::Authenticated(context) => context.audience(),
+            Actor::Anonymous | Actor::Unmapped { .. } => None,
+        };
+        let space = audience
+            .and_then(|audience| permguard_core::identifier::Identifier::parse(audience).ok())
+            .filter(|audience| audience.kind() != permguard_core::identifier::Kind::Host);
+        match space {
+            Some(space) => self
+                .memberships
+                .iter()
+                .find(|side| *side.space.identifier() == space)
+                .map(AsRef::as_ref)
+                .ok_or_else(|| {
+                    Refusal::new(
+                        ErrorClass::NotFound,
+                        codes::common::NOT_FOUND,
+                        format!("no space of this Host keeps the memberships of {space}"),
+                    )
+                }),
+            None => self.memberships(),
+        }
+    }
+
+    /// The membership side a call is about, as its store holds it now.
+    pub(super) fn memberships_now_of(&self, actor: &Actor) -> Result<&MembershipService, Refusal> {
+        let memberships = self.memberships_of(actor)?;
         memberships.store.catch_up();
         Ok(memberships)
     }
 
-    pub(super) fn memberships(&self) -> Result<&MembershipService, Refusal> {
-        self.memberships.as_deref().ok_or_else(|| {
-            Refusal::new(
-                ErrorClass::Unavailable,
-                codes::common::UNAVAILABLE,
-                "no membership store is open on this process",
-            )
+    /// The membership side of the space `plane_id`.
+    pub(crate) fn side(&self, plane_id: crate::spaces::PlaneId) -> Option<&MembershipService> {
+        self.sides().find(|side| side.space.plane_id() == plane_id)
+    }
+
+    /// Every membership side of this Host, in the order of their plane ids.
+    pub(super) fn sides(&self) -> impl Iterator<Item = &MembershipService> {
+        self.memberships.iter().map(AsRef::as_ref)
+    }
+
+    /// The side whose coordinated memberships cover `resource`, a zone being one Control Plane's;
+    /// the one side of a Host that keeps one when none covers it.
+    pub(super) fn coordinating_for(
+        &self,
+        resource: &permguard_core::authz::Resource,
+    ) -> Option<&MembershipService> {
+        self.sides()
+            .find(|side| {
+                side.store.memberships().into_iter().any(|(_, held)| {
+                    held.role == Role::Coordinator
+                        && held.manifest.as_ref().is_some_and(|(manifest, ..)| {
+                            manifest
+                                .tasks
+                                .iter()
+                                .any(|task| task.selector.contains(resource))
+                        })
+                })
+            })
+            .or_else(|| self.memberships().ok())
+    }
+
+    /// Every membership side of this Host, each as its store holds it now.
+    pub(super) fn sides_now(&self) -> Vec<&MembershipService> {
+        self.sides().inspect(|side| side.store.catch_up()).collect()
+    }
+
+    /// The side that holds the membership `id`, of whatever role.
+    pub(super) fn holding(&self, id: &[u8; 16]) -> Option<&MembershipService> {
+        self.sides()
+            .find(|side| side.store.membership(id).is_some())
+    }
+
+    /// The side that follows the membership `id` as its member: on a Host that runs both sides of
+    /// a membership, a Control Plane and the Data Plane that follows it, the coordinator's side
+    /// holds the same membership and never acts as its member.
+    pub(super) fn holding_as_member(&self, id: &[u8; 16]) -> Option<&MembershipService> {
+        self.sides().find(|side| {
+            side.store
+                .membership(id)
+                .is_some_and(|held| held.role == Role::Member)
         })
+    }
+
+    /// The side a call naming the membership `id` is about: the space its token is for, else the
+    /// side that holds it, so a Host token names one membership on a Host of several sides.
+    fn side_of_member(&self, actor: &Actor, id: &[u8; 16]) -> Result<&MembershipService, Refusal> {
+        let names_a_space = matches!(actor, Actor::Authenticated(context)
+        if context.audience().is_some_and(|audience| {
+            permguard_core::identifier::Identifier::parse(audience)
+                .is_ok_and(|audience| audience.kind() != permguard_core::identifier::Kind::Host)
+        }));
+        let side = match self.holding(id) {
+            Some(side) if !names_a_space => side,
+            _ => self.memberships_of(actor)?,
+        };
+        side.store.catch_up();
+        Ok(side)
+    }
+
+    /// Admits `operation` on the membership `id` (`req1-iam-community.md` Grants and delegation:
+    /// the operation each `host members` command asks, on the space's selector): one this Host
+    /// coordinates under `operation` on its selector, as a token for its space carries it; one it
+    /// follows as a member under `operation` on the Host, whose own it is. The caller holds the
+    /// operation somewhere before anything of the membership is read.
+    pub(super) fn admit_member(
+        &self,
+        actor: &Actor,
+        operation: &str,
+        id: &str,
+    ) -> Result<(super::Admitted<'_>, &MembershipService), Refusal> {
+        let on_host = self.authorization.authorize(
+            actor,
+            operation,
+            &permguard_core::authz::Resource::host(),
+        );
+        if on_host.is_err() {
+            self.holds_anywhere(actor, operation)?;
+        }
+        let membership_id = id_of(id)?;
+        let side = self.side_of_member(actor, &membership_id)?;
+        let held = side
+            .store
+            .membership(&membership_id)
+            .ok_or_else(|| refusal_of(MembershipError::Unknown(format!("no membership `{id}`"))))?;
+        let admitted = match held.role {
+            Role::Coordinator => self.admit_selector(actor, operation, &held.request.selector)?,
+            Role::Member => self.admit(actor, operation)?,
+        };
+        Ok((admitted, side))
     }
 
     /// The assurance profile this Host declares to a coordinator: the one its volume runs under.
@@ -1571,7 +1563,8 @@ impl HostApi {
         let facts = [("reason", Fact::Text(reason))];
         mutations
             .project(
-                &AuditEvent::new(action, Subject::Principal(principal.as_str()))
+                &AuditEvent::new(action, Subject::Principal(&principal.to_string()))
+                    .issued_by(principal.issuer())
                     .in_operation(operation_id.as_bytes(), AuditPhase::Intent)
                     .with_outcome(AuditOutcome::Ok)
                     .on(membership_id)
@@ -1622,6 +1615,7 @@ impl HostApi {
                         AUDIT_ASSURANCE_APPROVED,
                         Subject::Principal(&approval.principal),
                     )
+                    .issued_by(approval.issuer.as_deref())
                     .in_operation(operation_id.as_bytes(), AuditPhase::Intent)
                     .with_outcome(AuditOutcome::Ok)
                     .on(&target)
@@ -1698,199 +1692,77 @@ impl HostApi {
         })
     }
 
-    /// `POST /host/v1/members/invites`.
-    pub async fn create_invite(
+    /// `GET /host/v1/members?status=&page_size=&page_token=`: the memberships by id, a page at a
+    /// time (Management APIs, List).
+    pub fn members(
         &self,
         actor: &Actor,
-        invite: CreateInvite,
-    ) -> Result<InviteCreated, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        // A retired identity offers nothing more.
-        self.host_identity()?;
-        let memberships = self.memberships_now()?;
-        if invite.max_uses != 1 {
-            return Err(invalid("`max_uses` is 1: an invitation is used once"));
+        status: Option<&str>,
+        page_size: Option<usize>,
+        page_token: Option<&str>,
+    ) -> Result<Members, Refusal> {
+        // `membership.read` on the space's selector: each membership it coordinates listed only
+        // where its reader reads its whole selector; those it follows as a member, the Host's own,
+        // under `membership.read` on the Host.
+        let on_host = self
+            .authorization
+            .authorize(
+                actor,
+                operations::MEMBERSHIP_READ,
+                &permguard_core::authz::Resource::host(),
+            )
+            .is_ok();
+        if !on_host {
+            self.holds_anywhere(actor, operations::MEMBERSHIP_READ)?;
         }
-        let offered = tasks(&invite.tasks)?;
-        // `zone.secrets` is offered only by a Host that serves it, one holding a coordinator root:
-        // the approval refuses it `task_unserved` otherwise, and a member would join for keys it
-        // never receives (BUG-0096).
-        for task in offered
-            .iter()
-            .filter(|task| task.task_type == crate::membership::record::TaskType::ZoneSecrets)
-        {
-            if !memberships.capabilities.acts(
-                task.task_type,
-                task.version,
-                crate::membership::record::Role::Coordinator,
-            ) {
-                return Err(Refusal::new(
-                    ErrorClass::Validation,
-                    codes::host::TASK_UNSERVED,
-                    format!(
-                        "this Host serves no `{}` version {} as a coordinator: it cannot offer it",
-                        task.task_type.as_str(),
-                        task.version
-                    ),
-                ));
-            }
-        }
-        let new = NewInvite {
-            selector: selector(&invite.selector)?,
-            tasks: offered,
-            expires: invite
-                .expires
-                .as_deref()
-                .map(|text| time(text, "expires"))
-                .transpose()?,
-            expected_fingerprint: invite.expected_fingerprint.clone(),
-            min_assurance: invite.min_assurance.as_deref().map(profile).transpose()?,
-            name: invite.name.clone(),
-            groups: invite.groups.clone(),
-        };
-        let mutation = Mutation {
-            request_id: invite.request_id.clone(),
-            expected_revision: None,
-        };
-        let now = self.time.now_secs();
-        let by = admitted.principal.as_str().to_owned();
-        // The engine keeps what a mutation answers, to replay it: the token stays out of it, in
-        // this cell, so it reaches the caller once and no file.
-        let minted = std::cell::Cell::new(None::<[u8; 32]>);
-        let issued = self.transact(
-            DOMAIN,
-            &admitted.principal,
-            INVITE,
-            AUDIT_INVITED,
-            &mutation,
-            &invite,
-            None,
-            || Ok(()),
-            |applying| {
-                let (invitation, token) = memberships
-                    .store
-                    .invite(applying, new.clone(), &by, now)
-                    .map_err(failure)?;
-                minted.set(Some(token));
-                Ok(Applied {
-                    revision: 0,
-                    target: Some(uuid_text(&invitation.invite_id)),
-                    value: InviteIssued {
-                        receipt: self.receipt(applying.operation_id(), 0),
-                        invite_id: uuid_text(&invitation.invite_id),
-                        expires: rfc3339(invitation.expires),
-                    },
-                })
-            },
-            |_, _, _| Err(shown_once()),
-        )?;
-        // A retry is answered from the replay window, which holds no token.
-        let token = minted.take().ok_or_else(shown_once)?;
-        Ok(InviteCreated {
-            receipt: issued.receipt,
-            invite_id: issued.invite_id,
-            token: URL_SAFE_NO_PAD.encode(token),
-            expires: issued.expires,
-            // The Authority Plane this Host trusts, for the member to compare before it sends
-            // anything, and the sign that this Host reads the labels of iteration 05 (decisions
-            // C7 and I5).
-            authority: memberships.store.authority().map(Into::into),
-        })
-    }
-
-    /// `GET /host/v1/members/invites`.
-    pub fn invites(&self, actor: &Actor) -> Result<Invites, Refusal> {
-        let _admitted = self.admit(actor, operations::MEMBERSHIP_READ)?;
-        let now = self.time.now_secs();
-        Ok(Invites {
-            invites: self
-                .memberships_now()?
-                .store
-                .invitations(now)
-                .iter()
-                .map(|(invitation, status)| InviteView::of(invitation, status))
-                .collect(),
-        })
-    }
-
-    /// `DELETE /host/v1/members/invites/{id}`.
-    pub async fn delete_invite(
-        &self,
-        actor: &Actor,
-        id: &str,
-        request_id: String,
-    ) -> Result<InviteDeleted, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let memberships = self.memberships_now()?;
-        let invite_id = id_of(id)?;
-        let mutation = Mutation {
-            request_id,
-            expected_revision: None,
-        };
-        let now = self.time.now_secs();
-        self.transact(
-            DOMAIN,
-            &admitted.principal,
-            INVITE_REVOKE,
-            AUDIT_INVITE_REVOKED,
-            &mutation,
-            &id,
-            Some(id.to_owned()),
-            || Ok(()),
-            |applying| {
-                memberships
-                    .store
-                    .revoke_invite(applying, &invite_id, now)
-                    .map_err(|error| match error {
-                        MembershipError::Unknown(detail) => Failure::Refused(Refusal::new(
-                            ErrorClass::NotFound,
-                            codes::host::INVITE_UNKNOWN,
-                            detail,
-                        )),
-                        other => failure(other),
-                    })?;
-                Ok(Applied {
-                    revision: 0,
-                    target: Some(id.to_owned()),
-                    value: InviteDeleted {
-                        receipt: self.receipt(applying.operation_id(), 0),
-                    },
-                })
-            },
-            |operation_id, revision, _| {
-                Ok(InviteDeleted {
-                    receipt: self.receipt(operation_id, revision),
-                })
-            },
-        )
-    }
-
-    /// `GET /host/v1/members?status=`.
-    pub fn members(&self, actor: &Actor, status: Option<&str>) -> Result<Members, Refusal> {
-        let _admitted = self.admit(actor, operations::MEMBERSHIP_READ)?;
+        let _permit = self.bounds.admit(&actor.principal()?)?;
         let status = status
             .map(|text| {
                 text.parse::<Status>()
                     .map_err(|_| invalid(format!("`{text}` is not a membership status")))
             })
             .transpose()?;
-        let memberships = self.memberships_now()?;
+        let size = grants::page_size(page_size)?;
+        let after = page_token
+            .filter(|token| !token.is_empty())
+            .map(id_of)
+            .transpose()?;
+        let memberships = self.memberships_now_of(actor)?;
         let viewing = self.viewing(memberships);
+        let mut listed: Vec<MemberView> = memberships
+            .store
+            .memberships()
+            .iter()
+            .filter(|(id, _)| after.is_none_or(|after| *id > after))
+            .filter(|(_, held)| status.is_none_or(|status| held.status == status))
+            .filter(|(_, held)| match held.role {
+                Role::Coordinator => self
+                    .authorization
+                    .authorize_selector(actor, operations::MEMBERSHIP_READ, &held.request.selector)
+                    .is_ok(),
+                Role::Member => on_host,
+            })
+            .take(size + 1)
+            .map(|(_, held)| MemberView::of(held, &viewing))
+            .collect();
+        let next_page_token = if listed.len() > size {
+            listed.truncate(size);
+            listed
+                .last()
+                .map(|view| view.membership_id.clone())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         Ok(Members {
-            members: memberships
-                .store
-                .memberships()
-                .iter()
-                .filter(|(_, held)| status.is_none_or(|status| held.status == status))
-                .map(|(_, held)| MemberView::of(held, &viewing))
-                .collect(),
+            members: listed,
+            next_page_token,
         })
     }
 
     /// `GET /host/v1/members/{id}`.
     pub fn member(&self, actor: &Actor, id: &str) -> Result<MemberView, Refusal> {
-        let _admitted = self.admit(actor, operations::MEMBERSHIP_READ)?;
-        let memberships = self.memberships_now()?;
+        let (_admitted, memberships) = self.admit_member(actor, operations::MEMBERSHIP_READ, id)?;
         let held = memberships
             .store
             .membership(&id_of(id)?)
@@ -1906,12 +1778,23 @@ impl HostApi {
         &self,
         resource: &permguard_core::authz::Resource,
     ) -> Result<crate::membership::import::OriginSet, String> {
-        let Ok(memberships) = self.memberships() else {
-            return Ok(crate::membership::import::OriginSet::default());
-        };
+        for memberships in self.sides() {
+            let origins = self.import_origins_in(memberships, resource)?;
+            if !origins.origins.is_empty() {
+                return Ok(origins);
+            }
+        }
+        Ok(crate::membership::import::OriginSet::default())
+    }
+
+    pub(crate) fn import_origins_in(
+        &self,
+        memberships: &MembershipService,
+        resource: &permguard_core::authz::Resource,
+    ) -> Result<crate::membership::import::OriginSet, String> {
         let mut origins = Vec::new();
         let mut named = Vec::new();
-        let mut pins = Vec::new();
+        let mut spaces = Vec::new();
         for (id, held) in memberships.store.memberships() {
             let Some((manifest, envelope, _)) = held.manifest.as_ref() else {
                 continue;
@@ -1927,19 +1810,7 @@ impl HostApi {
             }
             let host_id = held.request.member.host_id;
             named.push((host_id, id));
-            // Every manifest of the membership, oldest first: the sets its batches were sealed
-            // under, retired ones included (after the review).
-            let history: Vec<Manifest> = memberships
-                .store
-                .history(&id)
-                .iter()
-                .filter_map(|envelope| {
-                    Sign1::decode(envelope)
-                        .ok()
-                        .and_then(|sign1| Manifest::decode(sign1.payload_unverified()).ok())
-                })
-                .collect();
-            pins.push((host_id, crate::membership::import::origin_pins(&history)));
+            spaces.push((host_id, held.request.member.plane_id));
             origins.push(crate::membership::import::Origin {
                 host_id,
                 membership_id: id,
@@ -1958,7 +1829,7 @@ impl HostApi {
             revision: crate::membership::import::revision(&named)
                 .map_err(|error| error.to_string())?,
             origins,
-            pins,
+            spaces,
         })
     }
 
@@ -1968,7 +1839,9 @@ impl HostApi {
     /// The member whose Host id is `host_id`, active or suspended, as its record names it (owner
     /// decision of 2026-11-15); `None` without memberships or for a Host id none of them names.
     pub fn member_named(&self, host_id: &[u8; 16]) -> Option<crate::composition::MemberName> {
-        let record = self.memberships().ok()?.store.live_member(host_id)?;
+        let record = self
+            .sides()
+            .find_map(|memberships| memberships.store.live_member(host_id))?;
         Some(crate::composition::MemberName {
             member_id: uuid_text(&record.member_id),
             name: record.name,
@@ -1979,9 +1852,16 @@ impl HostApi {
         &self,
         resource: &permguard_core::authz::Resource,
     ) -> Vec<ServingMemberView> {
-        let Ok(memberships) = self.memberships() else {
-            return Vec::new();
-        };
+        self.sides()
+            .flat_map(|memberships| self.serving_members_in(memberships, resource))
+            .collect()
+    }
+
+    pub(crate) fn serving_members_in(
+        &self,
+        memberships: &MembershipService,
+        resource: &permguard_core::authz::Resource,
+    ) -> Vec<ServingMemberView> {
         let viewing = self.viewing(memberships);
         let mut serving = Vec::new();
         for (id, held) in memberships.store.memberships() {
@@ -2058,8 +1938,7 @@ impl HostApi {
     /// `GET /host/v1/members/{id}/sessions`: the open task sessions of a membership this Host
     /// coordinates, with the boot ids a clone alarm names (WP-4.3).
     pub fn member_sessions(&self, actor: &Actor, id: &str) -> Result<MemberSessions, Refusal> {
-        let _admitted = self.admit(actor, operations::MEMBERSHIP_READ)?;
-        let memberships = self.memberships_now()?;
+        let (_admitted, memberships) = self.admit_member(actor, operations::MEMBERSHIP_READ, id)?;
         let membership_id = id_of(id)?;
         memberships
             .store
@@ -2102,8 +1981,7 @@ impl HostApi {
         id: &str,
         approve: ApproveMember,
     ) -> Result<MemberChanged, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let memberships = self.memberships_now()?;
+        let (admitted, memberships) = self.admit_member(actor, operations::MEMBERS_APPROVE, id)?;
         let coordinator = self.coordinator()?;
         let membership_id = id_of(id)?;
         let mut narrow = approve
@@ -2142,8 +2020,8 @@ impl HostApi {
             policy.check().map_err(|error| invalid(error.0))?;
         }
         // Every ship task approved carries one batch, the requested ones as the narrowed
-        // (BUG-0441): a request enrolled from an invitation issued before the floor is refused
-        // here, before anything is signed.
+        // (BUG-0441): a request enrolled under a grant made before the floor is refused here,
+        // before anything is signed.
         match &narrow {
             Some(narrow) => narrow.tasks.iter().try_for_each(check_ship_floor)?,
             None => {
@@ -2160,26 +2038,24 @@ impl HostApi {
             appraisal: &memberships.appraisal,
             approvals: &approvals,
             evidence: &evidence,
-            principal: admitted.principal.as_str(),
+            principal: &admitted.principal.to_string(),
+            issuer: admitted.principal.issuer(),
         };
         let now = self.time.now_secs();
         let check = || {
-            memberships
-                .store
-                .check_approve(
-                    &coordinator,
-                    &memberships.capabilities,
-                    &membership_id,
-                    narrow.as_ref(),
-                    lease_policy,
-                    &offered,
-                    Some(approve.expected_revision),
-                    now,
-                )
-                .map(|(manifest, _, approvals)| (manifest, approvals))
+            memberships.store.check_approve(
+                &coordinator,
+                &memberships.capabilities,
+                &membership_id,
+                narrow.as_ref(),
+                lease_policy,
+                &offered,
+                Some(approve.expected_revision),
+                now,
+            )
         };
         let mutation = Mutation {
-            request_id: approve.request_id.clone(),
+            idempotency: approve.idempotency.clone(),
             expected_revision: Some(approve.expected_revision),
         };
         self.transact(
@@ -2226,7 +2102,7 @@ impl HostApi {
             revision,
             target: Some(uuid_text(id)),
             value: MemberChanged {
-                receipt: self.receipt(applying.operation_id(), revision),
+                answer: ManagementAnswer::committed(applying.operation_id().to_string(), revision),
                 status: manifest.status.as_str().to_owned(),
                 epoch: manifest.epoch,
                 manifest: URL_SAFE_NO_PAD.encode(envelope),
@@ -2244,7 +2120,7 @@ impl HostApi {
         operation: &str,
     ) -> Result<MemberChanged, Refusal> {
         let unreachable = || super::unreachable_reconciliation(operation);
-        let store = &self.memberships()?.store;
+        let store = &self.holding(id).ok_or_else(unreachable)?.store;
         // The enrollment is a membership's revision 1, each manifest one more: the manifest of
         // revision `r` is the one of epoch `r - 1`.
         let envelope = store
@@ -2258,7 +2134,7 @@ impl HostApi {
             .and_then(|sign1| Manifest::decode(sign1.payload_unverified()).ok())
             .ok_or_else(unreachable)?;
         Ok(MemberChanged {
-            receipt: self.receipt(operation_id, revision),
+            answer: ManagementAnswer::committed(operation_id.to_string(), revision),
             status: manifest.status.as_str().to_owned(),
             epoch: manifest.epoch,
             manifest: URL_SAFE_NO_PAD.encode(envelope),
@@ -2275,8 +2151,13 @@ impl HostApi {
         operation: &'static str,
         action: &'static str,
     ) -> Result<MemberChanged, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let memberships = self.memberships_now()?;
+        // A rejection is an approval's answer; a suspension, a resumption and a fence revoke.
+        let asked = if operation == REJECT {
+            operations::MEMBERS_APPROVE
+        } else {
+            operations::MEMBERS_REVOKE
+        };
+        let (admitted, memberships) = self.admit_member(actor, asked, id)?;
         let coordinator = self.coordinator()?;
         let membership_id = id_of(id)?;
         if change
@@ -2304,7 +2185,7 @@ impl HostApi {
             )
         };
         let mutation = Mutation {
-            request_id: change.request_id.clone(),
+            idempotency: change.idempotency.clone(),
             expected_revision: Some(change.expected_revision),
         };
         self.transact(
@@ -2348,8 +2229,7 @@ impl HostApi {
         id: &str,
         change: ChangeMemberRecord,
     ) -> Result<MemberChanged, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let memberships = self.memberships_now()?;
+        let (admitted, memberships) = self.admit_member(actor, operations::MEMBERSHIP_ADMIN, id)?;
         let coordinator = self.coordinator()?;
         let membership_id = id_of(id)?;
         if change.name.is_none() && change.groups.is_none() {
@@ -2368,7 +2248,6 @@ impl HostApi {
                 });
             }
             memberships.store.check_member_record(
-                &coordinator,
                 &membership_id,
                 change.name.clone(),
                 change.groups.clone(),
@@ -2376,7 +2255,7 @@ impl HostApi {
             )
         };
         let mutation = Mutation {
-            request_id: change.request_id.clone(),
+            idempotency: change.idempotency.clone(),
             expected_revision: Some(change.expected_revision),
         };
         self.transact(
@@ -2396,15 +2275,15 @@ impl HostApi {
             },
             |applying| {
                 let successors = check().map_err(failure)?;
+                let issued = memberships
+                    .store
+                    .transitions(applying, &coordinator, &successors, now)
+                    .map_err(failure)?;
                 let mut answer = None;
-                for manifest in &successors {
-                    let (envelope, _) = memberships
-                        .store
-                        .transition(applying, &coordinator, manifest, now)
-                        .map_err(failure)?;
+                for (manifest, (envelope, _)) in successors.iter().zip(&issued) {
                     if manifest.membership_id == membership_id {
                         answer =
-                            Some(self.changed(applying, &membership_id, manifest, &envelope)?);
+                            Some(self.changed(applying, &membership_id, manifest, envelope)?);
                     }
                 }
                 // The membership named may already carry the record, a change interrupted half-way
@@ -2476,9 +2355,8 @@ impl HostApi {
         change: ChangeMember,
     ) -> Result<MemberChanged, Refusal> {
         // Admitted before anything of the membership is read.
-        let _admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let held = self
-            .memberships_now()?
+        let (_admitted, memberships) = self.admit_member(actor, operations::MEMBERS_REVOKE, id)?;
+        let held = memberships
             .store
             .membership(&id_of(id)?)
             .ok_or_else(|| refusal_of(MembershipError::Unknown(format!("no membership `{id}`"))))?;
@@ -2500,9 +2378,8 @@ impl HostApi {
         change: ChangeMember,
     ) -> Result<MemberChanged, Refusal> {
         // Admitted before anything of the membership is read.
-        let _admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let held = self
-            .memberships_now()?
+        let (_admitted, memberships) = self.admit_member(actor, operations::MEMBERS_REVOKE, id)?;
+        let held = memberships
             .store
             .membership(&id_of(id)?)
             .ok_or_else(|| refusal_of(MembershipError::Unknown(format!("no membership `{id}`"))))?;
@@ -2524,8 +2401,7 @@ impl HostApi {
         id: &str,
         appraise: AppraiseMember,
     ) -> Result<MemberChanged, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let memberships = self.memberships_now()?;
+        let (admitted, memberships) = self.admit_member(actor, operations::MEMBERS_APPROVE, id)?;
         let coordinator = self.coordinator()?;
         let membership_id = id_of(id)?;
         if let Some(revoke) = &appraise.revoke {
@@ -2537,7 +2413,8 @@ impl HostApi {
             appraisal: &memberships.appraisal,
             approvals: &approvals,
             evidence: &evidence,
-            principal: admitted.principal.as_str(),
+            principal: &admitted.principal.to_string(),
+            issuer: admitted.principal.issuer(),
         };
         let now = self.time.now_secs();
         let check = || {
@@ -2551,7 +2428,7 @@ impl HostApi {
             )
         };
         let mutation = Mutation {
-            request_id: appraise.request_id.clone(),
+            idempotency: appraise.idempotency.clone(),
             expected_revision: Some(appraise.expected_revision),
         };
         self.transact(
@@ -2570,7 +2447,7 @@ impl HostApi {
                 if let Some(revoke) = &appraise.revoke {
                     self.record_revocation(
                         applying,
-                        admitted.principal.as_str(),
+                        &admitted.principal.to_string(),
                         &manifest,
                         &revoke.reason,
                     )?;
@@ -2594,8 +2471,7 @@ impl HostApi {
         id: &str,
         plan: PlanMemberRevoke,
     ) -> Result<Planned, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let memberships = self.memberships_now()?;
+        let (admitted, memberships) = self.admit_member(actor, operations::MEMBERS_REVOKE, id)?;
         let coordinator = self.coordinator()?;
         let membership_id = id_of(id)?;
         if plan.reason.is_empty()
@@ -2646,7 +2522,7 @@ impl HostApi {
                 .map_or(0, |held| held.revision))
         };
         let mutation = Mutation {
-            request_id: plan.request_id.clone(),
+            idempotency: plan.idempotency.clone(),
             expected_revision: plan.expected_revision,
         };
         let target = format!("{id}\n{}", plan.reason);
@@ -2717,8 +2593,7 @@ impl HostApi {
         id: &str,
         run: RunMemberRevoke,
     ) -> Result<MemberChanged, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let memberships = self.memberships_now()?;
+        let (admitted, memberships) = self.admit_member(actor, operations::MEMBERS_REVOKE, id)?;
         let coordinator = self.coordinator()?;
         let membership_id = id_of(id)?;
         let now = self.time.now_secs();
@@ -2734,7 +2609,7 @@ impl HostApi {
             Ok(plan)
         };
         let mutation = Mutation {
-            request_id: run.request_id.clone(),
+            idempotency: run.idempotency.clone(),
             expected_revision: None,
         };
         // A membership this Host holds as a member (BUG-0164): its coordinator is asked first,
@@ -2833,7 +2708,10 @@ impl HostApi {
                         revision: held.revision,
                         target: Some(id.to_owned()),
                         value: MemberChanged {
-                            receipt: self.receipt(applying.operation_id(), held.revision),
+                            answer: ManagementAnswer::committed(
+                                applying.operation_id().to_string(),
+                                held.revision,
+                            ),
                             status: held.status.as_str().to_owned(),
                             epoch: held.epoch(),
                             manifest: held
@@ -2904,55 +2782,79 @@ impl HostApi {
         principal: &permguard_core::authz::Principal,
         id: &[u8; 16],
     ) -> Result<crate::membership::Held, String> {
-        let (memberships, connector) = self
-            .member_side()
-            .map_err(|refusal| format!("{refusal:?}"))?;
+        let memberships = self.holding_as_member(id).ok_or_else(|| {
+            format!(
+                "no side of this Host follows the membership {}",
+                uuid_text(id)
+            )
+        })?;
+        let connector =
+            Self::connector_of(memberships).map_err(|refusal| format!("{refusal:?}"))?;
         self.acting_member(memberships, connector)
             .map_err(|refusal| format!("{refusal:?}"))?
-            .revoke(
-                crate::operations::journal::Initiator::Principal(principal.as_str().to_owned()),
-                id,
-            )
+            .revoke(crate::operations::journal::Initiator::of(principal), id)
             .await
             .map_err(|error| error.to_string())
     }
 
-    fn member_side(&self) -> Result<(&MembershipService, &dyn Connector), Refusal> {
-        let memberships = self.memberships()?;
-        let connector = memberships.connector.as_deref().ok_or_else(|| {
+    /// The member side a call is about, the space its token is for, with the client it reaches
+    /// its coordinator with.
+    fn member_side_of(
+        &self,
+        actor: &Actor,
+    ) -> Result<(&MembershipService, &dyn Connector), Refusal> {
+        let memberships = self.memberships_of(actor)?;
+        Ok((memberships, Self::connector_of(memberships)?))
+    }
+
+    /// The coordinator a Data Plane's side joins: the Control Plane its configuration names
+    /// (`dataPlane.control`), reached with the space's own token.
+    pub(super) fn followed(memberships: &MembershipService) -> Result<Target, Refusal> {
+        let control = memberships.control.as_ref().ok_or_else(|| {
+            Refusal::new(
+                ErrorClass::Validation,
+                codes::common::INVALID_ARGUMENT,
+                format!(
+                    "`{}` follows no Control Plane: a Data Plane joins the one `dataPlane.control` \
+                     names",
+                    memberships.space.identifier()
+                ),
+            )
+        })?;
+        crate::membership::peer_address(&control.url).map_err(invalid)?;
+        Ok(Target {
+            address: control.url.clone(),
+            identifier: control.identifier.clone(),
+            space: Some(memberships.space.plane_id()),
+            coordinator: None,
+        })
+    }
+
+    /// The client the side `memberships` reaches its coordinator with.
+    fn connector_of(memberships: &MembershipService) -> Result<&dyn Connector, Refusal> {
+        memberships.connector.as_deref().ok_or_else(|| {
             Refusal::new(
                 ErrorClass::Unavailable,
                 codes::host::PEER_CLIENT_UNCONFIGURED,
                 "this Host cannot reach a coordinator: its Host listener has no TLS certificate \
-                 or no client CA",
+                 or demands no client certificate (`client_auth: attestation`)",
             )
-        })?;
-        Ok((memberships, connector))
-    }
-
-    /// Re-pins every ring of this Host its memberships as a member pin at an older epoch, or
-    /// under a binding the ring has since issued again (WP-4.5, BUG-0442): the server's periodic
-    /// pass. Nothing without a peer client.
-    pub async fn repin_due(&self) -> usize {
-        let Ok((memberships, connector)) = self.member_side() else {
-            return 0;
-        };
-        let Ok(member) = self.acting_member(memberships, connector) else {
-            return 0;
-        };
-        member
-            .repin_due(crate::operations::journal::Initiator::System(
-                "host".to_owned(),
-            ))
-            .await
+        })
     }
 
     /// The `control` memberships this Host ignores (iteration 05, decision C6), as UUID text:
     /// the mirrors their tasks listed end as those of an ended membership do.
     pub fn ignored_memberships(&self) -> Vec<String> {
-        self.memberships()
-            .map(|memberships| memberships.store.ignored().keys().map(uuid_text).collect())
-            .unwrap_or_default()
+        self.sides()
+            .flat_map(|memberships| {
+                memberships
+                    .store
+                    .ignored()
+                    .keys()
+                    .map(uuid_text)
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
 
     /// Names on the Host's readiness the memberships whose two Hosts trust different Authority
@@ -2961,9 +2863,9 @@ impl HostApi {
     /// difference stops no task. Answers them.
     pub fn check_authority(&self) -> Vec<([u8; 16], String)> {
         let drift: Vec<([u8; 16], String)> = self
-            .memberships()
-            .map(|memberships| memberships.store.authority_drift().into_iter().collect())
-            .unwrap_or_default();
+            .sides()
+            .flat_map(|memberships| memberships.store.authority_drift())
+            .collect();
         let lifecycle = self.health.lifecycle();
         if drift.is_empty() {
             lifecycle.restore(permguard_core::lifecycle::HOST, AUTHORITY_MISMATCH);
@@ -2997,13 +2899,14 @@ impl HostApi {
     /// received from several coordinators (decision C11): `degraded: membership_conflict` while
     /// either is held, restored once neither is. Answers the memberships ignored.
     pub fn check_memberships(&self) -> Vec<([u8; 16], [u8; 16])> {
-        let memberships = self.memberships().ok();
-        let ignored: Vec<([u8; 16], [u8; 16])> = memberships
-            .map(|memberships| memberships.store.ignored().into_iter().collect())
-            .unwrap_or_default();
-        let ambiguous = memberships
-            .map(|memberships| memberships.store.zone_keys_ambiguous())
-            .unwrap_or_default();
+        let ignored: Vec<([u8; 16], [u8; 16])> = self
+            .sides()
+            .flat_map(|memberships| memberships.store.ignored())
+            .collect();
+        let ambiguous: std::collections::BTreeMap<_, _> = self
+            .sides()
+            .flat_map(|memberships| memberships.store.zone_keys_ambiguous())
+            .collect();
         let lifecycle = self.health.lifecycle();
         if ignored.is_empty() && ambiguous.is_empty() {
             lifecycle.restore(permguard_core::lifecycle::HOST, MEMBERSHIP_CONFLICT);
@@ -3066,212 +2969,51 @@ impl HostApi {
     /// pass, a revocation, a suspension or a resumption (BUG-0152): the server's periodic pass.
     /// Nothing without a peer client.
     pub async fn sync_due(&self) -> usize {
-        let Ok((memberships, connector)) = self.member_side() else {
-            return 0;
-        };
-        let Ok(member) = self.acting_member(memberships, connector) else {
-            return 0;
-        };
-        member
-            .sync_due(crate::operations::journal::Initiator::System(
-                "host".to_owned(),
-            ))
-            .await
-    }
-
-    /// Holds in `keyring` the zone keys this Host's receipts as a member hold now (iteration 05,
-    /// decision C11), and those of its own coordinator root, `own`, for what none delivered
-    /// (BUG-0344): the server's zone pass, after it received. A keyring is left as it was, and
-    /// the failure logged, when the receipts cannot be read. Answers whether it reloaded.
-    pub fn reload_zone_keys(
-        &self,
-        keys: &crate::secrets::ZoneKeys,
-        keyring: &crate::secrets::ZoneKeyring,
-        own: Option<&crate::secrets::Coordinator>,
-    ) -> bool {
-        let Ok(memberships) = self.memberships() else {
-            return false;
-        };
-        match memberships.store.reload_zone_keys(keys, keyring, own) {
-            Ok(()) => true,
-            Err(error) => {
-                tracing::warn!(
-                    event.name = "host.membership.zone_keys_unread",
-                    component = "host",
-                    error = %error,
-                    "the zone keys received could not be read: the Planes keep the ones they hold \
-                     until the next pass"
-                );
-                false
-            }
+        // Each side that follows a Control Plane, through its own memberships.
+        let mut done = 0;
+        for memberships in self.sides() {
+            let Ok(connector) = Self::connector_of(memberships) else {
+                continue;
+            };
+            let Ok(member) = self.acting_member(memberships, connector) else {
+                continue;
+            };
+            done += member
+                .sync_due(crate::operations::journal::Initiator::System(
+                    "host".to_owned(),
+                ))
+                .await;
         }
+        done
     }
 
     /// Receives the zone keys every `zone.secrets` task of this Host's memberships as a member
-    /// grants, into `keys` (WP-4.7): the server's periodic pass. Nothing without a peer client.
-    pub async fn zone_due(&self, keys: &crate::secrets::ZoneKeys) -> usize {
-        let Ok((memberships, connector)) = self.member_side() else {
-            return 0;
-        };
-        let Ok(member) = self.acting_member(memberships, connector) else {
-            return 0;
-        };
-        member
-            .zone_due(
-                crate::operations::journal::Initiator::System("host".to_owned()),
-                keys,
-            )
-            .await
-    }
-
-    /// Ends the grace of this Host's rings that its memberships as a member keep retiring, once
-    /// each ring activated its new key (WP-4.5): the server's periodic pass.
-    pub async fn cutover_due(&self) -> usize {
-        let Ok((memberships, connector)) = self.member_side() else {
-            return 0;
-        };
-        let Ok(member) = self.acting_member(memberships, connector) else {
-            return 0;
-        };
-        member
-            .cutover_due(crate::operations::journal::Initiator::System(
-                "host".to_owned(),
-            ))
-            .await
-    }
-
-    /// Exports the audit checkpoints this Host's `audit.checkpoints` tasks have not had
-    /// acknowledged (WP-5.9): the server's periodic pass, after the streams.
-    pub async fn export_checkpoints_due(&self) -> usize {
-        let Some(engine) = self.audit.as_deref() else {
-            return 0;
-        };
-        let Ok((memberships, connector)) = self.member_side() else {
-            return 0;
-        };
-        let Ok(member) = self.acting_member(memberships, connector) else {
-            return 0;
-        };
-        member
-            .export_checkpoints(
-                crate::operations::journal::Initiator::System("host".to_owned()),
-                engine,
-            )
-            .await
-    }
-
-    /// Checks that every trail's checkpoints left the volume within `max_lag` (WP-5.9, owner
-    /// decision of 2026-10-16): a trail whose oldest checkpoint not acknowledged by a required
-    /// `audit.checkpoints` task is older, or that no required task exports, degrades
-    /// `audit_egress`, named; restored once none is. `enforce` is whether the profile asks it,
-    /// `production` upward. Answers the trails named.
-    pub fn check_audit_egress(
+    /// grants, each side into the keys of its own space, `keys` (WP-4.7): the server's periodic
+    /// pass. Nothing without a peer client, nor for a side whose space keeps no keys.
+    pub async fn zone_due(
         &self,
-        enforce: bool,
-        max_lag: std::time::Duration,
-    ) -> Result<Vec<String>, String> {
-        let lifecycle = self.health.lifecycle();
-        if !enforce {
-            lifecycle.restore(permguard_core::lifecycle::HOST, AUDIT_EGRESS);
-            return Ok(Vec::new());
-        }
-        // A check that cannot be made is never a healthy one (after the review).
-        let late = self.late_trails(max_lag).unwrap_or_else(|error| {
-            vec![format!(
-                "the checkpoints' egress could not be checked: {error}"
-            )]
-        });
-        if late.is_empty() {
-            lifecycle.restore(permguard_core::lifecycle::HOST, AUDIT_EGRESS);
-        } else {
-            let more = late.len().saturating_sub(UNSHIPPED_NAMED);
-            lifecycle.degrade(
-                permguard_core::lifecycle::HOST,
-                AUDIT_EGRESS,
-                format!(
-                    "audit checkpoints have not left the volume: {}{}",
-                    late.iter()
-                        .take(UNSHIPPED_NAMED)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join("; "),
-                    if more > 0 {
-                        format!("; and {more} more")
-                    } else {
-                        String::new()
-                    }
-                ),
-            );
-        }
-        Ok(late)
-    }
-
-    /// The trails whose checkpoints did not leave the volume within `max_lag`, each named with
-    /// why.
-    fn late_trails(&self, max_lag: std::time::Duration) -> Result<Vec<String>, String> {
-        let Some(engine) = self.audit.as_deref() else {
-            return Ok(vec![
-                "no audit engine is composed: nothing seals or exports the trails".to_owned(),
-            ]);
-        };
-        let store = self
-            .memberships
-            .as_deref()
-            .map(|memberships| &memberships.store);
-        let now = self.time.now_secs();
-        let mut late = Vec::new();
-        for (class, resource) in engine.trails_held().map_err(|error| error.to_string())? {
-            let trail = format!("{}:{resource}", class.as_str());
-            let listing = engine
-                .checkpoints(class, &resource, None)
-                .map_err(|error| format!("{error:?}"))?;
-            if listing.files.is_empty() {
+        keys: &std::collections::BTreeMap<crate::spaces::PlaneId, Arc<crate::secrets::ZoneKeys>>,
+    ) -> usize {
+        // Each side that follows a Control Plane, through its own memberships, into its own space.
+        let mut done = 0;
+        for memberships in self.sides() {
+            let Some(keys) = keys.get(&memberships.space.plane_id()) else {
                 continue;
-            }
-            let exporters: Vec<_> = store
-                .map(|store| store.exporting(&resource))
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|(.., required)| *required)
-                .collect();
-            if exporters.is_empty() {
-                late.push(format!(
-                    "{trail}: no required audit.checkpoints task exports it"
-                ));
+            };
+            let Ok(connector) = Self::connector_of(memberships) else {
                 continue;
-            }
-            for (id, task_id, _) in exporters {
-                let acks = store
-                    .map(|store| store.egress_acks(&id, &task_id))
-                    .transpose()
-                    .map_err(|error| error.to_string())?
-                    .unwrap_or_default();
-                let from = match crate::membership::egress::pending_from(&listing, acks.of(&trail))
-                {
-                    Ok(from) => from,
-                    Err(error) => {
-                        late.push(format!("{trail}: {error}"));
-                        break;
-                    }
-                };
-                let Some(oldest) = listing.files.get(from) else {
-                    continue;
-                };
-                let created = crate::audit::checkpoint::read_unverified(&oldest.envelope)
-                    .map_err(|error| error.to_string())?
-                    .created_at;
-                if now.saturating_sub(created) >= max_lag.as_secs() {
-                    late.push(format!(
-                        "{trail}: not acknowledged since {}",
-                        permguard_core::time::to_rfc3339(
-                            i64::try_from(created).unwrap_or(i64::MAX)
-                        )
-                    ));
-                    break;
-                }
-            }
+            };
+            let Ok(member) = self.acting_member(memberships, connector) else {
+                continue;
+            };
+            done += member
+                .zone_due(
+                    crate::operations::journal::Initiator::System("host".to_owned()),
+                    keys,
+                )
+                .await;
         }
-        Ok(late)
+        done
     }
 
     /// Ships what this Host's ship tasks have due, reconciling (WP-5.4): what a drain, the resume
@@ -3285,26 +3027,58 @@ impl HostApi {
     /// probes an idle task's coordinator (BUG-0186), which the membership pass asks and a wake
     /// does not.
     pub async fn ship_round(&self, reconcile: bool) -> crate::membership::member::ShipRound {
-        let mut round = match self.member_side() {
-            Ok((memberships, connector)) => match self.acting_member(memberships, connector) {
-                Ok(member) => {
-                    member
-                        .ship_round(
-                            crate::operations::journal::Initiator::System("host".to_owned()),
-                            &self.ship_sessions,
-                            reconcile,
-                        )
-                        .await
-                }
-                Err(_) => crate::membership::member::ShipRound::default(),
-            },
-            Err(_) => crate::membership::member::ShipRound::default(),
-        };
+        // Each side that follows a Control Plane ships through its own memberships.
+        let mut round = crate::membership::member::ShipRound::default();
+        for memberships in self.sides() {
+            let Ok(connector) = Self::connector_of(memberships) else {
+                continue;
+            };
+            let Ok(member) = self.acting_member(memberships, connector) else {
+                continue;
+            };
+            let shipped = member
+                .ship_round(
+                    crate::operations::journal::Initiator::System("host".to_owned()),
+                    &self.ship_sessions,
+                    reconcile,
+                )
+                .await;
+            round.shipped += shipped.shipped;
+            round.dropped += shipped.dropped;
+            round.behind |= shipped.behind;
+            round.retry_after = match (round.retry_after, shipped.retry_after) {
+                (Some(held), Some(more)) => Some(held.min(more)),
+                (held, more) => held.or(more),
+            };
+        }
         // The local ship tasks beside the memberships': no session, no coordinator to reach.
-        round.shipped += self
-            .local_shipping
-            .as_ref()
-            .map_or(0, |local| local.ship_due());
+        if let Some(local) = &self.local_shipping {
+            let local = local.ship_due();
+            round.shipped += local.shipped;
+            round.dropped += local.dropped.len();
+            for dropped in &local.dropped {
+                tracing::warn!(
+                    event.name = "host.stream.dropped",
+                    component = "host",
+                    code = permguard_core::codes::stream::LEDGER_NOT_HELD,
+                    stream = %dropped.resource,
+                    run = %dropped.run,
+                    through = dropped.through,
+                    "the Control Plane holds no zone or ledger of this run: it is dropped and \
+                     never sent again"
+                );
+                if let Ok(mutations) = self.mutations() {
+                    crate::membership::member::record_dropped(
+                        mutations,
+                        &crate::membership::local::LOCAL_MEMBERSHIP,
+                        &dropped.task_id,
+                        &dropped.resource,
+                        &dropped.run,
+                        dropped.through,
+                    );
+                }
+            }
+        }
         // Whether or not this round could reach a coordinator: what it refused earlier still
         // keeps those streams from shipping.
         self.report_refused();
@@ -3448,11 +3222,14 @@ impl HostApi {
     /// The memberships this Host held as a member that ended for good (BUG-0190): revoked,
     /// rejected, expired or orphaned, as UUID text.
     pub fn ended_memberships(&self) -> Vec<String> {
+        self.sides()
+            .flat_map(|memberships| self.ended_memberships_in(memberships))
+            .collect()
+    }
+
+    pub(crate) fn ended_memberships_in(&self, memberships: &MembershipService) -> Vec<String> {
         use crate::membership::record::{Role, Status};
 
-        let Ok(memberships) = self.memberships() else {
-            return Vec::new();
-        };
         memberships
             .store
             .memberships()
@@ -3469,9 +3246,15 @@ impl HostApi {
     }
 
     pub fn mirror_tasks(&self) -> Vec<crate::composition::MirrorTask> {
-        let Ok(memberships) = self.memberships() else {
-            return Vec::new();
-        };
+        self.sides()
+            .flat_map(|memberships| self.mirror_tasks_in(memberships))
+            .collect()
+    }
+
+    pub(crate) fn mirror_tasks_in(
+        &self,
+        memberships: &MembershipService,
+    ) -> Vec<crate::composition::MirrorTask> {
         let mut tasks = Vec::new();
         // An ignored `control` membership follows no mirror (iteration 05, decision C6).
         for (membership_id, held) in memberships.store.memberships_in_force() {
@@ -3498,12 +3281,16 @@ impl HostApi {
                 if task.task_type != crate::membership::record::TaskType::PolicyMirror {
                     continue;
                 }
+                // A mirror runs over the zone or the ledger its selector names.
+                let Some(resource) = task.selector.resource() else {
+                    continue;
+                };
                 tasks.push(crate::composition::MirrorTask {
                     membership_id,
                     task_id: task.task_id.clone(),
                     coordinator: held.request.coordinator.host_id,
                     revision: manifest.epoch,
-                    resource: task.selector.prefix().to_string(),
+                    resource: resource.to_string(),
                     required: task.required,
                     max_body_bytes: task.limits.max_body_bytes,
                     max_concurrency: task.limits.max_concurrency,
@@ -3518,12 +3305,21 @@ impl HostApi {
     /// last lease this Host kept for each has expired, and the grace its signed lease policy
     /// gives has run out (BUG-0437). What they mirror is no longer served.
     pub fn lapsed_tasks(&self) -> Vec<crate::composition::LapsedTask> {
-        let (Ok(memberships), Ok(identity)) = (self.memberships(), self.host_identity()) else {
+        self.sides()
+            .flat_map(|memberships| self.lapsed_tasks_in(memberships))
+            .collect()
+    }
+
+    pub(crate) fn lapsed_tasks_in(
+        &self,
+        memberships: &MembershipService,
+    ) -> Vec<crate::composition::LapsedTask> {
+        let Ok(identity) = self.host_identity() else {
             return Vec::new();
         };
         let boot_id = identity.boot_id();
         let now = self.time.now_secs();
-        self.mirror_tasks()
+        self.mirror_tasks_in(memberships)
             .into_iter()
             .filter_map(|task| {
                 let ended = crate::membership::member::Member::grace_ended(
@@ -3562,7 +3358,13 @@ impl HostApi {
     /// signs (BUG-0437). What `host status` reports as degraded until a session leases them
     /// again; a lease that cannot be read is logged where the lapse is judged and left out here.
     pub(crate) fn offline_tasks(&self) -> Vec<OfflineTask> {
-        let (Ok(memberships), Ok(identity)) = (self.memberships(), self.host_identity()) else {
+        self.sides()
+            .flat_map(|memberships| self.offline_tasks_in(memberships))
+            .collect()
+    }
+
+    fn offline_tasks_in(&self, memberships: &MembershipService) -> Vec<OfflineTask> {
+        let Ok(identity) = self.host_identity() else {
             return Vec::new();
         };
         let boot_id = identity.boot_id();
@@ -3628,7 +3430,14 @@ impl HostApi {
                 reason: denial.message().to_owned(),
             },
         };
-        let (memberships, connector) = self.member_side().map_err(refused)?;
+        // The side that follows the task's membership: the space whose mirrors it feeds.
+        let memberships = self.holding_as_member(&task.membership_id).ok_or_else(|| {
+            crate::composition::MirrorRefusal {
+                code: codes::host::MEMBERSHIP_UNKNOWN.to_owned(),
+                reason: "no side of this Host holds the task's membership".to_owned(),
+            }
+        })?;
+        let connector = Self::connector_of(memberships).map_err(refused)?;
         let member = self
             .acting_member(memberships, connector)
             .map_err(refused)?;
@@ -3645,36 +3454,21 @@ impl HostApi {
     }
 
     /// Opens a `policy.mirror` task session for `task` (WP-7.2a): the lease verified under the
-    /// coordinator's pin, bound to the connection, and kept; the session carries the mirror
-    /// round's reads.
+    /// coordinator's `host.operations` the session's proof presented, bound to the connection,
+    /// and kept; the session carries the mirror round's reads.
     pub async fn open_mirror(
         &self,
         task: &crate::composition::MirrorTask,
     ) -> Result<Box<dyn crate::composition::MirrorSession>, crate::composition::MirrorRefusal> {
         let held = self.member_task(task).await?;
-        let memberships = self
-            .memberships()
-            .map_err(|_| crate::composition::MirrorRefusal {
-                code: codes::common::UNAVAILABLE.to_owned(),
-                reason: "no membership store is open on this process".to_owned(),
-            })?;
-        // The `control.attest` set of the manifest in force once the session opened — a revision
-        // the coordinator issued at it already accepted — its binding verified under the
-        // coordinator's identity the session just proved (WP-7.2b).
-        let ring = memberships
-            .store
-            .membership(&task.membership_id)
-            .and_then(|membership| {
-                let (manifest, ..) = membership.manifest?;
-                let statements = memberships
-                    .store
-                    .statements_held(&task.membership_id, manifest.epoch);
-                crate::membership::verified_control_attest(
-                    &manifest.ring_pins,
-                    &statements,
-                    held.peer(),
-                )
-            });
+        // The `control.attest` set the session's proof presented, its binding verified under the
+        // coordinator's Host identity the session proved (WP-7.2b).
+        let ring = crate::membership::verified_ring(
+            &held.rings().attest,
+            held.peer(),
+            crate::keys::ring::CONTROL_ATTEST,
+        )
+        .ok();
         Ok(Box::new(MirrorHeld {
             task: held,
             ring,
@@ -3685,28 +3479,30 @@ impl HostApi {
     /// Imports what this Host's `events.import` tasks have due (WP-6.2c2a): the server's periodic
     /// pass. Nothing without a consumer composed for it.
     pub async fn import_due(&self) -> usize {
-        let Ok((memberships, connector)) = self.member_side() else {
-            return 0;
-        };
-        let Some(importing) = memberships.importing.as_ref() else {
-            return 0;
-        };
-        let Ok(member) = self.acting_member(memberships, connector) else {
-            return 0;
-        };
-        member
-            .import_due(
-                crate::operations::journal::Initiator::System("host".to_owned()),
-                importing,
-            )
-            .await
+        let mut done = 0;
+        for memberships in self.sides() {
+            let (Ok(connector), Some(importing)) = (
+                Self::connector_of(memberships),
+                memberships.importing.as_ref(),
+            ) else {
+                continue;
+            };
+            let Ok(member) = self.acting_member(memberships, connector) else {
+                continue;
+            };
+            done += member
+                .import_due(
+                    crate::operations::journal::Initiator::System("host".to_owned()),
+                    importing,
+                )
+                .await;
+        }
+        done
     }
 
-    /// The engine the member side ships with, when one is composed.
+    /// Every stream the Host ships, when one is composed.
     pub(crate) fn shipping(&self) -> Option<&Arc<dyn crate::composition::StreamShipping>> {
-        self.memberships
-            .as_deref()
-            .and_then(|memberships| memberships.shipping.as_ref())
+        self.shipping.as_ref()
     }
 
     /// Whether this Host ships streams at all: a stream engine composed on its member side
@@ -3737,12 +3533,15 @@ impl HostApi {
         if let Some(local) = &self.local_shipping {
             local.register()?;
         }
-        let Ok((memberships, connector)) = self.member_side() else {
-            return Ok(());
-        };
-        self.acting_member(memberships, connector)
-            .map_err(|refusal| format!("{refusal:?}"))?
-            .register_subscriptions()
+        for memberships in self.sides() {
+            let Ok(connector) = Self::connector_of(memberships) else {
+                continue;
+            };
+            self.acting_member(memberships, connector)
+                .map_err(|refusal| format!("{refusal:?}"))?
+                .register_subscriptions()?;
+        }
+        Ok(())
     }
 
     /// Whether a stream is behind its required subscriptions now (WP-5.8): what a drain still has
@@ -3823,15 +3622,14 @@ impl HostApi {
         connector: &'a dyn Connector,
     ) -> Result<Member<'a>, Refusal> {
         Ok(Member {
+            space: &memberships.space,
             store: &memberships.store,
             mutations: self.mutations()?,
             identity: self.host_identity()?,
-            rings: self.keys.rings(),
             capabilities: &memberships.capabilities,
             connector,
             declared_assurance: self.declared_assurance()?,
             time: &self.time,
-            streams: memberships.streams.as_deref(),
             shipping: memberships.shipping.as_deref(),
         })
     }
@@ -3858,53 +3656,20 @@ impl HostApi {
         )
     }
 
-    /// `POST /host/v1/memberships/join`: enrolls with a coordinator and records the membership
-    /// `pending` on this side.
-    pub async fn join_membership(
-        &self,
-        actor: &Actor,
-        join: JoinMembership,
-    ) -> Result<MemberView, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let (memberships, connector) = self.member_side()?;
-        Mutation {
-            request_id: join.request_id.clone(),
-            expected_revision: None,
-        }
-        .validated()?;
-        let host_id = id_of(&join.coordinator.host_id)?;
-        // One grammar for where a member reaches its coordinator (BUG-0290).
-        crate::membership::peer_address(&join.coordinator.address).map_err(invalid)?;
-        let token = URL_SAFE_NO_PAD
-            .decode(&join.token)
-            .map_err(|_| invalid("`token` is base64url"))?;
-        let held = self
-            .acting_member(memberships, connector)?
-            .join(
-                Initiator::Principal(admitted.principal.as_str().to_owned()),
-                Join {
-                    coordinator: Target {
-                        address: join.coordinator.address.clone(),
-                        host_id,
-                        fingerprint: join.coordinator.fingerprint.clone(),
-                    },
-                    invite_id: id_of(&join.invite_id)?,
-                    token,
-                    selector: selector(&join.requested.selector)?,
-                    tasks: tasks(&join.requested.tasks)?,
-                    name: join.name.clone(),
-                    groups: join.groups.clone(),
-                    authority: join.coordinator.authority.as_ref().map(Into::into),
-                },
-            )
-            .await
-            .map_err(refusal_of)?;
-        Ok(MemberView::of(&held, &self.viewing(memberships)))
+    /// Whether this Host holds a membership as a member, whatever its status.
+    /// Each membership this Host holds as a member that is active now, with its revision: what
+    /// changes when a coordinator approves, resumes or revises one, so the member's passes that
+    /// follow an approval run at once rather than at their next interval.
+    pub fn active_as_member(&self) -> Vec<([u8; 16], u64)> {
+        self.sides()
+            .flat_map(|memberships| memberships.store.memberships())
+            .filter(|(_, held)| held.role == Role::Member && held.status == Status::Active)
+            .map(|(id, held)| (id, held.revision))
+            .collect()
     }
 
-    /// Whether this Host holds a membership as a member, whatever its status.
     pub fn holds_a_membership_as_member(&self) -> bool {
-        self.memberships().is_ok_and(|memberships| {
+        self.sides().any(|memberships| {
             memberships
                 .store
                 .memberships()
@@ -3913,131 +3678,66 @@ impl HostApi {
         })
     }
 
-    /// The membership this Host joined with `handoff`'s invitation, as a member, whatever it
-    /// became, and whether it still waits for its approval: such an invitation is never joined
-    /// again (TD-5).
-    pub fn joined_with(
-        &self,
-        handoff: &super::host_input::InvitationHandoff,
-    ) -> Option<(String, bool)> {
-        let invite = id_of(&handoff.invite_id).ok()?;
-        let me = self.host_identity().ok()?.host_id();
-        let memberships = self.memberships().ok()?;
-        memberships
-            .store
-            .memberships()
-            .into_iter()
-            .find(|(_, held)| {
-                held.role == Role::Member
-                    && held.request.invite_id == invite
-                    && held.request.member.host_id == me
-            })
-            .map(|(id, held)| (uuid_text(&id), held.status == Status::Pending))
-    }
-
-    /// The memberships this Host's identity holds as a member and that have not ended, and those
-    /// still waiting for their approval (TD-5).
-    pub fn joined_memberships(&self) -> (usize, Vec<String>) {
-        let Ok(me) = self.host_identity().map(|identity| identity.host_id()) else {
-            return (0, Vec::new());
-        };
-        let Ok(memberships) = self.memberships() else {
-            return (0, Vec::new());
-        };
-        // A membership that ended, rejected, revoked or expired, holds no place: a reissued
-        // invitation in its file is read and joined again.
-        let mine: Vec<_> = memberships
-            .store
-            .memberships()
-            .into_iter()
-            .filter(|(_, held)| {
-                held.role == Role::Member
-                    && held.request.member.host_id == me
-                    && !held.status.is_terminal()
-            })
-            .collect();
-        let pending = mine
-            .iter()
-            .filter(|(_, held)| held.status == Status::Pending)
-            .map(|(id, _)| uuid_text(id))
-            .collect();
-        (mine.len(), pending)
-    }
-
-    /// Whether this Host can join a coordinator at all: a membership side and a client to reach
-    /// the coordinator with; a refusal here is the configuration's, never the coordinator's.
+    /// Whether every space of this Host that follows a Control Plane can reach it: a client to
+    /// dial with; a refusal here is the configuration's, never the coordinator's.
     pub fn can_join(&self) -> Result<(), Refusal> {
-        self.member_side().map(|_| ())
+        self.sides()
+            .filter(|side| side.control.is_some())
+            .try_for_each(|side| Self::connector_of(side).map(|_| ()))
     }
 
-    /// Joins the coordinator a configured invitation names, as this Host itself, at start
-    /// (iteration 02, TD-5, `1-architecture/11` Join from an invitation file): the handoff of
-    /// version 1, its coordinator `https://`, its fingerprint `pin`, stated apart from it, and not
-    /// expired. The join makes a pending membership the coordinator approves as any other.
-    pub async fn join_from_invitation(
+    /// Joins, as this Host itself, the Control Plane the Data Plane `plane_id` follows
+    /// (`dataPlane.control`), with that space's token (Memberships, Example: the Hosts join at
+    /// start): one membership under each grant there that admits the space, approved at once
+    /// inside an automatic grant, else pending an operator's approval. Answers every membership
+    /// the coordinator named.
+    pub async fn join_followed(
         &self,
-        handoff: &super::host_input::InvitationHandoff,
-        pin: &str,
-        name: Option<String>,
-        groups: Vec<String>,
-    ) -> Result<MemberView, Refusal> {
-        if handoff.version != 1 {
-            return Err(invalid("the invitation handoff's version is not 1"));
-        }
-        if !handoff.coordinator.address.starts_with("https://") {
-            return Err(invalid(
-                "the invitation's coordinator is not `https://<host>:<port>`",
-            ));
-        }
-        crate::membership::peer_address(&handoff.coordinator.address)
-            .map_err(|why| invalid(format!("the invitation's coordinator address: {why}")))?;
-        if !handoff.coordinator.fingerprint.eq_ignore_ascii_case(pin) {
-            return Err(invalid(
-                "the invitation names another coordinator than the pinned fingerprint",
-            ));
-        }
-        let expires = permguard_core::time::from_rfc3339(&handoff.expires)
-            .ok_or_else(|| invalid("the invitation's expiry does not read"))?;
-        if expires <= self.time.now() {
-            return Err(invalid("the invitation expired"));
-        }
-        let (memberships, connector) = self.member_side()?;
-        let token = URL_SAFE_NO_PAD
-            .decode(&handoff.token)
-            .map_err(|_| invalid("the invitation's token is not base64url"))?;
+        plane_id: crate::spaces::PlaneId,
+    ) -> Result<Vec<MemberView>, Refusal> {
+        let memberships = self.side(plane_id).ok_or_else(|| {
+            Refusal::new(
+                ErrorClass::NotFound,
+                codes::common::NOT_FOUND,
+                format!("this Host runs no space {plane_id}"),
+            )
+        })?;
+        let connector = Self::connector_of(memberships)?;
+        let coordinator = Self::followed(memberships)?;
         let held = self
             .acting_member(memberships, connector)?
-            .join(
-                Initiator::System("join".to_owned()),
-                Join {
-                    coordinator: Target {
-                        address: handoff.coordinator.address.clone(),
-                        host_id: id_of(&handoff.coordinator.host_id)?,
-                        // As the handshake compares it: one spelling, whatever case it was
-                        // written in.
-                        fingerprint: handoff.coordinator.fingerprint.to_ascii_lowercase(),
-                    },
-                    invite_id: id_of(&handoff.invite_id)?,
-                    token,
-                    selector: selector(&handoff.requested.selector)?,
-                    tasks: tasks(&handoff.requested.tasks)?,
-                    name,
-                    groups: (!groups.is_empty()).then_some(groups),
-                    authority: handoff.coordinator.authority.as_ref().map(Into::into),
-                },
-            )
+            .join(Initiator::System("join".to_owned()), coordinator)
             .await
             .map_err(refusal_of)?;
-        Ok(MemberView::of(&held, &self.viewing(memberships)))
+        let viewing = self.viewing(memberships);
+        Ok(held
+            .iter()
+            .map(|held| MemberView::of(held, &viewing))
+            .collect())
+    }
+
+    /// The Data Plane spaces of this Host that follow a Control Plane: what joins at start.
+    pub fn following(&self) -> Vec<crate::spaces::PlaneId> {
+        self.sides()
+            .filter(|side| side.control.is_some())
+            .map(|side| side.space.plane_id())
+            .collect()
     }
 
     /// Syncs a membership this Host joined by itself (TD-5): what the coordinator decided of it,
     /// its approval or its rejection, read by this Host without an operator.
     pub async fn sync_joined(&self, id: &str) -> Result<MemberView, Refusal> {
-        let (memberships, connector) = self.member_side()?;
+        let id = id_of(id)?;
+        let memberships = self.holding_as_member(&id).ok_or_else(|| {
+            refusal_of(MembershipError::Unknown(format!(
+                "no membership `{}`",
+                uuid_text(&id)
+            )))
+        })?;
+        let connector = Self::connector_of(memberships)?;
         let held = self
             .acting_member(memberships, connector)?
-            .sync(Initiator::System("join".to_owned()), &id_of(id)?)
+            .sync(Initiator::System("join".to_owned()), &id)
             .await
             .map_err(refusal_of)?;
         Ok(MemberView::of(&held, &self.viewing(memberships)))
@@ -4050,19 +3750,16 @@ impl HostApi {
         id: &str,
         sync: SyncMembership,
     ) -> Result<MemberView, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
-        let (memberships, connector) = self.member_side()?;
+        let (admitted, memberships) = self.admit_member(actor, operations::MEMBERSHIP_ADMIN, id)?;
+        let connector = Self::connector_of(memberships)?;
         Mutation {
-            request_id: sync.request_id.clone(),
+            idempotency: sync.idempotency.clone(),
             expected_revision: None,
         }
         .validated()?;
         let held = self
             .acting_member(memberships, connector)?
-            .sync(
-                Initiator::Principal(admitted.principal.as_str().to_owned()),
-                &id_of(id)?,
-            )
+            .sync(Initiator::of(&admitted.principal), &id_of(id)?)
             .await
             .map_err(refusal_of)?;
         Ok(MemberView::of(&held, &self.viewing(memberships)))
@@ -4077,14 +3774,13 @@ impl HostApi {
         id: &str,
         verify: VerifyMember,
     ) -> Result<MemberVerification, Refusal> {
-        let admitted = self.admit(actor, operations::MEMBERSHIP_ADMIN)?;
+        let (admitted, memberships) = self.admit_member(actor, operations::MEMBERSHIP_READ, id)?;
         let mutation = Mutation {
-            request_id: verify.request_id.clone(),
+            idempotency: verify.idempotency.clone(),
             expected_revision: None,
         };
         mutation.validated()?;
         let membership_id = id_of(id)?;
-        let memberships = self.memberships_now()?;
         let held = memberships
             .store
             .membership(&membership_id)
@@ -4111,15 +3807,13 @@ impl HostApi {
                 Refusal::new(
                     ErrorClass::Unavailable,
                     codes::host::PEER_CLIENT_UNCONFIGURED,
-                    "this Host cannot reach a coordinator: its Host listener has no TLS certificate or no client CA",
+                    "this Host cannot reach a coordinator: its Host listener has no TLS certificate \
+                     or demands no client certificate (`client_auth: attestation`)",
                 )
             })?;
             let held = self
                 .acting_member(memberships, connector)?
-                .sync(
-                    Initiator::Principal(admitted.principal.as_str().to_owned()),
-                    &membership_id,
-                )
+                .sync(Initiator::of(&admitted.principal), &membership_id)
                 .await
                 .map_err(refusal_of)?;
             return self.transact(
@@ -4210,13 +3904,13 @@ static MIRROR_REQUEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 /// An open `policy.mirror` session, as the member holds it (WP-7.2a).
 struct MirrorHeld {
     task: crate::membership::member::MemberTask,
-    ring: Option<crate::composition::PinnedRing>,
+    ring: Option<crate::composition::VerifiedRing>,
     /// The Host's guarded clock, what a progress report is dated by (WP-2.12).
     time: Arc<crate::time::TimeGuard>,
 }
 
 impl crate::composition::MirrorSession for MirrorHeld {
-    fn ring(&self) -> Option<crate::composition::PinnedRing> {
+    fn ring(&self) -> Option<crate::composition::VerifiedRing> {
         self.ring.clone()
     }
 

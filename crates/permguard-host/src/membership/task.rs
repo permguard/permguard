@@ -59,15 +59,8 @@ pub const AUDIT_CLONE_ALARM: &str = "host.membership.clone_alarm";
 /// A stream the coordinator ingests found forked: the incident, the membership suspended
 /// (WP-5.3, owner decision).
 pub const AUDIT_STREAM_FORKED: &str = "host.stream.forked";
-/// A member's audit checkpoint that does not continue the trail the coordinator keeps: a sealed
-/// day rewritten (`security`, BUG-0154).
-pub const AUDIT_CHECKPOINT_FORKED: &str = "host.audit_checkpoint_forked";
 /// A membership held for review, a mutation of the store.
 pub const AUDIT_HELD: &str = "host.membership.held";
-/// A re-pin presenting a set below the pin (`security`, WP-4.5).
-pub const AUDIT_REPIN_ROLLBACK: &str = "host.membership.repin_rollback";
-/// A re-pin presenting another set at the pinned epoch (`security`, WP-4.5).
-pub const AUDIT_REPIN_EQUIVOCATION: &str = "host.membership.repin_equivocation";
 /// The operation that holds a membership for review.
 pub const HOLD: &str = "members.hold";
 
@@ -76,6 +69,8 @@ pub const HOLD: &str = "members.hold";
 pub struct Live {
     pub task_id: String,
     pub epoch: u64,
+    /// The member's space, as the session's registration names it.
+    pub member_plane_id: [u8; 16],
     pub member_boot_id: [u8; 16],
     pub coordinator_boot_id: [u8; 16],
     pub opened_at: u64,
@@ -120,16 +115,21 @@ pub trait SessionStore: Send + Sync {
     /// Closes the session `key`.
     fn close(&self, membership_id: &[u8; 16], key: &str);
 
-    /// The epoch the session `key` runs under now.
-    fn set_epoch(&self, membership_id: &[u8; 16], key: &str, epoch: u64);
-
     /// The open sessions of `membership_id`, on every instance, their leases running at `now`.
     fn of(&self, membership_id: &[u8; 16], now: u64) -> Vec<Live>;
+
+    /// Whether a session of the member space `plane_id` under the boot `boot_id`, on any
+    /// instance, holds a lease running at `now`; a store that cannot say answers `true`, so no
+    /// registration replaces a boot it cannot see ended.
+    fn live(&self, plane_id: &[u8; 16], boot_id: &[u8; 16], now: u64) -> bool;
 }
 
-/// The store a composition hands the Host for its task sessions, as a backend's handle.
+/// What a composition hands the Host for its task sessions, as a backend's handle: the sessions of
+/// a coordinating space, made for its plane id, every instance's.
 #[derive(Clone)]
-pub struct SharedSessions(pub Arc<dyn SessionStore>);
+pub struct SharedSessions(
+    pub Arc<dyn Fn(crate::spaces::PlaneId) -> Arc<dyn SessionStore> + Send + Sync>,
+);
 
 /// Why a session was not opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,31 +155,6 @@ pub struct Opened {
 enum OpenedKey {
     Local(u64),
     Shared(String),
-}
-
-impl Opened {
-    /// The epoch the session's lease now runs under: a re-pin leases it again (WP-4.5).
-    fn set_epoch(&self, epoch: u64) {
-        let key = match &self.key {
-            OpenedKey::Local(key) => *key,
-            OpenedKey::Shared(key) => {
-                if let Some(shared) = &self.sessions.shared {
-                    shared.set_epoch(&self.membership_id, key, epoch);
-                }
-                return;
-            }
-        };
-        if let Some(live) = self
-            .sessions
-            .sessions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_mut(&self.membership_id)
-            .and_then(|open| open.get_mut(&key))
-        {
-            live.epoch = epoch;
-        }
-    }
 }
 
 impl Drop for Opened {
@@ -340,6 +315,28 @@ impl LiveSessions {
     }
 }
 
+/// The live sessions as the coordinating space's registrations read them
+/// (`req1-iam-community.md` Key registration): another boot of a space beside a session of the
+/// boot its registration holds, its lease running, is a clone (SEC-007).
+impl crate::membership::registration::registrar::Sessions for LiveSessions {
+    fn live(&self, plane_id: &[u8; 16], boot_id: &[u8; 16]) -> bool {
+        let now = permguard_core::time::unix_now();
+        if let Some(shared) = &self.shared {
+            return shared.live(plane_id, boot_id, now);
+        }
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .flat_map(BTreeMap::values)
+            .any(|live| {
+                live.member_plane_id == *plane_id
+                    && live.member_boot_id == *boot_id
+                    && now < live.expires_at
+            })
+    }
+}
+
 /// How long an incarnation has been refused for another's open session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lasted {
@@ -365,6 +362,8 @@ pub struct TaskContext {
     /// resource reaches below itself is the task's to say, never the handler's to assume.
     pub selector: permguard_core::authz::Selector,
     pub member: [u8; 16],
+    /// The member's space, as its lease names it: whose registered keys verify what it signs.
+    pub member_plane_id: [u8; 16],
     pub request_id: String,
     /// The task's signed limits: `max_batch_records` and `retention_seconds` are the handler's
     /// to apply (WP-4.4, owner decision).
@@ -405,14 +404,6 @@ pub trait Incidents {
     /// Records the stream at `stream` found forked at `at_seq` in the `security` trail, then
     /// suspends the membership: a `suspended` manifest, a new epoch.
     fn stream_forked(&self, stream: &str, at_seq: u64) -> Result<(), String>;
-
-    /// Records in the `security` trail that the member's checkpoint of `trail`, `offered`, does
-    /// not continue the one the coordinator keeps, `kept` (BUG-0154). A double that records
-    /// nothing answers `Ok`.
-    fn audit_forked(&self, trail: &str, kept: [u8; 32], offered: [u8; 32]) -> Result<(), String> {
-        let _ = (trail, kept, offered);
-        Ok(())
-    }
 }
 
 /// The incidents of one task session, against its membership.
@@ -425,25 +416,6 @@ struct SessionIncidents<'a> {
 }
 
 impl Incidents for SessionIncidents<'_> {
-    fn audit_forked(&self, trail: &str, kept: [u8; 32], offered: [u8; 32]) -> Result<(), String> {
-        let (kept, offered) = (
-            format!("sha256:{}", hex(&kept)),
-            format!("sha256:{}", hex(&offered)),
-        );
-        self.coordinating.observe(
-            AUDIT_CHECKPOINT_FORKED,
-            self.peer,
-            &uuid_text(&self.membership_id),
-            &[
-                ("task", Fact::Text(self.task_id)),
-                ("trail", Fact::Text(trail)),
-                ("kept", Fact::Text(&kept)),
-                ("offered", Fact::Text(&offered)),
-            ],
-        );
-        Ok(())
-    }
-
     fn stream_forked(&self, stream: &str, at_seq: u64) -> Result<(), String> {
         // Reported again on every delivery until the membership is suspended, once: a
         // suspension that failed is retried, a done one neither recorded nor tried twice (after
@@ -816,6 +788,7 @@ impl super::service::Coordinating {
                 approvals: &[],
                 evidence: &evidence,
                 principal: &who,
+                issuer: None,
             },
             false,
             None,
@@ -876,12 +849,13 @@ impl super::service::Coordinating {
                 "the lease request names another membership or task than the session",
             ));
         }
+        let member = super::service::registration_of(session)?;
+        self.member_of(&id, member)?;
         let held = self
             .store
             .membership(&id)
             .filter(|held| {
-                held.role == super::record::Role::Coordinator
-                    && held.request.member.host_id == peer.host_id
+                held.role == super::record::Role::Coordinator && held.request.member.is(member)
             })
             .ok_or_else(|| {
                 refusal(
@@ -889,6 +863,17 @@ impl super::service::Coordinating {
                     "no membership of that id names this member",
                 )
             })?;
+        // A revoked Host gets no lease, before the revocation's reading suspends its memberships;
+        // and none while the revocations are too old to say (Revocation, Host compromised).
+        self.store
+            .revocations_stand(self.time.now_secs())
+            .map_err(|error| refusal(codes::common::UNAVAILABLE, error.to_string()))?;
+        if self.store.host_revoked(&peer.host_id) {
+            return Err(refusal(
+                codes::host::MEMBERSHIP_TRANSITION_REFUSED,
+                "the Authority Plane revoked this Host: none of its memberships is leased",
+            ));
+        }
         if let Some(seen) = held.held_epoch {
             return Err(refusal(
                 codes::host::MEMBERSHIP_HELD,
@@ -950,9 +935,20 @@ impl super::service::Coordinating {
                 format!("`{resource}` is outside the task's selector"),
             ));
         }
+        // A task is an operation: its session opens only under a token that holds it on the
+        // task's selector, whatever the grant and the membership say (SEC-025).
+        session.holds(granted.task_type.as_str(), &granted.selector)?;
         let target = uuid_text(&id);
         if let Some(other) = self.tasks.live.conflict(&id, &request.member_boot_id, now) {
             return Err(self.conflicted(peer, &id, &request, &other, now));
+        }
+        // The lease is the session's registration's: another boot than the one it registered
+        // under is a copy of the space running beside it (SEC-007).
+        if request.member_boot_id != member.boot_id {
+            return Err(refusal(
+                codes::host::CLONE_SUSPECTED,
+                "the lease request names another boot than the session's registration: a clone",
+            ));
         }
 
         // Evidence at the session revises the binding last, a new epoch (WP-4.2 owner decision).
@@ -987,14 +983,28 @@ impl super::service::Coordinating {
             .find(|task| task.task_id == request.task_id)
             .cloned()
             .ok_or_else(|| refusal(codes::common::INVALID_ARGUMENT, "no such task"))?;
+        // What the grant's lineage allows, read again at every lease: none under a grant suspended,
+        // revoked or expired, or above the member's assurance (Grants and delegation, Lineage,
+        // Assurance).
+        let lineage = self.store.lineage_of(&held, now).map_err(of)?;
+        // A lease ends no later than the token it is issued under, the membership and every grant
+        // above it (SEC-005).
         let expires_at = now
             .saturating_add(manifest.lease_policy.max_session_seconds)
             .min(admitted.not_after.unwrap_or(u64::MAX))
-            .min(manifest.not_after);
+            .min(manifest.not_after)
+            .min(lineage.expires.unwrap_or(u64::MAX))
+            .min(session.expires_at());
+        if expires_at <= now {
+            return Err(refusal(
+                codes::common::UNAUTHENTICATED,
+                "the session's token has expired: no lease is issued under it",
+            ));
+        }
         let coordinator_boot_id = self.identity.boot_id();
 
-        // Signed only by a key of the operations set the manifest pins: after a rotation the
-        // member could not verify it, so none is issued until the re-pin (owner decision).
+        // Signed by the active key of the `host.operations` set, which the session's proof
+        // presented just before: the member verifies the lease under that statement.
         let operations = self
             .keys
             .rings()
@@ -1002,17 +1012,6 @@ impl super::service::Coordinating {
             .find(|ring| ring.id() == HOST_OPERATIONS)
             .cloned()
             .ok_or_else(|| refusal(codes::common::UNAVAILABLE, "no `host.operations` ring"))?;
-        let active = operations
-            .active_key_id()
-            .map_err(|error| refusal(codes::common::UNAVAILABLE, error.to_string()))?;
-        let pinned =
-            super::pinned_kids(&manifest, &self.store.statements_held(&id, manifest.epoch));
-        if !pinned.iter().any(|kid| kid == active.as_str()) {
-            return Err(refusal(
-                codes::common::UNAVAILABLE,
-                "the operations key rotated past the one the manifest pins: re-pin first",
-            ));
-        }
 
         // Open, the clone check repeated under the lock that inserts, the task's signed
         // concurrency with it (WP-4.4).
@@ -1021,6 +1020,7 @@ impl super::service::Coordinating {
             Live {
                 task_id: request.task_id.clone(),
                 epoch: manifest.epoch,
+                member_plane_id: member.plane_id,
                 member_boot_id: request.member_boot_id,
                 coordinator_boot_id,
                 opened_at: now,
@@ -1059,6 +1059,8 @@ impl super::service::Coordinating {
             epoch: manifest.epoch,
             coordinator: self.identity.host_id(),
             member: peer.host_id,
+            coordinator_plane_id: manifest.coordinator.plane_id,
+            member_plane_id: member.plane_id,
             coordinator_boot_id,
             member_boot_id: request.member_boot_id,
             selector: task.selector.clone(),
@@ -1069,6 +1071,9 @@ impl super::service::Coordinating {
             channel_binding: channel_binding(exporter),
             binding_digest: admitted.binding,
         };
+        // Signed only under a token that still stands and holds the task leased.
+        session.stands()?;
+        session.holds(task.task_type.as_str(), &task.selector)?;
         let envelope = sign_lease(&operations, &lease).map_err(of)?;
         // The coordinator's own clock of the task's sessions, what `last_session_at` shows and
         // dormancy reads: kept before the lease is recorded and answered (WP-4.4).
@@ -1079,16 +1084,6 @@ impl super::service::Coordinating {
                 &LastSession {
                     at: now,
                     member_boot_id: request.member_boot_id,
-                },
-            )
-            .map_err(|error| refusal(codes::common::UNAVAILABLE, error.to_string()))?;
-        // The member holds this manifest now: what the activation gate waits for (WP-4.5).
-        self.store
-            .keep_delivered(
-                &id,
-                &super::record::Delivered {
-                    epoch: manifest.epoch,
-                    at: now,
                 },
             )
             .map_err(|error| refusal(codes::common::UNAVAILABLE, error.to_string()))?;
@@ -1304,122 +1299,6 @@ impl CoordinatorTask {
         .map_err(|error| ended(codes::common::UNAVAILABLE, error.0))
     }
 
-    /// Re-pins the member's ring the message's statement names (WP-4.5): the manifest at the next
-    /// epoch, answered with a new lease on this connection, so the session goes on.
-    fn repin(&mut self, message: &TaskMessage, now: u64) -> Result<Vec<u8>, TaskRefusal> {
-        let statement = super::record::RingStatement::decode(&message.body)
-            .map_err(|error| kept(codes::common::INVALID_ARGUMENT, error.0))?;
-        let id = self.lease.membership_id;
-        let target = uuid_text(&id);
-        if let Err(error) = self.coordinating.repin(&self.peer, &id, &statement, now) {
-            // A set presented as current below the pin, or two sets at one epoch, is recorded.
-            let observed = match &error {
-                MembershipError::NotSuccessor(_) => Some(AUDIT_REPIN_ROLLBACK),
-                MembershipError::Equivocation(_) => Some(AUDIT_REPIN_EQUIVOCATION),
-                _ => None,
-            };
-            if let Some(action) = observed {
-                self.coordinating.observe(
-                    action,
-                    &self.peer,
-                    &target,
-                    &[
-                        ("ring", Fact::Text(&statement.ring)),
-                        ("epoch", Fact::Uint(statement.epoch)),
-                    ],
-                );
-            }
-            return Err(kept(super::service::code_of(&error), error.to_string()));
-        }
-        let parts = &self.coordinating;
-        let held = parts
-            .store
-            .membership(&id)
-            .ok_or_else(|| ended(codes::host::MEMBERSHIP_UNKNOWN, "the membership is gone"))?;
-        let Some((manifest, envelope, _)) = held.manifest else {
-            return Err(ended(codes::common::UNAVAILABLE, "no manifest held"));
-        };
-        let operations = parts
-            .keys
-            .rings()
-            .iter()
-            .find(|ring| ring.id() == HOST_OPERATIONS)
-            .cloned()
-            .ok_or_else(|| ended(codes::common::UNAVAILABLE, "no `host.operations` ring"))?;
-        let lease = Lease {
-            epoch: manifest.epoch,
-            issued_at: now,
-            ..self.lease.clone()
-        };
-        let signed = sign_lease(&operations, &lease)
-            .map_err(|error| ended(codes::common::UNAVAILABLE, error.to_string()))?;
-        parts
-            .store
-            .keep_delivered(
-                &id,
-                &super::record::Delivered {
-                    epoch: manifest.epoch,
-                    at: now,
-                },
-            )
-            .map_err(|error| ended(codes::common::UNAVAILABLE, error.to_string()))?;
-        let (boot, coordinator_boot) =
-            (hex(&lease.member_boot_id), hex(&lease.coordinator_boot_id));
-        parts
-            .mutations
-            .project(
-                &AuditEvent::new(
-                    AUDIT_LEASE_ISSUED,
-                    Subject::System(&subject(&self.peer.host_id)),
-                )
-                .on(&target)
-                .with_outcome(AuditOutcome::Ok)
-                .with_facts(&[
-                    ("task", Fact::Text(&lease.task_id)),
-                    ("epoch", Fact::Uint(lease.epoch)),
-                    ("resource", Fact::Text(&lease.resource)),
-                    ("member_boot_id", Fact::Text(&boot)),
-                    ("coordinator_boot_id", Fact::Text(&coordinator_boot)),
-                    ("expires_at", Fact::Uint(lease.expires_at)),
-                ]),
-            )
-            .map_err(|error| {
-                ended(
-                    codes::host::AUDIT_UNAVAILABLE,
-                    format!("the lease could not be recorded: {error}"),
-                )
-            })?;
-        self._opened.set_epoch(manifest.epoch);
-        self.lease = lease;
-        let body = LeaseAnswer {
-            lease: signed,
-            manifest: Some(envelope),
-        }
-        .encode()
-        .map_err(|error| ended(codes::common::UNAVAILABLE, error.0))?;
-        TaskAnswer {
-            request_id: message.request_id.clone(),
-            body,
-        }
-        .encode()
-        .map_err(|error| ended(codes::common::UNAVAILABLE, error.0))
-    }
-
-    /// Journals the member's cutover before it is answered (WP-4.5).
-    fn cutover(&self, message: &TaskMessage, now: u64) -> Result<Vec<u8>, TaskRefusal> {
-        let cutover = super::record::Cutover::decode(&message.body)
-            .map_err(|error| kept(codes::common::INVALID_ARGUMENT, error.0))?;
-        self.coordinating
-            .cutover(&self.peer, &self.lease.membership_id, &cutover, now)
-            .map_err(|error| kept(super::service::code_of(&error), error.to_string()))?;
-        TaskAnswer {
-            request_id: message.request_id.clone(),
-            body: Vec::new(),
-        }
-        .encode()
-        .map_err(|error| ended(codes::common::UNAVAILABLE, error.0))
-    }
-
     /// Turns the session into a watch (WP-4.4): one per session, its answer an empty event.
     fn watch(&mut self, message: &TaskMessage) -> Result<Vec<u8>, TaskRefusal> {
         let request = WatchRequest::decode(&message.body)
@@ -1509,6 +1388,7 @@ impl CoordinatorTask {
             resource: self.lease.resource.clone(),
             selector: self.lease.selector.clone(),
             member: self.peer.host_id,
+            member_plane_id: self.lease.member_plane_id,
             request_id: message.request_id.clone(),
             limits: self.lease.limits,
             channel_binding: self.lease.channel_binding,
@@ -1607,6 +1487,14 @@ impl TaskSession for CoordinatorTask {
                 "the lease expired: open a new session",
             ));
         }
+        // A grant above the membership suspended, revoked or expired since the lease closes the
+        // session at its next message (Grants and delegation, Lineage).
+        if let Err(error) = parts.store.lineage_of(&held, now) {
+            return Err(ended(
+                super::service::code_of(&error),
+                format!("{error}: the session ends"),
+            ));
+        }
         // The task's signed limits on a body and on the messages a minute (the task-limits
         // invariant).
         if u64::try_from(message.body.len()).unwrap_or(u64::MAX) > self.lease.limits.max_body_bytes
@@ -1642,8 +1530,6 @@ impl TaskSession for CoordinatorTask {
             MessageKind::Progress => self.progress(&message, now),
             MessageKind::Watch => self.watch(&message),
             MessageKind::Handler => self.handled(&message, bytes),
-            MessageKind::Repin => self.repin(&message, now),
-            MessageKind::Cutover => self.cutover(&message, now),
         }
     }
 

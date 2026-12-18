@@ -94,7 +94,7 @@ pub fn asker(
     let acting = actor
         .principal()
         .ok()
-        .map(|principal| principal.as_str().to_owned());
+        .map(|principal| principal.to_string());
     if request.request_nonce.is_none() {
         return Ok(super::decide::Asker {
             actor: acting,
@@ -104,7 +104,7 @@ pub fn asker(
     }
     let audience = match actor {
         permguard_core::authz::Actor::Authenticated(context) => {
-            Some(context.authorization_principal().as_str().to_owned())
+            Some(context.authorization_principal().to_string())
         }
         _ => None,
     };

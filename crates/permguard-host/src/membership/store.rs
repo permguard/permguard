@@ -10,9 +10,9 @@
 //! grants and what a document is worth are [`Store`](super::Store)'s, the same on every backend.
 //! Nothing read here is trusted before it is decoded and checked.
 //!
-//! | Backend                          | Keeps them in    |
-//! | -------------------------------- | ---------------- |
-//! | [`files`](super::files), default | `host/members/`  |
+//! | Backend                          | Keeps them in                                |
+//! | -------------------------------- | -------------------------------------------- |
+//! | [`files`](super::files), default | `spaces/<plane_id>/members/`, one per space  |
 
 use permguard_objects::cbor::Value;
 
@@ -43,8 +43,6 @@ pub enum Doc<'a> {
         membership: &'a [u8; 16],
         task: &'a str,
     },
-    /// The last manifest epoch a coordinator delivered to the member.
-    Delivered { membership: &'a [u8; 16] },
     /// The receipt of the zone keys of a task, for one resource.
     ZoneReceipt {
         membership: &'a [u8; 16],
@@ -61,31 +59,6 @@ pub enum Doc<'a> {
     Verification { membership: &'a [u8; 16] },
     /// The exact answer the operation `operation` gave a verification.
     VerificationResult { operation: &'a [u8; 16] },
-    /// The acknowledgements a member keeps of the checkpoints a task shipped.
-    Acks {
-        membership: &'a [u8; 16],
-        task: &'a str,
-    },
-    /// The name of a trail a coordinator keeps checkpoints of.
-    TrailName {
-        membership: &'a [u8; 16],
-        trail: &'a str,
-    },
-    /// How many checkpoints of a trail are kept, and the last one's digest.
-    TrailLast {
-        membership: &'a [u8; 16],
-        trail: &'a str,
-    },
-    /// The member's last anchor of a trail.
-    TrailAnchor {
-        membership: &'a [u8; 16],
-        trail: &'a str,
-    },
-    /// The last fork found of a trail.
-    TrailFork {
-        membership: &'a [u8; 16],
-        trail: &'a str,
-    },
 }
 
 /// The documents of one kind a membership keeps.
@@ -101,8 +74,6 @@ pub enum Listing<'a> {
         membership: &'a [u8; 16],
         task: &'a str,
     },
-    /// The fork found of every trail of a membership, named by its trail.
-    TrailForks { membership: &'a [u8; 16] },
 }
 
 /// One document of a listing: its name within the listing, and its bytes or why it does not
@@ -175,9 +146,6 @@ pub trait MemberStore: Send + Sync {
         envelope: &[u8],
     ) -> Result<(), MembershipError>;
 
-    /// Keeps an invitation as issued: a view of the entry that records it.
-    fn keep_invitation(&self, invite: &[u8; 16], invitation: &[u8]) -> Result<(), MembershipError>;
-
     /// The document `doc`, whole; `None` when none is kept.
     fn doc(&self, doc: &Doc<'_>) -> Result<Option<Vec<u8>>, MembershipError>;
 
@@ -194,22 +162,4 @@ pub trait MemberStore: Send + Sync {
 
     /// The documents of `listing`, in the order of their names.
     fn list(&self, listing: &Listing<'_>) -> Result<Vec<Listed>, MembershipError>;
-
-    /// The checkpoint kept at `count` of a trail, the first being 1.
-    fn checkpoint(
-        &self,
-        membership: &[u8; 16],
-        trail: &str,
-        count: u64,
-    ) -> Result<Option<Vec<u8>>, MembershipError>;
-
-    /// Publishes `envelope` as the checkpoint `count` of a trail, once: the same checkpoint
-    /// again is the first, another at that place is refused.
-    fn publish_checkpoint(
-        &self,
-        membership: &[u8; 16],
-        trail: &str,
-        count: u64,
-        envelope: &[u8],
-    ) -> Result<(), MembershipError>;
 }

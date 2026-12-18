@@ -16,16 +16,15 @@
 //! | [`ceiling`] | what a store accepts in clear |
 //! | [`instance`] | incarnation identifiers, minted where a stream begins |
 //!
-//! Two halves are a runtime over that model, and a feature each, so that a verifier links the
-//! model alone (the crate boundaries refactoring, RD-14):
+//! The runtime over that model is a feature, so that a verifier links the model alone (the crate
+//! boundaries refactoring, RD-14):
 //!
 //! | Feature | What it adds |
 //! | --- | --- |
-//! | `storage` | `spool`, the durable local record and the crash boundaries around it, and `archive` |
 //! | `stream` | `stream`, the decision log as the Host's stream engine registers it |
 //!
 //! The model links no Host: an envelope is framed and its key selected by `permguard-objects`,
-//! and only those two features reach a Host. A third feature joins the model to a decision point:
+//! and only that feature reaches a Host. A second feature joins the model to a decision point:
 //!
 //! | Feature | What it adds |
 //! | --- | --- |
@@ -43,16 +42,12 @@
 
 #[cfg(feature = "evaluator")]
 pub mod answer;
-#[cfg(feature = "storage")]
-pub mod archive;
 pub mod ceiling;
 pub mod chain;
 pub mod commitment;
 pub mod envelope;
 pub mod instance;
 pub mod record;
-#[cfg(feature = "storage")]
-pub mod spool;
 #[cfg(feature = "stream")]
 pub mod stream;
 
@@ -63,5 +58,3 @@ pub use chain::{ChainError, Verified};
 pub use commitment::Commitment;
 pub use envelope::{Batch, Envelope, EnvelopeError, Signed};
 pub use record::{Body, GENESIS, Record, Stream, digest_of};
-#[cfg(feature = "storage")]
-pub use spool::{Spool, SpoolError, State};

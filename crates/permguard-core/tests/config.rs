@@ -10,13 +10,7 @@
 use std::time::Duration;
 
 use permguard_core::config::*;
-use permguard_core::{
-    BuildSettings, ClaimMapping, Config, EXCHANGE_ON_UNMATCHED_SCOPE_REJECT,
-    EXCHANGE_SOURCE_FORMAT_JWT, EXCHANGE_SOURCE_OAUTH_ACCESS_TOKEN, ExchangeProfileClaims,
-    ExchangeProfileConfig, ExchangeProfilePrivileges, ExchangeProfileSource,
-    ExchangeTokenValidation, LogFormat, LogLevel, PrivilegeEmit, PrivilegeRule, RealmInput,
-    TlsVersion, TokenInitialExpiryPolicy, TrustedAttesterConfig,
-};
+use permguard_core::{BuildSettings, Config, LogFormat, LogLevel, PeerSessionsReport, TlsVersion};
 
 /// The extra-settings layer of a build that declares none.
 const NO_DECLARED: [&str; 0] = [];
@@ -69,8 +63,7 @@ fn declaring(
 }
 
 fn servable() -> Config {
-    // `development`: the rules these tests reach are not the profile's, and a realm's token ring,
-    // on by default, is plaintext custody that `production` refuses until WP-3.2.
+    // `development`: the rules these tests reach are not the profile's.
     config(
         &[
             (SETTING_PUBLIC_HTTP_ADDR, "0.0.0.0:5556"),
@@ -534,29 +527,6 @@ fn test_an_issuer_that_offers_no_protection_is_refused() {
 }
 
 #[test]
-fn test_a_realm_issuer_is_held_to_the_same_https_rule_as_the_server() {
-    // A realm's own issuer is a public identity too, so a plaintext one is refused in production —
-    // the check reaches each realm, not only the deployment's public URL.
-    let refused = servable()
-        .with_realms([RealmInput {
-            name: "acme".to_owned(),
-            issuer: Some("http://acme.example.com".to_owned()),
-            token_keys_publish_ahead: Some("1h".to_owned()),
-            token_keys_rotate_every: Some("30d".to_owned()),
-            token_keys_retain: Some("400d".to_owned()),
-            token_lifetime: Some("1h".to_owned()),
-            ..RealmInput::default()
-        }])
-        .expect("the realm resolves");
-    let error = refused
-        .validate()
-        .expect_err("a plaintext realm issuer is refused");
-    let error = format!("{error}");
-    assert!(error.contains("realm `acme`"), "{error}");
-    assert!(error.contains("not https"), "{error}");
-}
-
-#[test]
 fn test_a_path_prefix_has_to_look_like_a_path() {
     let config = config(
         &[
@@ -622,7 +592,7 @@ fn test_tls_material_is_read_per_surface_and_defaults_to_the_modern_floor() {
             (SETTING_PUBLIC_TLS_KEY, "/tls/public.key"),
             (SETTING_ADMIN_TLS_CERT, "/tls/admin.pem"),
             (SETTING_ADMIN_TLS_KEY, "/tls/admin.key"),
-            (SETTING_ADMIN_TLS_CLIENT_CA, "/tls/clients.pem"),
+            (SETTING_ADMIN_TLS_CLIENT_AUTH, "attestation"),
         ],
         &[],
         &[],
@@ -639,7 +609,7 @@ fn test_tls_material_is_read_per_surface_and_defaults_to_the_modern_floor() {
     assert!(!public.is_mutual());
 
     let admin = config.admin_tls().expect("the admin surface has material");
-    assert!(admin.is_mutual(), "a client CA is what makes it mutual");
+    assert!(admin.is_mutual(), "`attestation` is what makes it mutual");
 }
 
 #[test]
@@ -813,500 +783,6 @@ fn test_a_declared_setting_no_layer_supplies_stays_absent() {
 
     assert_eq!(config.setting("PERMGUARD_SSO_ISSUER"), None);
 }
-
-#[test]
-fn test_a_deployment_with_no_realms_is_a_plain_server() {
-    // The ordinary single-issuer case: nothing declared, nothing to enumerate, everything at root.
-    let config = servable();
-
-    assert!(config.realms().is_empty());
-    config.validate().expect("a server with no realms is valid");
-}
-
-/// A minimal realm override: it names itself and states the token-signing lifecycle every realm must
-/// (signing policy is security, never inherited from the server nor defaulted). Everything else —
-/// operations keys, trail, secrets — still inherits the server.
-fn realm(name: &str) -> RealmInput {
-    RealmInput {
-        name: name.to_owned(),
-        token_keys_publish_ahead: Some("1h".to_owned()),
-        token_keys_rotate_every: Some("30d".to_owned()),
-        token_keys_retain: Some("400d".to_owned()),
-        token_lifetime: Some("1h".to_owned()),
-        ..RealmInput::default()
-    }
-}
-
-fn exchange_profile() -> ExchangeProfileConfig {
-    ExchangeProfileConfig {
-        id: "corporate-oauth-to-pic".to_owned(),
-        source: ExchangeProfileSource {
-            token_type: EXCHANGE_SOURCE_OAUTH_ACCESS_TOKEN.to_owned(),
-            format: EXCHANGE_SOURCE_FORMAT_JWT.to_owned(),
-            issuer: "https://idp.example.com".to_owned(),
-            discovery_url: None,
-            audience: "permguard".to_owned(),
-            validation: ExchangeTokenValidation {
-                allowed_algorithms: vec!["ES256".to_owned()],
-                require_expiration: true,
-                require_token_type: Some("at+jwt".to_owned()),
-            },
-        },
-        claims: ExchangeProfileClaims {
-            identity_context: [
-                (
-                    "type".to_owned(),
-                    ClaimMapping {
-                        value: Some("user".to_owned()),
-                        ..ClaimMapping::default()
-                    },
-                ),
-                (
-                    "id".to_owned(),
-                    ClaimMapping {
-                        from: Some("sub".to_owned()),
-                        ..ClaimMapping::default()
-                    },
-                ),
-            ]
-            .into_iter()
-            .collect(),
-            scopes: ClaimMapping {
-                from: Some("scope".to_owned()),
-                value_type: Some("set".to_owned()),
-                encoding: Some("space-delimited".to_owned()),
-                ..ClaimMapping::default()
-            },
-        },
-        privileges: ExchangeProfilePrivileges {
-            source: "scopes".to_owned(),
-            rules: vec![
-                PrivilegeRule {
-                    name: "resource-instance".to_owned(),
-                    priority: 10,
-                    pattern: "^(?<resourceType>[a-z][a-z0-9_-]*):(?<operation>[a-z][a-z0-9_-]*):(?<resourceId>[a-zA-Z0-9_-]+)$".to_owned(),
-                    emit: PrivilegeEmit {
-                        scope: "${raw}".to_owned(),
-                        operation: "${operation}".to_owned(),
-                        resource_type: "${resourceType}".to_owned(),
-                        resource_id: "${resourceId}".to_owned(),
-                    },
-                },
-                PrivilegeRule {
-                    name: "resource-collection".to_owned(),
-                    priority: 1,
-                    pattern: "^(?<resourceType>[a-z][a-z0-9_-]*):(?<operation>[a-z][a-z0-9_-]*)$"
-                        .to_owned(),
-                    emit: PrivilegeEmit {
-                        scope: "${raw}".to_owned(),
-                        operation: "${operation}".to_owned(),
-                        resource_type: "${resourceType}".to_owned(),
-                        resource_id: "*".to_owned(),
-                    },
-                },
-            ],
-        },
-        on_unmatched_scope: EXCHANGE_ON_UNMATCHED_SCOPE_REJECT.to_owned(),
-    }
-}
-
-fn trusted_attester() -> TrustedAttesterConfig {
-    TrustedAttesterConfig {
-        id: "corporate-por-attester".to_owned(),
-        issuer: "https://attestation.example.com".to_owned(),
-        jwks_uri: "https://attestation.example.com/jwks.json".to_owned(),
-        proof_types: vec!["sd-jwt".to_owned()],
-        formats: vec!["sd-jwt".to_owned()],
-    }
-}
-
-#[test]
-fn test_a_realm_gets_its_own_resource_directories_under_the_volume() {
-    // Isolation is on disk: a realm's keys, trail and secrets never share a directory with the
-    // server's or with another realm's.
-    let config = config(
-        &[
-            (SETTING_PUBLIC_HTTP_ADDR, "0.0.0.0:5556"),
-            (SETTING_WORKING_DIR, "/var/lib/permguard"),
-        ],
-        &[],
-        &[],
-    )
-    .with_realms([realm("acme")])
-    .expect("the realm resolves");
-
-    assert_eq!(
-        config.realm_keys_directory("acme"),
-        std::path::PathBuf::from("/var/lib/permguard/realms/acme/operations/keys")
-    );
-    assert_eq!(
-        config.realm_audit_directory("acme"),
-        std::path::PathBuf::from("/var/lib/permguard/realms/acme/operations/audit")
-    );
-    assert_eq!(
-        config.realm_secrets_directory("acme"),
-        std::path::PathBuf::from("/var/lib/permguard/realms/acme/operations/secrets")
-    );
-    // The realm's token-signing ring is separate, at the realm's top level.
-    assert_eq!(
-        config.realm_token_keys_directory("acme"),
-        std::path::PathBuf::from("/var/lib/permguard/realms/acme/keys")
-    );
-    // And the mount path is derived, not configured.
-    assert_eq!(config.realms()[0].mount_path(), "/realms/acme");
-}
-
-#[test]
-fn test_a_realm_keeps_its_exchange_profiles_in_the_resolved_config() {
-    let mut input = realm("acme");
-    input.exchange_profiles = vec![exchange_profile()];
-    let config = servable().with_realms([input]).expect("the realm resolves");
-
-    let profiles = config.realms()[0].exchange_profiles();
-    assert_eq!(profiles.len(), 1);
-    assert_eq!(profiles[0].id, "corporate-oauth-to-pic");
-    config
-        .validate()
-        .expect("a complete exchange profile is valid");
-}
-
-#[test]
-fn test_invalid_exchange_profiles_are_refused() {
-    let mut missing_algorithms = exchange_profile();
-    missing_algorithms
-        .source
-        .validation
-        .allowed_algorithms
-        .clear();
-    let mut input = realm("acme");
-    input.exchange_profiles = vec![missing_algorithms];
-    let config = servable().with_realms([input]).expect("the realm resolves");
-    let error = config
-        .validate()
-        .expect_err("a profile without allowed algorithms is refused");
-    assert!(format!("{error}").contains("algorithms"), "{error}");
-
-    let mut duplicate_priorities = exchange_profile();
-    duplicate_priorities.privileges.rules[1].priority = 10;
-    let mut input = realm("beta");
-    input.exchange_profiles = vec![duplicate_priorities];
-    let config = servable().with_realms([input]).expect("the realm resolves");
-    let error = config
-        .validate()
-        .expect_err("ambiguous rule order is refused");
-    assert!(format!("{error}").contains("priority"), "{error}");
-}
-
-#[test]
-fn test_a_realm_keeps_its_trusted_attesters_in_the_resolved_config() {
-    let mut input = realm("acme");
-    input.trusted_attesters = vec![trusted_attester()];
-    let config = servable().with_realms([input]).expect("the realm resolves");
-
-    let attesters = config.realms()[0].trusted_attesters();
-    assert_eq!(attesters.len(), 1);
-    assert_eq!(attesters[0].id, "corporate-por-attester");
-    assert_eq!(attesters[0].formats, vec!["sd-jwt"]);
-    config.validate().expect("the attester metadata is valid");
-}
-
-#[test]
-fn test_invalid_trusted_attesters_are_refused() {
-    let mut no_proof_types = trusted_attester();
-    no_proof_types.proof_types.clear();
-    let mut input = realm("acme");
-    input.trusted_attesters = vec![no_proof_types];
-    let config = servable().with_realms([input]).expect("the realm resolves");
-    let error = config
-        .validate()
-        .expect_err("an attester without proof types is refused");
-    assert!(format!("{error}").contains("proof types"), "{error}");
-
-    let mut unsupported = trusted_attester();
-    unsupported.formats = vec!["jwt".to_owned()];
-    let mut input = realm("beta");
-    input.trusted_attesters = vec![unsupported];
-    let config = servable().with_realms([input]).expect("the realm resolves");
-    let error = config
-        .validate()
-        .expect_err("an attester without sd-jwt format is refused");
-    assert!(format!("{error}").contains("sd-jwt"), "{error}");
-}
-
-#[test]
-fn test_a_realm_inherits_the_servers_policy_and_overrides_only_what_it_states() {
-    let config = config(
-        &[
-            (SETTING_PUBLIC_HTTP_ADDR, "0.0.0.0:5556"),
-            (SETTING_KEYS_ROTATE_EVERY, "30d"),
-            (SETTING_KEYS_RETAIN, "400d"),
-        ],
-        &[],
-        &[],
-    )
-    .with_realms([
-        // acme overrides only its operations rotation cadence; retention must inherit the server's 400d.
-        RealmInput {
-            name: "acme".to_owned(),
-            operations_keys_rotate_every: Some("90d".to_owned()),
-            token_keys_publish_ahead: Some("1h".to_owned()),
-            token_keys_rotate_every: Some("30d".to_owned()),
-            token_keys_retain: Some("400d".to_owned()),
-            token_lifetime: Some("1h".to_owned()),
-            ..RealmInput::default()
-        },
-        // globex states nothing about keys, so it inherits both.
-        realm("globex"),
-    ])
-    .expect("the realms resolve");
-
-    let acme = &config.realms()[0];
-    assert_eq!(
-        acme.operations_keys_rotate_every(),
-        std::time::Duration::from_secs(90 * 86_400)
-    );
-    assert_eq!(
-        acme.operations_keys_retain(),
-        std::time::Duration::from_secs(400 * 86_400)
-    );
-
-    let globex = &config.realms()[1];
-    assert_eq!(
-        globex.operations_keys_rotate_every(),
-        std::time::Duration::from_secs(30 * 86_400)
-    );
-    assert_eq!(
-        globex.operations_keys_retain(),
-        std::time::Duration::from_secs(400 * 86_400)
-    );
-    assert_eq!(
-        globex.key_cache_stale_for(),
-        std::time::Duration::from_secs(3_600)
-    );
-    assert_eq!(
-        globex.token_initial_expiry_policy(),
-        TokenInitialExpiryPolicy::Later
-    );
-}
-
-#[test]
-fn test_a_realm_may_configure_the_token_initial_expiry_policy() {
-    let config = servable()
-        .with_realms([RealmInput {
-            name: "acme".to_owned(),
-            token_initial_expiry_policy: Some("oauth".to_owned()),
-            token_keys_publish_ahead: Some("1h".to_owned()),
-            token_keys_rotate_every: Some("30d".to_owned()),
-            token_keys_retain: Some("400d".to_owned()),
-            token_lifetime: Some("1h".to_owned()),
-            ..RealmInput::default()
-        }])
-        .expect("the realm resolves");
-
-    assert_eq!(
-        config.realms()[0].token_initial_expiry_policy(),
-        TokenInitialExpiryPolicy::OAuth
-    );
-}
-
-#[test]
-fn test_an_unknown_token_initial_expiry_policy_is_refused() {
-    let error = servable()
-        .with_realms([RealmInput {
-            name: "acme".to_owned(),
-            token_initial_expiry_policy: Some("tomorrowish".to_owned()),
-            token_keys_publish_ahead: Some("1h".to_owned()),
-            token_keys_rotate_every: Some("30d".to_owned()),
-            token_keys_retain: Some("400d".to_owned()),
-            token_lifetime: Some("1h".to_owned()),
-            ..RealmInput::default()
-        }])
-        .expect_err("an unknown expiry policy is refused");
-    assert!(
-        format!("{error:#}").contains("later, pic or oauth"),
-        "{error:#}"
-    );
-}
-
-#[test]
-fn test_a_realm_may_configure_the_upstream_key_cache_stale_window() {
-    let config = servable()
-        .with_realms([RealmInput {
-            name: "acme".to_owned(),
-            key_cache_stale_for: Some("10m".to_owned()),
-            token_keys_publish_ahead: Some("1h".to_owned()),
-            token_keys_rotate_every: Some("30d".to_owned()),
-            token_keys_retain: Some("400d".to_owned()),
-            token_lifetime: Some("1h".to_owned()),
-            ..RealmInput::default()
-        }])
-        .expect("the realm resolves");
-
-    assert_eq!(
-        config.realms()[0].key_cache_stale_for(),
-        Duration::from_secs(600)
-    );
-}
-
-#[test]
-fn test_a_realm_may_fail_closed_on_upstream_key_cache_refresh_failure() {
-    let config = servable()
-        .with_realms([RealmInput {
-            name: "acme".to_owned(),
-            key_cache_stale_for: Some("0s".to_owned()),
-            token_keys_publish_ahead: Some("1h".to_owned()),
-            token_keys_rotate_every: Some("30d".to_owned()),
-            token_keys_retain: Some("400d".to_owned()),
-            token_lifetime: Some("1h".to_owned()),
-            ..RealmInput::default()
-        }])
-        .expect("the realm resolves");
-
-    assert_eq!(config.realms()[0].key_cache_stale_for(), Duration::ZERO);
-}
-
-#[test]
-fn test_a_realm_may_pseudonymise_from_the_environment_under_its_own_prefix() {
-    let config = servable()
-        .with_realms([RealmInput {
-            name: "acme".to_owned(),
-            audit_pseudonym_enabled: Some("true".to_owned()),
-            audit_pseudonym_key_ref: Some("audit-pseudonym".to_owned()),
-            secrets_provider: Some("environment".to_owned()),
-            token_keys_publish_ahead: Some("1h".to_owned()),
-            token_keys_rotate_every: Some("30d".to_owned()),
-            token_keys_retain: Some("400d".to_owned()),
-            token_lifetime: Some("1h".to_owned()),
-            ..RealmInput::default()
-        }])
-        .expect("the realm resolves");
-
-    let acme = &config.realms()[0];
-    assert!(acme.audit_pseudonym_enabled());
-    // The default per-realm prefix carries the realm name, so two realms cannot collide.
-    assert_eq!(acme.secrets_env_prefix(), "PERMGUARD_SECRET_ACME");
-    config
-        .validate()
-        .expect("a realm with a provider and a key ref is valid");
-}
-
-#[test]
-fn test_a_realm_that_pseudonymises_without_a_provider_is_refused() {
-    let config = servable()
-        .with_realms([RealmInput {
-            name: "acme".to_owned(),
-            audit_pseudonym_enabled: Some("true".to_owned()),
-            audit_pseudonym_key_ref: Some("audit-pseudonym".to_owned()),
-            secrets_provider: Some("none".to_owned()),
-            token_keys_publish_ahead: Some("1h".to_owned()),
-            token_keys_rotate_every: Some("30d".to_owned()),
-            token_keys_retain: Some("400d".to_owned()),
-            token_lifetime: Some("1h".to_owned()),
-            ..RealmInput::default()
-        }])
-        .expect("the realm resolves");
-
-    let error = config.validate().expect_err("no provider is refused");
-    assert!(format!("{error}").contains("nowhere"), "{error}");
-}
-
-#[test]
-fn test_a_realm_rotation_that_would_strand_its_signatures_is_refused() {
-    // The same overlap arithmetic as the server's, per realm: retain shorter than rotate.
-    let config = servable()
-        .with_realms([RealmInput {
-            name: "acme".to_owned(),
-            operations_keys_enabled: Some("true".to_owned()),
-            operations_keys_rotate_every: Some("30d".to_owned()),
-            operations_keys_retain: Some("1d".to_owned()),
-            token_keys_publish_ahead: Some("1h".to_owned()),
-            token_keys_rotate_every: Some("30d".to_owned()),
-            token_keys_retain: Some("400d".to_owned()),
-            token_lifetime: Some("1h".to_owned()),
-            ..RealmInput::default()
-        }])
-        .expect("the realm resolves");
-
-    let error = config
-        .validate()
-        .expect_err("a stranding lifecycle is refused");
-    assert!(format!("{error}").contains("realm `acme`"), "{error}");
-}
-
-#[test]
-fn test_a_token_signing_realm_that_states_no_key_lifecycle_is_refused() {
-    // Signing policy is security: a realm that signs tokens (the default) must state its own token
-    // ring's lifecycle. It is never inherited from the server's operations keys, and this build
-    // defaults none, so a realm that names only itself is refused when it resolves.
-    let error = servable()
-        .with_realms([RealmInput {
-            name: "acme".to_owned(),
-            ..RealmInput::default()
-        }])
-        .expect_err("a token-signing realm with no key lifecycle is refused");
-    let error = format!("{error}");
-    assert!(error.contains("realm `acme`"), "{error}");
-    assert!(error.contains("signs tokens"), "{error}");
-
-    // A realm that turns its token ring off, on the other hand, needs no lifecycle.
-    servable()
-        .with_realms([RealmInput {
-            name: "quiet".to_owned(),
-            token_keys_enabled: Some("false".to_owned()),
-            ..RealmInput::default()
-        }])
-        .expect("a realm that signs no tokens needs no token-key lifecycle");
-}
-
-#[test]
-fn test_two_realms_with_the_same_name_are_refused() {
-    // Which key signs, which trail records, is not a question to answer by insertion order.
-    let config = servable()
-        .with_realms([realm("acme"), realm("acme")])
-        .expect("the realms resolve");
-
-    let error = config
-        .validate()
-        .expect_err("a duplicate realm name is refused");
-    assert!(format!("{error}").contains("unique"), "{error}");
-}
-
-#[test]
-fn test_a_realm_name_that_could_escape_a_path_or_a_directory_is_refused() {
-    for bad in ["../etc", "a/b", "ACME", "has space", "-lead", "trail-", ""] {
-        let config = servable()
-            .with_realms([realm(bad)])
-            .expect("the realm resolves");
-
-        assert!(
-            config.validate().is_err(),
-            "the realm name `{bad}` was accepted"
-        );
-    }
-}
-
-#[test]
-fn test_listed_defaults_to_closed_and_is_opt_in() {
-    // Fail-closed: a realm is enumerable only if it said so.
-    let config = servable()
-        .with_realms([
-            realm("hidden"),
-            RealmInput {
-                name: "shown".to_owned(),
-                listed: Some("true".to_owned()),
-                token_keys_publish_ahead: Some("1h".to_owned()),
-                token_keys_rotate_every: Some("30d".to_owned()),
-                token_keys_retain: Some("400d".to_owned()),
-                token_lifetime: Some("1h".to_owned()),
-                ..RealmInput::default()
-            },
-        ])
-        .expect("the realms resolve");
-
-    assert!(!config.realms()[0].listed());
-    assert!(config.realms()[1].listed());
-}
-
 #[test]
 fn test_the_peer_bounds_are_read_from_settings() {
     let bounded = config(
@@ -1391,104 +867,11 @@ fn test_a_header_bound_below_8k_is_refused() {
     assert_eq!(floor.limits().header_bytes(), 8192);
 }
 
-/// A list with no identity to check it against is a list nothing can satisfy — a misconfiguration,
-/// refused at startup rather than discovered as every client getting 403.
-#[test]
-fn test_an_allow_list_without_a_client_authority_is_refused() {
-    let config = config(
-        &[
-            (SETTING_PUBLIC_TLS_CERT, "tls/server.pem"),
-            (SETTING_PUBLIC_TLS_KEY, "tls/server.key"),
-            (SETTING_PUBLIC_TLS_ALLOW, "cn:the-billing-service"),
-            (SETTING_PUBLIC_HTTP_ADDR, "127.0.0.1:6443"),
-        ],
-        &[],
-        &[],
-    );
-
-    let refused = config.validate();
-
-    assert!(
-        refused.is_err(),
-        "an allow list with no client_ca was accepted"
-    );
-    assert!(
-        format!("{:#}", refused.expect_err("refused")).contains("client certificate"),
-        "the refusal does not say what is missing"
-    );
-}
-
-#[test]
-fn test_the_allow_list_reads_every_entry_form() {
-    let config = config(
-        &[
-            (SETTING_PUBLIC_TLS_CERT, "tls/server.pem"),
-            (SETTING_PUBLIC_TLS_KEY, "tls/server.key"),
-            (SETTING_PUBLIC_TLS_CLIENT_CA, "tls/clients.pem"),
-            (
-                SETTING_PUBLIC_TLS_ALLOW,
-                "cn:the-billing-service\ndn:CN=batch,O=Example\nsha256:0000000000000000000000000000000000000000000000000000000000000000",
-            ),
-        ],
-        &[],
-        &[],
-    );
-    let tls = config.public_tls().expect("the public surface has TLS");
-
-    assert_eq!(tls.allow().len(), 3);
-}
-
-/// BUG-0418: an allow list written with no entry, or with an empty or blank one, is refused naming
-/// its key, in the file and in the environment, never read as no list: no list answers every
-/// certificate the client CA signed.
-#[test]
-fn test_an_allow_list_that_names_no_peer_is_refused() {
-    for (text, says) in [
-        ("admin:\n  allow: [\"\"]\n", "`admin.allow[0]` is empty"),
-        (
-            "admin:\n  allow: [\"cn:a\", \"  \"]\n",
-            "`admin.allow[1]` is empty",
-        ),
-        ("admin:\n  allow: []\n", "`admin.allow` lists no peer"),
-        (
-            "public:\n  tls:\n    allow: [\" \"]\n",
-            "`public.tls.allow[0]` is empty",
-        ),
-        (
-            "public:\n  tls:\n    allow: []\n",
-            "`public.tls.allow` lists no peer",
-        ),
-    ] {
-        let refused = format!(
-            "{:#}",
-            permguard_core::ConfigFile::parse(text).expect_err(text)
-        );
-        assert!(refused.contains(says), "{text}: {refused}");
-    }
-    for setting in [SETTING_ADMIN_ALLOW, SETTING_PUBLIC_TLS_ALLOW] {
-        let refused = Config::from_layers(
-            build_settings(),
-            NO_DECLARED,
-            Layers::new().with_file(pairs(&[
-                (SETTING_PUBLIC_TLS_CERT, "tls/server.pem"),
-                (SETTING_PUBLIC_TLS_KEY, "tls/server.key"),
-                (setting, "  \n "),
-            ])),
-        )
-        .expect_err("a list of blank lines");
-        assert!(
-            format!("{refused:#}").contains("names no peer"),
-            "{setting}: {refused:#}"
-        );
-    }
-}
-
 /// BUG-0357: a Host id, a fingerprint or an endpoint holding a space or a line break would be read
 /// as more coordinators, endpoints or pins than the file has, so it is refused naming the key.
 #[test]
 fn test_a_host_list_value_that_is_not_one_word_is_refused() {
     const ID: &str = "0198f2aa-0000-7000-8000-000000000001";
-    const PRINT: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
     for (text, says) in [
         (
             format!(
@@ -1508,16 +891,6 @@ fn test_a_host_list_value_that_is_not_one_word_is_refused() {
             ),
             "`host.coordinator_endpoints[0].endpoints[0]`",
         ),
-        (
-            format!(
-                "host:\n  peers:\n    - host_id: \"{ID}\\n{ID}\"\n      fingerprint: \"{PRINT}\"\n"
-            ),
-            "`host.peers[0].host_id`",
-        ),
-        (
-            format!("host:\n  peers:\n    - host_id: \"{ID}\"\n      fingerprint: \"{PRINT} x\"\n"),
-            "`host.peers[0].fingerprint`",
-        ),
     ] {
         let refused = format!(
             "{:#}",
@@ -1536,8 +909,8 @@ fn test_a_host_list_value_that_is_not_one_word_is_refused() {
 }
 
 /// BUG-0416: a listener's TLS block split across layers is one block, merged key by key: the
-/// environment's client CA, CRL, client authentication and minimum version stand beside the file's
-/// certificate, and the other way round; the origins report names the layer of each key.
+/// environment's client authentication and minimum version stand beside the file's certificate,
+/// and the other way round; the origins report names the layer of each key.
 #[test]
 fn test_a_tls_block_split_across_layers_is_merged_key_by_key() {
     let split = config(
@@ -1546,23 +919,13 @@ fn test_a_tls_block_split_across_layers_is_merged_key_by_key() {
             (SETTING_PUBLIC_TLS_KEY, "tls/server.key"),
         ],
         &[
-            (SETTING_PUBLIC_TLS_CLIENT_CA, "tls/clients.pem"),
-            (SETTING_PUBLIC_TLS_CRL, "tls/clients.crl"),
-            (SETTING_PUBLIC_TLS_CLIENT_AUTH, "optional"),
+            (SETTING_PUBLIC_TLS_CLIENT_AUTH, "attestation"),
             (SETTING_PUBLIC_TLS_MIN_VERSION, "1.2"),
         ],
         &[],
     );
     let tls = split.public_tls().expect("TLS");
-    assert!(
-        tls.client_ca()
-            .is_some_and(|path| path.ends_with("tls/clients.pem"))
-    );
-    assert!(
-        tls.crl()
-            .is_some_and(|path| path.ends_with("tls/clients.crl"))
-    );
-    assert_eq!(tls.client_auth().as_str(), "optional");
+    assert_eq!(tls.client_auth().as_str(), "attestation");
     assert_eq!(tls.min_version(), permguard_core::TlsVersion::V1_2);
     let origin = |key: &str| {
         split
@@ -1572,16 +935,16 @@ fn test_a_tls_block_split_across_layers_is_merged_key_by_key() {
     };
     assert_eq!(origin(SETTING_PUBLIC_TLS_CERT), Some(SettingOrigin::File));
     assert_eq!(
-        origin(SETTING_PUBLIC_TLS_CLIENT_CA),
+        origin(SETTING_PUBLIC_TLS_CLIENT_AUTH),
         Some(SettingOrigin::Environment)
     );
 
-    // A certificate the environment rotates keeps the file's client CA.
+    // A certificate the environment rotates keeps the file's client authentication.
     let rotated = config(
         &[
             (SETTING_ADMIN_TLS_CERT, "tls/server.pem"),
             (SETTING_ADMIN_TLS_KEY, "tls/server.key"),
-            (SETTING_ADMIN_TLS_CLIENT_CA, "tls/clients.pem"),
+            (SETTING_ADMIN_TLS_CLIENT_AUTH, "attestation"),
         ],
         &[
             (SETTING_ADMIN_TLS_CERT, "tls/next.pem"),
@@ -1591,10 +954,7 @@ fn test_a_tls_block_split_across_layers_is_merged_key_by_key() {
     );
     let tls = rotated.admin_tls().expect("TLS");
     assert!(tls.certificate().ends_with("tls/next.pem"));
-    assert!(
-        tls.client_ca()
-            .is_some_and(|path| path.ends_with("tls/clients.pem"))
-    );
+    assert!(tls.is_mutual());
 }
 
 /// BUG-0351: a file value the environment overrides is never read, so it cannot refuse the start;
@@ -2224,74 +1584,6 @@ fn test_the_appraisal_policy_is_read_pair_by_pair_and_bounds_a_binding_at_thirty
 const PEER_A: &str = "0198f2aa-0000-7000-8000-000000000001";
 const PEER_B: &str = "0198f2aa-0000-7000-8000-000000000002";
 
-fn fingerprint(byte: char) -> String {
-    format!("sha256:{}", byte.to_string().repeat(64))
-}
-
-/// WP-2.3: `host.peers` pins each Host once, by a lowercase UUIDv7 and its first fingerprint.
-#[test]
-fn test_pinned_peers_are_read_checked_and_pinned_once() {
-    let pins = format!(
-        "{PEER_A} {}\n{PEER_B} {}",
-        fingerprint('a'),
-        fingerprint('b')
-    );
-    let pinned = config(
-        &[
-            (SETTING_TELEMETRY_ADDR, "0.0.0.0:5443"),
-            (SETTING_HOST_PEERS, &pins),
-        ],
-        &[],
-        &[],
-    );
-    pinned.validate().expect("two pins validate");
-    let peers = pinned.host_peers();
-    assert_eq!(peers.len(), 2);
-    assert_eq!(
-        peers[0].to_string(),
-        format!("{PEER_A} {}", fingerprint('a'))
-    );
-    assert_eq!(peers[1].fingerprint(), fingerprint('b'));
-
-    let twice = format!(
-        "{PEER_A} {}\n{PEER_A} {}",
-        fingerprint('a'),
-        fingerprint('b')
-    );
-    let doubled = config(
-        &[
-            (SETTING_TELEMETRY_ADDR, "0.0.0.0:5443"),
-            (SETTING_HOST_PEERS, &twice),
-        ],
-        &[],
-        &[],
-    );
-    let error = doubled
-        .validate()
-        .expect_err("one pin per Host")
-        .to_string();
-    assert!(error.contains("twice"), "{error}");
-
-    for malformed in [
-        PEER_A.to_owned(),
-        format!("{} {}", PEER_A.to_uppercase(), fingerprint('a')),
-        format!("0198f2aa-0000-4000-8000-000000000001 {}", fingerprint('a')),
-        format!("{PEER_A} sha256:{}", "A".repeat(64)),
-        format!("{PEER_A} sha256:{}", "a".repeat(63)),
-        format!("{PEER_A} {}", "a".repeat(64)),
-    ] {
-        assert!(
-            Config::from_layers(
-                build_settings(),
-                NO_DECLARED,
-                Layers::new().with_file(pairs(&[(SETTING_HOST_PEERS, &malformed)])),
-            )
-            .is_err(),
-            "`{malformed}` is no pin"
-        );
-    }
-}
-
 /// WP-28.7: `host.coordinator_endpoints` names each coordinator once, by a lowercase UUIDv7 and
 /// its endpoints, each `https://<host>:<port>` once, in canonical form.
 #[test]
@@ -2360,59 +1652,85 @@ fn test_coordinator_endpoints_are_read_checked_and_named_once() {
     }
 }
 
-/// WP-2.3: peer sessions default to `end_to_end` only on a mutual-TLS listener, and stating
-/// `end_to_end` for one without a client CA is refused.
+/// APIs: peer sessions are served by the Peer API's own listener, `peer.addr`, never derived from
+/// the Operations API's: a Host with a Peer API and an Operations API on plain TLS, or none, serves
+/// them; one without a Peer API serves none, whatever `admin` is; `admin.peer_sessions`, from when
+/// one listener served both, is refused at start naming `peer.addr`.
 #[test]
-fn test_peer_sessions_default_by_the_listener_and_end_to_end_needs_mutual_tls() {
-    use permguard_core::PeerSessions;
-
-    let none = config(&[(SETTING_TELEMETRY_ADDR, "0.0.0.0:5443")], &[], &[]);
-    assert_eq!(none.admin_peer_sessions(), PeerSessions::Disabled);
-    assert!(!none.peer_sessions().served);
-
-    // Material that exists, so validation reaches the rule under test.
-    let volume =
-        std::env::temp_dir().join(format!("permguard-peer-sessions-{}", std::process::id()));
-    std::fs::create_dir_all(volume.join("tls")).expect("the directory");
-    for name in ["server.pem", "server.key"] {
-        std::fs::write(volume.join("tls").join(name), b"material").expect("written");
+fn test_peer_sessions_follow_the_peer_api_and_admin_peer_sessions_is_refused() {
+    let base = (SETTING_TELEMETRY_ADDR, "0.0.0.0:5443");
+    let plain_admin = [
+        (SETTING_ADMIN_ADDR, "127.0.0.1:5444"),
+        (SETTING_ADMIN_TLS_CERT, "tls/server.pem"),
+        (SETTING_ADMIN_TLS_KEY, "tls/server.key"),
+    ];
+    for admin in [&[][..], &plain_admin[..]] {
+        let without = config(&[&[base][..], admin].concat(), &[], &[]);
+        assert_eq!(
+            without.peer_sessions(),
+            PeerSessionsReport {
+                served: false,
+                reason: Some(PeerSessionsReport::NO_LISTENER)
+            }
+        );
+        let with = config(
+            &[&[base, (SETTING_PEER_ADDR, "0.0.0.0:5445")][..], admin].concat(),
+            &[],
+            &[],
+        );
+        assert_eq!(
+            with.peer_sessions(),
+            PeerSessionsReport {
+                served: true,
+                reason: None
+            }
+        );
     }
-    let working_dir = volume.display().to_string();
-    let stated = config(
-        &[
-            (SETTING_WORKING_DIR, &working_dir),
-            (SETTING_ADMIN_ADDR, "127.0.0.1:5444"),
-            (SETTING_ADMIN_TLS_CERT, "tls/server.pem"),
-            (SETTING_ADMIN_TLS_KEY, "tls/server.key"),
-            (SETTING_ADMIN_PEER_SESSIONS, "end_to_end"),
-            (SETTING_DEVELOPMENT_MODE, "true"),
-            (SETTING_ASSURANCE_PROFILE, "development"),
-        ],
-        &[],
-        &[],
-    );
-    let error = format!(
-        "{:#}",
-        stated.validate().expect_err("end to end needs a client CA")
-    );
-    assert!(error.contains("admin.peer_sessions"), "{error}");
 
-    assert!(
-        Config::from_layers(
-            build_settings(),
-            NO_DECLARED,
-            Layers::new().with_file(pairs(&[(SETTING_ADMIN_PEER_SESSIONS, "proxied")])),
-        )
-        .is_err(),
-        "an unknown mode is refused"
-    );
+    for value in ["end_to_end", "disabled"] {
+        let error = format!(
+            "{:#}",
+            Config::from_layers(
+                build_settings(),
+                NO_DECLARED,
+                Layers::new().with_file(pairs(&[(SETTING_ADMIN_PEER_SESSIONS, value)])),
+            )
+            .expect_err("a removed setting")
+        );
+        assert!(
+            error.contains("admin.peer_sessions") && error.contains("peer.addr"),
+            "{error}"
+        );
+    }
 }
 
-/// WP-3.3: key versions are `vN`; the old commitment key settings are refused with the new ones
-/// named. The decision log starts without a coordinator root, on the zone keys a member receives
-/// over `zone.secrets` (BUG-0344).
+/// CL Configuration, defaults: the Peer API listener, `peer`, takes port `5445` when its address
+/// names a host alone, and keeps a port it names.
 #[test]
-fn test_key_versions_the_coordinator_root_and_the_retired_commitment_key() {
+fn test_the_peer_api_listens_on_5445_unless_its_address_names_another_port() {
+    let base = (SETTING_TELEMETRY_ADDR, "0.0.0.0:5443");
+    for (stated, bound) in [
+        ("0.0.0.0", "0.0.0.0:5445"),
+        ("peer.acme.internal", "peer.acme.internal:5445"),
+        ("[::]", "[::]:5445"),
+        ("0.0.0.0:6445", "0.0.0.0:6445"),
+    ] {
+        let config = config(&[base, (SETTING_PEER_ADDR, stated)], &[], &[]);
+        assert_eq!(config.peer_addr(), Some(bound), "{stated}");
+        assert_eq!(
+            config.peer_public_url().as_deref(),
+            Some(format!("https://{bound}").as_str())
+        );
+    }
+    assert_eq!(permguard_core::config::DEFAULT_PEER_PORT, 5445);
+}
+
+/// WP-3.3: key versions are `vN`; the old commitment key settings are refused with what replaced
+/// them named. The decision log starts on the zone keys a member receives over `zone.secrets`
+/// (BUG-0344), and `operations.secrets.coordinator_root_ref` is refused at start, naming the zone
+/// roots each Control Plane's space mints per tenant: no fallback, no alias (S-001).
+#[test]
+fn test_key_versions_the_removed_coordinator_root_and_the_retired_commitment_key() {
     let base = [(SETTING_TELEMETRY_ADDR, "0.0.0.0:5443")];
     let with = |extra: &[(&str, &str)]| {
         Config::from_layers(
@@ -2435,7 +1753,7 @@ fn test_key_versions_the_coordinator_root_and_the_retired_commitment_key() {
     ] {
         let refused = format!("{:#}", with(&[(retired, "x")]).expect_err("refused"));
         assert!(
-            refused.contains("retired") && refused.contains("coordinator_root_ref"),
+            refused.contains("retired") && refused.contains("zone root"),
             "{refused}"
         );
     }
@@ -2446,20 +1764,23 @@ fn test_key_versions_the_coordinator_root_and_the_retired_commitment_key() {
         (SETTING_AUDIT_PSEUDONYM_KEY_REF, "audit-pseudonym"),
     ];
     let member = with(&logging).expect("a member keys with what it is delivered");
-    assert!(member.log_enabled() && member.secrets_coordinator_root_ref().is_none());
-    let rooted = with(
-        &[
-            &logging[..],
-            &[(SETTING_SECRETS_COORDINATOR_ROOT_REF, "coordinator-root")],
-        ]
-        .concat(),
-    )
-    .expect("builds with a coordinator root");
-    assert_eq!(
-        rooted
-            .secrets_coordinator_root_ref()
-            .map(|reference| reference.name()),
-        Some("coordinator-root")
+    assert!(member.log_enabled());
+    let refused = format!(
+        "{:#}",
+        with(
+            &[
+                &logging[..],
+                &[(SETTING_SECRETS_COORDINATOR_ROOT_REF, "coordinator-root")],
+            ]
+            .concat(),
+        )
+        .expect_err("a configured coordinator root is refused")
+    );
+    assert!(
+        refused.contains(SETTING_SECRETS_COORDINATOR_ROOT_REF)
+            && refused.contains("removed")
+            && refused.contains("spaces/<plane_id>/secrets/tenants/<tenant>/zone-root"),
+        "{refused}"
     );
 }
 
@@ -2519,7 +1840,6 @@ fn permit_sampling_below_one_is_refused_under_the_required_mode() {
     let logging = [
         (SETTING_AUDIT_PSEUDONYM_ENABLED, "true"),
         (SETTING_AUDIT_PSEUDONYM_KEY_REF, "audit-pseudonym"),
-        (SETTING_SECRETS_COORDINATOR_ROOT_REF, "coordinator-root"),
     ];
     let built = |extra: &[(&'static str, &'static str)]| {
         Config::from_layers(
@@ -2557,7 +1877,6 @@ fn the_decision_log_mode_is_required_or_disabled_and_the_plane_names_no_stream()
     let logging = [
         (SETTING_AUDIT_PSEUDONYM_ENABLED, "true"),
         (SETTING_AUDIT_PSEUDONYM_KEY_REF, "audit-pseudonym"),
-        (SETTING_SECRETS_COORDINATOR_ROOT_REF, "coordinator-root"),
     ];
     let built = |extra: &[(&'static str, &'static str)]| {
         Config::from_layers(
@@ -2680,36 +1999,54 @@ fn test_security_audit_days_are_kept_for_ever_unless_their_retention_is_set() {
     assert_eq!(set.audit_retention(), Duration::from_secs(90 * 86_400));
 }
 
-/// WP-5.9: a checkpoint may wait two hours for its acknowledgement unless the deployment says
-/// otherwise, from the environment or `operations.audit.checkpoints.max_lag`; never zero.
+/// The Host's trails may stand two hours behind its Audit Plane unless the deployment says
+/// otherwise, from the environment or `operations.audit.ship.max_lag`; never zero. The removed
+/// `operations.audit.checkpoints.max_lag` is refused, from a file or the environment, naming what
+/// replaces it.
 #[test]
-fn test_a_checkpoint_waits_two_hours_for_its_acknowledgement_unless_told() {
+fn test_the_trails_stand_two_hours_behind_the_audit_plane_unless_told() {
     assert_eq!(
-        config(&[], &[], &[]).audit_checkpoints_max_lag(),
+        config(&[], &[], &[]).audit_ship_max_lag(),
         Duration::from_secs(2 * 3600)
     );
     assert_eq!(
-        config(&[], &[(SETTING_AUDIT_CHECKPOINTS_MAX_LAG, "30m")], &[]).audit_checkpoints_max_lag(),
+        config(&[], &[(SETTING_AUDIT_SHIP_MAX_LAG, "30m")], &[]).audit_ship_max_lag(),
         Duration::from_secs(30 * 60)
     );
     let refused = Config::from_layers(
         build_settings(),
         NO_DECLARED,
-        Layers::new().with_environment(pairs(&[(SETTING_AUDIT_CHECKPOINTS_MAX_LAG, "0s")])),
+        Layers::new().with_environment(pairs(&[(SETTING_AUDIT_SHIP_MAX_LAG, "0s")])),
     )
     .expect_err("zero");
     assert!(
-        format!("{refused:#}").contains(SETTING_AUDIT_CHECKPOINTS_MAX_LAG),
+        format!("{refused:#}").contains(SETTING_AUDIT_SHIP_MAX_LAG),
         "{refused:#}"
     );
-    let file = permguard_core::ConfigFile::parse(
+    let file =
+        permguard_core::ConfigFile::parse("operations:\n  audit:\n    ship:\n      max_lag: 45m\n")
+            .expect("parses");
+    assert!(
+        file.settings()
+            .contains(&(SETTING_AUDIT_SHIP_MAX_LAG.to_owned(), "45m".to_owned()))
+    );
+
+    let removed = permguard_core::ConfigFile::parse(
         "operations:\n  audit:\n    checkpoints:\n      max_lag: 45m\n",
     )
-    .expect("parses");
-    assert!(file.settings().contains(&(
-        SETTING_AUDIT_CHECKPOINTS_MAX_LAG.to_owned(),
-        "45m".to_owned()
-    )));
+    .expect("parses: the removed setting is refused when it is read");
+    let refused = Config::from_layers(
+        build_settings(),
+        NO_DECLARED,
+        Layers::new().with_file(removed.settings()),
+    )
+    .expect_err("removed");
+    let said = format!("{refused:#}");
+    assert!(
+        said.contains("operations.audit.checkpoints.max_lag")
+            && said.contains("operations.audit.ship.max_lag"),
+        "{said}"
+    );
 }
 
 /// WP-5.5: a read cursor is valid 24 hours after it is issued unless the deployment says
@@ -3229,7 +2566,6 @@ fn test_a_kms_operations_ring_is_refused_where_decisions_are_recorded() {
     ];
     let recording = [
         (SETTING_LOG_ENABLED, "true"),
-        (SETTING_SECRETS_COORDINATOR_ROOT_REF, "zone-root"),
         (SETTING_AUDIT_PSEUDONYM_ENABLED, "true"),
         (SETTING_AUDIT_PSEUDONYM_KEY_REF, "audit-pseudonym"),
     ];
@@ -3323,4 +2659,48 @@ fn the_quarantine_bounds_are_configured_within_their_limits() {
         );
         assert!(refused.is_err(), "{key}={value}");
     }
+}
+
+/// D-1109: the `file` audit sink, and `directory`, its alias, are refused at start as removed,
+/// naming what replaces them, from the file and from the environment; `tracing` is read.
+#[test]
+fn test_the_file_audit_sink_is_refused_naming_what_replaces_it() {
+    let built = |file: &[(&str, &str)], env: &[(&str, &str)]| {
+        Config::from_layers(
+            build_settings(),
+            Vec::<String>::new(),
+            Layers::new()
+                .with_file(pairs(file))
+                .with_environment(pairs(env)),
+        )
+    };
+    for removed in ["file", "directory"] {
+        for error in [
+            built(&[(SETTING_AUDIT_SINK, removed)], &[]),
+            built(&[], &[(SETTING_AUDIT_SINK, removed)]),
+        ]
+        .map(|built| format!("{:#}", built.expect_err("a removed sink is refused")))
+        {
+            assert!(
+                error.contains("is removed") && error.contains("operations.audit.sink"),
+                "{removed}: {error}"
+            );
+        }
+    }
+    // A configuration file naming it reaches the same setting.
+    let file = permguard_core::ConfigFile::parse("operations:\n  audit:\n    sink: file\n")
+        .expect("parses");
+    let named: Vec<(String, String)> = file.settings();
+    assert!(named.contains(&(SETTING_AUDIT_SINK.to_owned(), "file".to_owned())));
+    let pairs_of: Vec<(&str, &str)> = named
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    assert!(built(&pairs_of, &[]).is_err(), "the file's sink is refused");
+    assert_eq!(
+        built(&[(SETTING_AUDIT_SINK, "tracing")], &[])
+            .expect("read")
+            .audit_destination(),
+        permguard_core::AuditDestination::Tracing
+    );
 }

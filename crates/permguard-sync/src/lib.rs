@@ -20,6 +20,7 @@
 //! opens no connection. What decides against a mirror is not here either: a round tells it that a
 //! mirror advanced through [`Warm`], and hears back what warming it concluded.
 
+pub mod fenced;
 pub mod hints;
 pub mod measure;
 pub mod pacing;

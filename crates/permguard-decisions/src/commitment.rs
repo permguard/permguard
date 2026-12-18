@@ -50,9 +50,10 @@ pub struct Commitment {
     version: String,
 }
 
-/// The zone and the ledger a tag is taken in, as their 16 UUID bytes: the key is the ledger's
-/// (WP-3.3).
-pub type Scope = ([u8; 16], [u8; 16]);
+/// The tenant, and the zone and the ledger a tag is taken in as their 16 UUID bytes: the key is
+/// the ledger's, derived under its tenant's zone root (WP-3.3; `req1-iam-community.md` Tenants on
+/// the volume).
+pub type Scope = (permguard_core::identifier::Tenant, [u8; 16], [u8; 16]);
 
 /// HMAC-SHA256 under the commitment key of a scope, over its arguments in order.
 type MacFn = std::sync::Arc<dyn Fn(Option<&Scope>, &[&[u8]]) -> Option<[u8; 32]> + Send + Sync>;
@@ -161,6 +162,7 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
+    use permguard_core::identifier::Tenant;
     use serde_json::json;
 
     #[test]
@@ -232,7 +234,7 @@ mod tests {
     /// WP-3.3: a scoped scheme tags under the key of the scope it is given, and nothing without.
     #[test]
     fn test_a_scoped_scheme_tags_per_scope_and_never_without_one() {
-        let scheme = Commitment::with_scoped_mac("v1", |(zone, ledger), parts| {
+        let scheme = Commitment::with_scoped_mac("v1", |(_, zone, ledger), parts| {
             let mut key = zone.to_vec();
             key.extend_from_slice(ledger);
             let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&key).ok()?;
@@ -243,10 +245,10 @@ mod tests {
         });
         let value = json!("HR");
         let one = scheme
-            .commit_in(Some(&([1; 16], [2; 16])), &value)
+            .commit_in(Some(&(Tenant::Application, [1; 16], [2; 16])), &value)
             .expect("it commits");
         let other = scheme
-            .commit_in(Some(&([1; 16], [3; 16])), &value)
+            .commit_in(Some(&(Tenant::Application, [1; 16], [3; 16])), &value)
             .expect("it commits");
         assert_ne!(one, other, "another ledger, another key");
         assert!(one.starts_with("hmac-sha256:v1:") && !one.ends_with("unavailable"));

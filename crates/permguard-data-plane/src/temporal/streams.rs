@@ -15,12 +15,6 @@
 //! the `host_id` and the run the Host's producer gives it, its sequence and the digest before it,
 //! filled under the lock that hands sequences out (see [`super::host`]).
 //!
-//! # The legacy journal
-//!
-//! A ledger an earlier release journalled keeps that journal: the first part of the ledger's
-//! history, shipped by the old shipper until it is empty and evicted as before, never appended
-//! to. The Host runs' local ordinals follow its last sequence.
-//!
 //! # One flush for a batch, never one receipt before its flush
 //!
 //! An `fsync` costs about the same for one record as for a hundred, and the durable-before-observed
@@ -32,8 +26,7 @@
 //! # Who an occurrence is
 //!
 //! `(resource, source, event_id)`: the authenticated principal that submitted it and the id it
-//! chose. The same id from another source is another occurrence. An entry of the legacy journal,
-//! which names no source, matches its id from any source, as it did before the upgrade.
+//! chose. The same id from another source is another occurrence.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -41,7 +34,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use permguard_core::Metrics;
-use permguard_events::journal::{Bounds, Journal, JournalError, KnownOccurrence};
+use permguard_events::journal::{Bounds, JournalError, KnownOccurrence};
 use permguard_events::record::{PRODUCER_CLASS_DATA_PLANE, Producer, Record};
 use permguard_host::composition::{StreamFloor, StreamProducer};
 
@@ -63,8 +56,6 @@ pub enum Seen {
 
 /// One ledger's streams, and what this process remembers about them.
 struct Held {
-    /// The journal an earlier release wrote, read only.
-    legacy: Option<Journal>,
     host: HostLedger,
     /// The stream's pressure as last measured, and when.
     pressure: Option<(Instant, Option<&'static str>)>,
@@ -219,11 +210,6 @@ impl StreamFloor for Floors {
 
 /// Every ledger this plane has open.
 pub struct Streams {
-    /// Where the legacy journals are.
-    root: PathBuf,
-    /// Whether they are read: not once the volume archived them (WP-6.2d), their old generation
-    /// waiting in `root` for `migrate finalize`, never opened.
-    legacy: bool,
     /// Where the plane keeps what it remembers of each ledger on the Host.
     planes: PathBuf,
     host: HostSide,
@@ -241,10 +227,10 @@ pub struct Streams {
     sequencers: crate::temporal::sequencer::Sequencers,
     /// One opener per ledger.
     ///
-    /// A legacy journal takes an exclusive lock on its own directory when it is opened. Two
-    /// threads that both find a ledger closed cannot both open it: the second would be refused by
-    /// the lock the first is holding. So the first opens and the rest wait for it, per ledger,
-    /// leaving other ledgers' first requests free to proceed in parallel.
+    /// Opening a ledger catches up what the Host's producer holds beyond what the plane recorded.
+    /// Two threads that both find a ledger closed must not both do it: the first opens and the rest
+    /// wait for it, per ledger, leaving other ledgers' first requests free to proceed in
+    /// parallel.
     opening: Mutex<BTreeMap<(String, String), Opening>>,
     /// What the streams count about themselves — flushes, and how many records each covered.
     metrics: Metrics,
@@ -269,21 +255,14 @@ pub struct Routed<'a> {
 }
 
 impl Streams {
-    /// The ledgers whose legacy journals are under `root`, recorded on `host`'s producer with
-    /// what the plane remembers under `planes`; the floor is registered on the producer, so a
-    /// producer that keeps none refuses.
-    pub fn new(
-        root: PathBuf,
-        planes: PathBuf,
-        host: HostSide,
-        bounds: Bounds,
-    ) -> Result<Self, JournalError> {
-        Self::with_group_commit(root, planes, host, bounds, Duration::ZERO)
+    /// The ledgers recorded on `host`'s producer, with what the plane remembers under `planes`;
+    /// the floor is registered on the producer, so a producer that keeps none refuses.
+    pub fn new(planes: PathBuf, host: HostSide, bounds: Bounds) -> Result<Self, JournalError> {
+        Self::with_group_commit(planes, host, bounds, Duration::ZERO)
     }
 
     /// The same, told how long a batch may keep forming.
     pub fn with_group_commit(
-        root: PathBuf,
         planes: PathBuf,
         host: HostSide,
         bounds: Bounds,
@@ -299,8 +278,6 @@ impl Streams {
                 ))
             })?;
         Ok(Self {
-            root,
-            legacy: true,
             planes,
             host,
             floors,
@@ -314,24 +291,11 @@ impl Streams {
         })
     }
 
-    /// The same ledgers with no legacy journal: the volume archived them (WP-6.2d), and none is
-    /// opened, shipped or evicted.
-    pub fn without_legacy(mut self) -> Self {
-        self.legacy = false;
-
-        self
-    }
-
     /// The same ledgers, recording what they do to the deployment's metrics.
     pub fn with_metrics(mut self, metrics: Metrics) -> Self {
         self.metrics = metrics;
 
         self
-    }
-
-    /// Where this plane keeps its legacy event journals.
-    pub fn root(&self) -> &Path {
-        &self.root
     }
 
     /// The producer identity this plane writes as: the Host's id, the run filled per record.
@@ -385,17 +349,12 @@ impl Streams {
             return Ok(held);
         }
 
-        let legacy = self.legacy_journal(zone, ledger)?;
-        let legacy_through = legacy
-            .as_ref()
-            .map_or(0, |journal| journal.next_position().0.saturating_sub(1));
         let host = HostLedger::open(
             self.host.producer.clone(),
             self.host.host_id,
             zone,
             ledger,
             super::host::directory(&self.planes, zone, ledger),
-            legacy_through,
         )?;
         // The ledger owns the durable order, so new submissions start after its recovered tail.
         // Engine histories are rebuilt lazily by `Submitter::ensure_history` before an occurrence
@@ -411,29 +370,12 @@ impl Streams {
         Ok(Arc::clone(open.entry(key).or_insert_with(|| {
             Arc::new(Mutex::new(Held {
                 last_observed: None,
-                legacy,
                 host,
                 pressure: None,
                 sequencer,
                 handed,
             }))
         })))
-    }
-
-    /// The legacy journal of one ledger, when an earlier release wrote one: never created here.
-    fn legacy_journal(&self, zone: &str, ledger: &str) -> Result<Option<Journal>, JournalError> {
-        if !self.legacy {
-            return Ok(None);
-        }
-        let directory = self.root.join(zone).join(ledger);
-        if !directory
-            .join(permguard_events::journal::STATE_FILE)
-            .exists()
-        {
-            return Ok(None);
-        }
-        let stream = permguard_events::journal::stream_of(&directory)?;
-        Journal::open(&directory, stream, self.bounds).map(Some)
     }
 
     /// The streams of one ledger if this process already has them open.
@@ -777,28 +719,15 @@ impl Streams {
         Ok(self.sequencers.of(zone, ledger, applied_through))
     }
 
-    /// The run this ledger's stream last wrote in, or the legacy journal's instance before it.
+    /// The run this ledger's stream last wrote in.
     pub fn instance(&self, zone: &str, ledger: &str) -> Result<String, JournalError> {
         let held = self.held(zone, ledger)?;
         let held = lock(&held)?;
-        Ok(held.host.current_run().unwrap_or_else(|| {
-            held.legacy
-                .as_ref()
-                .map(|journal| journal.stream().producer.instance.clone())
-                .unwrap_or_default()
-        }))
+        Ok(held.host.current_run().unwrap_or_default())
     }
 
-    /// How many bytes one ledger's legacy journal holds.
-    pub fn bytes(&self, zone: &str, ledger: &str) -> Result<u64, JournalError> {
-        let held = self.held(zone, ledger)?;
-        let held = lock(&held)?;
-        held.legacy.as_ref().map_or(Ok(0), Journal::bytes)
-    }
-
-    /// The records after local position `after`, the legacy journal's first: the ledger's
-    /// history in its local order. A record's own `seq` is its place on its stream — the legacy
-    /// journal's, which is also its local position, or its Host run's, which is not past the
+    /// The records after local position `after`: the ledger's history in its local order. A
+    /// record's own `seq` is its place on its Host run, which is not its local position past the
     /// first run: what orders them here is the local position.
     pub fn read_from(
         &self,
@@ -809,32 +738,12 @@ impl Streams {
     ) -> Result<Vec<serde_json::Value>, JournalError> {
         let held = self.held(zone, ledger)?;
         let held = lock(&held)?;
-        let mut records = match &held.legacy {
-            Some(journal) if after < held.host.legacy_through() => {
-                journal.read_from(after, limit)?
-            }
-            _ => Vec::new(),
-        };
-        if records.len() < limit {
-            records.extend(
-                held.host
-                    .read_from(after, limit - records.len())?
-                    .into_iter()
-                    .map(|(_, record)| record),
-            );
-        }
-        Ok(records)
-    }
-
-    /// The legacy journal's records after `after`, for its shipper and its eviction.
-    pub fn legacy_read_from(
-        &self,
-        zone: &str,
-        ledger: &str,
-        after: u64,
-        limit: usize,
-    ) -> Result<Vec<serde_json::Value>, JournalError> {
-        self.with_legacy(zone, ledger, |journal| journal.read_from(after, limit))
+        Ok(held
+            .host
+            .read_from(after, limit)?
+            .into_iter()
+            .map(|(_, record)| record)
+            .collect())
     }
 
     /// The record at one exact local position, for completing an interrupted idempotent
@@ -847,21 +756,7 @@ impl Streams {
     ) -> Result<serde_json::Value, JournalError> {
         let held = self.held(zone, ledger)?;
         let held = lock(&held)?;
-        let found = if sequence <= held.host.legacy_through() {
-            match &held.legacy {
-                Some(journal) => journal
-                    .read_from(sequence.saturating_sub(1), 1)?
-                    .into_iter()
-                    .next()
-                    .filter(|record| {
-                        record.get("seq").and_then(serde_json::Value::as_u64) == Some(sequence)
-                    }),
-                None => None,
-            }
-        } else {
-            held.host.record_at(sequence)?
-        };
-        found.ok_or_else(|| {
+        held.host.record_at(sequence)?.ok_or_else(|| {
             JournalError::Corrupt(format!(
                 "the occurrence entry names position {sequence}, but the ledger does not hold it"
             ))
@@ -881,87 +776,14 @@ impl Streams {
     ) -> Result<Vec<(u64, serde_json::Value)>, JournalError> {
         let held = self.held(zone, ledger)?;
         let held = lock(&held)?;
-        let mut found = match &held.legacy {
-            Some(journal) => journal
-                .scan(query)?
-                .into_iter()
-                .filter_map(|record| {
-                    let seq = record.get("seq").and_then(serde_json::Value::as_u64)?;
-                    Some((seq, record))
-                })
-                .collect(),
-            None => Vec::new(),
-        };
-        found.extend(held.host.scan(query)?);
-        Ok(found)
-    }
-
-    /// Runs `read` on one ledger's legacy journal; a ledger without one answers as an empty one
-    /// would be refused.
-    fn with_legacy<T>(
-        &self,
-        zone: &str,
-        ledger: &str,
-        read: impl FnOnce(&mut Journal) -> Result<T, JournalError>,
-    ) -> Result<T, JournalError> {
-        let held = self.held(zone, ledger)?;
-        let mut held = lock(&held)?;
-        match held.legacy.as_mut() {
-            Some(journal) => read(journal),
-            None => Err(JournalError::Io(format!(
-                "`{zone}/{ledger}` holds no legacy journal"
-            ))),
-        }
-    }
-
-    /// Marks the legacy journal's records through `seq` as covered by a signed batch.
-    pub fn mark_signed(&self, zone: &str, ledger: &str, through: u64) -> Result<(), JournalError> {
-        self.with_legacy(zone, ledger, |journal| journal.mark_signed(through))
-    }
-
-    /// Persists the signed checkpoint covering a legacy batch, and marks that range signed.
-    pub fn checkpoint(
-        &self,
-        zone: &str,
-        ledger: &str,
-        first_seq: u64,
-        last_seq: u64,
-        jws: &str,
-    ) -> Result<(), JournalError> {
-        self.with_legacy(zone, ledger, |journal| {
-            journal.checkpoint(first_seq, last_seq, jws)
-        })
-    }
-
-    /// Records which key signed the legacy checkpoint starting at `first_seq`.
-    pub fn note_signer(
-        &self,
-        zone: &str,
-        ledger: &str,
-        first_seq: u64,
-        kid: &str,
-        jwk: &serde_json::Value,
-    ) -> Result<(), JournalError> {
-        self.with_legacy(zone, ledger, |journal| {
-            journal.note_signer(first_seq, kid, jwk)
-        })
-    }
-
-    /// Which key signed which stretch of one ledger's legacy journal.
-    pub fn signers(
-        &self,
-        zone: &str,
-        ledger: &str,
-    ) -> Result<permguard_stream::Signers, JournalError> {
-        self.with_legacy(zone, ledger, |journal| Ok(journal.signers().clone()))
+        held.host.scan(query)
     }
 
     /// Keeps the answer given for one occurrence, so a retry is answered rather than refused.
     ///
     /// The entry already exists — the write path made it durable before this record was
     /// acknowledged, because that is what makes the retry *recognisable*. This fills in the answer
-    /// that was not known yet at that point. A legacy journal's entry is copied beside the Host
-    /// stream's with its answer: the legacy journal is never written.
+    /// that was not known yet at that point.
     pub fn record_outcome(
         &self,
         zone: &str,
@@ -988,86 +810,6 @@ impl Streams {
         // can occur after the caller saw success but before the outcome reaches disk, and a retry
         // is then recognised as the same event without being able to reproduce its answer.
         held.host.keep_occurrence(&known)
-    }
-
-    /// Settles which directory a ledger's legacy journal lives in when its identifiers changed
-    /// shape.
-    ///
-    /// # Why this exists
-    ///
-    /// A journal was kept under the pair the caller named, and a caller may name a ledger by its
-    /// identifier or by its display name — both resolve to one mirror. Keying storage by whichever
-    /// arrived first therefore let one ledger own *two* journals: two sequences, two histories, two
-    /// idempotency indexes, each invisible to the other. Storage is keyed canonically now, and this
-    /// is what stands between an existing name-keyed journal and being silently abandoned.
-    ///
-    /// Idempotent by construction: once the canonical directory exists there is nothing to do, so
-    /// every later call is a stat.
-    pub fn adopt(
-        &self,
-        canonical: (&str, &str),
-        display: (&str, &str),
-    ) -> Result<(), JournalError> {
-        // An archived legacy (WP-6.2d) is an old generation nothing moves inside, and a pair of
-        // journals there is no longer read, so no longer ambiguous.
-        if !self.legacy || canonical == display {
-            return Ok(());
-        }
-        let target = self.root.join(canonical.0).join(canonical.1);
-        let legacy = self.root.join(display.0).join(display.1);
-        // The conflict is tested first, and that ordering is the whole check: asking "is the
-        // canonical one already there?" first answers yes in exactly the case that also has a
-        // legacy one, and returns before noticing. Two journals for one ledger would then coexist
-        // in silence, which is the outcome this exists to refuse.
-        if target.exists() && legacy.exists() {
-            return Err(JournalError::Io(format!(
-                "`{}` holds a journal under both its identifiers and its names ({} and {}). Two \
-                 journals for one ledger are two histories, two sequences and two idempotency \
-                 indexes: refusing rather than choosing one, because the wrong choice drops events \
-                 without saying so. Merge or remove one by hand",
-                canonical.1,
-                target.display(),
-                legacy.display()
-            )));
-        }
-        if target.exists() || !legacy.exists() {
-            // Already canonical, or nothing recorded under the old shape.
-            return Ok(());
-        }
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                JournalError::Io(format!("preparing {}: {error}", parent.display()))
-            })?;
-        }
-        // Moved through the storage library (WP-1.11): both directories flushed, so the adoption
-        // survives a crash whole.
-        let adopting = |error: permguard_host::storage::StorageError| {
-            JournalError::Io(format!(
-                "adopting {} as {}: {error}",
-                legacy.display(),
-                target.display()
-            ))
-        };
-        let (from_dir, from) = legacy
-            .parent()
-            .zip(legacy.file_name().and_then(|name| name.to_str()))
-            .ok_or_else(|| JournalError::Io(format!("{} has no name", legacy.display())))?;
-        let (into_dir, to) = target
-            .parent()
-            .zip(target.file_name().and_then(|name| name.to_str()))
-            .ok_or_else(|| JournalError::Io(format!("{} has no name", target.display())))?;
-        let source = permguard_host::storage::Dir::open(from_dir).map_err(adopting)?;
-        let into = permguard_host::storage::Dir::open(into_dir).map_err(adopting)?;
-        source.move_to(from, &into, to).map_err(adopting)?;
-        tracing::info!(
-            event.name = "temporal.journal_adopted",
-            component = "temporal",
-            from = %legacy.display(),
-            to = %target.display(),
-            "a ledger's journal was keyed by its display names and is now keyed by its identifiers"
-        );
-
-        Ok(())
     }
 
     /// The durable entry for one occurrence, when this ledger holds one.
@@ -1126,84 +868,9 @@ impl Streams {
         Ok(decision_id)
     }
 
-    /// The signed checkpoints one ledger's legacy journal holds.
-    pub fn checkpoints(&self, zone: &str, ledger: &str) -> Result<Vec<PathBuf>, JournalError> {
-        self.with_legacy(zone, ledger, |journal| {
-            Ok(journal
-                .checkpoints()?
-                .into_iter()
-                .map(|(_, path)| path)
-                .collect())
-        })
-    }
-
-    /// Marks the legacy journal's records through `seq` as accepted by the control plane.
-    pub fn acknowledge(&self, zone: &str, ledger: &str, through: u64) -> Result<(), JournalError> {
-        self.with_legacy(zone, ledger, |journal| journal.acknowledge(through))
-    }
-
-    /// The watermarks one ledger's legacy journal is at.
-    pub fn state(
-        &self,
-        zone: &str,
-        ledger: &str,
-    ) -> Result<permguard_events::journal::State, JournalError> {
-        self.with_legacy(zone, ledger, |journal| Ok(journal.state().clone()))
-    }
-
-    /// The digest of the legacy journal's record at `seq`, which its next batch must name as its
-    /// predecessor.
-    ///
-    /// Genesis for `0`, which is where a stream begins. Read from the journal rather than kept in
-    /// memory, because it is asked for once per shipping round and a number this plane cached
-    /// could be a number the journal has since recovered past.
-    pub fn head_at(&self, zone: &str, ledger: &str, seq: u64) -> Result<String, JournalError> {
-        if seq == 0 {
-            return Ok(permguard_events::GENESIS.to_owned());
-        }
-        let records = self.legacy_read_from(zone, ledger, seq.saturating_sub(1), 1)?;
-        let Some(record) = records.first() else {
-            return Err(JournalError::Malformed(format!(
-                "sequence {seq} is acknowledged and no longer here to be digested"
-            )));
-        };
-
-        permguard_events::digest_of(record).map_err(JournalError::Digest)
-    }
-
-    /// Evicts from the legacy journal what both the control plane has and no loaded policy could
-    /// still read.
-    ///
-    /// Two bounds, and the stricter wins. `retention_safe_through` is the policy-derived one: the
-    /// last sequence whose occurrence is older than the retention every loaded partition's
-    /// `max_window` requires. The journal applies the acknowledgement bound on top.
-    pub fn evict(
-        &self,
-        zone: &str,
-        ledger: &str,
-        retention_safe_through: u64,
-    ) -> Result<u64, JournalError> {
-        self.with_legacy(zone, ledger, |journal| {
-            let deletable = journal.deletable_through(retention_safe_through);
-            journal.evict(deletable)
-        })
-    }
-
-    /// The ledgers this plane has legacy journals for, whether or not they are open.
-    ///
-    /// Read off the filesystem rather than from what this process happens to have opened: after a
-    /// restart the shipper has to find every journal with unshipped records, including the ones no
-    /// request has touched yet.
-    pub fn ledgers(&self) -> Vec<(String, String)> {
-        if !self.legacy {
-            return Vec::new();
-        }
-        children_holding(&self.root, permguard_events::journal::STATE_FILE)
-    }
-
     /// The ledgers this plane has recorded on the Host's producer, whether or not they are open.
     pub fn host_ledgers(&self) -> Vec<(String, String)> {
-        children_holding(&self.planes, super::host::LEGACY_MARK)
+        children_holding(&self.planes, super::host::LEDGER_MARK)
     }
 
     /// Measures, for every ledger on the Host, the floor no loaded window reads below — what was
@@ -1288,10 +955,9 @@ impl std::error::Error for Failed {}
 
 /// Whether this occurrence has been seen here, and whether it carried the same content.
 ///
-/// The Host stream's entries first, keyed by source and id; then a legacy journal's, which name no
-/// source and match the id from any, as they did before the upgrade. A miss in both is new; a
-/// read that fails is an error, never a miss: assuming fresh is how one occurrence gets counted
-/// twice.
+/// The Host stream's entries, keyed by source and id; a record that names no source is keyed by its
+/// id alone. A miss is new; a read that fails is an error, never a miss: assuming fresh is how one
+/// occurrence gets counted twice.
 fn seen(
     held: &Held,
     source: Option<&str>,
@@ -1327,8 +993,8 @@ impl super::imported::Local for Streams {
         event_id: &str,
     ) -> Result<Option<serde_json::Value>, JournalError> {
         match self.known(zone, ledger, source, event_id)? {
-            // Recorded under exactly that source: a legacy entry, or one nobody vouched for, keys by
-            // this plane's origin instead and is another occurrence.
+            // Recorded under exactly that source: one nobody vouched for keys by this plane's origin
+            // instead and is another occurrence.
             Some(known) if known.source.as_deref() == Some(source) => {
                 self.record_at(zone, ledger, known.seq).map(Some)
             }
@@ -1336,8 +1002,7 @@ impl super::imported::Local for Streams {
         }
     }
 
-    /// Read under the ledger's lock, as `read_from` is. A legacy journal is read from its start
-    /// per page; only a rebuilt logical index reads it whole, once.
+    /// Read under the ledger's lock, as `read_from` is.
     fn after(
         &self,
         zone: &str,
@@ -1347,27 +1012,12 @@ impl super::imported::Local for Streams {
     ) -> Result<Vec<(u64, serde_json::Value)>, JournalError> {
         let held = self.held(zone, ledger)?;
         let held = lock(&held)?;
-        let mut records: Vec<(u64, serde_json::Value)> = match &held.legacy {
-            // A legacy record's own sequence is its local position.
-            Some(journal) if after < held.host.legacy_through() => journal
-                .read_from(after, limit)?
-                .into_iter()
-                .filter_map(|record| {
-                    let position = record.get("seq").and_then(serde_json::Value::as_u64)?;
-                    Some((position, record))
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        if records.len() < limit {
-            records.extend(held.host.read_from(after, limit - records.len())?);
-        }
-        Ok(records)
+        held.host.read_from(after, limit)
     }
 }
 
-/// The entry of `event_id` from `source`: the Host stream's, then a legacy entry kept beside it,
-/// then the legacy journal's.
+/// The entry of `event_id` from `source` on the Host stream, then the one a record naming no source
+/// keeps under its id alone.
 fn known_in(
     held: &Held,
     source: &str,
@@ -1376,13 +1026,7 @@ fn known_in(
     if let Some(known) = held.host.occurrence(Some(source), event_id)? {
         return Ok(Some(known));
     }
-    if let Some(known) = held.host.occurrence(None, event_id)? {
-        return Ok(Some(known));
-    }
-    match &held.legacy {
-        Some(journal) => journal.occurrence(event_id),
-        None => Ok(None),
-    }
+    held.host.occurrence(None, event_id)
 }
 
 fn lock(held: &OpenLedger) -> Result<MutexGuard<'_, Held>, JournalError> {
@@ -1474,7 +1118,6 @@ mod tests {
     fn on_host(tag: &str, delay: Duration) -> Streams {
         let root = scratch(tag);
         Streams::with_group_commit(
-            root.join("events"),
             root.join("planes"),
             HostSide {
                 producer: StreamProducer::over(Arc::new(
@@ -1559,7 +1202,6 @@ mod tests {
         let root = scratch("carried");
         let producer = Arc::new(crate::temporal::testing::MemoryProducer::default());
         let streams = Streams::with_group_commit(
-            root.join("events"),
             root.join("planes"),
             HostSide {
                 producer: StreamProducer::over(Arc::clone(&producer) as Arc<_>),
@@ -1587,7 +1229,12 @@ mod tests {
             applied(seq);
         }
         producer.carry(
-            &permguard_core::authz::Resource::ledger(crate::PLANE, "acme", "main"),
+            &permguard_core::authz::Resource::ledger(
+                crate::PLANE,
+                permguard_core::identifier::Tenant::Application,
+                "acme",
+                "main",
+            ),
             3,
         );
 
@@ -1840,7 +1487,6 @@ mod tests {
     fn over(tag: &str, producer: &Arc<crate::temporal::testing::MemoryProducer>) -> Streams {
         let root = scratch(tag);
         Streams::new(
-            root.join("events"),
             root.join("planes"),
             HostSide {
                 producer: StreamProducer::over(
@@ -1902,7 +1548,6 @@ mod tests {
         let producer = Arc::new(crate::temporal::testing::MemoryProducer::default());
         let root = scratch("entries-failed");
         let streams = Streams::new(
-            root.join("events"),
             root.join("planes"),
             HostSide {
                 producer: StreamProducer::over(

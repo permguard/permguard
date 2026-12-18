@@ -189,7 +189,13 @@ impl Imported {
                     Arc::new(Mutex::new(Ledger {
                         zone: zone.to_owned(),
                         ledger: ledger.to_owned(),
-                        resource: Resource::ledger("data", zone, ledger),
+                        // As the runs it imports are keyed: `application`'s until the streams
+                        // are filed by the zone's tenant (WP-40).
+                        resource: crate::authz::gate::ledger_resource(
+                            permguard_core::identifier::Tenant::Application,
+                            zone,
+                            ledger,
+                        ),
                         directory: super::host::directory(&self.root, zone, ledger)
                             .join(IMPORTED_DIR),
                         runs: BTreeMap::new(),
@@ -727,6 +733,7 @@ impl Imported {
                 plane,
                 zone_id,
                 ledger_id,
+                ..
             } = &resource
                 && plane == "data"
             {
@@ -787,7 +794,7 @@ pub fn deduplicated(
     mut records: Vec<Value>,
     known: &std::collections::BTreeSet<super::logical::Key>,
 ) -> (Vec<Value>, usize) {
-    records.sort_by_key(super::imports::order_of);
+    records.sort_by_key(super::order_of);
     let key_of = super::logical::key_of;
     let digest_of = |record: &Value| {
         record

@@ -276,14 +276,25 @@ impl GitLikeStore for crate::served::Served<NotpFacade> {
         }
     }
 
+    /// With a `challenge`, a workspace's first contact: the same answer and the proof that binds
+    /// it to this Control Plane's identifier (`req1-iam-community.md` Workspace remotes).
     async fn get_ring_statement(
         &self,
-        _request: Request<GetRingStatementRequest>,
+        request: Request<GetRingStatementRequest>,
     ) -> Result<Response<GetRingStatementResponse>, Status> {
-        match self.0.ring_statement() {
-            Ok(presented) => Ok(Response::new(GetRingStatementResponse {
+        let challenge = request.into_inner().challenge;
+        let answered = if challenge.is_empty() {
+            self.0
+                .ring_statement()
+                .map(|presented| (presented, String::new()))
+        } else {
+            self.0.first_contact(&challenge)
+        };
+        match answered {
+            Ok((presented, proof)) => Ok(Response::new(GetRingStatementResponse {
                 presentation: presented.presentation,
                 statement: presented.statement,
+                proof,
             })),
             Err(error) => Err(wire::grpc_error(&error, self.0.disclosure)),
         }
@@ -299,10 +310,10 @@ mod tests {
 
     use permguard_core::Disclosure;
     use permguard_core::authz::{Actor, ActorContext, Credential, Principal};
-    use permguard_core::keys::KeyManager as _;
+
     use permguard_host::composition::Authorization;
     use permguard_std::catalog::FileCatalog;
-    use permguard_std::keys::{DirectoryKeyManager, KeyPolicy};
+    use permguard_std::keys::testing::TestRing;
     use tonic::Request;
 
     use super::*;
@@ -313,20 +324,11 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("permguard-notp-grpc-authz-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let keys = Arc::new(DirectoryKeyManager::new(
-            root.join("keys"),
-            KeyPolicy {
-                publish_ahead: Duration::ZERO,
-                rotate_every: Duration::from_secs(3600),
-                retain: Duration::from_secs(3600),
-                verify_retain: Duration::from_secs(3600),
-            },
-        ));
-        keys.maintain().expect("the ring publishes");
-        keys.maintain().expect("the ring activates");
+        let keys = Arc::new(TestRing::new("control.attest"));
         let keys = crate::testing::head_signer_for_tests(keys);
         NotpFacade::new(
             Arc::new(FileCatalog::new(root.join("zones"))),
+            permguard_control_plane::fences::Fences::open_for_tests(),
             Arc::new(permguard_control_plane::store::FileLedgers::new(
                 root.join("zones"),
             )),
@@ -390,7 +392,11 @@ mod tests {
         request
             .extensions_mut()
             .insert(Arc::new(Actor::Authenticated(ActorContext::new(
-                Principal::new("spiffe://acme/billing").expect("p"),
+                Principal::of_subject(
+                    "https://authority.test",
+                    "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing",
+                )
+                .expect("p"),
                 Credential::Certificate,
                 None,
             ))));

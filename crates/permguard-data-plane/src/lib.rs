@@ -40,6 +40,8 @@ pub mod mirrors;
 #[cfg(feature = "local-ledger")]
 #[doc(hidden)]
 pub mod plane;
+#[cfg(feature = "local-ledger")]
+mod spaced;
 #[cfg(feature = "event-evidence")]
 #[doc(hidden)]
 pub mod temporal;

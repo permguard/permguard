@@ -33,7 +33,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{
     AUDIT_ADDED, AUDIT_RELEASED, FACT_DIGEST, FACT_EXPIRES_AT, FACT_REVIEW_AT, Hold, HoldError,
-    HoldStore, digest_of, is_catalog_id, resource_ids,
+    HoldStore, digest_of, holdable, is_catalog_id,
 };
 use crate::audit::record::{AuditRecord, FactValue};
 use crate::audit::trail::{self, TrailStore};
@@ -87,7 +87,7 @@ pub struct Fold {
 fn target(record: &AuditRecord) -> Option<(&str, &str, &str)> {
     let (verb, rest) = record.target.as_deref()?.split_once('/')?;
     let (id, resource) = rest.split_once('/')?;
-    (is_catalog_id(id) && resource_ids(resource).is_some()).then_some((verb, id, resource))
+    (is_catalog_id(id) && holdable(resource)).then_some((verb, id, resource))
 }
 
 impl Fold {

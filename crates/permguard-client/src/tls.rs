@@ -82,6 +82,28 @@ pub struct TlsOptions {
     pub key_pem: Option<Credential>,
     /// The operator's bearer token, sent on every request over either transport (TC-1).
     pub token: Option<Credential>,
+    /// The client's credential, when the client gets its own tokens: what each connection shows
+    /// and each request carries (`credentials.rs`). Never beside `token`.
+    pub authorizer: Option<std::sync::Arc<dyn crate::credentials::Authorizer>>,
+    /// Who the server must prove to be by its attestation, in place of its DNS name: the
+    /// Platform Plane and the Authority Plane under `auth.client.platform_anchor`
+    /// (`req1-iam-community.md` Who the server is). Neither `ca_file` nor `skip_verify` then
+    /// changes what is checked.
+    pub server_trust: Option<ServerTrusted>,
+    /// The identifier the server's certificate must name as its one URI SAN, checked after its
+    /// DNS name, `ca_file` and `skip_verify` as they say: a Plane the client names by identifier
+    /// (`req1-iam-community.md` Who the server is, CL CLI). `--tls-skip-verify` never skips it.
+    pub expect_identifier: Option<String>,
+}
+
+/// A server proved by its attestation, as [`TlsOptions::server_trust`] holds it.
+#[derive(Clone)]
+pub struct ServerTrusted(pub Arc<dyn permguard_core::tls::ServerTrust>);
+
+impl fmt::Debug for ServerTrusted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ServerTrusted")
+    }
 }
 
 impl TlsOptions {
@@ -97,6 +119,22 @@ impl TlsOptions {
         }
 
         self
+    }
+
+    /// These options sending no credential, what a request to a server not proved yet is sent
+    /// with (`req1-iam-community.md` CL CLI, Workspace remotes): the client certificate, or the
+    /// attestation of the client's own credential, still shown to a listener that asks for one,
+    /// and no token, so no `Authorization` header and no DPoP proof.
+    pub fn showing_only(&self) -> Self {
+        Self {
+            token: None,
+            authorizer: self.authorizer.as_ref().map(|authorizer| {
+                std::sync::Arc::new(crate::credentials::ShowingOnly(std::sync::Arc::clone(
+                    authorizer,
+                ))) as std::sync::Arc<dyn crate::credentials::Authorizer>
+            }),
+            ..self.clone()
+        }
     }
 
     /// Whether the operator supplied a client identity.
@@ -123,12 +161,35 @@ impl TlsOptions {
                 detail: error.to_string(),
             })?;
 
-        let builder = if self.skip_verify {
+        let builder = if let Some(trusted) = &self.server_trust {
+            builder.dangerous().with_custom_certificate_verifier(
+                permguard_tls::AttestedServer::new(Arc::clone(&trusted.0)),
+            )
+        } else {
+            let verifier: Arc<dyn ServerCertVerifier> = if self.skip_verify {
+                Arc::new(AcceptAnyServer {
+                    provider: Arc::clone(&provider),
+                })
+            } else {
+                rustls::client::WebPkiServerVerifier::builder_with_provider(
+                    Arc::new(self.roots()?),
+                    Arc::clone(&provider),
+                )
+                .build()
+                .map_err(|error| Error::Config {
+                    detail: error.to_string(),
+                })?
+            };
+            let verifier = match &self.expect_identifier {
+                Some(expected) => Arc::new(ExpectingIdentifier {
+                    inner: verifier,
+                    expected: expected.clone(),
+                }),
+                None => verifier,
+            };
             builder
                 .dangerous()
-                .with_custom_certificate_verifier(Arc::new(AcceptAnyServer { provider }))
-        } else {
-            builder.with_root_certificates(self.roots()?)
+                .with_custom_certificate_verifier(verifier)
         };
 
         let key = self.key()?;
@@ -181,7 +242,13 @@ impl TlsOptions {
     /// 2026-10-10): in the clear it could be read on the way, and with verification skipped it
     /// could be handed to whoever answered. A loopback is no exception.
     pub fn token_allowed(&self, tls: bool) -> Result<(), String> {
-        if self.token.is_none() {
+        if self.token.is_some() && self.authorizer.is_some() {
+            return Err(
+                "one credential at a time: a token given, or the client's own credential"
+                    .to_owned(),
+            );
+        }
+        if self.token.is_none() && self.authorizer.is_none() {
             return Ok(());
         }
         if !tls {
@@ -218,12 +285,21 @@ impl TlsOptions {
         Ok(Some(format!("Bearer {text}")))
     }
 
-    /// The trust anchors an endpoint's certificate is checked against.
+    /// The trust anchors an endpoint's certificate is checked against. An authority that
+    /// constrains URI names is refused, naming the DNS form to use: the verifier refuses every
+    /// certificate with a URI SAN under it, so no Plane serving its attestation could be reached
+    /// (`req1-iam-community.md` Attestation, 1. Create the CA).
     fn roots(&self) -> Result<RootCertStore, Error> {
         let mut roots = RootCertStore::empty();
 
         if let Some(path) = self.ca_file.as_deref() {
             for certificate in load_certificates(path)? {
+                permguard_host::x509::check_no_uri_subtree(certificate.as_ref()).map_err(
+                    |detail| Error::Material {
+                        path: path.to_path_buf(),
+                        detail,
+                    },
+                )?;
                 roots.add(certificate).map_err(|error| Error::Material {
                     path: path.to_path_buf(),
                     detail: error.to_string(),
@@ -348,6 +424,97 @@ impl ServerCertVerifier for AcceptAnyServer {
         self.provider
             .signature_verification_algorithms
             .supported_schemes()
+    }
+}
+
+/// The server's certificate checked as `inner` checks it, then its one URI SAN against the
+/// identifier expected: a server that names another, or none, is refused in the handshake, before
+/// anything is sent (`req1-iam-community.md` Who the server is, SEC-021).
+#[derive(Debug)]
+struct ExpectingIdentifier {
+    inner: Arc<dyn ServerCertVerifier>,
+    expected: String,
+}
+
+impl ServerCertVerifier for ExpectingIdentifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let verified = self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        )?;
+        let why = match permguard_host::x509::uri_of(end_entity.as_ref()) {
+            Ok(named) if named == self.expected => return Ok(verified),
+            Ok(named) => format!(
+                "the server is not {}: its certificate names {named}",
+                self.expected
+            ),
+            Err(why) => format!("the server is not proved to be {}: {why}", self.expected),
+        };
+        Err(rustls::Error::InvalidCertificate(
+            rustls::CertificateError::Other(rustls::OtherError(Arc::new(NotExpected(why)))),
+        ))
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+/// Why a server was not the identifier expected, carried by the handshake's error, which rustls
+/// writes with `Debug`: both read as the reason.
+struct NotExpected(String);
+
+impl fmt::Debug for NotExpected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl fmt::Display for NotExpected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotExpected {}
+
+/// Why the handshake `refused` was refused, when it is a server that is not the identifier
+/// expected ([`TlsOptions::expect_identifier`]).
+pub(crate) fn not_expected(refused: &rustls::Error) -> Option<String> {
+    match refused {
+        rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other)) => other
+            .0
+            .downcast_ref::<NotExpected>()
+            .map(|why| why.0.clone()),
+        _ => None,
     }
 }
 
@@ -572,5 +739,177 @@ mod tests {
         assert!(server_name("control.example.com").is_ok());
         assert!(server_name("127.0.0.1").is_ok());
         assert!(server_name("").is_err());
+    }
+
+    /// The lab's Control Plane: its attestation names its identifier as its one URI SAN beside
+    /// the DNS name its listener answers to (`req1-iam-community.md` Who the server is).
+    const CONTROL_PLANE: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+
+    /// A listener serving `ca`'s attestation for `uri` and `dns`, and its key.
+    fn served(
+        ca: &permguard_host::x509::testing::Ca,
+        uri: &str,
+        dns: &str,
+    ) -> (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>) {
+        let (der, key) = ca.attest_server(uri, &[dns]);
+        (
+            vec![CertificateDer::from(der)],
+            PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+        )
+    }
+
+    /// One TLS handshake, in memory, between `client` asking for `name` and a server showing
+    /// `chain`: what the client's verification answers.
+    fn handshake(
+        client: Arc<ClientConfig>,
+        name: &str,
+        (chain, key): (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>),
+    ) -> Result<(), rustls::Error> {
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let server = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(chain, key)?;
+        let mut server = rustls::ServerConnection::new(Arc::new(server))?;
+        let mut client =
+            rustls::ClientConnection::new(client, server_name(name).expect("a server name"))?;
+        let mut wire = Vec::new();
+        for _ in 0..8 {
+            if !client.is_handshaking() && !server.is_handshaking() {
+                return Ok(());
+            }
+            wire.clear();
+            client.write_tls(&mut wire).expect("written");
+            server.read_tls(&mut wire.as_slice()).expect("read");
+            server.process_new_packets()?;
+            wire.clear();
+            server.write_tls(&mut wire).expect("written");
+            client.read_tls(&mut wire.as_slice()).expect("read");
+            client.process_new_packets()?;
+        }
+        panic!("the handshake never ended");
+    }
+
+    /// The fact behind `req1-iam-community.md` Attestation, 1. Create the CA: the verifier every
+    /// rustls client checks a server with (`rustls-webpki` 0.103, the workspace's) implements no
+    /// URI subtree and refuses each certificate with a URI SAN under one, even a URI inside it;
+    /// under a DNS subtree a certificate with a DNS SAN inside it and a URI SAN passes, and one
+    /// with a DNS SAN outside it is refused.
+    #[test]
+    fn webpki_refuses_any_uri_subtree_and_holds_a_dns_one() {
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let verify = |ca: &permguard_host::x509::testing::Ca, dns: &str| {
+            let mut roots = RootCertStore::empty();
+            roots.add(CertificateDer::from(ca.der())).expect("a root");
+            let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+                Arc::new(roots),
+                Arc::clone(&provider),
+            )
+            .build()
+            .expect("a verifier");
+            let (chain, _) = served(ca, CONTROL_PLANE, dns);
+            verifier
+                .verify_server_cert(
+                    &chain[0],
+                    &[],
+                    &server_name(dns).expect("a name"),
+                    &[],
+                    UnixTime::now(),
+                )
+                .map(drop)
+        };
+        let refused = verify(
+            &permguard_host::x509::testing::Ca::uri_constrained("acme CA", "acme.com"),
+            "cp.billing.acme.com",
+        )
+        .expect_err("a URI subtree refuses the URI SAN inside it");
+        assert!(
+            refused.to_string().contains("NameConstraintViolation"),
+            "{refused}"
+        );
+        let domain = permguard_host::x509::testing::Ca::new("acme CA", Some("acme.com"));
+        verify(&domain, "cp.billing.acme.com").expect("a DNS subtree leaves the URI SAN alone");
+        let outside = verify(&domain, "cp.billing.pluto.com").expect_err("a DNS name outside");
+        assert!(
+            outside.to_string().contains("NameConstraintViolation"),
+            "{outside}"
+        );
+    }
+
+    /// The lab-shaped chain through the CLI's own TLS configuration: a Plane named by identifier,
+    /// its listener serving an attestation (URI SAN and DNS name) of the domain's CA limited by a
+    /// DNS subtree, checked against that CA by `--tls-ca-file`, is proved; a DNS name outside the
+    /// subtree and another identifier are refused in the handshake.
+    #[test]
+    fn a_plane_attested_under_a_dns_constrained_ca_is_proved_through_the_cli_s_tls() {
+        let dir = scratch();
+        let ca = permguard_host::x509::testing::Ca::new("acme CA", Some("acme.com"));
+        let ca_file = dir.join("acme-ca.pem");
+        std::fs::write(&ca_file, ca.pem()).expect("written");
+        let client = |expected: &str| {
+            TlsOptions {
+                ca_file: Some(ca_file.clone()),
+                expect_identifier: Some(expected.to_owned()),
+                ..TlsOptions::default()
+            }
+            .client_config()
+            .expect("a configuration")
+        };
+        handshake(
+            client(CONTROL_PLANE),
+            "cp.billing.acme.com",
+            served(&ca, CONTROL_PLANE, "cp.billing.acme.com"),
+        )
+        .expect("the Control Plane is proved");
+        let outside = handshake(
+            client(CONTROL_PLANE),
+            "cp.billing.pluto.com",
+            served(&ca, CONTROL_PLANE, "cp.billing.pluto.com"),
+        )
+        .expect_err("a DNS name outside the CA's domain");
+        assert!(
+            outside.to_string().contains("NameConstraintViolation"),
+            "{outside}"
+        );
+        let other = handshake(
+            client("permguard://acme.com/global/eu-west-1/control-plane/payments"),
+            "cp.billing.acme.com",
+            served(&ca, CONTROL_PLANE, "cp.billing.acme.com"),
+        )
+        .expect_err("another identifier");
+        assert!(
+            not_expected(&other).is_some_and(|why| why.contains("control-plane/payments")),
+            "{other}"
+        );
+    }
+
+    /// `--tls-ca-file` naming a CA that constrains URI names is refused before any connection,
+    /// with the file, why, and the DNS form to use: never trusted with the constraint stripped.
+    #[test]
+    fn a_ca_file_that_constrains_uri_names_is_refused_naming_the_dns_form() {
+        let dir = scratch();
+        let ca_file = dir.join("acme-ca.pem");
+        std::fs::write(
+            &ca_file,
+            permguard_host::x509::testing::Ca::uri_constrained("acme CA", "acme.com").pem(),
+        )
+        .expect("written");
+        let refused = TlsOptions {
+            ca_file: Some(ca_file.clone()),
+            ..TlsOptions::default()
+        }
+        .client_config()
+        .expect_err("refused");
+        let Error::Material { path, detail } = &refused else {
+            panic!("a refusal of the material: {refused:?}");
+        };
+        assert_eq!(path, &ca_file);
+        assert!(detail.contains("constrains URI names"), "{detail}");
+        assert!(
+            detail.contains("nameConstraints=critical,permitted;DNS:<domain>"),
+            "{detail}"
+        );
     }
 }

@@ -33,6 +33,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use permguard_core::Metrics;
 use permguard_core::authz::Resource;
+use permguard_core::identifier::Tenant;
 use permguard_core::metrics::labels;
 use permguard_decisions::Commitment;
 use permguard_decisions::record::{
@@ -123,6 +124,9 @@ pub struct RecordKeys {
     /// `None` where the log names no pseudonym key: a decider pseudonymising with a handle of its
     /// own.
     pub pseudonyms: Option<Arc<ZoneHandle>>,
+    /// The zone key handle `commitment` tags with, which each tenant's `ZONE_KEYS` witnesses:
+    /// `None` for a commitment fixed at construction.
+    witnessed_as: Option<Arc<ZoneHandle>>,
 }
 
 impl RecordKeys {
@@ -130,9 +134,10 @@ impl RecordKeys {
     /// its version (WP-3.3), and subjects under `pseudonyms`.
     pub fn of(commitment: Arc<ZoneHandle>, pseudonyms: Arc<ZoneHandle>) -> Self {
         Self {
+            witnessed_as: Some(Arc::clone(&commitment)),
             commitment: Commitment::with_scoped_mac(
                 commitment.version().to_string(),
-                move |(zone, ledger), parts| commitment.mac(zone, ledger, parts),
+                move |(tenant, zone, ledger), parts| commitment.mac(*tenant, zone, ledger, parts),
             ),
             pseudonyms: Some(pseudonyms),
         }
@@ -142,14 +147,20 @@ impl RecordKeys {
 /// The zone key handles of `purpose` the Host holds now: `None` without them.
 pub type HeldKeys = Box<dyn Fn(ZonePurpose) -> Option<Arc<ZoneHandle>> + Send + Sync>;
 
-/// Witnesses the version of a commitment key before its first record (WP-3.3): an error refuses
-/// the key.
-pub type WitnessKeys = Box<dyn Fn(&ZoneHandle) -> Result<(), String> + Send + Sync>;
+/// Witnesses the version of a commitment key in a tenant's `ZONE_KEYS` before its first record of
+/// that tenant (WP-3.3): an error refuses the key.
+pub type WitnessKeys = Box<dyn Fn(Tenant, &ZoneHandle) -> Result<(), String> + Send + Sync>;
 
-/// Where a log that follows the Host reads its keys (iteration 05, decision C11).
+/// The tenants whose `ZONE_KEYS` already witness a version: what a key read again is checked
+/// against before any record is made under it.
+pub type WitnessedTenants = Box<dyn Fn() -> Vec<Tenant> + Send + Sync>;
+
+/// Where a log that follows the Host reads its keys (iteration 05, decision C11), and where it
+/// witnesses them, by tenant (`req1-iam-community.md` Tenants on the volume).
 pub struct HostKeys {
     pub held: HeldKeys,
     pub witness: WitnessKeys,
+    pub tenants: WitnessedTenants,
 }
 
 /// What a log following the Host last read of its keys.
@@ -158,8 +169,8 @@ struct Read {
     /// The handles the keys in force were taken from: the same handles again change nothing.
     commitment: Option<Arc<ZoneHandle>>,
     pseudonyms: Option<Arc<ZoneHandle>>,
-    /// The commitment key versions witnessed by this process.
-    witnessed: std::collections::BTreeSet<String>,
+    /// The commitment key versions witnessed by this process, by tenant.
+    witnessed: std::collections::BTreeSet<(Tenant, String)>,
     /// Why the keys the Host holds now are not used, when a witness refused them.
     refused: Option<String>,
 }
@@ -215,6 +226,7 @@ impl HostLog {
         let keys = RecordKeys {
             commitment,
             pseudonyms: None,
+            witnessed_as: None,
         };
         Self::with_keys(producer, host_id, epoch, Some(keys), None, bounds, metrics)
     }
@@ -291,11 +303,12 @@ impl HostLog {
             .clone()
     }
 
-    /// Reads the keys the Host holds now, for a log that follows them: off the decision path, a
-    /// witness reading the spool the first time a version is seen (WP-3.3). The same handles
-    /// change nothing; others are in force from the next decision, a commitment key whose
-    /// version the witness refuses never is, and a Host that holds none leaves none in force, so
-    /// no decision is recorded, and none answered, under a key it no longer holds.
+    /// Reads the keys the Host holds now, for a log that follows them: off the decision path, the
+    /// version witnessed the first time it is seen in every tenant's `ZONE_KEYS` that holds one
+    /// (WP-3.3). The same handles change nothing; others are in force from the next decision, a
+    /// commitment key whose version a witness refuses never is, and a Host that holds none leaves
+    /// none in force, so no decision is recorded, and none answered, under a key it no longer
+    /// holds.
     pub fn refresh_keys(&self) {
         let Some(following) = &self.following else {
             return;
@@ -310,21 +323,11 @@ impl HostLog {
         read.pseudonyms.clone_from(&pseudonyms);
         let in_force = match (commitment, pseudonyms) {
             (Some(commitment), Some(pseudonyms)) => {
-                let version = commitment.version().to_string();
-                if !read.witnessed.contains(&version) {
-                    if let Err(refused) = (following.keys.witness)(&commitment) {
-                        error!(
-                            event.name = "decisions.zone_key_refused",
-                            component = COMPONENT,
-                            error = refused.as_str(),
-                            "the zone key the Host holds is refused for the decision log: no \
-                             decision is recorded until it is replaced"
-                        );
-                        read.refused = Some(refused);
-                        *self.keys.write().unwrap_or_else(PoisonError::into_inner) = None;
+                for tenant in (following.keys.tenants)() {
+                    if let Err(refused) = witnessed(following, &mut read, tenant, &commitment) {
+                        self.refuse(&mut read, refused);
                         return;
                     }
-                    read.witnessed.insert(version);
                 }
                 Some(Arc::new(RecordKeys::of(commitment, pseudonyms)))
             }
@@ -343,6 +346,37 @@ impl HostLog {
             );
         }
         *self.keys.write().unwrap_or_else(PoisonError::into_inner) = in_force;
+    }
+
+    /// Refuses the keys the Host holds for `refused`: none in force, and none until they change.
+    fn refuse(&self, read: &mut Read, refused: String) {
+        error!(
+            event.name = "decisions.zone_key_refused",
+            component = COMPONENT,
+            error = refused.as_str(),
+            "the zone key the Host holds is refused for the decision log: no decision is \
+             recorded until it is replaced"
+        );
+        read.refused = Some(refused);
+        *self.keys.write().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// Witnesses the commitment key of `keys` in `tenant`'s `ZONE_KEYS` before the first record of
+    /// that tenant under it: the reason, when a witness refuses it, and then that key, when it is
+    /// the one in force, is in force no more.
+    fn witness_for(&self, tenant: Tenant, keys: &RecordKeys) -> Option<String> {
+        let following = self.following.as_ref()?;
+        let commitment = keys.witnessed_as.as_ref()?;
+        let mut read = lock(&following.read);
+        let refused = witnessed(following, &mut read, tenant, commitment).err()?;
+        if read
+            .commitment
+            .as_ref()
+            .is_some_and(|held| Arc::ptr_eq(held, commitment))
+        {
+            self.refuse(&mut read, refused.clone());
+        }
+        Some(refused)
     }
 
     /// Why the zone keys the Host holds are not used, when a witness refused them.
@@ -378,7 +412,12 @@ impl HostLog {
         let Some(keys) = decided.keys.clone().or_else(|| self.keys()) else {
             return Ok((Written::Refused(NO_ZONE_KEYS.to_owned()), None));
         };
-        let resource = Resource::ledger(crate::PLANE, decided.zone_id, decided.ledger_id);
+        // The tenant's `ZONE_KEYS` witnesses the version before the first record of the tenant.
+        if let Some(refused) = self.witness_for(decided.tenant, &keys) {
+            return Ok((Written::Refused(refused), None));
+        }
+        let resource =
+            crate::authz::gate::ledger_resource(decided.tenant, decided.zone_id, decided.ledger_id);
         let key = resource.to_string();
         if let Some(reason) = self.pressure_of(&resource, &key) {
             return Ok((Written::Refused(reason.to_owned()), None));
@@ -537,7 +576,7 @@ impl HostLog {
                 Some(refused) => format!("{NO_ZONE_KEYS}: {refused}"),
                 None => format!(
                     "{NO_ZONE_KEYS}: a member receives its coordinator's over `zone.secrets`, a \
-                     coordinator derives them from `operations.secrets.coordinator_root_ref`"
+                     Data Plane beside its Control Plane derives them from that space's zone roots"
                 ),
             });
         }
@@ -655,6 +694,23 @@ impl super::DecisionRecorder for HostLog {
 
 /// Why a decision is not recorded while the Host holds no zone keys for it.
 const NO_ZONE_KEYS: &str = "the Host holds no zone keys for this plane's decision records";
+
+/// Witnesses `commitment`'s version in `tenant`'s `ZONE_KEYS` the first time this process sees the
+/// pair, through `following`'s witness.
+fn witnessed(
+    following: &Following,
+    read: &mut Read,
+    tenant: Tenant,
+    commitment: &ZoneHandle,
+) -> Result<(), String> {
+    let witnessed = (tenant, commitment.version().to_string());
+    if read.witnessed.contains(&witnessed) {
+        return Ok(());
+    }
+    (following.keys.witness)(tenant, commitment)?;
+    read.witnessed.insert(witnessed);
+    Ok(())
+}
 
 /// Whether two reads hold the same handle, or none.
 fn same(held: &Option<Arc<ZoneHandle>>, now: &Option<Arc<ZoneHandle>>) -> bool {
@@ -841,8 +897,16 @@ mod pressure_tests {
             },
             Metrics::none(),
         );
-        let one = Resource::ledger(crate::PLANE, "zone", "one");
-        let two = Resource::ledger(crate::PLANE, "zone", "two");
+        let one = crate::authz::gate::ledger_resource(
+            permguard_core::identifier::Tenant::Application,
+            "zone",
+            "one",
+        );
+        let two = crate::authz::gate::ledger_resource(
+            permguard_core::identifier::Tenant::Application,
+            "zone",
+            "two",
+        );
         assert_eq!(log.unrecordable(), None, "nothing recorded yet");
 
         let full = permguard_core::codes::stream::SPOOL_FULL;
@@ -895,7 +959,11 @@ mod pressure_tests {
             },
             Metrics::none(),
         );
-        let one = Resource::ledger(crate::PLANE, "zone", "one");
+        let one = crate::authz::gate::ledger_resource(
+            permguard_core::identifier::Tenant::Application,
+            "zone",
+            "one",
+        );
         assert_eq!(log.pressure_of(&one, &one.to_string()), None);
         let appended = |log: &HostLog| lock(&log.pressure)[&one.to_string()].appended;
         // Two appends charged; the first ended, the second is still under way.
@@ -988,7 +1056,7 @@ mod key_tests {
     }
 
     fn coordinator(material: u8, version: u64) -> Coordinator {
-        Coordinator::new(
+        Coordinator::of_root(
             Root::from_material(
                 &[material; 32],
                 KeyVersion::new(version).expect("a version"),
@@ -1021,7 +1089,7 @@ mod key_tests {
             },
             HostKeys {
                 held: Box::new(move |purpose| held.get(purpose)),
-                witness: Box::new(move |keys| {
+                witness: Box::new(move |_, keys| {
                     if keys.version().to_string() == refused {
                         Err(format!(
                             "the zone key version `{refused}` names another key"
@@ -1030,6 +1098,8 @@ mod key_tests {
                         Ok(())
                     }
                 }),
+                // The tenant this suite records for already holds a witness.
+                tenants: Box::new(|| vec![permguard_core::identifier::Tenant::Application]),
             },
             Bounds {
                 max_bytes: 1 << 30,
@@ -1041,13 +1111,18 @@ mod key_tests {
 
     fn decided<'a>(id: &'a str, keys: Option<Arc<RecordKeys>>) -> Decided<'a> {
         Decided {
+            tenant: permguard_core::identifier::Tenant::Application,
             id,
             at: "2026-12-13T10:00:00Z".to_owned(),
             zone: "acme",
             ledger: "main-ledger",
             zone_id: "zone-1",
             ledger_id: "ledger-1",
-            scope: Some((ZONE, LEDGER)),
+            scope: Some((
+                permguard_core::identifier::Tenant::Application,
+                ZONE,
+                LEDGER,
+            )),
             commit: "sha256:ec1773bf",
             counter: 3,
             profile: "default",
@@ -1102,8 +1177,19 @@ mod key_tests {
         let tags = ZoneHandle::coordinated(ZonePurpose::DecisionCommitment, coordinator.clone());
         let subjects = ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator.clone());
         (
-            tags.fingerprint(&ZONE, &LEDGER).expect("a key"),
-            subjects.fingerprint(&ZONE, &ZONE).expect("a key"),
+            tags.fingerprint(
+                permguard_core::identifier::Tenant::Application,
+                &ZONE,
+                &LEDGER,
+            )
+            .expect("a key"),
+            subjects
+                .fingerprint(
+                    permguard_core::identifier::Tenant::Application,
+                    &ZONE,
+                    &ZONE,
+                )
+                .expect("a key"),
         )
     }
 

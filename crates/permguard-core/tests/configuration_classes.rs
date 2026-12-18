@@ -87,15 +87,22 @@ fn every_core_setting_renders_under_the_defaults() {
         absent,
         vec![
             SETTING_ADMIN_ADDR,
-            SETTING_ADMIN_ADVERTISED_URL,
-            SETTING_ADMIN_ALLOW,
+            // Removed: recognised only to be refused at start, naming `peer.addr`.
+            SETTING_ADMIN_PEER_SESSIONS,
+            SETTING_ADMIN_PUBLIC_URL,
             SETTING_ADMIN_TLS_CERT,
             SETTING_ADMIN_TLS_CLIENT_AUTH,
-            SETTING_ADMIN_TLS_CLIENT_CA,
-            SETTING_ADMIN_TLS_CRL,
             SETTING_ADMIN_TLS_KEY,
             SETTING_ADMIN_TLS_MIN_VERSION,
             SETTING_ASSURANCE_ADDED_CONTROLS,
+            // Unset: the Host states no attestation of its own (target).
+            SETTING_ATTESTATION_CERT,
+            SETTING_ATTESTATION_CHAIN,
+            SETTING_ATTESTATION_KEY,
+            SETTING_ATTESTATION_SPIFFE_ID,
+            SETTING_ATTESTATION_SPIFFE_SOCKET,
+            // Removed with `audit.checkpoints`: recognised only to be refused.
+            SETTING_AUDIT_CHECKPOINTS_MAX_LAG,
             SETTING_AUDIT_PSEUDONYM_KEY_REF,
             // Unset is the default: `security` days kept for ever (WP-3.7).
             SETTING_AUDIT_RETENTION_SECURITY,
@@ -104,17 +111,15 @@ fn every_core_setting_renders_under_the_defaults() {
             SETTING_BACKUP_RECOVERY_KEY,
             SETTING_BACKUP_RECOVERY_KEY_ID,
             SETTING_BACKUP_RETENTION,
+            // Removed: a Plane's key sets are kept in its space, and either is refused at start
+            // when given (D-WP24b-2).
+            SETTING_CONTROL_KEYS_DIRECTORY,
+            SETTING_DATA_KEYS_DIRECTORY,
             // Unset: the address each membership names, alone (WP-28.7).
             SETTING_HOST_COORDINATOR_ENDPOINTS,
             SETTING_HOST_IDENTITY_SUITE,
             SETTING_HOST_IDENTITY_WITNESS,
             SETTING_HOST_IDENTITY_WITNESS_FILE,
-            // Unset: no join from an invitation unless configured (TD-5).
-            SETTING_HOST_JOIN_GROUPS,
-            SETTING_HOST_JOIN_INVITATION_FILE,
-            SETTING_HOST_JOIN_NAME,
-            SETTING_HOST_JOIN_PIN_FINGERPRINT,
-            SETTING_HOST_PEERS,
             SETTING_ISSUER,
             SETTING_KEYS_KEK_REF,
             SETTING_KEYS_KMS_ADDRESS,
@@ -131,13 +136,16 @@ fn every_core_setting_renders_under_the_defaults() {
             SETTING_MIRRORS_EXPIRE_AFTER,
             SETTING_MIRRORS_REVOCATION_OBJECTIVE,
             SETTING_MIRRORS_STALE_AFTER,
+            // Unset: no Peer API listener, no Platform Plane named (target).
+            SETTING_PEER_ADDR,
+            SETTING_PEER_PUBLIC_URL,
+            SETTING_PLATFORM_ANCHOR,
+            SETTING_PLATFORM_IDENTIFIER,
+            SETTING_PLATFORM_URL,
             SETTING_PUBLIC_GRPC_ADDR,
             SETTING_PUBLIC_HTTP_ADDR,
-            SETTING_PUBLIC_TLS_ALLOW,
             SETTING_PUBLIC_TLS_CERT,
             SETTING_PUBLIC_TLS_CLIENT_AUTH,
-            SETTING_PUBLIC_TLS_CLIENT_CA,
-            SETTING_PUBLIC_TLS_CRL,
             SETTING_PUBLIC_TLS_KEY,
             SETTING_PUBLIC_TLS_MIN_VERSION,
             // Empty is the default: no proxy names a client (Iteration 06, D12).
@@ -158,7 +166,7 @@ fn every_core_setting_renders_under_the_defaults() {
             permguard_core::config::SETTING_STORAGE_S3_SECRET_REF,
             permguard_core::config::SETTING_STORAGE_S3_SESSION_TOKEN_REF,
             SETTING_TELEMETRY_ADDR,
-            SETTING_TELEMETRY_ADVERTISED_URL,
+            SETTING_TELEMETRY_PUBLIC_URL,
             SETTING_TELEMETRY_TLS_CERT,
             SETTING_TELEMETRY_TLS_KEY,
             SETTING_TELEMETRY_TLS_MIN_VERSION,
@@ -173,7 +181,6 @@ fn binds_volume_paths_tls_bootstrap_references_and_instance_ids_are_startup_sett
         SETTING_WORKING_DIR,
         SETTING_PUBLIC_HTTP_ADDR,
         SETTING_ADMIN_ADDR,
-        SETTING_AUDIT_DIRECTORY,
         SETTING_ADMIN_TLS_CERT,
         SETTING_AUDIT_PSEUDONYM_KEY_REF,
         "PERMGUARD_CONTROL_HTTP_ADDR",
@@ -214,6 +221,45 @@ fn an_unknown_permguard_variable_fails_startup_by_name_and_build_variables_pass(
     );
 }
 
+/// `req1-iam-community.md` Configure a listener, What goes away: a listener's client authority,
+/// list of peers and revocation list are refused from the environment too, each naming what
+/// replaces it, never read and never answered as a misspelt name.
+#[test]
+fn a_retired_listener_variable_fails_startup_naming_what_replaces_it() {
+    let config = config(&[], &[]);
+    for (variable, replaced) in [
+        ("PERMGUARD_PUBLIC_TLS_CLIENT_CA", "client_auth: attestation"),
+        (
+            "PERMGUARD_ADMIN_TLS_CRL",
+            "permguard authority attestations",
+        ),
+        ("PERMGUARD_DATA_GRPC_TLS_ALLOW", "authorization_details"),
+        ("PERMGUARD_ADMIN_ALLOW", "authorization_details"),
+        // What goes away, Host pins: Hosts pin nothing, a join reaches `dataPlane.control`.
+        ("PERMGUARD_HOST_PEERS", "dataPlane.control.identifier"),
+        (
+            "PERMGUARD_HOST_JOIN_PIN_FINGERPRINT",
+            "dataPlane.control.identifier",
+        ),
+        // Memberships: a Host joins at start inside a grant, from no invitation.
+        (
+            "PERMGUARD_HOST_JOIN_INVITATION_FILE",
+            "host members grants create",
+        ),
+        ("PERMGUARD_HOST_JOIN_NAME", "dataPlane.control"),
+        ("PERMGUARD_HOST_JOIN_GROUPS", "dataPlane.control"),
+    ] {
+        let refused = config
+            .check_environment([variable])
+            .expect_err(variable)
+            .to_string();
+        assert!(
+            refused.contains(variable) && refused.contains(replaced),
+            "{refused}"
+        );
+    }
+}
+
 /// BUG-0069: the variables Permguard's own clients read — the CLI, the SDKs, the bench — do not
 /// stop the server, while a name that only resembles one of the server's settings still does.
 #[test]
@@ -232,33 +278,21 @@ fn the_clients_variables_pass_and_a_misspelt_setting_still_fails() {
     }
 }
 
-/// The `environment` secret provider resolves `<prefix>_<NAME>`: the server's prefix and every
-/// realm's pass the check, a name that only resembles one does not.
+/// The `environment` secret provider resolves `<prefix>_<NAME>`: the server's prefix passes the
+/// check, a name that only resembles it does not.
 #[test]
-fn the_secret_provider_variables_pass_under_the_server_and_realm_prefixes() {
-    let realm = permguard_core::realm::RealmInput {
-        name: "acme".to_owned(),
-        issuer: Some("https://acme.example.com".to_owned()),
-        secrets_env_prefix: Some("PERMGUARD_TENANT_ACME".to_owned()),
-        token_keys_publish_ahead: Some("1h".to_owned()),
-        token_keys_rotate_every: Some("30d".to_owned()),
-        token_keys_retain: Some("400d".to_owned()),
-        token_lifetime: Some("1h".to_owned()),
-        ..permguard_core::realm::RealmInput::default()
-    };
-    let config = config(&[], &[])
-        .with_realms([realm])
-        .expect("the realm resolves");
+fn the_secret_provider_variables_pass_under_the_server_prefix() {
+    let config = config(&[], &[]);
     config
-        .check_environment([
-            "PERMGUARD_SECRET_AUDIT_PSEUDONYM",
-            "PERMGUARD_TENANT_ACME_SIGNING",
-        ])
-        .expect("the server's and the realm's secret variables");
-    for typo in ["PERMGUARD_SECRETX", "PERMGUARD_TENANT_ACMEX"] {
-        let refused = config.check_environment([typo]).expect_err(typo);
-        assert!(format!("{refused}").contains(typo), "{refused}");
-    }
+        .check_environment(["PERMGUARD_SECRET_AUDIT_PSEUDONYM"])
+        .expect("the server's secret variables");
+    let refused = config
+        .check_environment(["PERMGUARD_SECRETX"])
+        .expect_err("a name that only resembles the prefix");
+    assert!(
+        format!("{refused}").contains("PERMGUARD_SECRETX"),
+        "{refused}"
+    );
 }
 
 /// An experimental switch is a setting the build reads: listed with its value and origin.
@@ -274,4 +308,28 @@ fn an_experimental_switch_is_listed_with_its_origin() {
     assert_eq!(listed.value.as_deref(), Some("true"));
     assert_eq!(listed.origin, Some(SettingOrigin::Environment));
     assert_eq!(listed.class, SettingClass::Static);
+}
+
+/// `req1-iam-community.md` Files on the volume, A structural change (S-001): the Data Plane keeps
+/// its records only on its Host's stream, so the variables of its legacy stores, the version 1
+/// decision spool's directory, the event journals' directory and their segment size, are gone:
+/// refused at start by name, never read (the file's are `planes::settings`'
+/// `the_data_plane_legacy_store_settings_are_refused_by_name`).
+#[test]
+fn the_data_plane_legacy_store_variables_are_refused_at_start() {
+    let config = config(&[], &[]);
+    for variable in [
+        "PERMGUARD_DECISIONS_LOG_SPOOL_DIRECTORY",
+        "PERMGUARD_EVENTS_DIRECTORY",
+        "PERMGUARD_EVENTS_SEGMENT_BYTES",
+    ] {
+        let refused = config
+            .check_environment([variable])
+            .expect_err(variable)
+            .to_string();
+        assert!(
+            refused.contains(variable) && refused.contains("not a setting of this build"),
+            "{refused}"
+        );
+    }
 }

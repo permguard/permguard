@@ -19,7 +19,7 @@
 //! | ---------------------------------- | ---------------------------------------------------------------------------------- |
 //! | before the domain applied          | the domain does not show the id: FAILED and an audit `failed` record               |
 //! | after the domain applied           | the domain shows the id and its revision: COMMIT and an audit `reconciled` record   |
-//! | after COMMIT, before the reply     | a retry with the same request id is answered from the COMMIT                       |
+//! | after COMMIT, before the reply     | a retry with the same idempotency key is answered from the COMMIT                  |
 //! | the audit intent fails             | FAILED, nothing applied, refused as audit unavailable                              |
 //! | the audit outcome record fails     | the COMMIT stands, never rolled back; answered as unrecorded; projected again later |
 //!
@@ -30,9 +30,11 @@
 //! A domain's mutators take an [`Applying`], which only this module builds, inside step 4: the
 //! engine is the only way to them, and `task check:mutations` keeps it so.
 //!
-//! An operation is idempotent per `(principal, request id)` inside [`WINDOW`]: a retry with the
-//! same request learns the stored answer, the same id under another request is refused, and a
-//! retry of an operation that FAILED applies anew under a new operation id. The intent's audit
+//! An operation is idempotent per `(principal, idempotency key)` inside [`WINDOW`], the key kept
+//! with its caller's issuer and audience and the operation (`req1-iam-community.md` Management
+//! APIs, Retry; [`super::journal::RequestKey`]): a retry with the same request learns the stored
+//! answer, the same key under another request is refused `idempotency_conflict`, and a retry of an
+//! operation that FAILED applies anew under a new operation id. The intent's audit
 //! record is not written again at recovery: the outcome record carries the operation id.
 //!
 //! An outcome record is written at least once (owner decision of 2026-10-08): a crash after it
@@ -54,6 +56,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use permguard_core::security::SecuritySeq;
 use permguard_core::server::Health;
 use permguard_core::{AuditEvent, AuditOutcome, AuditPhase, Subject};
 
@@ -73,8 +76,8 @@ pub const SNAPSHOT: &str = "snapshot.cbor";
 pub const CAPABILITY: &str = "security_mutations";
 /// What holds readiness while a recovery stopped on a domain that could not say.
 pub const RECOVERY_HOLD: &str = "security_mutations.recovery";
-/// How long a committed answer is kept for a retry.
-pub const WINDOW: Duration = Duration::from_secs(10 * 60);
+/// How long a committed answer is kept for a retry: 24 hours, past which its key is forgotten.
+pub const WINDOW: Duration = permguard_core::idempotency::WINDOW;
 /// How many entries the journal takes before it is folded into the snapshot.
 const COMPACT_AFTER: usize = 1024;
 
@@ -174,15 +177,22 @@ impl Projection for crate::audit::Engine {
 /// are ever in flight, so every receipt of this process finds its own.
 const RECENT_INTENTS: usize = 4096;
 
-/// Where the intent records of the latest operations were written, oldest first out.
+/// Where the intent records of the latest operations were written, oldest first out: what an
+/// engine answers [`Engine::intent_recorded`] from, on a volume and on `postgresql-s3` alike.
 #[derive(Debug, Default)]
-struct RecentIntents {
+pub struct RecentIntents {
     order: std::collections::VecDeque<OperationId>,
     by_operation: BTreeMap<OperationId, crate::audit::Recorded>,
 }
 
 impl RecentIntents {
-    fn remember(&mut self, operation_id: OperationId, recorded: crate::audit::Recorded) {
+    /// Where the intent record of `operation_id` was written, when it is among the latest.
+    pub fn get(&self, operation_id: &OperationId) -> Option<crate::audit::Recorded> {
+        self.by_operation.get(operation_id).cloned()
+    }
+
+    /// Keeps where the intent record of `operation_id` was written.
+    pub fn remember(&mut self, operation_id: OperationId, recorded: crate::audit::Recorded) {
         if self.by_operation.insert(operation_id, recorded).is_none() {
             self.order.push_back(operation_id);
         }
@@ -407,8 +417,8 @@ pub enum Outcome<T> {
 pub enum MutationError<E> {
     /// The domain refused it: nothing was applied.
     Refused(E),
-    /// The request id names another request inside the window.
-    RequestIdReused(&'static str),
+    /// The idempotency key names another request inside the window: `idempotency_conflict`.
+    IdempotencyConflict(&'static str),
     /// The same request id is in flight: the same request succeeds, or learns the first answer,
     /// once that one has answered (BUG-0169).
     InFlight(&'static str),
@@ -469,7 +479,7 @@ pub enum Stopped {
     Refused,
     /// The domain could not say whether it applied.
     Indeterminate,
-    RequestIdReused(&'static str),
+    IdempotencyConflict(&'static str),
     InFlight(&'static str),
     AuditUnavailable(String),
     Unrecorded(String),
@@ -513,6 +523,15 @@ pub trait Engine: Send + Sync {
         false
     }
 
+    /// Runs `write`, a write of a Plane outside the mutation transaction that holds with the
+    /// backup barrier as a mutation does: refused while a barrier holds, `write` not run, and
+    /// counted while it runs, so a barrier raised meanwhile waits for it to end and a snapshot
+    /// holds it whole or not at all. An engine with no barrier runs it.
+    fn beside(&self, write: &mut dyn FnMut()) -> Result<(), String> {
+        write();
+        Ok(())
+    }
+
     /// Writes a record of an operation's own facts beside its phases, through the same audit
     /// projection, failure answered: what a phase record cannot carry (WP-4.2: an operator
     /// approval's principal, scope, reason and expiry). Called from inside the operation's
@@ -523,6 +542,31 @@ pub trait Engine: Send + Sync {
     /// receipt names (BUG-0095). `None` names the trail alone, as after a restart.
     fn intent_recorded(&self, _operation_id: &OperationId) -> Option<crate::audit::Recorded> {
         None
+    }
+
+    /// The next number of `space`'s `security_seq` for the operation `applying` names, raised in
+    /// that operation (`req1-iam-community.md` Restore and clone): `None` from an engine that
+    /// keeps none. The engine of a volume keeps it in its journal, the shared backend's in the
+    /// space's row of the Host's shared state.
+    fn security_seq(
+        &self,
+        _applying: &Applying<'_>,
+        _space: &crate::spaces::PlaneId,
+    ) -> Result<Option<SecuritySeq>, String> {
+        Ok(None)
+    }
+
+    /// Raises `space`'s `security_seq` to `watermark` in the operation `applying` names, never
+    /// lowering it, so the space numbers its next mutation after `watermark` once the operation
+    /// commits: what `restore reconcile` records once it replayed the mutations up to it
+    /// (`req1-iam-community.md` Restore and clone, "the counter continues from it").
+    fn continue_security_seq(
+        &self,
+        _applying: &Applying<'_>,
+        _space: &crate::spaces::PlaneId,
+        _watermark: SecuritySeq,
+    ) -> Result<(), String> {
+        Err("this engine keeps no security_seq".to_owned())
     }
 }
 
@@ -669,7 +713,7 @@ fn typed<T: DeserializeOwned, E>(ended: Ended) -> Result<Outcome<T>, MutationErr
 /// An engine's own stop, as the caller is told it.
 fn untyped<E>(stopped: Stopped) -> MutationError<E> {
     match stopped {
-        Stopped::RequestIdReused(detail) => MutationError::RequestIdReused(detail),
+        Stopped::IdempotencyConflict(detail) => MutationError::IdempotencyConflict(detail),
         Stopped::InFlight(detail) => MutationError::InFlight(detail),
         Stopped::AuditUnavailable(detail) => MutationError::AuditUnavailable(detail),
         Stopped::Unrecorded(detail) => MutationError::Unrecorded(detail),
@@ -687,7 +731,7 @@ impl<E: std::fmt::Display> std::fmt::Display for MutationError<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(error) => write!(f, "{error}"),
-            Self::RequestIdReused(detail) | Self::InFlight(detail) => f.write_str(detail),
+            Self::IdempotencyConflict(detail) | Self::InFlight(detail) => f.write_str(detail),
             Self::AuditUnavailable(detail) => {
                 write!(
                     f,
@@ -721,6 +765,8 @@ struct Operation {
     intent: Intent,
     end: Option<End>,
     projected: bool,
+    /// The numbers of a space's `security_seq` it took: the space's once it commits.
+    numbered: Vec<([u8; 16], SecuritySeq)>,
 }
 
 #[derive(Debug, Clone)]
@@ -733,11 +779,13 @@ enum End {
 struct State {
     operations: BTreeMap<OperationId, Operation>,
     /// The latest operation of each `(principal, request id)`.
-    requests: BTreeMap<(String, String), OperationId>,
+    requests: BTreeMap<Requested, OperationId>,
     /// Entries appended since the journal was last folded.
     appended: usize,
     /// The order the next intent gets.
     next: u64,
+    /// The last number of each space's `security_seq` a committed operation took.
+    security: BTreeMap<[u8; 16], SecuritySeq>,
 }
 
 impl State {
@@ -746,13 +794,8 @@ impl State {
     fn apply(&mut self, entry: Entry) {
         match entry {
             Entry::Intent(intent) => {
-                if let (Initiator::Principal(principal), Some(request)) =
-                    (&intent.initiator, &intent.request)
-                {
-                    self.requests.insert(
-                        (principal.clone(), request.request_id.clone()),
-                        intent.operation_id,
-                    );
+                if let Some(key) = requested(&intent.initiator, intent.request.as_ref()) {
+                    self.requests.insert(key, intent.operation_id);
                 }
                 let order = self.next;
                 self.operations
@@ -762,6 +805,7 @@ impl State {
                         intent,
                         end: None,
                         projected: false,
+                        numbered: Vec::new(),
                     });
                 self.next += 1;
             }
@@ -769,9 +813,26 @@ impl State {
                 if let Some(operation) = self.operations.get_mut(&commit.operation_id)
                     && operation.end.is_none()
                 {
+                    for (space, number) in &operation.numbered {
+                        raise(&mut self.security, *space, *number);
+                    }
                     operation.end = Some(End::Commit(commit));
                 }
             }
+            Entry::Numbered {
+                operation_id,
+                space,
+                number,
+                ..
+            } => {
+                if let Some(operation) = self.operations.get_mut(&operation_id)
+                    && operation.end.is_none()
+                    && !operation.numbered.iter().any(|(held, _)| *held == space)
+                {
+                    operation.numbered.push((space, number));
+                }
+            }
+            Entry::Counter { space, number, .. } => raise(&mut self.security, space, number),
             Entry::Failed {
                 operation_id,
                 at,
@@ -794,7 +855,15 @@ impl State {
     /// The entries that rebuild what is still live at `now`: open intents, outcomes not yet
     /// projected, and commits a retry may still ask for.
     fn live(&self, now: u64) -> Vec<Entry> {
-        let mut entries = Vec::new();
+        let mut entries: Vec<Entry> = self
+            .security
+            .iter()
+            .map(|(space, number)| Entry::Counter {
+                at: now,
+                space: *space,
+                number: *number,
+            })
+            .collect();
         let mut operations: Vec<&Operation> = self.operations.values().collect();
         operations.sort_by_key(|operation| operation.order);
         for operation in operations {
@@ -811,6 +880,17 @@ impl State {
                 continue;
             }
             entries.push(Entry::Intent(operation.intent.clone()));
+            entries.extend(
+                operation
+                    .numbered
+                    .iter()
+                    .map(|(space, number)| Entry::Numbered {
+                        operation_id: operation.intent.operation_id,
+                        at: now,
+                        space: *space,
+                        number: *number,
+                    }),
+            );
             match &operation.end {
                 Some(End::Commit(commit)) => entries.push(Entry::Commit(commit.clone())),
                 Some(End::Failed { at, reason }) => entries.push(Entry::Failed {
@@ -836,6 +916,14 @@ impl State {
             state.apply(entry);
         }
         state
+    }
+}
+
+/// Keeps `number` as the last of `space` when it is past the one held: numbers only rise.
+fn raise(security: &mut BTreeMap<[u8; 16], SecuritySeq>, space: [u8; 16], number: SecuritySeq) {
+    let held = security.entry(space).or_insert(number);
+    if number > *held {
+        *held = number;
     }
 }
 
@@ -929,7 +1017,7 @@ pub struct Mutations {
     /// Held while pending outcome records are projected, so two callers never write one twice.
     settling: Mutex<()>,
     /// The `(principal, request id)` pairs with an operation in flight.
-    in_flight: Mutex<BTreeSet<(String, String)>>,
+    in_flight: Mutex<BTreeSet<Requested>>,
     /// The operations between their intent and their answer in this process: recovery leaves
     /// them alone.
     running: Mutex<BTreeSet<OperationId>>,
@@ -950,6 +1038,9 @@ pub struct Mutations {
     drained: Condvar,
     /// The gate of each subsystem that asked for one, by name.
     subsystems: Mutex<BTreeMap<String, Subsystem>>,
+    /// Signalled whenever an operation that may hold a space's next number ends, so a security
+    /// mutation of the same space waiting for it wakes.
+    numbering: Condvar,
 }
 
 /// The backup barrier (WP-7.8, application-consistent snapshot): while it is held, every new
@@ -989,6 +1080,11 @@ impl crate::keys::ring::MaintenanceHold for BarrierView {
         BarrierView::holds(self)
     }
 }
+
+/// What a write outside the transaction is admitted past the backup barrier as
+/// ([`Engine::beside`]): never let through while a barrier holds.
+const BESIDE_DOMAIN: &str = "beside";
+const BESIDE_OPERATION: &str = "beside.write";
 
 /// The domain a backup barrier lets through: the backup's own prepare, finalize and abort.
 pub const BARRIER_DOMAIN: &str = "backup";
@@ -1089,6 +1185,29 @@ impl Engine for Mutations {
     fn quiesced(&self) -> bool {
         Mutations::quiesced(self)
     }
+
+    fn beside(&self, write: &mut dyn FnMut()) -> Result<(), String> {
+        let _admitted = self.admit(BESIDE_DOMAIN, BESIDE_OPERATION)?;
+        write();
+        Ok(())
+    }
+
+    fn security_seq(
+        &self,
+        applying: &Applying<'_>,
+        space: &crate::spaces::PlaneId,
+    ) -> Result<Option<SecuritySeq>, String> {
+        Mutations::security_seq(self, applying.operation_id(), space).map(Some)
+    }
+
+    fn continue_security_seq(
+        &self,
+        applying: &Applying<'_>,
+        space: &crate::spaces::PlaneId,
+        watermark: SecuritySeq,
+    ) -> Result<(), String> {
+        Mutations::continue_security_seq(self, applying.operation_id(), space, watermark)
+    }
 }
 
 impl std::fmt::Debug for Mutations {
@@ -1099,10 +1218,24 @@ impl std::fmt::Debug for Mutations {
     }
 }
 
-/// One operation in flight; dropping it lets the next arrival with the same pair in.
+/// What a retry is recognized by: the principal, the pair (`iss`, `sub`), and its request id
+/// (`req1-iam-community.md` Management APIs, Retry: a key is kept under the caller).
+type Requested = (String, Option<String>, String);
+
+/// The key of a principal's request; a system's is none, being no request a caller retries.
+fn requested(initiator: &Initiator, request: Option<&RequestKey>) -> Option<Requested> {
+    match (initiator, request) {
+        (Initiator::Principal { name, issuer }, Some(request)) => {
+            Some((name.clone(), issuer.clone(), request.request_id.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// One operation in flight; dropping it lets the next arrival with the same request in.
 struct InFlight<'a> {
     engine: &'a Mutations,
-    key: Option<(String, String)>,
+    key: Option<Requested>,
 }
 
 impl Drop for InFlight<'_> {
@@ -1158,6 +1291,7 @@ impl Mutations {
             intents: Mutex::new(RecentIntents::default()),
             drained: Condvar::new(),
             subsystems: Mutex::new(BTreeMap::new()),
+            numbering: Condvar::new(),
         };
         {
             let mut state = engine.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1517,12 +1651,7 @@ impl Mutations {
         check: &mut dyn FnMut() -> bool,
         apply: &mut dyn FnMut(&Applying<'_>) -> Result<AppliedBytes, Declined>,
     ) -> Result<Ended, Stopped> {
-        let key = match (&begin.initiator, &begin.request) {
-            (Initiator::Principal(principal), Some(request)) => {
-                Some((principal.clone(), request.request_id.clone()))
-            }
-            _ => None,
-        };
+        let key = requested(&begin.initiator, begin.request.as_ref());
         let _in_flight = self.take(key.clone())?;
         if let Some(key) = &key
             && let Some(answer) = self.lookup(key, &begin)?
@@ -1573,7 +1702,7 @@ impl Mutations {
         crash::point("mutation.intent_written");
 
         // 3: its audit record.
-        match self.project_phase(&intent, AuditPhase::Intent, None) {
+        match self.project_phase(&intent, AuditPhase::Intent, None, None) {
             Ok(Some(recorded)) => self
                 .intents
                 .lock()
@@ -1644,12 +1773,7 @@ impl Mutations {
 
     /// The lookup of [`Mutations::replayed`], as [`Engine::replayed_bytes`] asks it.
     fn replayed_protocol(&self, begin: &Begin) -> Result<Option<Ended>, Stopped> {
-        let key = match (&begin.initiator, &begin.request) {
-            (Initiator::Principal(principal), Some(request)) => {
-                Some((principal.clone(), request.request_id.clone()))
-            }
-            _ => None,
-        };
+        let key = requested(&begin.initiator, begin.request.as_ref());
         let _in_flight = self.take(key.clone())?;
         let Some(key) = &key else {
             return Ok(None);
@@ -1663,7 +1787,7 @@ impl Mutations {
     }
 
     /// Takes `(principal, request id)` for one operation, or refuses a second arrival.
-    fn take(&self, key: Option<(String, String)>) -> Result<InFlight<'_>, Stopped> {
+    fn take(&self, key: Option<Requested>) -> Result<InFlight<'_>, Stopped> {
         if let Some(key) = &key {
             let mut in_flight = self
                 .in_flight
@@ -1671,7 +1795,7 @@ impl Mutations {
                 .unwrap_or_else(PoisonError::into_inner);
             if !in_flight.insert(key.clone()) {
                 return Err(Stopped::InFlight(
-                    "a mutation with this request id is in flight; retry once it has answered",
+                    "a mutation with this idempotency key is in flight; retry once it has answered",
                 ));
             }
         }
@@ -1679,7 +1803,7 @@ impl Mutations {
     }
 
     /// The answer a retry of `key` learns, when the window holds one.
-    fn lookup(&self, key: &(String, String), begin: &Begin) -> Result<Option<Ended>, Stopped> {
+    fn lookup(&self, key: &Requested, begin: &Begin) -> Result<Option<Ended>, Stopped> {
         let now = self.time.now_secs();
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(operation) = state
@@ -1701,8 +1825,8 @@ impl Mutations {
             Some(End::Commit(commit)) if commit.at.saturating_add(WINDOW.as_secs()) < now => {
                 Ok(None)
             }
-            _ if !same => Err(Stopped::RequestIdReused(
-                "this request id was already used for a different mutation inside the replay window",
+            _ if !same => Err(Stopped::IdempotencyConflict(
+                "this idempotency key was already used for another request inside its 24 hours",
             )),
             Some(End::Commit(commit)) => match &commit.result {
                 Some(bytes) => Ok(Some(Ended::Replayed(bytes.clone()))),
@@ -1713,8 +1837,8 @@ impl Mutations {
                 })),
             },
             None => Err(Stopped::Unrecorded(
-                "an earlier attempt with this request id may have been applied and is unresolved \
-                 until the next start"
+                "an earlier attempt with this idempotency key may have been applied and is \
+                 unresolved until the next start"
                     .to_owned(),
             )),
         }
@@ -1753,7 +1877,8 @@ impl Mutations {
             self.report();
             return Err(Halt::Journal(reason));
         }
-        let pending: Vec<(Intent, End)> = {
+        type Numbered = Vec<([u8; 16], SecuritySeq)>;
+        let pending: Vec<(Intent, End, Numbered)> = {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             state
                 .operations
@@ -1763,12 +1888,12 @@ impl Mutations {
                     operation
                         .end
                         .clone()
-                        .map(|end| (operation.intent.clone(), end))
+                        .map(|end| (operation.intent.clone(), end, operation.numbered.clone()))
                 })
                 .collect()
         };
         let mut outcome = Ok(());
-        for (intent, end) in pending {
+        for (intent, end, numbered) in pending {
             let (phase, target) = match &end {
                 End::Commit(commit) if commit.reconciled => {
                     (AuditPhase::Reconciled, commit.target.clone())
@@ -1776,7 +1901,12 @@ impl Mutations {
                 End::Commit(commit) => (AuditPhase::Applied, commit.target.clone()),
                 End::Failed { .. } => (AuditPhase::Failed, intent.target.clone()),
             };
-            if let Err(error) = self.project_phase(&intent, phase, target.as_deref()) {
+            // A committed security mutation's outcome record carries the number its space gave it.
+            let numbered = match phase {
+                AuditPhase::Applied | AuditPhase::Reconciled => numbered.first().copied(),
+                AuditPhase::Intent | AuditPhase::Failed => None,
+            };
+            if let Err(error) = self.project_phase(&intent, phase, target.as_deref(), numbered) {
                 outcome = Err(Halt::Audit(error));
                 break;
             }
@@ -1809,12 +1939,14 @@ impl Mutations {
         intent: &Intent,
         phase: AuditPhase,
         target: Option<&str>,
+        numbered: Option<([u8; 16], SecuritySeq)>,
     ) -> Result<Option<crate::audit::Recorded>, String> {
         let subject = match &intent.initiator {
-            Initiator::Principal(name) => Subject::Principal(name),
+            Initiator::Principal { name, .. } => Subject::Principal(name),
             Initiator::System(name) => Subject::System(name),
         };
         let mut event = AuditEvent::new(&intent.action, subject)
+            .issued_by(intent.initiator.issuer())
             .in_operation(intent.operation_id.as_bytes(), phase)
             .with_outcome(match phase {
                 AuditPhase::Failed => AuditOutcome::Failed,
@@ -1824,6 +1956,42 @@ impl Mutations {
             });
         if let Some(target) = target.or(intent.target.as_deref()) {
             event = event.on(target);
+        }
+        // Kept in the trails of the space whose domain applies it, when the domain is a space's
+        // own: the records of two Planes of one kind never meet in one trail.
+        if let Some(space) = crate::spaces::qualified_space(&intent.domain) {
+            event = event.in_space(*space.as_bytes());
+        }
+        // Its outcome record carries the number when the action keeps it there: a Plane that
+        // records its security mutation whole in a record of its own carries it in that one.
+        let numbered = numbered.filter(|_| {
+            crate::audit::REGISTRY.iter().any(|schema| {
+                schema.action == intent.action
+                    && schema
+                        .facts
+                        .iter()
+                        .any(|(fact, _)| *fact == "security_number")
+                    && schema.facts.iter().any(|(fact, _)| *fact == "plane_id")
+            })
+        });
+        let space =
+            numbered.map(|(space, _)| crate::spaces::PlaneId::from_bytes(space).to_string());
+        let facts: Vec<(&str, permguard_core::audit::Fact<'_>)> = match (&space, numbered) {
+            (Some(space), Some((_, number))) => vec![
+                ("plane_id", permguard_core::audit::Fact::Text(space)),
+                (
+                    "security_epoch",
+                    permguard_core::audit::Fact::Uint(number.epoch()),
+                ),
+                (
+                    "security_number",
+                    permguard_core::audit::Fact::Uint(number.number()),
+                ),
+            ],
+            _ => Vec::new(),
+        };
+        if !facts.is_empty() {
+            event = event.with_facts(&facts);
         }
         self.projection.project_recorded(&event)
     }
@@ -1835,18 +2003,22 @@ impl Mutations {
         self.intents
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .by_operation
             .get(operation_id)
-            .cloned()
     }
 
     /// Appends `entry`, flushed, and folds it into the state; folds the journal into the
     /// snapshot once it has grown.
     fn append(&self, entry: Entry) -> Result<(), StorageError> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        self.append_to(&mut state, entry)
+    }
+
+    /// [`Mutations::append`] under the hold of the state its caller has.
+    fn append_to(&self, state: &mut State, entry: Entry) -> Result<(), StorageError> {
         let bytes = entry
             .encode()
             .map_err(|error| StorageError::Corruption(error.to_string()))?;
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let ends = matches!(entry, Entry::Commit(_) | Entry::Failed { .. });
         let mut stopped = self.stopped.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(reason) = stopped.as_ref() {
             return Err(StorageError::Refused(reason.clone()));
@@ -1866,9 +2038,12 @@ impl Mutations {
         drop(stopped);
         state.apply(entry);
         state.appended += 1;
+        if ends {
+            self.numbering.notify_all();
+        }
         if state.appended >= self.compact_after {
             // A failed fold leaves the journal as it was, which is still the truth.
-            if let Err(error) = self.compact(&mut state) {
+            if let Err(error) = self.compact(state) {
                 tracing::warn!(
                     event.name = "host.mutations_compaction_failed",
                     component = "host",
@@ -1877,6 +2052,131 @@ impl Mutations {
                 );
             }
         }
+        Ok(())
+    }
+
+    /// The last number of `space`'s `security_seq` a committed operation took: what a copy of the
+    /// space onto another backend continues from.
+    pub fn last_security_seq(&self, space: &crate::spaces::PlaneId) -> Option<SecuritySeq> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .security
+            .get(space.as_bytes())
+            .copied()
+    }
+
+    /// The next number of `space`'s `security_seq` for `operation_id`, an operation this engine is
+    /// applying (`req1-iam-community.md` Restore and clone): durable in the journal before it is
+    /// answered, the space's once the operation commits and taken by no one if it fails, so a
+    /// mutation rolled back takes no number. An operation asks once per space and gets the same
+    /// number again: one mutation, one number. The security mutations of one space take their
+    /// numbers one at a time, in the order they commit: a second waits for the first to end, and
+    /// one an earlier crash or an uncertain write left open stops every other until the next
+    /// start resolves it.
+    pub fn security_seq(
+        &self,
+        operation_id: OperationId,
+        space: &crate::spaces::PlaneId,
+    ) -> Result<SecuritySeq, String> {
+        let space = *space.as_bytes();
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let Some(operation) = state.operations.get(&operation_id) else {
+                return Err("no operation of this engine is being applied".to_owned());
+            };
+            if let Some((_, number)) = operation.numbered.iter().find(|(held, _)| *held == space) {
+                return Ok(*number);
+            }
+            let holder = state
+                .operations
+                .values()
+                .find(|other| {
+                    other.end.is_none()
+                        && other.intent.operation_id != operation_id
+                        && other.numbered.iter().any(|(held, _)| *held == space)
+                })
+                .map(|other| other.intent.operation_id);
+            let Some(holder) = holder else { break };
+            let running = self
+                .running
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&holder);
+            if !running {
+                return Err(format!(
+                    "the security mutation {holder} of this space was left open by an uncertain \
+                     write; the next start resolves it before the space numbers another"
+                ));
+            }
+            state = self
+                .numbering
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        let number = match state.security.get(&space) {
+            None => SecuritySeq::FIRST,
+            Some(last) => last
+                .next()
+                .ok_or_else(|| "the space's security_seq is spent".to_owned())?,
+        };
+        let at = self.time.now_secs();
+        self.append_to(
+            &mut state,
+            Entry::Numbered {
+                operation_id,
+                at,
+                space,
+                number,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        crash::point("mutation.numbered");
+        Ok(number)
+    }
+
+    /// Raises `space`'s `security_seq` to `watermark` in `operation_id`, an operation this engine is
+    /// applying, never lowering it: journalled as the operation's number of the space, the
+    /// space's once it commits, so the next mutation takes the number after `watermark`. An
+    /// operation that numbered the space already, or a space numbered by another operation in
+    /// flight, is refused: reconcile runs offline, alone.
+    pub fn continue_security_seq(
+        &self,
+        operation_id: OperationId,
+        space: &crate::spaces::PlaneId,
+        watermark: SecuritySeq,
+    ) -> Result<(), String> {
+        let space = *space.as_bytes();
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(operation) = state.operations.get(&operation_id) else {
+            return Err("no operation of this engine is being applied".to_owned());
+        };
+        if operation.numbered.iter().any(|(held, _)| *held == space)
+            || state.operations.values().any(|other| {
+                other.end.is_none() && other.numbered.iter().any(|(held, _)| *held == space)
+            })
+        {
+            return Err("the space's security_seq is being raised by another operation".to_owned());
+        }
+        if state
+            .security
+            .get(&space)
+            .is_some_and(|held| *held >= watermark)
+        {
+            return Ok(());
+        }
+        let at = self.time.now_secs();
+        self.append_to(
+            &mut state,
+            Entry::Numbered {
+                operation_id,
+                at,
+                space,
+                number: watermark,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        crash::point("mutation.numbered");
         Ok(())
     }
 

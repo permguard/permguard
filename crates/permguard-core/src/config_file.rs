@@ -5,8 +5,7 @@
 //!
 //! The binary never looks for a configuration file on its own. The path always arrives as the
 //! positional argument of the invocation, so a container or orchestrator supplies its own default
-//! through the command it runs. The file may in turn name a directory of one-realm files
-//! (`realms_from`); those are read here too, as part of loading the file that named them.
+//! through the command it runs.
 //!
 //! Sections this crate does not know about are kept, not rejected: a build that adds capabilities
 //! claims its own sections by name and reads them back with [`ConfigFile::section`]. Whatever nobody
@@ -14,7 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -22,22 +21,19 @@ use serde_norway::Value;
 
 use crate::config::experimental_setting_key;
 use crate::config::{
-    DEFAULT_TELEMETRY_ADDR, SETTING_ADMIN_ADDR, SETTING_ADMIN_ADVERTISED_URL, SETTING_ADMIN_ALLOW,
-    SETTING_ADMIN_PEER_SESSIONS, SETTING_ADMIN_TLS_CERT, SETTING_ADMIN_TLS_CLIENT_AUTH,
-    SETTING_ADMIN_TLS_CLIENT_CA, SETTING_ADMIN_TLS_CRL, SETTING_ADMIN_TLS_KEY,
-    SETTING_ADMIN_TLS_MIN_VERSION, SETTING_ASSURANCE_ADDED_CONTROLS, SETTING_ASSURANCE_PROFILE,
-    SETTING_AUDIT_CHECKPOINTS_MAX_LAG, SETTING_AUDIT_DIRECTORY, SETTING_AUDIT_PSEUDONYM_ENABLED,
+    DEFAULT_TELEMETRY_ADDR, SETTING_ADMIN_ADDR, SETTING_ADMIN_PEER_SESSIONS,
+    SETTING_ADMIN_PUBLIC_URL, SETTING_ADMIN_TLS_CERT, SETTING_ADMIN_TLS_CLIENT_AUTH,
+    SETTING_ADMIN_TLS_KEY, SETTING_ADMIN_TLS_MIN_VERSION, SETTING_ASSURANCE_ADDED_CONTROLS,
+    SETTING_ASSURANCE_PROFILE, SETTING_AUDIT_CHECKPOINTS_MAX_LAG, SETTING_AUDIT_PSEUDONYM_ENABLED,
     SETTING_AUDIT_PSEUDONYM_KEY_REF, SETTING_AUDIT_PSEUDONYM_KEY_VERSION, SETTING_AUDIT_REFUSALS,
-    SETTING_AUDIT_RETENTION, SETTING_AUDIT_RETENTION_SECURITY, SETTING_AUDIT_SINK,
-    SETTING_AUTOGENERATE, SETTING_BACKUP_DESTRUCTION, SETTING_BACKUP_ENCRYPTION_PROFILE,
-    SETTING_BACKUP_RECOVERY_KEY, SETTING_BACKUP_RECOVERY_KEY_ID, SETTING_BACKUP_RETENTION,
-    SETTING_DEVELOPMENT_MODE, SETTING_DUAL_CONTROL_APPROVAL_TTL,
+    SETTING_AUDIT_RETENTION, SETTING_AUDIT_RETENTION_SECURITY, SETTING_AUDIT_SHIP_MAX_LAG,
+    SETTING_AUDIT_SINK, SETTING_AUTOGENERATE, SETTING_BACKUP_DESTRUCTION,
+    SETTING_BACKUP_ENCRYPTION_PROFILE, SETTING_BACKUP_RECOVERY_KEY, SETTING_BACKUP_RECOVERY_KEY_ID,
+    SETTING_BACKUP_RETENTION, SETTING_DEVELOPMENT_MODE, SETTING_DUAL_CONTROL_APPROVAL_TTL,
     SETTING_HOST_COORDINATOR_ENDPOINTS, SETTING_HOST_IDENTITY_SUITE, SETTING_HOST_IDENTITY_WITNESS,
-    SETTING_HOST_IDENTITY_WITNESS_FILE, SETTING_HOST_JOIN_GROUPS,
-    SETTING_HOST_JOIN_INVITATION_FILE, SETTING_HOST_JOIN_NAME, SETTING_HOST_JOIN_PIN_FINGERPRINT,
-    SETTING_HOST_PEERS, SETTING_ISSUER, SETTING_KEYS_CUSTODY, SETTING_KEYS_DIRECTORY,
-    SETTING_KEYS_ENABLED, SETTING_KEYS_IDENTITY_CUSTODY, SETTING_KEYS_KEK_PROVIDER,
-    SETTING_KEYS_KEK_REF, SETTING_KEYS_KEK_VERSION, SETTING_KEYS_KMS_ADDRESS, SETTING_KEYS_KMS_CA,
+    SETTING_HOST_IDENTITY_WITNESS_FILE, SETTING_ISSUER, SETTING_KEYS_CUSTODY, SETTING_KEYS_ENABLED,
+    SETTING_KEYS_IDENTITY_CUSTODY, SETTING_KEYS_KEK_PROVIDER, SETTING_KEYS_KEK_REF,
+    SETTING_KEYS_KEK_VERSION, SETTING_KEYS_KMS_ADDRESS, SETTING_KEYS_KMS_CA,
     SETTING_KEYS_KMS_MOUNT, SETTING_KEYS_KMS_TOKEN_REF, SETTING_KEYS_MAINTENANCE_INTERVAL,
     SETTING_KEYS_OPERATIONS_CUSTODY, SETTING_KEYS_PKCS11_MODULE, SETTING_KEYS_PKCS11_PIN_REF,
     SETTING_KEYS_PKCS11_TOKEN_LABEL, SETTING_KEYS_PREVIOUS_KEK_REF,
@@ -55,26 +51,30 @@ use crate::config::{
     SETTING_OTEL_ENABLED, SETTING_OTEL_ENDPOINT, SETTING_OTEL_SAMPLE_RATE,
     SETTING_PUBLIC_DISCLOSE_BUILD, SETTING_PUBLIC_ERROR_DETAIL, SETTING_PUBLIC_GRPC_ADDR,
     SETTING_PUBLIC_GRPC_ENABLED, SETTING_PUBLIC_HTTP_ADDR, SETTING_PUBLIC_HTTP_ENABLED,
-    SETTING_PUBLIC_PATH_PREFIX, SETTING_PUBLIC_TLS_ALLOW, SETTING_PUBLIC_TLS_CERT,
-    SETTING_PUBLIC_TLS_CLIENT_AUTH, SETTING_PUBLIC_TLS_CLIENT_CA, SETTING_PUBLIC_TLS_CRL,
+    SETTING_PUBLIC_PATH_PREFIX, SETTING_PUBLIC_TLS_CERT, SETTING_PUBLIC_TLS_CLIENT_AUTH,
     SETTING_PUBLIC_TLS_KEY, SETTING_PUBLIC_TLS_MIN_VERSION, SETTING_PUBLIC_TLS_TERMINATED_UPSTREAM,
     SETTING_PUBLIC_TRUSTED_PROXIES, SETTING_SECRETS_COORDINATOR_ROOT_REF,
     SETTING_SECRETS_DIRECTORY, SETTING_SECRETS_ENV_PREFIX, SETTING_SECRETS_PROVIDER,
     SETTING_SECRETS_ZONE_KEY_VERSION, SETTING_SHUTDOWN_DEREGISTER_DELAY,
     SETTING_SHUTDOWN_DRAIN_TIMEOUT, SETTING_SHUTDOWN_RECOVER_DRAIN, SETTING_SHUTDOWN_TIMEOUT,
     SETTING_STREAM_ACKNOWLEDGED_RETENTION, SETTING_STREAM_CURSOR_TTL, SETTING_STREAM_SHIP_LINGER,
-    SETTING_TELEMETRY_ADDR, SETTING_TELEMETRY_ADVERTISED_URL, SETTING_TELEMETRY_TLS_CERT,
+    SETTING_TELEMETRY_ADDR, SETTING_TELEMETRY_PUBLIC_URL, SETTING_TELEMETRY_TLS_CERT,
     SETTING_TELEMETRY_TLS_KEY, SETTING_TELEMETRY_TLS_MIN_VERSION, SETTING_TIME_MAX_CLOCK_SKEW,
     SETTING_TLS_RELOAD, SETTING_TLS_RELOAD_INTERVAL, SETTING_WORKING_DIR,
 };
-use crate::realm::{
-    ClaimMapping, ExchangeProfileClaims, ExchangeProfileConfig, ExchangeProfilePrivileges,
-    ExchangeProfileSource, ExchangeTokenValidation, PrivilegeEmit, PrivilegeRule, RealmInput,
-    TrustedAttesterConfig,
+use crate::config::{
+    HOST_ATTESTATION, SETTING_AUDIT_CHECKPOINT_INTERVAL, SETTING_AUDIT_HOST_DEAD_AFTER,
+    SETTING_AUDIT_QUARANTINE_HOST_QUOTA, SETTING_AUDIT_QUARANTINE_QUOTA,
+    SETTING_AUDIT_QUARANTINE_RETENTION, SETTING_AUDIT_SHIP_INTERVAL, SETTING_DPOP_JTI_CACHE,
+    SETTING_DPOP_JTI_PER_PRINCIPAL, SETTING_DPOP_NONCE_LIFETIME, SETTING_INVENTORY_HOST_DEAD_AFTER,
+    SETTING_INVENTORY_REPORT_INTERVAL, SETTING_PEER_ADDR, SETTING_PEER_PUBLIC_URL,
+    SETTING_PLATFORM_ANCHOR, SETTING_PLATFORM_IDENTIFIER, SETTING_PLATFORM_REFRESH,
+    SETTING_PLATFORM_URL, SETTING_REVOCATION_MAX_STALENESS, SETTING_REVOCATION_REFRESH,
+    SETTING_TENANTS_FENCE_ACK_TIMEOUT,
 };
 
 /// The section names this crate parses into typed settings.
-const KNOWN_SECTIONS: [&str; 13] = [
+const KNOWN_SECTIONS: [&str; 21] = [
     "public",
     "host",
     "telemetry",
@@ -88,6 +88,14 @@ const KNOWN_SECTIONS: [&str; 13] = [
     "operations",
     "notp",
     "experimental",
+    "platform",
+    "attestation",
+    "peer",
+    "revocation",
+    "dpop",
+    "tenants",
+    "audit",
+    "inventory",
 ];
 
 /// The parsed contents of a Permguard configuration file.
@@ -128,7 +136,7 @@ pub struct ConfigFile {
     #[serde(default)]
     membership: MembershipSection,
     /// The record-keeping subsystem — the keys that seal a trail, the trail itself, and the secret
-    /// that pseudonymises it. These are the server's own, and the defaults every realm inherits.
+    /// that pseudonymises it: the server's own.
     #[serde(default)]
     operations: OperationsSection,
     /// The NOTP transfer bounds of the git-like store the control plane serves.
@@ -140,26 +148,39 @@ pub struct ConfigFile {
     /// deployment can see everything it has opted into at once.
     #[serde(default)]
     experimental: ExperimentalSection,
+    /// The partition's Platform Plane, the one every space of this Host reads (target).
+    #[serde(default)]
+    platform: PlatformSection,
+    /// The Host's own attestation (target).
+    #[serde(default)]
+    attestation: crate::attestation::AttestationSection,
+    /// The Host's Peer API listener (target).
+    #[serde(default)]
+    peer: PeerSection,
+    /// How fresh the status lists and keys a Plane holds stay (target).
+    #[serde(default)]
+    revocation: RevocationSection,
+    /// The DPoP proofs a replica accepts on its TLS listeners (target).
+    #[serde(default)]
+    dpop: DpopSection,
+    /// A Control Plane's tenant fences (target).
+    #[serde(default)]
+    tenants: TenantsSection,
+    /// Shipping to the Audit Plane, and the Audit Plane's own bounds (target).
+    #[serde(default)]
+    audit: AuditPlaneSection,
+    /// Reporting to the Inventory Plane, and the Inventory Plane's own bounds (target).
+    #[serde(default)]
+    inventory: InventoryPlaneSection,
     /// The Host's storage volume: what the operator declares about it, the qualified tuples, the
-    /// compatibility mode and the safety floors. Structured, so carried from the file only, like
-    /// `realms`; read with [`ConfigFile::volume`].
+    /// compatibility mode and the safety floors. Structured, so carried from the file only; read
+    /// with [`ConfigFile::volume`].
     #[serde(default)]
     storage: StorageSection,
     /// The service objectives the deployment declares (TS-5): structured, carried from the file
     /// only, read with [`ConfigFile::objectives`].
     #[serde(default)]
     objectives: crate::objectives::ObjectivesSection,
-    /// The issuers this deployment hosts. A list, not a flat setting, so it is carried as structured
-    /// configuration rather than through the layered key/value pipeline — realms come from the file
-    /// (and, later, a database), never from a single environment variable.
-    #[serde(default)]
-    realms: Vec<RealmSection>,
-    /// A directory of one-realm files, loaded after the list above. File-only for the same reason
-    /// `realms` is: which issuers exist is structured configuration, never an environment variable.
-    /// The path resolves against this file's own directory — realm files are configuration, and they
-    /// travel with the file that names them.
-    #[serde(default, alias = "realmsFrom")]
-    realms_from: Option<String>,
     /// Sections outside the typed ones, kept verbatim for whoever claims them.
     #[serde(flatten)]
     sections: BTreeMap<String, Value>,
@@ -313,291 +334,6 @@ struct FloorsSection {
     maintenance_inodes: Option<String>,
 }
 
-/// One realm as the file declares it, before resolution.
-///
-/// `name` has no default: a realm without a name is a realm nothing can be routed to, and serde
-/// refuses the file rather than inventing one. Every other field — and every nested block — is
-/// optional: what a realm does not state, it inherits from the server. The blocks mirror the
-/// server's own sections, so a realm overriding its rotation reads exactly like the server setting it.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RealmSection {
-    name: String,
-    /// How long the PIC Tokens this realm issues stay valid, e.g. `1h`, `30m`.
-    #[serde(default, alias = "tokenLifetime")]
-    token_lifetime: Option<String>,
-    /// Which expiration wins at OAuth-to-PIC initialization: `later`, `pic`, or `oauth`.
-    #[serde(default, alias = "tokenInitialExpiryPolicy")]
-    token_initial_expiry_policy: Option<String>,
-    /// How long cached IdP/attester JWKS remain usable after refresh starts failing.
-    #[serde(default, alias = "keyCacheStaleFor")]
-    key_cache_stale_for: Option<String>,
-    /// Which algorithm this realm signs with: `EdDSA` (default) or `ES256`.
-    #[serde(default, alias = "tokenSigningAlgorithm")]
-    token_signing_algorithm: Option<String>,
-    #[serde(default)]
-    issuer: Option<String>,
-    /// Whether this realm appears in the server's public catalogue. Absent means no.
-    #[serde(default)]
-    listed: Option<String>,
-    /// The realm's token-signing keys — what it signs the tokens it issues with. Its own ring.
-    #[serde(default)]
-    keys: RealmKeysSection,
-    /// The realm's override of the shared `operations` block: the keys that seal its trail, the trail
-    /// itself, and its pseudonymisation. Any field absent inherits the server's `operations`.
-    #[serde(default)]
-    operations: RealmOperationsSection,
-    /// Realm-scoped OAuth/PIC Exchange Profiles. Each realm owns its own mappings.
-    #[serde(default)]
-    exchange_profiles: Vec<ExchangeProfileSection>,
-    /// Realm-scoped trusted Proof-of-Relationship attestation issuers.
-    #[serde(default)]
-    attesters: Vec<TrustedAttesterSection>,
-}
-
-/// One Exchange Profile exactly as the file declares it.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ExchangeProfileSection {
-    id: String,
-    source: ExchangeProfileSourceSection,
-    claims: ExchangeProfileClaimsSection,
-    privileges: ExchangeProfilePrivilegesSection,
-    #[serde(default, alias = "onUnmatchedScope")]
-    on_unmatched_scope: Option<String>,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ExchangeProfileSourceSection {
-    #[serde(alias = "tokenType")]
-    token_type: String,
-    format: String,
-    issuer: String,
-    /// Optional: where to reach the provider's discovery document when that address differs from
-    /// the issuer identity.
-    #[serde(default, alias = "discoveryUrl")]
-    discovery_url: Option<String>,
-    audience: String,
-    #[serde(default)]
-    validation: ExchangeTokenValidationSection,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ExchangeTokenValidationSection {
-    #[serde(default, alias = "allowedAlgorithms")]
-    allowed_algorithms: Vec<String>,
-    #[serde(default, alias = "requireExpiration")]
-    require_expiration: Option<bool>,
-    #[serde(default, alias = "requireTokenType")]
-    require_token_type: Option<String>,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ExchangeProfileClaimsSection {
-    #[serde(default)]
-    identity_context: BTreeMap<String, ClaimMappingSection>,
-    scopes: ClaimMappingSection,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ClaimMappingSection {
-    #[serde(default)]
-    from: Option<String>,
-    #[serde(default)]
-    value: Option<String>,
-    #[serde(default, rename = "type")]
-    value_type: Option<String>,
-    #[serde(default)]
-    encoding: Option<String>,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ExchangeProfilePrivilegesSection {
-    source: String,
-    #[serde(default)]
-    rules: Vec<PrivilegeRuleSection>,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PrivilegeRuleSection {
-    name: String,
-    priority: i32,
-    pattern: String,
-    emit: PrivilegeEmitSection,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PrivilegeEmitSection {
-    scope: String,
-    operation: String,
-    #[serde(alias = "resourceType")]
-    resource_type: String,
-    #[serde(alias = "resourceId")]
-    resource_id: String,
-}
-
-/// One trusted attestation issuer exactly as the file declares it.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TrustedAttesterSection {
-    id: String,
-    issuer: String,
-    jwks_uri: String,
-    #[serde(default)]
-    proof_types: Vec<String>,
-    #[serde(default)]
-    formats: Vec<String>,
-}
-
-impl TrustedAttesterSection {
-    fn to_input(&self) -> TrustedAttesterConfig {
-        TrustedAttesterConfig {
-            id: self.id.clone(),
-            issuer: self.issuer.clone(),
-            jwks_uri: self.jwks_uri.clone(),
-            proof_types: self.proof_types.clone(),
-            formats: self.formats.clone(),
-        }
-    }
-}
-
-impl ExchangeProfileSection {
-    fn to_input(&self) -> ExchangeProfileConfig {
-        ExchangeProfileConfig {
-            id: self.id.clone(),
-            source: ExchangeProfileSource {
-                token_type: self.source.token_type.clone(),
-                format: self.source.format.clone(),
-                issuer: self.source.issuer.clone(),
-                discovery_url: self.source.discovery_url.clone(),
-                audience: self.source.audience.clone(),
-                validation: ExchangeTokenValidation {
-                    allowed_algorithms: self.source.validation.allowed_algorithms.clone(),
-                    require_expiration: self.source.validation.require_expiration.unwrap_or(false),
-                    require_token_type: self.source.validation.require_token_type.clone(),
-                },
-            },
-            claims: ExchangeProfileClaims {
-                identity_context: self
-                    .claims
-                    .identity_context
-                    .iter()
-                    .map(|(key, mapping)| (key.clone(), mapping.to_input()))
-                    .collect(),
-                scopes: self.claims.scopes.to_input(),
-            },
-            privileges: ExchangeProfilePrivileges {
-                source: self.privileges.source.clone(),
-                rules: self
-                    .privileges
-                    .rules
-                    .iter()
-                    .map(PrivilegeRuleSection::to_input)
-                    .collect(),
-            },
-            on_unmatched_scope: self
-                .on_unmatched_scope
-                .clone()
-                .unwrap_or_else(|| "reject".to_owned()),
-        }
-    }
-}
-
-impl ClaimMappingSection {
-    fn to_input(&self) -> ClaimMapping {
-        ClaimMapping {
-            from: self.from.clone(),
-            value: self.value.clone(),
-            value_type: self.value_type.clone(),
-            encoding: self.encoding.clone(),
-        }
-    }
-}
-
-impl PrivilegeRuleSection {
-    fn to_input(&self) -> PrivilegeRule {
-        PrivilegeRule {
-            name: self.name.clone(),
-            priority: self.priority,
-            pattern: self.pattern.clone(),
-            emit: PrivilegeEmit {
-                scope: self.emit.scope.clone(),
-                operation: self.emit.operation.clone(),
-                resource_type: self.emit.resource_type.clone(),
-                resource_id: self.emit.resource_id.clone(),
-            },
-        }
-    }
-}
-
-/// A realm's override of the shared `operations` block. Each sub-block mirrors the server's, so a
-/// realm overriding its audit retention reads exactly like the server setting it.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RealmOperationsSection {
-    #[serde(default)]
-    keys: RealmKeysSection,
-    #[serde(default)]
-    audit: RealmAuditSection,
-    #[serde(default)]
-    secrets: RealmSecretsSection,
-}
-
-/// A realm's override of the signing-key lifecycle. Any field absent inherits the server's.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RealmKeysSection {
-    #[serde(default)]
-    enabled: Option<String>,
-    #[serde(default)]
-    publish_ahead: Option<String>,
-    #[serde(default)]
-    rotate_every: Option<String>,
-    #[serde(default)]
-    retain: Option<String>,
-}
-
-/// A realm's override of its audit trail. Any field absent inherits the server's.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RealmAuditSection {
-    #[serde(default)]
-    sink: Option<String>,
-    #[serde(default)]
-    retention: Option<String>,
-    #[serde(default)]
-    pseudonym: RealmPseudonymSection,
-}
-
-/// A realm's override of how audit subjects are pseudonymised.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RealmPseudonymSection {
-    #[serde(default)]
-    enabled: Option<String>,
-    #[serde(default)]
-    key_ref: Option<String>,
-    #[serde(default)]
-    key_version: Option<String>,
-}
-
-/// A realm's override of where its secrets come from. Any field absent inherits the server's.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RealmSecretsSection {
-    #[serde(default)]
-    provider: Option<String>,
-    #[serde(default)]
-    env_prefix: Option<String>,
-}
-
 /// Listener addresses for the user-facing public surface.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -613,9 +349,8 @@ struct PublicSection {
     /// How much an error says about the inside: `full` or `minimal`. Unset, development mode decides.
     #[serde(default)]
     error_detail: Option<String>,
-    /// The public URL this deployment is reached at. Stated, never inferred from a proxy header. It
-    /// is the base a realm's `issuer` defaults to (`{url}/realms/<name>`) and, when it carries
-    /// a path, what the surface's mount prefix is derived from. The server issues nothing, so this is
+    /// The public URL this deployment is reached at. Stated, never inferred from a proxy header.
+    /// When it carries a path, it is what the surface's mount prefix is derived from. The server issues nothing, so this is
     /// a public *address*, not a token issuer.
     #[serde(default)]
     url: Option<String>,
@@ -684,30 +419,19 @@ impl EndpointValue {
 
 /// The certificate a surface presents, and whether it demands one back.
 ///
-/// `client_ca` is the line that turns TLS into mTLS. It is offered on the surfaces where a client has
-/// an identity to present, and left out of the telemetry section entirely: a scrape and a kubelet
-/// probe have none.
+/// `client_auth: attestation` is the line that turns TLS into mTLS (`req1-iam-community.md`
+/// Configure a listener). It is offered on the surfaces where a client has a key to prove, and left
+/// out of the telemetry section entirely: a scrape and a kubelet probe have none.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TlsSection {
     #[serde(default)]
     cert: Option<String>,
-    /// Who, of everybody `client_ca` signed, this surface answers. One entry per line-item:
-    /// `cn:name`, `dn:subject`, or `sha256:<hex>`. Read on the public surface; the administrative
-    /// one has `admin.allow`, and telemetry cannot demand certificates at all.
-    #[serde(default)]
-    allow: Option<Vec<String>>,
     #[serde(default)]
     key: Option<String>,
-    #[serde(default)]
-    client_ca: Option<String>,
-    /// `required` (the default) or `optional`: a connection without a client certificate admitted,
-    /// its requests authenticated by a bearer token (WP-8.1).
+    /// `none` (TLS, the default) or `attestation` (mTLS).
     #[serde(default)]
     client_auth: Option<String>,
-    /// The list the authority publishes of certificates it has taken back.
-    #[serde(default)]
-    crl: Option<String>,
     #[serde(default)]
     min_version: Option<String>,
     /// An ingress or a mesh sidecar terminates TLS in front of the surface (WP-2.11): read on the
@@ -768,8 +492,7 @@ struct LimitsSection {
 
 /// The record-keeping subsystem: the ring that seals a trail, the trail, and the pseudonym secret.
 ///
-/// One block at the top level is the server's own and the default every realm inherits; a realm's
-/// `operations` override has the same shape.
+/// One block at the top level, the server's own.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OperationsSection {
@@ -842,8 +565,6 @@ struct StreamsSection {
 struct KeysSection {
     #[serde(default)]
     enabled: Option<String>,
-    #[serde(default)]
-    directory: Option<String>,
     #[serde(default)]
     publish_ahead: Option<String>,
     #[serde(default)]
@@ -948,14 +669,6 @@ struct IdentitySection {
     witness_file: Option<String>,
 }
 
-/// One `host.peers[]` entry (WP-2.3): a peer Host pinned by its first identity fingerprint.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PeerPinSection {
-    host_id: String,
-    fingerprint: String,
-}
-
 /// One `host.coordinator_endpoints[]` entry (WP-28.7): where a coordinator is reached besides
 /// the address its memberships name.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
@@ -973,19 +686,13 @@ struct TelemetrySection {
     addr: Option<String>,
     /// Where the Host surface is reachable from outside, when that is not where it binds.
     #[serde(default)]
-    advertised_url: Option<String>,
+    public_url: Option<String>,
     /// The Host identity: its key's suite and its external witness (WP-2.2).
     #[serde(default)]
     identity: IdentitySection,
-    /// The peer Hosts this one opens sessions with (WP-2.3).
-    #[serde(default)]
-    peers: Vec<PeerPinSection>,
     /// Where each coordinator is reached besides its memberships' address (WP-28.7).
     #[serde(default)]
     coordinator_endpoints: Vec<CoordinatorEndpointsSection>,
-    /// The join a Data Plane Host makes by itself at start (TD-5).
-    #[serde(default)]
-    join: JoinSection,
     #[serde(default)]
     tls: TelemetryTlsSection,
     /// OTLP trace export: off unless the file says otherwise.
@@ -995,20 +702,6 @@ struct TelemetrySection {
     /// [`ConfigFile::host_auth`].
     #[serde(default)]
     authz: AuthzSection,
-}
-
-/// `host.join` (TD-5): what `PERMGUARD_HOST_JOIN_*` say, as the file says it.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JoinSection {
-    #[serde(default)]
-    invitation_file: Option<String>,
-    #[serde(default)]
-    pin_fingerprint: Option<String>,
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    groups: Option<Vec<String>>,
 }
 
 /// The `host.authz` block: the public grants.
@@ -1049,16 +742,11 @@ struct AdminSection {
     addr: Option<String>,
     /// Where the Host listener is reachable from outside, when that is not where it binds.
     #[serde(default)]
-    advertised_url: Option<String>,
+    public_url: Option<String>,
     #[serde(default)]
     tls: TlsSection,
-    /// Who may administer this deployment. A list, because it is one.
-    ///
-    /// Kept as written and joined for the settings layer, so the same list can arrive from a file as
-    /// YAML and from the environment as lines without either form being the special case.
-    #[serde(default)]
-    allow: Option<Vec<String>>,
-    /// Whether the listener serves peer Host sessions: `end_to_end` or `disabled` (WP-2.3).
+    /// Removed: read only so a file that still names it is refused at start with what replaces
+    /// it, the Peer API's own listener, `peer.addr`.
     #[serde(default)]
     peer_sessions: Option<String>,
 }
@@ -1089,7 +777,8 @@ struct SecretsSection {
     directory: Option<String>,
     #[serde(default)]
     env_prefix: Option<String>,
-    /// The coordinator root zone keys are derived from (WP-3.3).
+    /// Removed: read only so a file that still names it is refused at start with what replaces
+    /// it, each Control Plane's space minting the zone root of each tenant.
     #[serde(default)]
     coordinator_root_ref: Option<String>,
     /// The version of the zone keys, `vN` (WP-3.3).
@@ -1144,6 +833,106 @@ struct ShutdownSection {
     /// A recovery drain run (TD-2).
     #[serde(default)]
     recover_drain: Option<String>,
+}
+
+/// The Host's `platform` block (target): the Platform Plane every space reads.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlatformSection {
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    identifier: Option<String>,
+    #[serde(default)]
+    anchor: Option<String>,
+    #[serde(default)]
+    refresh: Option<String>,
+}
+
+/// The Host's Peer API listener (target): other Hosts and their Planes reach every space there.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PeerSection {
+    #[serde(default)]
+    addr: Option<String>,
+    #[serde(default)]
+    public_url: Option<String>,
+}
+
+/// The revocation bounds every Plane keeps (target).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevocationSection {
+    #[serde(default)]
+    refresh: Option<String>,
+    #[serde(default)]
+    max_staleness: Option<String>,
+}
+
+/// The DPoP bounds of a replica (target).
+#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DpopSection {
+    #[serde(default)]
+    nonce_lifetime: Option<String>,
+    #[serde(default)]
+    jti_cache: Option<NumberValue>,
+    #[serde(default)]
+    jti_per_principal: Option<NumberValue>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TenantsSection {
+    #[serde(default)]
+    fence: FenceSection,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FenceSection {
+    #[serde(default)]
+    ack_timeout: Option<String>,
+}
+
+/// `audit` (target): how a Host ships to its Audit Plane, and the bounds an Audit Plane keeps.
+/// Which Audit Plane is never here: the Platform Plane names it, so any other member, an address
+/// or an identifier, is refused naming `platform` ([`ConfigFile::check_shape`]).
+#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
+struct AuditPlaneSection {
+    #[serde(default)]
+    ship_interval: Option<String>,
+    #[serde(default)]
+    checkpoint_interval: Option<String>,
+    #[serde(default)]
+    host_dead_after: Option<String>,
+    #[serde(default)]
+    quarantine: QuarantineSection,
+    #[serde(flatten)]
+    other: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuarantineSection {
+    #[serde(default)]
+    retention: Option<String>,
+    #[serde(default)]
+    host_quota: Option<String>,
+    #[serde(default)]
+    quota: Option<String>,
+}
+
+/// `inventory` (target): how a Host reports to its Inventory Plane, and when the Inventory Plane
+/// holds a Host dead. Which Inventory Plane is never here, as for `audit`.
+#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
+struct InventoryPlaneSection {
+    #[serde(default)]
+    report_interval: Option<String>,
+    #[serde(default)]
+    host_dead_after: Option<String>,
+    #[serde(flatten)]
+    other: BTreeMap<String, Value>,
 }
 
 /// The Host's clock guard (WP-2.12).
@@ -1205,15 +994,17 @@ struct AuditSection {
     #[serde(default)]
     sink: Option<String>,
     #[serde(default)]
-    directory: Option<String>,
-    #[serde(default)]
     retention: Option<String>,
     /// How long sealed `security` days are kept; unset, for ever.
     #[serde(default)]
     retention_security: Option<String>,
-    /// How the checkpoints leave the volume (WP-5.9).
+    /// Removed with the task `audit.checkpoints`: read only so a file that still names it is
+    /// refused at start with what replaces it, `ship`.
     #[serde(default)]
     checkpoints: AuditCheckpointsSection,
+    /// How far the trails may stand behind the Audit Plane.
+    #[serde(default)]
+    ship: AuditShipSection,
     /// Whether refused operations are recorded in the trail as well as the log.
     #[serde(default)]
     refusals: Option<String>,
@@ -1224,11 +1015,20 @@ struct AuditSection {
 /// Which secret the pseudonymisation key is, and the version every token names.
 ///
 /// The key itself is not here and never will be: this names it, and the secret store resolves it.
-/// How the audit checkpoints leave the volume (WP-5.9).
+/// The removed `operations.audit.checkpoints`, refused at start.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AuditCheckpointsSection {
-    /// How long a checkpoint may wait for a coordinator's acknowledgement.
+    #[serde(default)]
+    max_lag: Option<String>,
+}
+
+/// How far the Host's trails may stand behind its Audit Plane (`req1-iam-community.md` Audit
+/// Plane).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuditShipSection {
+    /// The oldest record or seal not acknowledged, and the silence since the last acknowledgement.
     #[serde(default)]
     max_lag: Option<String>,
 }
@@ -1254,15 +1054,37 @@ impl ConfigFile {
         let text = fs::read_to_string(path)
             .with_context(|| format!("reading the configuration file {}", path.display()))?;
 
-        let mut file = Self::parse(&text)
-            .with_context(|| format!("parsing the configuration file {}", path.display()))?;
-        file.gather_realms_from(path)?;
-
-        Ok(file)
+        Self::parse(&text)
+            .with_context(|| format!("parsing the configuration file {}", path.display()))
     }
 
     /// Parses configuration-file text.
     pub fn parse(text: &str) -> Result<Self> {
+        let value: Value = serde_norway::from_str(text)?;
+        // No Host names its Authority Plane (`req1-iam-community.md` Run a Plane with its
+        // attestation): the Platform Plane names it for every space.
+        if value.get("authority").is_some() {
+            anyhow::bail!(
+                "`authority` is no setting of a Host: the Platform Plane names the partition's \
+                 Authority Plane for every space, so name the Platform Plane in `platform` \
+                 (`url`, `identifier`, `anchor`); the Authority Plane's own operations list is \
+                 `authorityPlane.operations`"
+            );
+        }
+        // Hosts pin nothing any more (`req1-iam-community.md` What goes away, Host pins), and join
+        // from no invitation (Memberships).
+        for path in ["host.peers", "host.join.pin_fingerprint", "host.join"] {
+            let held = path
+                .split('.')
+                .try_fold(&value, |value, member| value.get(member));
+            if held.is_some()
+                && let Some(replaced) = crate::config::retired_member_setting(path)
+            {
+                anyhow::bail!("`{path}` is not a setting: {replaced}");
+            }
+        }
+        refuse_advertised_url(&value, "")?;
+        refuse_retired_listener_settings(&value, "")?;
         let file: Self = serde_norway::from_str(text)?;
         file.check_shape()?;
         Ok(file)
@@ -1270,17 +1092,25 @@ impl ConfigFile {
 
     /// Members the file may spell but no surface reads, refused by name rather than ignored.
     fn check_shape(&self) -> Result<()> {
-        if self
-            .admin
-            .tls
-            .allow
-            .as_ref()
-            .is_some_and(|list| !list.is_empty())
-        {
-            anyhow::bail!(
-                "`admin.tls.allow` is not read: the administrative surface's peers are listed under \
-                 `admin.allow`"
-            );
+        // No Host names its Audit or Inventory Plane: the Platform Plane `platform` names does.
+        for (section, other, known) in [
+            (
+                "audit",
+                &self.audit.other,
+                "ship_interval, checkpoint_interval, host_dead_after and quarantine",
+            ),
+            (
+                "inventory",
+                &self.inventory.other,
+                "report_interval and host_dead_after",
+            ),
+        ] {
+            if let Some(member) = other.keys().next() {
+                bail!(
+                    "`{section}.{member}` is not a setting: no Host names its {section} Plane, the \
+                     Platform Plane that `platform` names does. `{section}` holds {known}"
+                );
+            }
         }
         if self.admin.tls.terminated_upstream.is_some() {
             anyhow::bail!(
@@ -1289,14 +1119,8 @@ impl ConfigFile {
                  proxy or sidecar that terminates TLS"
             );
         }
-        allow_setting("admin.allow", self.admin.allow.as_deref())?;
-        allow_setting("public.tls.allow", self.public.tls.allow.as_deref())?;
         // Each of these travels as one word of a line of words (BUG-0357): a value holding a space
         // or a line break would be read as more endpoints, coordinators or pins than the file has.
-        for (at, peer) in self.host.peers.iter().enumerate() {
-            one_word(&format!("host.peers[{at}].host_id"), &peer.host_id)?;
-            one_word(&format!("host.peers[{at}].fingerprint"), &peer.fingerprint)?;
-        }
         for (at, coordinator) in self.host.coordinator_endpoints.iter().enumerate() {
             one_word(
                 &format!("host.coordinator_endpoints[{at}].host_id"),
@@ -1313,113 +1137,12 @@ impl ConfigFile {
         Ok(())
     }
 
-    /// Reads the one-realm files in the directory `realms_from` names, appending each to `realms`.
-    ///
-    /// Every file is one complete realm — the same shape as one `realms:` entry — and is named after
-    /// it, so the directory listing is the realm listing. Files load in name order, after the realms
-    /// declared inline. Anything surprising refuses to start naming the culprit: a directory that is
-    /// not there, a file that does not parse, a file named one thing declaring another, a name
-    /// already taken, or a visible entry that is not a realm file at all. Hidden entries are the one
-    /// exception — editors and file managers drop them everywhere — and are ignored.
-    fn gather_realms_from(&mut self, config_path: &Path) -> Result<()> {
-        let Some(named) = self.realms_from.clone() else {
-            return Ok(());
-        };
-
-        // Relative to the configuration file, not the working directory: realm files are
-        // configuration, and they travel with the file that names them.
-        let directory = match config_path.parent() {
-            Some(parent) if parent != Path::new("") => parent.join(&named),
-            _ => PathBuf::from(&named),
-        };
-
-        let entries = fs::read_dir(&directory)
-            .with_context(|| format!("reading the realms directory {}", directory.display()))?;
-
-        let mut files = Vec::new();
-        for entry in entries {
-            let entry = entry
-                .with_context(|| format!("reading the realms directory {}", directory.display()))?;
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-
-            if name.starts_with('.') {
-                continue;
-            }
-
-            let path = entry.path();
-            let is_realm_file = path.is_file()
-                && matches!(
-                    path.extension().and_then(|extension| extension.to_str()),
-                    Some("yml" | "yaml")
-                );
-            if !is_realm_file {
-                bail!(
-                    "the realms directory {} contains `{name}`, which is not a realm file: every \
-                     visible entry is one realm, `<name>.yml`",
-                    directory.display()
-                );
-            }
-
-            files.push(path);
-        }
-
-        // Name order, so the directory contributes realms the way its listing reads.
-        files.sort();
-
-        for path in files {
-            let text = fs::read_to_string(&path)
-                .with_context(|| format!("reading the realm file {}", path.display()))?;
-            let realm: RealmSection = serde_norway::from_str(&text)
-                .with_context(|| format!("parsing the realm file {}", path.display()))?;
-
-            let stem = path
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            if realm.name != stem {
-                bail!(
-                    "the realm file {} declares a realm named `{}`: a realm file is named after its \
-                     realm, so the directory listing is the realm listing",
-                    path.display(),
-                    realm.name
-                );
-            }
-
-            if self
-                .realms
-                .iter()
-                .any(|existing| existing.name == realm.name)
-            {
-                bail!(
-                    "the realm file {} declares `{}` again: a realm name has to be unique, because \
-                     it is what decides whose keys sign and whose trail records",
-                    path.display(),
-                    realm.name
-                );
-            }
-
-            self.realms.push(realm);
-        }
-
-        Ok(())
-    }
-
     /// The settings this file actually defines, as the configuration-file layer.
     ///
     /// Absent keys are omitted so that they never overwrite a value an earlier layer supplied.
     pub fn settings(&self) -> Vec<(String, String)> {
         // A list is one setting whose value happens to have lines in it, so it travels through the
         // same precedence layers as everything else instead of needing a mechanism of its own.
-        let allow = self.admin.allow.as_ref().map(|entries| entries.join("\n"));
-        let peers = (!self.host.peers.is_empty()).then(|| {
-            self.host
-                .peers
-                .iter()
-                .map(|peer| format!("{} {}", peer.host_id, peer.fingerprint))
-                .collect::<Vec<_>>()
-                .join("\n")
-        });
         let coordinator_endpoints = (!self.host.coordinator_endpoints.is_empty()).then(|| {
             self.host
                 .coordinator_endpoints
@@ -1445,12 +1168,6 @@ impl ConfigFile {
                 .collect::<Vec<_>>()
                 .join(",")
         });
-        let public_allow = self
-            .public
-            .tls
-            .allow
-            .as_ref()
-            .map(|entries| entries.join("\n"));
         let trusted_proxies = self
             .public
             .trusted_proxies
@@ -1464,31 +1181,11 @@ impl ConfigFile {
             .filter(|entries| !entries.is_empty())
             .map(|entries| entries.join(","));
 
-        let join_groups = self
-            .host
-            .join
-            .groups
-            .as_ref()
-            .filter(|groups| !groups.is_empty())
-            .map(|groups| groups.join("\n"));
-
         let candidates = [
             (SETTING_WORKING_DIR, self.working_dir.as_ref()),
-            (
-                SETTING_HOST_JOIN_INVITATION_FILE,
-                self.host.join.invitation_file.as_ref(),
-            ),
-            (
-                SETTING_HOST_JOIN_PIN_FINGERPRINT,
-                self.host.join.pin_fingerprint.as_ref(),
-            ),
-            (SETTING_HOST_JOIN_NAME, self.host.join.name.as_ref()),
-            (SETTING_HOST_JOIN_GROUPS, join_groups.as_ref()),
             (SETTING_AUTOGENERATE, self.autogenerate.as_ref()),
             (SETTING_DEVELOPMENT_MODE, self.development_mode.as_ref()),
             (SETTING_ISSUER, self.public.url.as_ref()),
-            (SETTING_ADMIN_ALLOW, allow.as_ref()),
-            (SETTING_HOST_PEERS, peers.as_ref()),
             (
                 SETTING_HOST_COORDINATOR_ENDPOINTS,
                 coordinator_endpoints.as_ref(),
@@ -1545,12 +1242,10 @@ impl ConfigFile {
                 SETTING_LIMITS_INFLIGHT_BODY_BYTES,
                 self.limits.inflight_body_bytes.as_ref(),
             ),
-            (SETTING_PUBLIC_TLS_CRL, self.public.tls.crl.as_ref()),
             (
                 SETTING_PUBLIC_TLS_TERMINATED_UPSTREAM,
                 self.public.tls.terminated_upstream.as_ref(),
             ),
-            (SETTING_PUBLIC_TLS_ALLOW, public_allow.as_ref()),
             (SETTING_PUBLIC_TRUSTED_PROXIES, trusted_proxies.as_ref()),
             (
                 SETTING_PUBLIC_DISCLOSE_BUILD,
@@ -1560,7 +1255,6 @@ impl ConfigFile {
                 SETTING_PUBLIC_ERROR_DETAIL,
                 self.public.error_detail.as_ref(),
             ),
-            (SETTING_ADMIN_TLS_CRL, self.admin.tls.crl.as_ref()),
             (
                 SETTING_NOTP_MAX_BATCH_BYTES,
                 self.notp.max_batch_bytes.as_ref(),
@@ -1595,10 +1289,6 @@ impl ConfigFile {
                 self.operations.audit.refusals.as_ref(),
             ),
             (
-                SETTING_AUDIT_DIRECTORY,
-                self.operations.audit.directory.as_ref(),
-            ),
-            (
                 SETTING_AUDIT_RETENTION,
                 self.operations.audit.retention.as_ref(),
             ),
@@ -1609,6 +1299,10 @@ impl ConfigFile {
             (
                 SETTING_AUDIT_CHECKPOINTS_MAX_LAG,
                 self.operations.audit.checkpoints.max_lag.as_ref(),
+            ),
+            (
+                SETTING_AUDIT_SHIP_MAX_LAG,
+                self.operations.audit.ship.max_lag.as_ref(),
             ),
             (
                 SETTING_STREAM_CURSOR_TTL,
@@ -1647,10 +1341,6 @@ impl ConfigFile {
                 self.operations.backup.destruction.as_ref(),
             ),
             (SETTING_KEYS_ENABLED, self.operations.keys.enabled.as_ref()),
-            (
-                SETTING_KEYS_DIRECTORY,
-                self.operations.keys.directory.as_ref(),
-            ),
             (
                 SETTING_KEYS_PUBLISH_AHEAD,
                 self.operations.keys.publish_ahead.as_ref(),
@@ -1721,10 +1411,7 @@ impl ConfigFile {
             ),
             (SETTING_PUBLIC_PATH_PREFIX, self.public.path_prefix.as_ref()),
             (SETTING_TELEMETRY_ADDR, self.host.addr.as_ref()),
-            (
-                SETTING_TELEMETRY_ADVERTISED_URL,
-                self.host.advertised_url.as_ref(),
-            ),
+            (SETTING_TELEMETRY_PUBLIC_URL, self.host.public_url.as_ref()),
             (
                 SETTING_HOST_IDENTITY_SUITE,
                 self.host.identity.suite.as_ref(),
@@ -1738,17 +1425,10 @@ impl ConfigFile {
                 self.host.identity.witness_file.as_ref(),
             ),
             (SETTING_ADMIN_ADDR, self.admin.addr.as_ref()),
-            (
-                SETTING_ADMIN_ADVERTISED_URL,
-                self.admin.advertised_url.as_ref(),
-            ),
+            (SETTING_ADMIN_PUBLIC_URL, self.admin.public_url.as_ref()),
             (SETTING_LOG_LEVEL, self.log.level.as_ref()),
             (SETTING_PUBLIC_TLS_CERT, self.public.tls.cert.as_ref()),
             (SETTING_PUBLIC_TLS_KEY, self.public.tls.key.as_ref()),
-            (
-                SETTING_PUBLIC_TLS_CLIENT_CA,
-                self.public.tls.client_ca.as_ref(),
-            ),
             (
                 SETTING_PUBLIC_TLS_CLIENT_AUTH,
                 self.public.tls.client_auth.as_ref(),
@@ -1759,10 +1439,6 @@ impl ConfigFile {
             ),
             (SETTING_ADMIN_TLS_CERT, self.admin.tls.cert.as_ref()),
             (SETTING_ADMIN_TLS_KEY, self.admin.tls.key.as_ref()),
-            (
-                SETTING_ADMIN_TLS_CLIENT_CA,
-                self.admin.tls.client_ca.as_ref(),
-            ),
             (
                 SETTING_ADMIN_TLS_CLIENT_AUTH,
                 self.admin.tls.client_auth.as_ref(),
@@ -1934,6 +1610,78 @@ impl ConfigFile {
                 .into_iter()
                 .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value.clone()))),
         );
+        settings.extend(
+            [
+                (SETTING_PLATFORM_URL, self.platform.url.as_ref()),
+                (
+                    SETTING_PLATFORM_IDENTIFIER,
+                    self.platform.identifier.as_ref(),
+                ),
+                (SETTING_PLATFORM_ANCHOR, self.platform.anchor.as_ref()),
+                (SETTING_PLATFORM_REFRESH, self.platform.refresh.as_ref()),
+                (SETTING_PEER_ADDR, self.peer.addr.as_ref()),
+                (SETTING_PEER_PUBLIC_URL, self.peer.public_url.as_ref()),
+                (SETTING_REVOCATION_REFRESH, self.revocation.refresh.as_ref()),
+                (
+                    SETTING_REVOCATION_MAX_STALENESS,
+                    self.revocation.max_staleness.as_ref(),
+                ),
+                (
+                    SETTING_DPOP_NONCE_LIFETIME,
+                    self.dpop.nonce_lifetime.as_ref(),
+                ),
+                (
+                    SETTING_TENANTS_FENCE_ACK_TIMEOUT,
+                    self.tenants.fence.ack_timeout.as_ref(),
+                ),
+                (
+                    SETTING_AUDIT_SHIP_INTERVAL,
+                    self.audit.ship_interval.as_ref(),
+                ),
+                (
+                    SETTING_AUDIT_CHECKPOINT_INTERVAL,
+                    self.audit.checkpoint_interval.as_ref(),
+                ),
+                (
+                    SETTING_AUDIT_HOST_DEAD_AFTER,
+                    self.audit.host_dead_after.as_ref(),
+                ),
+                (
+                    SETTING_AUDIT_QUARANTINE_RETENTION,
+                    self.audit.quarantine.retention.as_ref(),
+                ),
+                (
+                    SETTING_AUDIT_QUARANTINE_HOST_QUOTA,
+                    self.audit.quarantine.host_quota.as_ref(),
+                ),
+                (
+                    SETTING_AUDIT_QUARANTINE_QUOTA,
+                    self.audit.quarantine.quota.as_ref(),
+                ),
+                (
+                    SETTING_INVENTORY_REPORT_INTERVAL,
+                    self.inventory.report_interval.as_ref(),
+                ),
+                (
+                    SETTING_INVENTORY_HOST_DEAD_AFTER,
+                    self.inventory.host_dead_after.as_ref(),
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value.clone()))),
+        );
+        for (key, value) in [
+            (SETTING_DPOP_JTI_CACHE, self.dpop.jti_cache.as_ref()),
+            (
+                SETTING_DPOP_JTI_PER_PRINCIPAL,
+                self.dpop.jti_per_principal.as_ref(),
+            ),
+        ] {
+            if let Some(value) = value {
+                settings.push((key.to_owned(), value.as_setting_value()));
+            }
+        }
+        settings.extend(self.attestation.settings(HOST_ATTESTATION));
         for (key, value) in [
             (
                 crate::config::SETTING_STORAGE_POSTGRESQL_PORT,
@@ -1977,6 +1725,16 @@ impl ConfigFile {
     /// Returns a section this crate does not parse, for whoever declared it.
     pub fn section(&self, name: &str) -> Option<&Value> {
         self.sections.get(name)
+    }
+
+    /// This file with the section `name` given as `value`: the file one Plane of a kind reads, its
+    /// kind's section, a list in the file, the entry of its own space.
+    #[must_use]
+    pub fn with_section(&self, name: &str, value: Value) -> Self {
+        let mut file = self.clone();
+        file.sections.insert(name.to_owned(), value);
+
+        file
     }
 
     /// Returns the `storage` section, validated: every qualified tuple names all four parts and its
@@ -2217,51 +1975,6 @@ impl ConfigFile {
         })
     }
 
-    /// Returns the realms this file declares, as raw overrides to be resolved against the server.
-    ///
-    /// No value is parsed here — a duration or a boolean is read by the same rules the server uses,
-    /// which live where the server configuration is resolved. This only carries what the file said,
-    /// in the file's order, so the catalogue and the log list realms the way an operator wrote them.
-    pub fn realms(&self) -> Vec<RealmInput> {
-        self.realms
-            .iter()
-            .map(|realm| RealmInput {
-                token_lifetime: realm.token_lifetime.clone(),
-                token_initial_expiry_policy: realm.token_initial_expiry_policy.clone(),
-                key_cache_stale_for: realm.key_cache_stale_for.clone(),
-                token_signing_algorithm: realm.token_signing_algorithm.clone(),
-                name: realm.name.clone(),
-                issuer: realm.issuer.clone(),
-                listed: realm.listed.clone(),
-                token_keys_enabled: realm.keys.enabled.clone(),
-                token_keys_publish_ahead: realm.keys.publish_ahead.clone(),
-                token_keys_rotate_every: realm.keys.rotate_every.clone(),
-                token_keys_retain: realm.keys.retain.clone(),
-                operations_keys_enabled: realm.operations.keys.enabled.clone(),
-                operations_keys_publish_ahead: realm.operations.keys.publish_ahead.clone(),
-                operations_keys_rotate_every: realm.operations.keys.rotate_every.clone(),
-                operations_keys_retain: realm.operations.keys.retain.clone(),
-                audit_sink: realm.operations.audit.sink.clone(),
-                audit_retention: realm.operations.audit.retention.clone(),
-                audit_pseudonym_enabled: realm.operations.audit.pseudonym.enabled.clone(),
-                audit_pseudonym_key_ref: realm.operations.audit.pseudonym.key_ref.clone(),
-                audit_pseudonym_key_version: realm.operations.audit.pseudonym.key_version.clone(),
-                secrets_provider: realm.operations.secrets.provider.clone(),
-                secrets_env_prefix: realm.operations.secrets.env_prefix.clone(),
-                exchange_profiles: realm
-                    .exchange_profiles
-                    .iter()
-                    .map(ExchangeProfileSection::to_input)
-                    .collect(),
-                trusted_attesters: realm
-                    .attesters
-                    .iter()
-                    .map(TrustedAttesterSection::to_input)
-                    .collect(),
-            })
-            .collect()
-    }
-
     /// Returns every section outside the typed ones, in file-independent order.
     pub fn extra_sections(&self) -> impl Iterator<Item = (&str, &Value)> {
         self.sections
@@ -2440,29 +2153,70 @@ fn one_word(key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-/// An allow list as the settings layer carries it, one entry per line, or `None` when the file
-/// does not state it.
-///
-/// A list written with no entry, or with an entry that is empty or only whitespace, is refused
-/// naming its key (BUG-0418): it would reach the listener as no list at all, and no list answers
-/// every certificate the client CA signed, the opposite of what writing one asks.
-pub(crate) fn allow_setting(key: &str, entries: Option<&[String]>) -> Result<Option<String>> {
-    let Some(entries) = entries else {
-        return Ok(None);
-    };
-    if entries.is_empty() {
-        anyhow::bail!(
-            "`{key}` lists no peer: remove it to answer every certificate the client CA signed, \
-             or list the peers (`cn:`, `dn:` or `sha256:`)"
-        );
+/// Refuses `advertised_url` wherever the file writes it, by its path: a listener's address from
+/// outside is `public_url`, and the old name is no alias of it.
+fn refuse_advertised_url(value: &Value, path: &str) -> Result<()> {
+    match value {
+        Value::Mapping(members) => {
+            for (key, member) in members {
+                let key = key.as_str().unwrap_or_default();
+                let at = if path.is_empty() {
+                    key.to_owned()
+                } else {
+                    format!("{path}.{key}")
+                };
+                if key == "advertised_url" {
+                    let replaced = at.trim_end_matches("advertised_url");
+                    bail!(
+                        "`{at}` is not a setting: where a listener is reached from outside is \
+                         `{replaced}public_url`"
+                    );
+                }
+                refuse_advertised_url(member, &at)?;
+            }
+        }
+        Value::Sequence(items) => {
+            for (at, item) in items.iter().enumerate() {
+                refuse_advertised_url(item, &format!("{path}[{at}]"))?;
+            }
+        }
+        _ => {}
     }
-    if let Some(at) = entries.iter().position(|entry| entry.trim().is_empty()) {
-        anyhow::bail!(
-            "`{key}[{at}]` is empty: an entry names one peer (`cn:`, `dn:` or `sha256:`), and an \
-             empty one would leave the list answering every certificate the client CA signed"
-        );
+    Ok(())
+}
+/// Refuses a listener's `client_ca`, `allow` and `crl` wherever the file writes them, and
+/// `admin.allow`, by their path, naming what replaces each (`req1-iam-community.md` Configure a
+/// listener, What goes away): no alias, and never ignored.
+fn refuse_retired_listener_settings(value: &Value, path: &str) -> Result<()> {
+    match value {
+        Value::Mapping(members) => {
+            for (key, member) in members {
+                let key = key.as_str().unwrap_or_default();
+                let at = if path.is_empty() {
+                    key.to_owned()
+                } else {
+                    format!("{path}.{key}")
+                };
+                let listener_member = path.ends_with("tls") || path == "admin";
+                let retired = if path == "admin" && key != "allow" {
+                    None
+                } else {
+                    crate::tls::retired_listener_setting(key).filter(|_| listener_member)
+                };
+                if let Some(replaced) = retired {
+                    bail!("`{at}` is not a setting: {replaced}");
+                }
+                refuse_retired_listener_settings(member, &at)?;
+            }
+        }
+        Value::Sequence(items) => {
+            for (at, item) in items.iter().enumerate() {
+                refuse_retired_listener_settings(item, &format!("{path}[{at}]"))?;
+            }
+        }
+        _ => {}
     }
-    Ok(Some(entries.join("\n")))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2615,43 +2369,22 @@ mod tests {
     }
 
     #[test]
-    fn test_the_host_join_is_carried_from_the_file() {
+    fn test_the_admin_public_url_is_carried() {
         let settings = settings_of(
-            "host:\n  join:\n    invitation_file: /var/run/permguard/join/invitation\n    pin_fingerprint: sha256:ab\n    name: dp-a\n    groups: [eu, payments]\n",
-        );
-        for (key, value) in [
-            (
-                SETTING_HOST_JOIN_INVITATION_FILE,
-                "/var/run/permguard/join/invitation",
-            ),
-            (SETTING_HOST_JOIN_PIN_FINGERPRINT, "sha256:ab"),
-            (SETTING_HOST_JOIN_NAME, "dp-a"),
-            (SETTING_HOST_JOIN_GROUPS, "eu\npayments"),
-        ] {
-            assert!(
-                settings.contains(&(key.to_owned(), value.to_owned())),
-                "{key}: {settings:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_the_admin_advertised_url_is_carried() {
-        let settings = settings_of(
-            "admin:\n  addr: 0.0.0.0:5444\n  advertised_url: https://ops.example.com:5444\n",
+            "admin:\n  addr: 0.0.0.0:5444\n  public_url: https://ops.example.com:5444\n",
         );
         assert!(settings.contains(&(
-            SETTING_ADMIN_ADVERTISED_URL.to_owned(),
+            SETTING_ADMIN_PUBLIC_URL.to_owned(),
             "https://ops.example.com:5444".to_owned()
         )));
     }
 
     #[test]
-    fn test_the_host_advertised_url_is_carried() {
+    fn test_the_host_public_url_is_carried() {
         let settings =
-            settings_of("host:\n  addr: 0.0.0.0:5443\n  advertised_url: https://ops.example.com\n");
+            settings_of("host:\n  addr: 0.0.0.0:5443\n  public_url: https://ops.example.com\n");
         assert!(settings.contains(&(
-            SETTING_TELEMETRY_ADVERTISED_URL.to_owned(),
+            SETTING_TELEMETRY_PUBLIC_URL.to_owned(),
             "https://ops.example.com".to_owned()
         )));
     }
@@ -2774,30 +2507,39 @@ mod tests {
     }
 
     #[test]
-    fn test_the_pinned_peers_and_the_peer_session_mode_reach_their_settings() {
-        // WP-2.3: `host.peers[]` as lines `<host_id> <fingerprint>`, `admin.peer_sessions` as is.
-        let settings = settings_of(
-            "host:\n  peers:\n    - host_id: 0198f2aa-0000-7000-8000-000000000001\n      fingerprint: \"sha256:aa\"\n    - host_id: 0198f2aa-0000-7000-8000-000000000002\n      fingerprint: \"sha256:bb\"\nadmin:\n  peer_sessions: disabled\n",
-        );
-        let find = |key: &str| {
-            settings
-                .iter()
-                .find(|(name, _)| name == key)
-                .map(|(_, value)| value.clone())
-        };
-        assert_eq!(
-            find(SETTING_HOST_PEERS).as_deref(),
-            Some(
-                "0198f2aa-0000-7000-8000-000000000001 sha256:aa\n0198f2aa-0000-7000-8000-000000000002 sha256:bb"
-            )
-        );
-        assert_eq!(
-            find(SETTING_ADMIN_PEER_SESSIONS).as_deref(),
-            Some("disabled")
-        );
+    fn test_the_removed_peer_session_mode_reaches_its_setting_and_a_pin_is_refused_with_what_replaces_it()
+     {
+        let settings = settings_of("admin:\n  peer_sessions: disabled\n");
+        assert!(settings.contains(&(
+            SETTING_ADMIN_PEER_SESSIONS.to_owned(),
+            "disabled".to_owned()
+        )));
+        // What goes away, Host pins: refused at start, naming what replaces each, never ignored.
+        for (file, path) in [
+            (
+                "host:\n  peers:\n    - host_id: 0198f2aa-0000-7000-8000-000000000001\n      fingerprint: \"sha256:aa\"\n",
+                "host.peers",
+            ),
+            (
+                "host:\n  join:\n    invitation_file: /run/invitation\n    pin_fingerprint: sha256:ab\n",
+                "host.join.pin_fingerprint",
+            ),
+        ] {
+            let error = ConfigFile::parse(file).expect_err("refused").to_string();
+            assert!(
+                error.contains(&format!("`{path}` is not a setting")),
+                "{error}"
+            );
+            assert!(error.contains("dataPlane.control.identifier"), "{error}");
+        }
+        // Memberships: a Host joins at start inside a grant, from no invitation file.
+        let error = ConfigFile::parse("host:\n  join:\n    invitation_file: /run/invitation\n")
+            .expect_err("refused")
+            .to_string();
         assert!(
-            ConfigFile::parse("host:\n  peers:\n    - host_id: x\n      key: y\n").is_err(),
-            "a pin has exactly its two members"
+            error.contains("`host.join` is not a setting")
+                && error.contains("host members grants create"),
+            "{error}"
         );
     }
 
@@ -2824,17 +2566,20 @@ mod tests {
     }
 
     #[test]
-    fn test_realm_key_cache_stale_window_is_read() {
-        let file = ConfigFile::parse(
-            "realms:\n  - name: acme\n    tokenLifetime: 1h\n    tokenInitialExpiryPolicy: oauth\n    keyCacheStaleFor: 10m\n",
-        )
-        .expect("the file parses");
-
-        assert_eq!(
-            file.realms()[0].token_initial_expiry_policy.as_deref(),
-            Some("oauth")
-        );
-        assert_eq!(file.realms()[0].key_cache_stale_for.as_deref(), Some("10m"));
+    fn test_the_realm_settings_are_refused_by_name() {
+        // A realm was an issuer this server hosted; the Authority Plane issues every token now,
+        // and a file that still declares realms stops naming the section.
+        for (setting, file) in [
+            ("realms", "realms:\n  - name: acme\n"),
+            ("realms_from", "realms_from: realms.d\n"),
+            ("realmsFrom", "realmsFrom: realms.d\n"),
+        ] {
+            let error = ConfigFile::parse(file)
+                .and_then(|file| file.reject_unknown_sections([]))
+                .expect_err("a removed setting is refused")
+                .to_string();
+            assert!(error.contains(setting), "{setting}: {error}");
+        }
     }
 
     #[test]
@@ -2850,7 +2595,7 @@ mod tests {
     fn test_tls_material_is_read_from_the_section_of_the_surface_it_belongs_to() {
         let settings = settings_of(
             "public:\n  http: 0.0.0.0:5556\n  tls:\n    cert: /tls/public.pem\n    key: /tls/public.key\n\
-             admin:\n  addr: 127.0.0.1:5557\n  tls:\n    cert: /tls/admin.pem\n    key: /tls/admin.key\n    client_ca: /tls/clients.pem\n",
+             admin:\n  addr: 127.0.0.1:5557\n  tls:\n    cert: /tls/admin.pem\n    key: /tls/admin.key\n    client_auth: attestation\n",
         );
 
         assert!(settings.contains(&(
@@ -2858,8 +2603,8 @@ mod tests {
             "/tls/public.pem".to_owned()
         )));
         assert!(settings.contains(&(
-            SETTING_ADMIN_TLS_CLIENT_CA.to_owned(),
-            "/tls/clients.pem".to_owned()
+            SETTING_ADMIN_TLS_CLIENT_AUTH.to_owned(),
+            "attestation".to_owned()
         )));
     }
 
@@ -2874,6 +2619,54 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// `req1-iam-community.md` Configure a listener, What goes away: a listener's `client_ca`,
+    /// `allow` and `crl`, and `admin.allow`, are refused at start by their path, each naming what
+    /// replaces it; `authorityPlane.egress.allow` is no listener's and stays.
+    #[test]
+    fn test_a_listener_client_authority_allow_list_or_crl_is_refused_naming_what_replaces_it() {
+        for (file, at, replaced) in [
+            (
+                "public:\n  tls:\n    cert: c\n    key: k\n    client_ca: ca.pem\n",
+                "public.tls.client_ca",
+                "client_auth: attestation",
+            ),
+            (
+                "admin:\n  tls:\n    crl: ca.crl\n",
+                "admin.tls.crl",
+                "permguard authority attestations",
+            ),
+            (
+                "admin:\n  allow: [\"cn:ops\"]\n",
+                "admin.allow",
+                "authorization_details",
+            ),
+            (
+                "dataPlane:\n  public:\n    grpc:\n      tls:\n        allow: [\"cn:ops\"]\n",
+                "dataPlane.public.grpc.tls.allow",
+                "authorization_details",
+            ),
+        ] {
+            let refused = ConfigFile::parse(file)
+                .expect_err("a retired listener setting")
+                .to_string();
+            assert!(
+                refused.contains(&format!("`{at}`")) && refused.contains(replaced),
+                "{refused}"
+            );
+        }
+        ConfigFile::parse("authorityPlane:\n  egress:\n    allow: [10.0.0.0/8]\n")
+            .expect("the trust fetcher's egress is no listener's");
+        let retired = ConfigFile::parse(
+            "public:\n  tls:\n    cert: c\n    key: k\n    client_auth: optional\n",
+        )
+        .expect("read as text")
+        .settings();
+        assert!(retired.contains(&(
+            SETTING_PUBLIC_TLS_CLIENT_AUTH.to_owned(),
+            "optional".to_owned()
+        )));
     }
 
     #[test]
@@ -2931,148 +2724,6 @@ mod tests {
             .expect_err("a missing file is an error");
 
         assert!(format!("{error:#}").contains("/nonexistent/permguard/config.yml"));
-    }
-
-    /// A scratch root of this test's own, never shared with a previous run.
-    ///
-    /// Unique per call, deliberately: a deterministic path is a path a killed
-    /// run leaves behind — sometimes as something that is not a directory —
-    /// and the next run then fails on the leftover rather than on the code
-    /// under test. Uniqueness costs nothing and removes the whole class.
-    fn scratch_root(case: &str) -> PathBuf {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|since| since.as_nanos())
-            .unwrap_or_default();
-        let root = std::env::temp_dir().join(format!(
-            "permguard-realms-from-{case}-{}-{unique}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&root).expect("creating the scratch root");
-
-        root
-    }
-
-    /// Writes a configuration naming `realms_from: realms.d`, plus one file per `(name, text)` in
-    /// that directory, in a scratch root of its own. Returns the configuration file's path.
-    fn realms_from_fixture(case: &str, realm_files: &[(&str, &str)], config_body: &str) -> PathBuf {
-        let root = scratch_root(case);
-        fs::create_dir_all(root.join("realms.d")).expect("creating the realms directory");
-
-        for (name, text) in realm_files {
-            fs::write(root.join("realms.d").join(name), text).expect("writing a realm file");
-        }
-
-        let config = root.join("config.yml");
-        fs::write(&config, format!("realms_from: realms.d\n{config_body}"))
-            .expect("writing the configuration under test");
-
-        config
-    }
-
-    #[test]
-    fn test_realm_files_load_in_name_order_after_the_inline_realms() {
-        // Two spellings, one list: the inline realms first, then the directory's in name order —
-        // deterministic, so the catalogue never depends on what order a filesystem feels like.
-        let config = realms_from_fixture(
-            "order",
-            &[
-                ("beta.yml", "name: beta\n"),
-                ("alpha.yml", "name: alpha\ntoken_lifetime: 2h\n"),
-            ],
-            "realms:\n  - name: acme\n",
-        );
-
-        let realms = ConfigFile::load(&config).expect("the file loads").realms();
-
-        let names: Vec<&str> = realms.iter().map(|realm| realm.name.as_str()).collect();
-        assert_eq!(names, ["acme", "alpha", "beta"]);
-        assert_eq!(realms[1].token_lifetime.as_deref(), Some("2h"));
-    }
-
-    #[test]
-    fn test_a_realm_file_is_named_after_the_realm_it_declares() {
-        // The directory listing is the realm listing. A file named one thing declaring another
-        // makes the listing lie, so it is refused rather than trusted.
-        let config = realms_from_fixture("misnamed", &[("acme.yml", "name: globex\n")], "");
-
-        let error = ConfigFile::load(&config).expect_err("the mismatch is an error");
-
-        let message = format!("{error:#}");
-        assert!(message.contains("acme.yml"), "{message}");
-        assert!(message.contains("globex"), "{message}");
-    }
-
-    #[test]
-    fn test_a_realm_declared_inline_and_as_a_file_is_refused() {
-        let config = realms_from_fixture(
-            "duplicate",
-            &[("acme.yml", "name: acme\n")],
-            "realms:\n  - name: acme\n",
-        );
-
-        let error = ConfigFile::load(&config).expect_err("the duplicate is an error");
-
-        let message = format!("{error:#}");
-        assert!(message.contains("acme"), "{message}");
-        assert!(message.contains("unique"), "{message}");
-    }
-
-    #[test]
-    fn test_a_missing_realms_directory_is_an_error() {
-        // The file names a directory that is not there: the configuration lies about the
-        // deployment, and a lie is refused rather than quietly shrugged into zero realms.
-        let root = scratch_root("missing");
-        let config = root.join("config.yml");
-        fs::write(&config, "realms_from: realms.d\n").expect("writing the configuration");
-
-        let error = ConfigFile::load(&config).expect_err("the missing directory is an error");
-
-        assert!(format!("{error:#}").contains("realms.d"));
-    }
-
-    #[test]
-    fn test_a_realm_file_that_does_not_parse_is_named_in_the_error() {
-        let config = realms_from_fixture(
-            "unparsable",
-            &[("acme.yml", "name: acme\nno_such_field: 1\n")],
-            "",
-        );
-
-        let error = ConfigFile::load(&config).expect_err("the unknown field is an error");
-
-        assert!(format!("{error:#}").contains("acme.yml"));
-    }
-
-    #[test]
-    fn test_a_stray_file_in_the_realms_directory_is_refused() {
-        // A visible entry that is not a realm file would be a realm the listing shows and the
-        // server ignores — the silent kind of wrong. Refused, naming it.
-        let config = realms_from_fixture(
-            "stray",
-            &[("acme.yml", "name: acme\n"), ("notes.txt", "scratch\n")],
-            "",
-        );
-
-        let error = ConfigFile::load(&config).expect_err("the stray file is an error");
-
-        assert!(format!("{error:#}").contains("notes.txt"));
-    }
-
-    #[test]
-    fn test_hidden_entries_in_the_realms_directory_are_ignored() {
-        // Editors and file managers drop hidden files everywhere; a lab that refuses to start over
-        // a .DS_Store is not strict, it is broken.
-        let config = realms_from_fixture(
-            "hidden",
-            &[("acme.yml", "name: acme\n"), (".DS_Store", "junk")],
-            "",
-        );
-
-        let realms = ConfigFile::load(&config).expect("the file loads").realms();
-
-        assert_eq!(realms.len(), 1);
-        assert_eq!(realms[0].name, "acme");
     }
 
     #[test]

@@ -13,20 +13,26 @@
 //! | [`planes`]      | the configuration sections and the streams of the Planes a composition runs   |
 //! | [`banner`]      | the text a start announces the build with                                     |
 //! | [`time`]        | the clock's observer and its periodic pass, and the key rings' clock          |
-//! | [`checkpoints`] | the audit trails' sealing sweep, and the legacy audit chain laid out at start |
+//! | [`attestation`] | the Host's and its spaces' attestations, warned of near their end, recorded   |
+//! | [`checkpoints`] | the audit trails' sealing sweep                                               |
 //! | [`objectives`]  | readiness held while a measured lag or headroom is past its objective         |
 //! | [`stream_gc`]   | the streams' garbage collection                                               |
 //! | [`shipping`]    | the streams an incomplete drain left, and the local ship tasks                |
-//! | [`repin`]       | the re-pin pass of a coordinator and of a member                              |
+//! | [`registering`] | the Host's registrations, its shipping and its reports, under one job         |
+//! | [`audit_ship`]  | the Host's trails shipped to its Audit Plane, else a heartbeat                |
+//! | [`reporting`]   | the Host's report to its Inventory Plane, else a heartbeat                    |
+//! | [`memberships`] | the member side's pass: sync, shipping and import                             |
 //! | [`dormancy`]    | members silent past their thresholds suspended, then revoked                  |
 //! | [`zone`]        | the zone keys a member receives and confirms                                  |
-//! | [`join`]        | a member joining the coordinator its configured invitation names              |
+//! | [`join`]        | each Data Plane joining its Control Plane at start, inside its grants         |
 //! | [`witness`]     | the external witness a silent key change is checked against                   |
 //!
 //! Nothing here listens, connects or exports: each service takes the Host's handles it works on,
 //! and runs on the Tokio runtime of whoever calls it. What reaches the network, the peer sessions,
 //! a KMS and the Authority Plane, is an adapter the build composes: the server's, in a server.
 
+pub mod attestation;
+pub mod audit_ship;
 pub mod backend_ready;
 pub mod banner;
 pub mod checkpoints;
@@ -35,9 +41,11 @@ pub mod dormancy;
 pub mod host;
 pub mod imports;
 pub mod join;
+pub mod memberships;
 pub mod objectives;
 pub mod planes;
-pub mod repin;
+pub mod registering;
+pub mod reporting;
 pub mod shipping;
 pub mod storage_quota;
 pub mod stream_gc;

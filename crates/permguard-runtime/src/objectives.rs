@@ -8,7 +8,9 @@
 //! | ----------------------- | -------------------------------------------------------------- | ------------------------------- |
 //! | `mirror_staleness`      | `permguard_sync_mirror_age_seconds`, the stalest mirror        | past four fifths of it          |
 //! | `spool_headroom`        | `permguard_decisions_spool_bytes` against the spool's capacity | less free than the headroom     |
-//! | `checkpoint_export_lag` | the Host degraded on `audit_egress`                            | while it is                     |
+//! | `audit_ingestion_lag`   | the oldest record no Audit Plane acknowledged                  | past four fifths of it          |
+//! | `audit_acknowledgement_lag` | the oldest seal no Audit Plane acknowledged                | past four fifths of it          |
+//! | `audit_silence`         | since the Audit Plane last acknowledged a batch or a heartbeat | past four fifths of it          |
 //! | `backup_interval`       | the newest finalized backup, or the volume's creation          | past four fifths of it          |
 //! | `evidence_shipping_lag` | the longest a stream behind has gone with no acknowledgement   | past four fifths of it          |
 //! | the qualification       | the qualified record's `expires_at`, from `production`         | once it has passed              |
@@ -18,6 +20,12 @@
 //! ([`permguard_core::objectives`]): what a subsystem enforces itself is not measured twice. The
 //! hold's reason is a sentence of numbers; the objective is the only label, so the telemetry it
 //! reaches stays bounded.
+//!
+//! The audit watch measures the same three every pass ([`ShipLag`]) and, where the assurance
+//! profile requires the trails to leave the volume (`audit.external_checkpoints`, from
+//! `production`), makes the Host `degraded: audit_shipping` while one passes
+//! `operations.audit.ship.max_lag`, named, and restores it once none does (`req1-iam-community.md`
+//! Audit Plane).
 //!
 //! The shipping watch runs whatever the profile (`8-architecture-storage-operations.md`, service
 //! objectives): a stream behind its required subscriptions whose acknowledgement has not moved for
@@ -34,6 +42,7 @@ use std::time::Duration;
 
 use permguard_core::metrics::Metric;
 use permguard_core::objectives::{Objectives, within_margin};
+use permguard_host::audit::lag::{Lags, ShipLag};
 use permguard_host::composition::Unshipped;
 
 /// What a stale qualification holds readiness under, beside the objectives.
@@ -44,6 +53,10 @@ pub const PASS: Duration = Duration::from_secs(15);
 
 /// The capability a shipping stall degrades the Host on: `degraded: shipping`.
 pub const SHIPPING: &str = "shipping";
+
+/// The capability trails standing behind their Audit Plane past `operations.audit.ship.max_lag`
+/// degrade the Host on: `degraded: audit_shipping`.
+pub const AUDIT_SHIPPING: &str = "audit_shipping";
 
 /// How long a stream may stay behind with no acknowledgement before it is stalled, when
 /// `evidence_shipping_lag` is not declared.
@@ -140,8 +153,9 @@ pub struct Measures {
     pub mirror_age: Option<f64>,
     /// Bytes the decision spool holds, and the most it may hold.
     pub spool: Option<(f64, u64)>,
-    /// Whether the Host is degraded on its audit checkpoints' egress.
-    pub audit_egress_degraded: bool,
+    /// How far the Host's trails stand behind its Audit Plane; `None` when this process ships no
+    /// trail or they could not be read this pass.
+    pub audit: Option<Lags>,
     /// How long since the newest finalized backup, or since the volume was created without one.
     pub since_backup: Option<Duration>,
     /// When the volume's qualification record expired, once it has: from `production` the volume
@@ -200,13 +214,44 @@ pub fn judge(objectives: &Objectives, measures: &Measures) -> Vec<(&'static str,
             }),
         ));
     }
-    if objectives.checkpoint_export_lag.is_some() {
-        judged.push((
-            "checkpoint_export_lag",
-            measures.audit_egress_degraded.then(|| {
-                "the audit checkpoints are not leaving the volume within their bound".to_owned()
-            }),
-        ));
+    // Unmeasured this pass, the audit objectives keep their hold or their release.
+    if let Some(lags) = measures.audit {
+        let measured = [
+            (
+                "audit_ingestion_lag",
+                objectives.audit_ingestion_lag,
+                lags.ingestion,
+                "the oldest record no Audit Plane acknowledged",
+            ),
+            (
+                "audit_acknowledgement_lag",
+                objectives.audit_acknowledgement_lag,
+                lags.acknowledgement,
+                "the oldest seal no Audit Plane acknowledged",
+            ),
+            (
+                "audit_silence",
+                objectives.audit_silence,
+                Some(lags.silence),
+                "the time since the Audit Plane last acknowledged a batch or a heartbeat",
+            ),
+        ];
+        for (objective, declared, lag, what) in measured {
+            let Some(declared) = declared else {
+                continue;
+            };
+            let margin = within_margin(declared);
+            judged.push((
+                objective,
+                lag.filter(|lag| *lag > margin.as_secs()).map(|lag| {
+                    format!(
+                        "{what} is {lag}s, past {}s, four fifths of the {}s objective",
+                        margin.as_secs(),
+                        declared.as_secs()
+                    )
+                }),
+            ));
+        }
     }
     // Unmeasured this pass, the objective keeps its hold or its release.
     if let (Some(lag), Some(_)) = (objectives.evidence_shipping_lag, &measures.stalled) {
@@ -277,9 +322,9 @@ impl Drop for Monitoring {
 pub struct Sources {
     pub health: permguard_core::Health,
     pub metrics: permguard_core::Metrics,
-    /// The volume's backups; `None` on a backend with no volume, whose database and bucket are
-    /// backed up by their own mechanisms (E5): no backup interval is measured here then.
-    pub backups: Option<Arc<permguard_host::operations::backup::Backups>>,
+    /// The Host's backups, on its volume or on `postgresql-s3`: the interval since the last one
+    /// finalized is measured from them.
+    pub backups: Option<Arc<dyn permguard_host::operations::backup::BackupStore>>,
     /// The decision spool's capacity, when this process spools decisions.
     pub spool_capacity: Option<u64>,
     /// The Host's guarded time: a monitor never reads a clock of its own.
@@ -292,6 +337,11 @@ pub struct Sources {
     pub qualification_expires_at: Option<i64>,
     /// The Host whose streams the shipping watch reads, when it ships any.
     pub shipping: Option<Arc<permguard_host::api::HostApi>>,
+    /// The Host's trails against its Audit Plane, when this process ships them.
+    pub audit: Option<Arc<ShipLag>>,
+    /// `operations.audit.ship.max_lag`, where the assurance profile requires the trails to leave
+    /// the volume (`audit.external_checkpoints`); `None` below it.
+    pub audit_enforced: Option<Duration>,
 }
 
 /// Measures every [`PASS`] and holds or releases readiness by objective.
@@ -332,6 +382,7 @@ pub fn drive(objectives: Objectives, sources: Sources) -> Monitoring {
             };
             let lifecycle = sources.health.lifecycle();
             stalled_before = watch_shipping(&sources, &measures, bound, stalled_before);
+            watch_audit(&sources, &measures);
             let held = lifecycle.holds();
             for (objective, hold) in judge(&objectives, &measures) {
                 match hold {
@@ -400,6 +451,42 @@ fn watch_shipping(sources: &Sources, measures: &Measures, bound: Duration, befor
     }
 }
 
+/// The Host's audit shipping degradation for `lags` past `max_lag`: `None` when none is.
+pub fn audit_shipping_degradation(lags: &Lags, max_lag: Duration) -> Option<String> {
+    let max = max_lag.as_secs();
+    let past: Vec<String> = [
+        ("the oldest record not acknowledged", lags.ingestion),
+        ("the oldest seal not acknowledged", lags.acknowledgement),
+        ("the silence of the Audit Plane", Some(lags.silence)),
+    ]
+    .into_iter()
+    .filter_map(|(what, lag)| {
+        lag.filter(|lag| *lag > max)
+            .map(|lag| format!("{what} is {lag}s old"))
+    })
+    .collect();
+    (!past.is_empty()).then(|| {
+        format!(
+            "the audit trails stand behind their Audit Plane past operations.audit.ship.max_lag \
+             ({max}s): {}",
+            past.join("; ")
+        )
+    })
+}
+
+/// The audit watch's verdict applied: `degraded: audit_shipping` while `lags` pass `max_lag`,
+/// restored once they do not; nothing where the profile does not require it.
+fn watch_audit(sources: &Sources, measures: &Measures) {
+    let (Some(max_lag), Some(lags)) = (sources.audit_enforced, measures.audit.as_ref()) else {
+        return;
+    };
+    let lifecycle = sources.health.lifecycle();
+    match audit_shipping_degradation(lags, max_lag) {
+        Some(reason) => lifecycle.degrade(permguard_core::lifecycle::HOST, AUDIT_SHIPPING, reason),
+        None => lifecycle.restore(permguard_core::lifecycle::HOST, AUDIT_SHIPPING),
+    }
+}
+
 /// When a record expiring at `expires_at` expired, once `now` has reached it.
 pub fn expired(expires_at: Option<i64>, now: i64) -> Option<i64> {
     expires_at.filter(|at| *at <= now)
@@ -435,14 +522,20 @@ fn measure(sources: &Sources, stalls: &Mutex<Stalls>) -> Measures {
     Measures {
         mirror_age: gauge("permguard_sync_mirror_age_seconds"),
         spool: gauge("permguard_decisions_spool_bytes").zip(sources.spool_capacity),
-        audit_egress_degraded: sources
-            .health
-            .lifecycle()
-            .component(permguard_core::lifecycle::HOST)
-            .is_some_and(|host| {
-                host.degraded
-                    .iter()
-                    .any(|degraded| degraded.capability == "audit_egress")
+        audit: sources
+            .audit
+            .as_ref()
+            .and_then(|lag| match lag.measure(now) {
+                Ok(lags) => Some(lags),
+                Err(error) => {
+                    tracing::warn!(
+                        event.name = "host.audit_shipping_unread",
+                        error = %error,
+                        "the trails could not be measured against the Audit Plane: the audit \
+                         watch keeps its verdict"
+                    );
+                    None
+                }
             }),
         since_backup,
         qualification_expired_at,
@@ -477,7 +570,9 @@ mod tests {
         Objectives {
             mirror_staleness: Some(Duration::from_secs(300)),
             spool_headroom: Some(20),
-            checkpoint_export_lag: Some(Duration::from_secs(3600)),
+            audit_ingestion_lag: Some(Duration::from_secs(3600)),
+            audit_acknowledgement_lag: Some(Duration::from_secs(3600)),
+            audit_silence: Some(Duration::from_secs(3600)),
             backup_interval: Some(Duration::from_secs(86_400)),
             evidence_shipping_lag: Some(Duration::from_secs(300)),
             ..Objectives::default()
@@ -499,18 +594,22 @@ mod tests {
             &Measures {
                 mirror_age: Some(240.0),
                 spool: Some((800.0, 1000)),
-                audit_egress_degraded: false,
+                audit: Some(Lags {
+                    ingestion: Some(2_880),
+                    acknowledgement: None,
+                    silence: 60,
+                }),
                 since_backup: Some(Duration::from_secs(69_120)),
                 qualification_expired_at: None,
                 stalled: Some(vec![(
-                    "data/decisions plane/data/zone/z/ledger/l acknowledged through 7".to_owned(),
+                    "data/decisions plane/data/tenant/application/profile/native/zone/z/ledger/l acknowledged through 7".to_owned(),
                     Duration::from_secs(240),
                 )]),
             },
         );
         assert_eq!(
             judged.len(),
-            6,
+            8,
             "every declared objective, and the qualification"
         );
         assert!(held(&judged).is_empty(), "{judged:?}");
@@ -536,10 +635,36 @@ mod tests {
             ),
             (
                 Measures {
-                    audit_egress_degraded: true,
+                    audit: Some(Lags {
+                        ingestion: Some(2_881),
+                        acknowledgement: None,
+                        silence: 0,
+                    }),
                     ..Measures::default()
                 },
-                "checkpoint_export_lag",
+                "audit_ingestion_lag",
+            ),
+            (
+                Measures {
+                    audit: Some(Lags {
+                        ingestion: None,
+                        acknowledgement: Some(2_881),
+                        silence: 0,
+                    }),
+                    ..Measures::default()
+                },
+                "audit_acknowledgement_lag",
+            ),
+            (
+                Measures {
+                    audit: Some(Lags {
+                        ingestion: None,
+                        acknowledgement: None,
+                        silence: 2_881,
+                    }),
+                    ..Measures::default()
+                },
+                "audit_silence",
             ),
             (
                 Measures {
@@ -597,12 +722,14 @@ mod tests {
             evidence_shipping_lag: short,
             ..Objectives::default()
         };
-        let idle = |seconds| Measures {
+        let idle = |seconds| {
+            Measures {
             stalled: Some(vec![(
-                "data/decisions plane/data/zone/z/ledger/l acknowledged through 7".to_owned(),
+                "data/decisions plane/data/tenant/application/profile/native/zone/z/ledger/l acknowledged through 7".to_owned(),
                 Duration::from_secs(seconds),
             )]),
             ..Measures::default()
+        }
         };
         for within in [16, 24, 30] {
             assert!(
@@ -663,7 +790,11 @@ mod tests {
             &Objectives::default(),
             &Measures {
                 mirror_age: Some(1e9),
-                audit_egress_degraded: true,
+                audit: Some(Lags {
+                    ingestion: Some(1_000_000),
+                    acknowledgement: Some(1_000_000),
+                    silence: 1_000_000,
+                }),
                 ..Measures::default()
             },
         );
@@ -757,5 +888,35 @@ mod tests {
                 .all(|(objective, _)| *objective != "evidence_shipping_lag"),
             "{judged:?}"
         );
+    }
+
+    /// Where the profile requires the trails to leave the volume, the Host is `degraded:
+    /// audit_shipping` once one measure passes `operations.audit.ship.max_lag`, naming each.
+    #[test]
+    fn the_audit_shipping_degradation_names_each_lag_past_the_bound() {
+        let max = Duration::from_secs(7_200);
+        let within = Lags {
+            ingestion: Some(7_200),
+            acknowledgement: None,
+            silence: 60,
+        };
+        assert_eq!(audit_shipping_degradation(&within, max), None);
+        let reason = audit_shipping_degradation(
+            &Lags {
+                ingestion: Some(7_201),
+                acknowledgement: Some(9_000),
+                silence: 7_201,
+            },
+            max,
+        )
+        .unwrap_or_default();
+        assert!(reason.contains("(7200s)"), "{reason}");
+        for said in [
+            "the oldest record not acknowledged is 7201s old",
+            "the oldest seal not acknowledged is 9000s old",
+            "the silence of the Audit Plane is 7201s old",
+        ] {
+            assert!(reason.contains(said), "{said}: {reason}");
+        }
     }
 }

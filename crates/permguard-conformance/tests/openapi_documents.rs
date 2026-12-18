@@ -13,7 +13,8 @@ use permguard_conformance::schema::Document;
 use serde_json::Value;
 
 /// The documents the REST surfaces are described by; a new file must be listed here.
-const DOCUMENTS: [&str; 12] = [
+const DOCUMENTS: [&str; 15] = [
+    "audit.json",
     "authority.json",
     "catalog.json",
     "common.json",
@@ -22,9 +23,11 @@ const DOCUMENTS: [&str; 12] = [
     "evidence-events-v1alpha1.json",
     "health.json",
     "host.json",
+    "inventory.json",
     "notp.json",
     "pdp-native-v1.json",
     "pdp-temporal-v1alpha1.json",
+    "platform.json",
     "stream-common.json",
 ];
 

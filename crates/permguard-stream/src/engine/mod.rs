@@ -18,23 +18,26 @@
 //! ```
 //!
 //! ```text
-//! host/streams/<plane>/<type>/<version>/
+//! spaces/<plane_id>/streams/<type>/<version>/
 //! ├── DESCRIPTOR                                      the protected fields' digest
-//! ├── producer/<sha256(resource)>/<producer-host>/
+//! ├── producer/<sha256(resource)>/<producer-host>/   one spool: the space's own state
 //! │   ├── STATE  RESERVE
 //! │   └── records/seg-<first>.pgj                     the storage library's framed journal
-//! └── consumer/<sha256(resource)>/<producer-host>/<run>/
-//!     └── records/seg-<first>.pgj
+//! └── consumer/tenants/<tenant>/<sha256(resource)>/<producer-host>/<run>/
+//!     └── records/seg-<first>.pgj                     a tenant's data: what deleting it removes
 //! ```
+//!
+//! A stream lives in the space of the Plane that produces it, or consumes it: each Plane its own
+//! copy, named by its plane id, never by its kind (`req1-iam-community.md`, Files on the volume,
+//! Tenants on the volume).
 //!
 //! A resource is in a path as its digest, a Host and a run as their hex ids: validated
 //! identifiers or fixed digests, never a caller's text. ANCHOR, batches, signers and
 //! subscriptions arrive with WP-5.2 to WP-5.6.
 //!
-//! The Plane-side engines that predate this one are named in [`LEGACY_ENGINES`]: the decision
-//! spool and the event journals the owner's decision named, adopted by WP-6.1 and WP-6.2, and the
-//! consumer stores and indexes the structural check found beside them. No other Plane code keeps
-//! a journal (`permguard-conformance` `stream_engines`).
+//! No Plane keeps a journal of its own: every record a Plane produces or consumes is on this
+//! engine. The one Plane-side file the structural check allows beside it is named in
+//! [`DERIVED_INDEXES`] (`permguard-conformance` `stream_engines`).
 
 pub mod anchor;
 pub mod batch;
@@ -57,6 +60,7 @@ use permguard_core::authz::Resource;
 use permguard_host::identity::Identity;
 use permguard_host::keys::ring::{CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS, Ring};
 use permguard_host::membership::record::TaskType;
+use permguard_host::spaces::PlaneId;
 use permguard_host::storage::Dir;
 use permguard_host::storage::format;
 use permguard_host::storage::volume::Volume;
@@ -67,33 +71,20 @@ use sha2::{Digest as _, Sha256};
 
 pub use consumer::{Admission, Consumer, ConsumerState, ForkMark, MAX_VIEW_BYTES};
 pub use producer::{
-    Cutover, MAX_CUTOVER_BYTES, MAX_SIGNERS_BYTES, MAX_SUBSCRIPTION_BYTES, Position,
-    PressureBounds, Producer, Receipt, Restored, Sealing, Span, Spans, Subscription,
-    SubscriptionState, canonical_jwk, decode_group, encode_group,
+    MAX_SIGNERS_BYTES, MAX_SUBSCRIPTION_BYTES, Position, PressureBounds, Producer, Receipt,
+    Restored, Sealing, Span, Spans, Subscription, SubscriptionState, canonical_jwk, decode_group,
+    encode_group,
 };
 pub use run::{Fence, RunEnd, RunStatement};
 pub use state::State;
 
-/// The Plane-side stream engines that predate this one, adopted by WP-6.1 and WP-6.2 (owner
-/// decision): the only Plane sources that may keep a journal, a STATE or a reserve of their own.
-pub const LEGACY_ENGINES: [&str; 10] = [
-    // The producers the owner's decision named. The decision spool is only drained since WP-6.1,
-    // until its archive: the plane records on this engine.
-    "crates/permguard-decisions/src/spool.rs",
-    "crates/permguard-events/src/journal.rs",
-    // The consumers and indexes found beside them.
-    "crates/permguard-events/src/index.rs",
-    "crates/permguard-data-plane/src/temporal/imports.rs",
-    "crates/permguard-control-plane/src/decisions/store.rs",
-    "crates/permguard-control-plane/src/decisions/retention.rs",
-    "crates/permguard-control-plane/src/events/store.rs",
-    // The Data Plane code driving them, adopted with them.
-    "crates/permguard-data-plane/src/decisions/mod.rs",
-    "crates/permguard-data-plane/src/temporal/streams.rs",
-    "crates/permguard-data-plane/src/temporal/submit.rs",
-];
+/// The only Plane sources that may keep a durable file of their own beside this engine: a derived,
+/// rebuildable index of records the engine holds, never a journal, a STATE or a reserve. The
+/// temporal path's index of its Host stream and of what its Host imports (WP-6.2a, WP-6.2c2b1):
+/// appended per batch and flushed with the batch, rebuilt from the engine when it is lost.
+pub const DERIVED_INDEXES: [&str; 1] = ["crates/permguard-events/src/index.rs"];
 
-/// The directory below `host/` every stream lives in.
+/// The directory below a space every stream of it lives in.
 pub const STREAMS: &str = "streams";
 /// The view pinning a descriptor version's protected fields.
 const DESCRIPTOR: &str = "DESCRIPTOR";
@@ -199,6 +190,22 @@ impl StreamKey {
     /// The resource's path component: the hex of its SHA-256, never its text.
     pub fn resource_component(&self) -> String {
         hex(&Sha256::digest(self.resource.as_bytes()))
+    }
+
+    /// Where a consumer files the runs of this key (`req1-iam-community.md`, Tenants on the
+    /// volume): `tenants/<tenant>/<sha256(resource)>`, the tenant read from the resource, never
+    /// from a record's body, `administration` for a resource that names none. A read for a tenant
+    /// opens only that tenant's directory, and deleting the tenant removes it whole.
+    pub fn consumer_component(&self) -> String {
+        let tenant = Resource::parse(&self.resource)
+            .ok()
+            .and_then(|resource| resource.tenant())
+            .unwrap_or(permguard_core::identifier::Tenant::Administration);
+        format!(
+            "{}/{tenant}/{}",
+            consumer::store::TENANTS,
+            self.resource_component()
+        )
     }
 }
 
@@ -326,18 +333,12 @@ impl Descriptor {
             ));
         }
         if let Some(task) = self.task {
-            // The ring the task's provider signs with: what `rings_needed` adds to the
-            // coordinator's `host.operations`, which every manifest pins.
-            let ring = permguard_host::membership::rings_needed(&[task_of(task)])
-                .into_iter()
-                .find(|needed| {
-                    *needed
-                        != (
-                            permguard_host::membership::record::Role::Coordinator,
-                            HOST_OPERATIONS,
-                        )
-                })
-                .map_or(HOST_OPERATIONS, |(_, ring)| ring);
+            // The ring the task's provider signs with: its registered key's purpose.
+            let ring = match task {
+                TaskType::DecisionsShip | TaskType::EventsShip => DATA_ATTEST,
+                TaskType::PolicyMirror | TaskType::EventsImport => CONTROL_ATTEST,
+                TaskType::ZoneSecrets => HOST_OPERATIONS,
+            };
             if ring != self.ring {
                 return refused(format!(
                     "the `{}` task is not signed with `{}`",
@@ -390,26 +391,6 @@ impl Descriptor {
     }
 }
 
-/// A task of `task_type`, for the ring a task needs.
-fn task_of(task_type: TaskType) -> permguard_host::membership::record::Task {
-    permguard_host::membership::record::Task {
-        task_id: "stream".to_owned(),
-        task_type,
-        selector: permguard_core::authz::Selector::exactly(Resource::host()),
-        resource_types: Vec::new(),
-        required: false,
-        limits: permguard_host::membership::record::Limits {
-            max_body_bytes: 1,
-            max_concurrency: 1,
-            max_rate_per_minute: 1,
-            max_batch_records: 1,
-            retention_seconds: 1,
-        },
-        assurance_requirements: Vec::new(),
-        version: 1,
-    }
-}
-
 /// How a Plane's records are encoded and checked: the typed validator a handle carries.
 pub trait RecordCodec: Send + Sync + 'static {
     type Record;
@@ -421,13 +402,14 @@ pub trait RecordCodec: Send + Sync + 'static {
 
 /// The engine of one Host.
 pub struct Streams {
+    /// The volume's root: each stream lives below the space it is registered in.
     root: Dir,
     host_id: [u8; 16],
     boot_id: [u8; 16],
     claim: u64,
     operations: Arc<Ring>,
     time: Arc<TimeGuard>,
-    registered: Mutex<BTreeSet<(String, String, u32, &'static str)>>,
+    registered: Mutex<BTreeSet<(PlaneId, String, u32, &'static str)>>,
     /// The size past which a stream's journal segment rolls: where a prefix deletion can end.
     segment_bytes: u64,
 }
@@ -456,7 +438,7 @@ impl Streams {
             )));
         }
         Ok(Self {
-            root: volume.host().subdir(STREAMS, true)?,
+            root: Dir::open(volume.root())?,
             host_id: identity.host_id(),
             boot_id: identity.boot_id(),
             claim: volume.generation(),
@@ -474,29 +456,36 @@ impl Streams {
         self
     }
 
-    /// The directory of `descriptor` and `role`, after checking the descriptor and pinning its
-    /// protected fields: a version whose fields changed is refused.
-    fn register(&self, descriptor: &Descriptor, role: &'static str) -> Result<Dir, StreamError> {
+    /// The directory of `descriptor` and `role` in `space`, after checking the descriptor and
+    /// pinning its protected fields: a version whose fields changed is refused.
+    fn register(
+        &self,
+        space: PlaneId,
+        descriptor: &Descriptor,
+        role: &'static str,
+    ) -> Result<Dir, StreamError> {
         descriptor.check()?;
         let mut registered = self
             .registered
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let identity = (
-            descriptor.plane.clone(),
+            space,
             descriptor.stream_type.clone(),
             descriptor.version,
             role,
         );
         if registered.contains(&identity) {
             return Err(StreamError::Duplicate(format!(
-                "the {role} of `{}/{}` version {}",
+                "the {role} of `{}/{}` version {} in the space {space}",
                 descriptor.plane, descriptor.stream_type, descriptor.version
             )));
         }
         let version = self
             .root
-            .subdir(&descriptor.plane, true)?
+            .subdir(permguard_host::spaces::DIRECTORY, true)?
+            .subdir(&space.to_string(), true)?
+            .subdir(STREAMS, true)?
             .subdir(&descriptor.stream_type, true)?
             .subdir(&descriptor.version.to_string(), true)?;
         let digest = descriptor.protected_digest();
@@ -516,13 +505,14 @@ impl Streams {
         Ok(dir)
     }
 
-    /// The typed producer handle of `descriptor`.
+    /// The typed producer handle of `descriptor`, its spool in `space`, the producing Plane's.
     pub fn register_producer<C: RecordCodec>(
         &self,
+        space: PlaneId,
         descriptor: Descriptor,
         codec: C,
     ) -> Result<Producer<C>, StreamError> {
-        let dir = self.register(&descriptor, "producer")?;
+        let dir = self.register(space, &descriptor, "producer")?;
         Ok(Producer::new(
             producer::Context {
                 dir,
@@ -538,13 +528,15 @@ impl Streams {
         ))
     }
 
-    /// The typed consumer handle of `descriptor`.
+    /// The typed consumer handle of `descriptor`, its runs in `space`, the receiving Plane's, by
+    /// tenant.
     pub fn register_consumer<C: RecordCodec>(
         &self,
+        space: PlaneId,
         descriptor: Descriptor,
         codec: C,
     ) -> Result<Consumer<C>, StreamError> {
-        let dir = self.register(&descriptor, "consumer")?;
+        let dir = self.register(space, &descriptor, "consumer")?;
         Ok(Consumer::new(
             Arc::new(consumer::store::FileRuns::new(
                 dir,
@@ -559,13 +551,11 @@ impl Streams {
 }
 
 /// The producers the engine serves, by the name a Plane declares its stream under: what the
-/// server hands the composition as its [`permguard_host::composition::StreamEngine`], and the
-/// membership side as its [`permguard_host::composition::StreamCutovers`] (WP-5.2).
+/// server hands the composition as its [`permguard_host::composition::StreamEngine`].
 #[derive(Default)]
 pub struct Served {
     producers:
         std::collections::BTreeMap<String, Arc<dyn permguard_host::composition::StreamAppender>>,
-    cutovers: Vec<Arc<dyn permguard_host::composition::StreamCutovers>>,
     shipping: Vec<Arc<dyn permguard_host::composition::StreamShipping>>,
     prunables: Vec<Arc<dyn retention::Prunable>>,
     inspected: Vec<Arc<dyn reads::Inspect>>,
@@ -600,7 +590,6 @@ impl Served {
     pub fn with<P>(mut self, name: &str, producer: Arc<P>) -> Self
     where
         P: permguard_host::composition::StreamAppender
-            + permguard_host::composition::StreamCutovers
             + permguard_host::composition::StreamShipping
             + retention::Prunable
             + reads::Inspect
@@ -610,8 +599,6 @@ impl Served {
             name.to_owned(),
             Arc::clone(&producer) as Arc<dyn permguard_host::composition::StreamAppender>,
         );
-        self.cutovers
-            .push(Arc::clone(&producer) as Arc<dyn permguard_host::composition::StreamCutovers>);
         self.prunables
             .push(Arc::clone(&producer) as Arc<dyn retention::Prunable>);
         self.inspected
@@ -651,28 +638,6 @@ impl permguard_host::composition::StreamEngine for Served {
         stream: &str,
     ) -> Option<Arc<dyn permguard_host::composition::StreamConsumerReads>> {
         self.consumers.get(stream).map(Arc::clone)
-    }
-}
-
-impl permguard_host::composition::StreamCutovers for Served {
-    fn due(
-        &self,
-        membership_id: &[u8; 16],
-        ring: &str,
-        kid: &str,
-    ) -> Result<Vec<(String, u64)>, String> {
-        let mut due = Vec::new();
-        for producer in &self.cutovers {
-            due.extend(producer.due(membership_id, ring, kid)?);
-        }
-        Ok(due)
-    }
-
-    fn journaled(&self, ring: &str, kid: &str, streams: &[(String, u64)]) -> Result<(), String> {
-        for producer in &self.cutovers {
-            producer.journaled(ring, kid, streams)?;
-        }
-        Ok(())
     }
 }
 
@@ -754,6 +719,23 @@ impl permguard_host::composition::StreamShipping for Served {
             producer.deferred(subscription, resource)?;
         }
         Ok(())
+    }
+
+    fn dropped(
+        &self,
+        subscription: &permguard_host::composition::Subscribed<'_>,
+        resource: &str,
+        shipment: &permguard_host::composition::Shipment,
+    ) -> Result<u64, String> {
+        // The producer that sealed the shipment's run drops it; every other holds no such run.
+        let mut refused = None;
+        for producer in &self.shipping {
+            match producer.dropped(subscription, resource, shipment) {
+                Ok(through) => return Ok(through),
+                Err(error) => refused = Some(error),
+            }
+        }
+        Err(refused.unwrap_or_else(|| format!("no producer ships {resource}")))
     }
 
     fn retain(&self, membership_id: &[u8; 16], task_ids: &[String]) -> Result<(), String> {

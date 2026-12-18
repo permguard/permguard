@@ -19,6 +19,7 @@
 
 pub mod api;
 pub mod assurance;
+pub mod attestation;
 pub mod audit;
 pub mod authz;
 pub mod brand;
@@ -34,9 +35,13 @@ pub mod domains;
 pub mod egress;
 pub mod encoding;
 pub mod error;
+pub mod extension;
 pub mod fault;
+pub mod fence;
 pub mod frontier;
 pub mod future;
+pub mod idempotency;
+pub mod identifier;
 pub mod identity;
 pub mod keys;
 pub mod lifecycle;
@@ -46,15 +51,17 @@ pub mod logging;
 pub mod metrics;
 pub mod mirrors;
 pub mod names;
+pub mod network;
 pub mod objectives;
 pub mod peer;
 pub mod plane;
 pub mod planes;
+pub mod platform;
 pub mod proxies;
 pub mod pseudonym;
-pub mod realm;
 pub mod redact;
 pub mod secrets;
+pub mod security;
 pub mod server;
 pub mod stages;
 pub mod storage;
@@ -87,27 +94,18 @@ pub use limits::{Limits, PeerBlock};
 pub use listener::{ListenerAuthentication, ListenerClass, ListenerReport};
 pub use logging::{LogFormat, LogLevel};
 pub use metrics::{Aggregate, Kind, Label, Metric, Metrics, Reading, Recorder, Sample};
-pub use peer::{
-    AllowedPeer, ChannelBinding, PeerIdentity, PeerSessions, PeerSessionsReport, PinnedPeer,
-};
+pub use peer::{ChannelBinding, PeerIdentity, PeerSessionsReport};
 pub use plane::{PlaneContext, PlaneHealth, PlaneTask};
 pub use pseudonym::Pseudonymizer;
-pub use realm::{
-    ClaimMapping, EXCHANGE_ON_UNMATCHED_SCOPE_REJECT, EXCHANGE_SOURCE_FORMAT_JWT,
-    EXCHANGE_SOURCE_OAUTH_ACCESS_TOKEN, ExchangeProfileClaims, ExchangeProfileConfig,
-    ExchangeProfilePrivileges, ExchangeProfileSource, ExchangeTokenValidation,
-    OAUTH_ACCESS_TOKEN_TYPE, PIC_PROFILE, PrivilegeEmit, PrivilegeRule, Realm, RealmConfig,
-    RealmInput, Realms, TokenInitialExpiryPolicy, TrustedAttesterConfig,
-};
 pub use redact::Masked;
 pub use secrets::{Secret, SecretProvider, SecretRef, SecretStore};
 pub use server::{
-    AuditRecorder, Drained, EXIT_DRAIN_INCOMPLETE, Health, IncompleteDrain, ServerContext,
-    ServerHost, Service,
+    AuditRecorder, Drained, EXIT_DRAIN_INCOMPLETE, Health, IncompleteDrain, PlaneInstance,
+    ServerContext, ServerHost, Service,
 };
 pub use storage::Storage;
 pub use time::Date;
-pub use tls::{ClientAuth, TlsSettings, TlsVersion};
+pub use tls::{ClientAuth, TlsSettings, TlsVersion, retired_listener_setting};
 
 /// The parsed form of a configuration-file section this crate does not itself understand.
 ///

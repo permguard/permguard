@@ -21,7 +21,7 @@ REPO_DIR := $(patsubst %/,%,$(dir $(realpath $(firstword $(MAKEFILE_LIST)))))
 profile = $(if $(RELEASE),--release)
 scope = $(if $(PKG),-p $(PKG),--workspace)
 
-.PHONY: check-boundaries check-traceability traceability-index check-chart check-durability check-dal check-mutations fuzz clean coverage coverage-html coverage-lcov bench-release bench-decide bench-grafana bench-temporal bench-grpc bench-hold lab-clean bench-ladder bench-peak bench-server bench-server-shed bench-tokens bench-shed bench-tls build check check-core-deps check-headers check-notices check-seams check-systems check-vectors notices cli cp-basics cp-dogwood cp-rspipe help lab-all lab-down lab-logs lab-observability lab-test lab-up lab-where lint plane-run prepare-release run-all run-as-mtls-all run-as-mtls-control run-as-mtls-data run-as-tls-all run-as-tls-control run-as-tls-data run-control run-data run-experimental run-experimental-control run-experimental-data test version-control llm-init
+.PHONY: check-boundaries check-traceability traceability-index check-chart check-durability check-dal check-mutations fuzz clean coverage coverage-html coverage-lcov bench-release bench-decide bench-grafana bench-temporal bench-grpc bench-hold lab-clean bench-ladder bench-peak bench-server bench-server-shed bench-tokens bench-shed bench-tls build check check-core-deps check-headers check-notices check-seams check-systems check-vectors notices cli cp-basics cp-dogwood cp-rspipe help lab-all lab-down lab-logs lab-observability lab-test lab-up lab-where lint plane-run prepare-release run-all run-as-mtls-all run-as-mtls-control run-as-mtls-data run-as-tls-all run-as-tls-control run-as-tls-data run-audit run-control run-data run-inventory run-experimental run-experimental-control run-experimental-data test version-control llm-init
 
 build: ## Build every Permguard crate.
 	cargo build $(scope) $(profile) $(ARGS)
@@ -74,11 +74,17 @@ cp-dogwood: ## Copy the dogwood-session-access example into the current director
 lint: ## Run clippy over every crate and target.
 	cargo clippy $(scope) --all-targets --all-features $(ARGS) -- -D warnings
 
-plane-run: ## Run a plane. PLANE is control or data.
+plane-run: ## Run a plane. PLANE is platform, authority, audit, control, data or inventory.
 	cargo run $(profile) -p permguard-$(PLANE)-plane-server --bin permguard-$(PLANE)-plane -- crates/permguard-$(PLANE)-plane/$(CONFIG) $(ARGS)
+
+run-platform: ## Run the platform plane locally.
+	$(MAKE) plane-run PLANE=platform CONFIG=$(CONFIG) ARGS="$(ARGS)" RELEASE=$(RELEASE)
 
 run-authority: ## Run the authority plane locally.
 	$(MAKE) plane-run PLANE=authority CONFIG=$(CONFIG) ARGS="$(ARGS)" RELEASE=$(RELEASE)
+
+run-audit: ## Run the audit plane locally.
+	$(MAKE) plane-run PLANE=audit CONFIG=$(CONFIG) ARGS="$(ARGS)" RELEASE=$(RELEASE)
 
 run-control: ## Run the control plane locally.
 	$(MAKE) plane-run PLANE=control CONFIG=$(CONFIG) ARGS="$(ARGS)" RELEASE=$(RELEASE)
@@ -86,8 +92,11 @@ run-control: ## Run the control plane locally.
 run-data: ## Run the data plane locally.
 	$(MAKE) plane-run PLANE=data CONFIG=$(CONFIG) ARGS="$(ARGS)" RELEASE=$(RELEASE)
 
+run-inventory: ## Run the inventory plane locally, beside the platform plane that names it.
+	$(MAKE) plane-run PLANE=inventory CONFIG=$(CONFIG) ARGS="$(ARGS)" RELEASE=$(RELEASE)
+
 run-all: ## Run the all-in-one runtime locally.
-	PERMGUARD_RUNTIME_PLANES=$${PERMGUARD_RUNTIME_PLANES:-control,data} cargo run $(profile) -p permguard-all-in-one --bin permguard-all-in-one -- crates/permguard-all-in-one/$(CONFIG) $(ARGS)
+	PERMGUARD_RUNTIME_PLANES=$${PERMGUARD_RUNTIME_PLANES:-platform,authority,audit,control,data,inventory} cargo run $(profile) -p permguard-all-in-one --bin permguard-all-in-one -- crates/permguard-all-in-one/$(CONFIG) $(ARGS)
 
 run-experimental-control: ## Run the control plane with the event store on.
 	$(MAKE) plane-run PLANE=control CONFIG=config.local-experimental.yml ARGS="$(ARGS)" RELEASE=$(RELEASE)
@@ -95,8 +104,8 @@ run-experimental-control: ## Run the control plane with the event store on.
 run-experimental-data: ## Run the data plane with the temporal interface on.
 	$(MAKE) plane-run PLANE=data CONFIG=config.local-experimental.yml ARGS="$(ARGS)" RELEASE=$(RELEASE)
 
-run-experimental: ## Run both planes in one process with every experimental runtime turned on.
-	$(MAKE) run-all CONFIG=config.local-experimental.yml ARGS="$(ARGS)" RELEASE=$(RELEASE)
+run-experimental: ## Run every Plane in one process over TLS, with every experimental runtime turned on.
+	$(MAKE) run-all CONFIG=config.local-experimental-tls.yml ARGS="$(ARGS)" RELEASE=$(RELEASE)
 
 run-as-tls-authority: ## Run the authority plane locally, with TLS.
 	$(MAKE) plane-run PLANE=authority CONFIG=config.local-tls.yml ARGS="$(ARGS)" RELEASE=$(RELEASE)
@@ -119,14 +128,14 @@ run-as-mtls-data: ## Run the data plane locally, with mutual TLS on its shared H
 run-as-mtls-all: ## Run all-in-one locally, with mutual TLS on each shared HTTP+gRPC plane listener.
 	$(MAKE) run-all CONFIG=config.local-mtls.yml ARGS="$(ARGS)" RELEASE=$(RELEASE)
 
-lab-up: ## Start one Compose lab profile, enrolled by the lab's authority. PROFILE: all-in-one, split-plane (default), multi-data-plane, multi-group, temporal-replicas.
+lab-up: ## Start one Compose lab profile, attested by the lab's authority, the Platform Plane first, its Data Planes granted and joined. PROFILE: all-in-one, split-plane (default), multi-data-plane, multi-group, temporal-replicas.
 	COMPOSE_PROFILES=$(if $(PROFILE),$(PROFILE),split-plane) docker compose -f docker-compose.lab.yml up --build $(if $(ARGS),$(ARGS),-d)
 	$(MAKE) lab-where
 
 lab-all: ## Start the Compose lab's all-in-one profile.
 	$(MAKE) lab-up PROFILE=all-in-one ARGS="$(ARGS)"
 
-lab-test: ## Run the Compose lab's gate: every profile, or PROFILE, on fresh volumes, then tear it down (TD-3).
+lab-test: ## Run the Compose lab's gate: every profile, or PROFILE, on fresh volumes, its end to end and its checks, then tear it down (TD-3).
 	scripts/compose-lab.sh $(PROFILE)
 
 lab-observability: ## Start only Prometheus, Grafana and Loki, to watch planes running on the host.
@@ -157,14 +166,10 @@ lab-where: ## Print where the lab is listening. Its ports are ephemeral, on the 
 	if printf '%s\n' "$$running" | grep -qx prometheus; then printf 'Prometheus  http://127.0.0.1:%s\n' "$${PERMGUARD_PROMETHEUS_PORT:-7591}"; fi; \
 	if printf '%s\n' "$$running" | grep -qx loki; then printf 'Loki        http://127.0.0.1:%s\n' "$${PERMGUARD_LOKI_PORT:-7592}"; fi
 	@docker compose -f docker-compose.lab.yml --profile '*' ps
-	@printf '\nThe certificates name the service: pass --tls-server-name <service> with the lab authority,\n'
-	@printf 'docker compose -f docker-compose.lab.yml cp lab-pki:/lab/pki/ca.crt .\n'
-	@for coordinator in all-in-one control-plane; do \
-		if authority="$$(docker compose -f docker-compose.lab.yml port "$$coordinator" 8443 2>/dev/null)" && [ -n "$$authority" ]; then \
-			printf '\nThe Authority Plane  https://%s  (service %s): tokens for a client on the host, with\n' "$$authority" "$$coordinator"; \
-			printf "%s %s and admin's key: docker compose -f docker-compose.lab.yml cp %s:/var/lib/permguard/volume/planes/authority/admin.key .\n" --authority-tls-server-name "$$coordinator" "$$coordinator"; \
-		fi; \
-	done
+	@printf '\nEvery Plane is proved by its identifier under the lab authority, whose certificate is\n'
+	@printf 'docker compose -f docker-compose.lab.yml cp lab-ca:/lab/pki/ca.crt .\n'
+	@printf 'The Platform Plane publishes the addresses of the lab network: act as its administrator from it,\n'
+	@printf 'docker compose -f docker-compose.lab.yml run --rm lab pg authority whoami\n'
 
 bench-release: ## The release benchmark on this machine: every interface and evidence mode, report in permguard-benchmark.json (STORAGE names the storage class).
 	cargo build --release --locked -p permguard-all-in-one -p permguard-cli -p permguard-conformance --bins
@@ -257,6 +262,9 @@ check-vectors: ## Check that the golden vectors are what their independent gener
 	python3 contracts/vectors/notp.py | diff - contracts/vectors/notp.json
 	python3 contracts/vectors/ring_statement.py | diff - contracts/vectors/ring-statement.json
 	python3 contracts/vectors/signed_response.py | diff - contracts/vectors/signed-response.json
+	python3 contracts/vectors/identifiers.py | diff - contracts/vectors/identifiers.json
+	python3 contracts/vectors/selectors.py | diff - contracts/vectors/selectors.json
+	python3 contracts/vectors/dpop.py | diff - contracts/vectors/dpop.json
 
 notices: ## Regenerate THIRD_PARTY_NOTICES.md from the resolved dependency graph.
 	./scripts/third-party-notices.sh

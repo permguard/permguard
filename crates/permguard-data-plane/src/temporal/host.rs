@@ -4,19 +4,19 @@
 //! One ledger's events on the Host's stream producer (WP-6.2a, owner decisions of 2026-10-18).
 //!
 //! ```text
-//! submit ──► HostLedger ──► data/events, resource plane/data/zone/<id>/ledger/<id>
+//! submit ──► HostLedger ──► data/events, resource plane/data/tenant/<tenant>/profile/native/zone/<id>/ledger/<id>
 //!               │              the Host's producer: run, sequence, flush, seal, events.ship
 //!               ▼
 //!   planes/data/temporal/<zone>/<ledger>/
-//!     LEGACY       the last sequence of the legacy journal, read before the Host runs
+//!     LEDGER       written when the plane first opens the ledger on the Host
 //!     RUNS         each Host run and the local ordinal its sequence 1 follows
 //!     occurrences/ (source, event_id) → position, digest and the answer given: durable
 //!     indexes/     the positions by type, history, action, kind and time: rebuildable
 //! ```
 //!
 //! The plane keeps no record bytes: every read goes to the producer. What it keeps is where each
-//! record is and what it is for, by one local ordinal: the legacy journal's sequences first, then
-//! each Host run in the order the producer opened it, `base + seq`. The ordinal is what the
+//! record is and what it is for, by one local ordinal: each Host run in the order the producer
+//! opened it, `base + seq`. The ordinal is what the
 //! sequencer orders turns by and what a replay is bounded by, across runs.
 //!
 //! A record is durable once the producer's flush covers it; its occurrence entry and index
@@ -35,9 +35,8 @@ use permguard_host::composition::StreamProducer;
 use permguard_stream::engine::RecordCodec as _;
 use serde_json::Value;
 
-const LEGACY_FILE: &str = "LEGACY";
 /// What marks a ledger the plane recorded on the Host: written when it is first opened.
-pub const LEGACY_MARK: &str = LEGACY_FILE;
+pub const LEDGER_MARK: &str = "LEDGER";
 const RUNS_FILE: &str = "RUNS";
 const OCCURRENCES_DIR: &str = "occurrences";
 const OCCURRENCE_SUFFIX: &str = ".json";
@@ -70,14 +69,14 @@ fn unhex16(text: &str) -> Option<[u8; 16]> {
     Some(out)
 }
 
-/// The occurrence key: the source and the id, the source empty for a legacy entry.
+/// The occurrence key: the source and the id, the source empty for a record that names none.
 fn occurrence_key(source: Option<&str>, event_id: &str) -> (String, String) {
     (source.unwrap_or_default().to_owned(), event_id.to_owned())
 }
 
 /// The occurrence entries, durable: one file per `(source, event_id)`, sharded by the first byte of
-/// its digest, written through a temporary and a rename and flushed once per batch, as the legacy
-/// journal kept them. A file is addressed by a digest of the key, so a read checks the key it holds.
+/// its digest, written through a temporary and a rename and flushed once per batch. A file is
+/// addressed by a digest of the key, so a read checks the key it holds.
 struct Occurrences {
     directory: PathBuf,
     /// The entries written since the last flush: `(shard, name)`.
@@ -244,8 +243,6 @@ pub struct HostLedger {
     /// The `host_id`, 32 lowercase hex digits: every record's producer id.
     host_id: String,
     directory: PathBuf,
-    /// The legacy journal's last sequence: the Host runs' ordinals follow it.
-    legacy_through: u64,
     /// Each Host run, in the order the producer opened it, with the ordinal its sequence 1
     /// follows.
     runs: Vec<([u8; 16], u64)>,
@@ -263,50 +260,38 @@ pub struct HostLedger {
 }
 
 impl HostLedger {
-    /// Opens `zone`/`ledger` under `directory`, the Host runs following `legacy_through`, the
-    /// legacy journal's last sequence when this plane first opens the ledger on the Host; what
-    /// the producer holds beyond what the plane recorded is caught up.
+    /// Opens `zone`/`ledger` under `directory`, marked as recorded on the Host the first time;
+    /// what the producer holds beyond what the plane recorded is caught up.
     pub fn open(
         producer: StreamProducer,
         host_id: [u8; 16],
         zone: &str,
         ledger: &str,
         directory: PathBuf,
-        legacy_through: u64,
     ) -> Result<Self, JournalError> {
         // How the engine rewrites an event record it carries into the run the first membership
         // fences (BUG-0115): the same record, its run, sequence and predecessor the new place's.
         producer.carry_with(std::sync::Arc::new(rebase_event));
         std::fs::create_dir_all(directory.join(INDEXES_DIR)).map_err(io)?;
         let dir = permguard_host::storage::Dir::create_root(&directory).map_err(io)?;
-        let legacy_through = match std::fs::read_to_string(directory.join(LEGACY_FILE)) {
-            Ok(text) => text
-                .trim()
-                .parse()
-                .map_err(|error| JournalError::Corrupt(format!("{LEGACY_FILE}: {error}")))?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                // Fixed once: the legacy journal is never written again, and an ordinal must
-                // never move once given.
-                permguard_host::storage::write::replace_bytes(
-                    &dir,
-                    LEGACY_FILE,
-                    legacy_through.to_string().as_bytes(),
-                )
-                .map_err(io)?;
-                legacy_through
-            }
-            Err(error) => return Err(io(error)),
-        };
+        if !dir.exists(LEDGER_MARK).map_err(io)? {
+            permguard_host::storage::write::replace_bytes(&dir, LEDGER_MARK, b"").map_err(io)?;
+        }
         let runs = read_runs(&directory)?;
         let (index, loaded) = Index::detached(directory.join(INDEXES_DIR))?;
         let mut held = Self {
-            resource: Resource::ledger(crate::PLANE, zone, ledger),
+            // The key of the ledger's event runs on the Host: `application`'s until the streams
+            // are filed by the zone's tenant (WP-40), as the Control Plane keys what it receives.
+            resource: crate::authz::gate::ledger_resource(
+                permguard_core::identifier::Tenant::Application,
+                zone,
+                ledger,
+            ),
             producer,
             host_id: hex(&host_id),
             directory,
-            legacy_through,
             runs,
-            last: legacy_through,
+            last: 0,
             index,
             occurrences: Occurrences::open(&dir_path(&dir))?,
             behind: false,
@@ -339,11 +324,6 @@ impl HostLedger {
         self.last
     }
 
-    /// The legacy journal's last sequence, which the Host runs follow.
-    pub fn legacy_through(&self) -> u64 {
-        self.legacy_through
-    }
-
     /// The run this ledger's stream last wrote in, 32 lowercase hex digits.
     pub fn current_run(&self) -> Option<String> {
         self.runs.last().map(|(run, _)| hex(run))
@@ -359,7 +339,7 @@ impl HostLedger {
             let base = match self.base_of(&run.run) {
                 Some(base) => base,
                 None => {
-                    let base = previous.map_or(self.legacy_through, |(base, last)| base + last);
+                    let base = previous.map_or(0, |(base, last)| base + last);
                     self.runs.push((run.run, base));
                     learned = true;
                     base
@@ -370,9 +350,9 @@ impl HostLedger {
         if learned {
             write_runs(&self.directory, &self.runs)?;
         }
-        self.last = previous.map_or(self.legacy_through, |(base, last)| base + last);
-        let indexed = self.index.covered_through().max(self.legacy_through);
-        let recorded = self.occurrences.covered()?.max(self.legacy_through);
+        self.last = previous.map_or(0, |(base, last)| base + last);
+        let indexed = self.index.covered_through();
+        let recorded = self.occurrences.covered()?;
         let from = indexed.min(recorded);
         if from >= self.last {
             return Ok(());
@@ -504,7 +484,7 @@ impl HostLedger {
     /// producer deleted is skipped.
     pub fn read_from(&self, after: u64, limit: usize) -> Result<Vec<(u64, Value)>, JournalError> {
         let mut found = Vec::new();
-        let from = after.max(self.legacy_through) + 1;
+        let from = after + 1;
         let Some(start) = self
             .runs
             .iter()

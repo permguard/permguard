@@ -1,0 +1,95 @@
+<!-- Copyright (c) 2022 Nitro Agility S.r.l. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+# The Compose lab
+
+The lab runs one Permguard partition in Docker Compose, `permguard://permguard.lab/global/local`, from the binaries of this checkout.
+It is a test authority on its own network: the development profile, never a template for a deployment.
+
+## What it starts
+
+Every split profile starts in the order the platform needs, each step waiting on the one before it to answer:
+
+| Step | Service                          | What it is                                                                                            |
+| ---: | -------------------------------- | ----------------------------------------------------------------------------------------------------- |
+|    1 | `lab-ca`                         | The lab's CA, the domain's CA of the partition: its key in a volume no other service mounts           |
+|    2 | `platform-plane`                 | The Platform Plane, alone on its Host: it names the Authority, Audit and Inventory Plane              |
+|    3 | `authority-plane`                | The Authority Plane, alone on its Host, its first administrator bootstrapped offline before it serves |
+|    4 | `lab-rights`                     | The administrator: the member rows every Host and Plane enrolls under, its own rows, the applications |
+|    5 | `audit-plane`, `inventory-plane` | The Audit and Inventory Planes, each on its Host                                                      |
+|    6 | `control-plane`                  | The Control Plane's Host, `…/control-plane/main`                                                      |
+|    7 | `lab-catalog`                    | The administrator: the zones, ledgers and policies, each Data Plane's own entry                       |
+|    8 | the Data Planes                  | Each Data Plane's Host, `…/data-plane/<service>`                                                      |
+|    9 | `lab-enroll`                     | The administrator grants each Data Plane at its Control Plane; each joins at start                    |
+
+The all-in-one profile runs every Plane in one Host instead, the Platform Plane first.
+
+| Profile             | The Control and Data Planes                                      |
+| ------------------- | ---------------------------------------------------------------- |
+| `all-in-one`        | One Host running every Plane of the partition                    |
+| `split-plane`       | One Control Plane, one Data Plane                                |
+| `multi-data-plane`  | Two Data Planes on one ledger                                    |
+| `multi-group`       | Two Data Planes, each its own zone                               |
+| `temporal-replicas` | Two temporal Data Planes, each importing what the other recorded |
+
+## Who proves what
+
+Each Host makes its identity with `permguard host identity provision`, then a key for itself and for each Plane it runs, on its own volume.
+It sends each request to `lab-ca`, which signs a certificate whose one URI SAN is the identifier, `…/host/<host_id>` for the Host and the Plane's for each Plane, beside the DNS name its listeners answer to.
+No key leaves the Host that made it.
+A Host names only the Platform Plane, its `url`, `identifier` and `anchor` (the lab's CA): it reads the Authority, Audit and Inventory Plane from its document and proves each by its attestation.
+
+The Authority Plane gets the lab's CA once, offline, before its first start, with the first administrator:
+
+```bash
+permguard authority rights bootstrap --volume <its volume> --authority lab-ca.yml \
+  --identifier permguard://permguard.lab/global/local/authority-plane/tenants/administration/identity/administrator
+```
+
+Everything after goes through its API, as that administrator, with its certificate: the member rows of the Rights table, the administrator's own rows toward the Control Plane, the Hosts, the Audit and the Inventory Plane, the zones and ledgers, each Data Plane's exact entry toward its Control Plane, and the grants.
+No access key holds an operation `production` refuses one.
+Two applications decide on the Data Planes: `lab-client`, a service account of `application` with an access key, and `lab-app`, `…/application/lab-app`, with a certificate.
+
+## Running it
+
+```bash
+scripts/compose-lab.sh                    # every profile, its end to end and its checks, then removed
+scripts/compose-lab.sh split-plane        # one profile
+task lab:up PROFILE=split-plane           # one profile, left running
+docker compose -f docker-compose.lab.yml run --rm lab pg authority whoami   # the administrator's CLI
+task lab:clean                            # everything removed, volumes included
+```
+
+Every Plane is reached by its service name on the lab's network, and the Platform Plane's document names them so: a client on the host cannot follow it, so a command runs in the `lab` service, as the administrator, as above.
+
+Every profile proves the same end to end (`permguard-lab assert <profile> e2e`), then its own checks:
+
+- `permguard inspect` proves the Platform, Control and Data Planes by their identifiers; every other command proves the Plane it reaches before it sends anything.
+- `permguard authority whoami` names the administrator; `lab-client` and `lab-app` are named by the tokens the Authority Plane issues them, the first a bearer, the second bound to its key.
+- Each Data Plane holds two grants by its exact identifier and two active memberships.
+- Each Data Plane decides with `lab-client`'s token and with `lab-app`'s, and refuses a call with no credential.
+- The decisions are read back at the Control Plane.
+- `permguard audit hosts` hears every Host live, with no gap and no fork, and the Audit Plane's quarantine is empty.
+- `permguard inventory show` shows every Host and the Data Planes they run.
+
+The variants, each a Compose file added to `docker-compose.lab.yml`:
+
+| Variable                | File                                                    | What changes                                                                          |
+| ----------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `SPIFFE=1`              | `docker-compose.lab.spiffe.yml`                         | The Data Plane's Host proved by X.509-SVIDs from a SPIRE agent, mapped by `lab-spire` |
+| `BACKEND=postgresql-s3` | `docker-compose.lab.postgresql-s3.yml`, `.replicas.yml` | The Control and Authority Planes on PostgreSQL and S3, two Control Plane instances    |
+| `BACKEND=import`        | `docker-compose.lab.import.yml`                         | The Control Plane on files, then its volume imported into PostgreSQL and S3           |
+| `ROTATION=1`            | `docker-compose.lab.rotation.yml`                       | The all-in-one's keys replaced every two minutes                                      |
+
+`DRILLS=1` runs the resilience drills on PostgreSQL and S3, `SHIP_DRILLS=1` the shipping drills on the multi-data-plane, and `scripts/drill-restore.sh` the restore drill.
+
+## SPIFFE
+
+With `SPIFFE=1` the split-plane profile adds a SPIRE server, signing under a fixed root the lab's CA makes, and a SPIRE agent with the Unix workload attestor.
+The Data Plane's Host reads two SVIDs from the Workload API, `unix:///run/spire/sockets/agent.sock`: `spiffe://permguard.lab/local/host/<host_id>` for its own space, named once its identity is made, and `spiffe://permguard.lab/local/data-plane/data-plane` for its Data Plane.
+The administrator sets the authority `lab-spire` at the Authority Plane: the root, the rule `spiffe://permguard.lab/{region}/{kind}/{name}` → `permguard://permguard.lab/global/{region}/{kind}/{name}`, and exactly those two identifiers as its prefixes.
+
+## Observability
+
+`COMPOSE_PROFILES=<profile>,observability` adds Prometheus, Loki, Promtail, Tempo and Grafana, on the host's loopback.
+Prometheus finds every Host of the lab by its service name; `task lab:where` prints the addresses.

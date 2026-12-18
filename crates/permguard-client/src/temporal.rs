@@ -211,6 +211,7 @@ fn to_proto(request: SubmitRequest) -> Result<proto::SubmitEventRequest, Failure
         usage: true,
     };
     let store = request.store.map(|store| proto::EventStore {
+        tenant: store.tenant.unwrap_or_default(),
         zone: store.zone.unwrap_or_default(),
         ledger: store.ledger.unwrap_or_default(),
         profile: store.profile.unwrap_or_default(),

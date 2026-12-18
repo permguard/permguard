@@ -8,11 +8,15 @@ use permguard_objects::cbor::{self, Value};
 
 use super::*;
 
-fn host(byte: u8) -> HostRef {
+fn host(byte: u8) -> SpaceRef {
     let mut host_id = [byte; 16];
     host_id[6] = (host_id[6] & 0x0F) | 0x70;
     host_id[8] = (host_id[8] & 0x3F) | 0x80;
-    HostRef {
+    SpaceRef {
+        identifier: crate::membership::sides::testing::space()
+            .identifier()
+            .clone(),
+        plane_id: *crate::membership::sides::testing::SPACE.as_bytes(),
         host_id,
         epoch: 1,
         fingerprint: format!("sha256:{}", "ab".repeat(32)),
@@ -62,14 +66,6 @@ fn manifest(epoch: u64) -> Manifest {
         member_assurance: AssuranceProfile::Production,
         min_assurance: Some(AssuranceProfile::Development),
         assurance_binding: None,
-        ring_pins: vec![RingPin {
-            retiring: false,
-            owner: Role::Coordinator,
-            ring: "host.operations".to_owned(),
-            epoch: 3,
-            key_set_digest: [9; 32],
-            binding: vec![0x80],
-        }],
         epoch,
         lease_policy: policy(),
         previous: (epoch > 1).then(|| Digest::compute(b"previous")),
@@ -102,13 +98,12 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
     let pending = Pending {
         capabilities: crate::membership::tests::member_capabilities(),
         membership_id: host(0x44).host_id,
-        invite_id: host(0x33).host_id,
+        grant_id: host(0x33).host_id,
         coordinator: host(0x11),
         member: host(0x22),
         selector: Selector::parse("plane/data/*").expect("a selector"),
         tasks: vec![task("decisions", TaskType::DecisionsShip, "plane/data/*")],
         member_assurance: AssuranceProfile::Production,
-        ring_statements: vec![statement.clone()],
         requested_at: 5,
         coordinator_address: Some("https://coordinator:7443".to_owned()),
         identity: Some(vec![0xA0]),
@@ -119,29 +114,25 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
     let request = EnrollRequest {
         endpoints: None,
         capabilities: crate::membership::tests::member_capabilities(),
-        invite_id: host(0x33).host_id,
-        token_proof: [1; 64],
-        selector: Selector::parse("plane/data/*").expect("a selector"),
-        tasks: vec![task("decisions", TaskType::DecisionsShip, "plane/data/*")],
         member: host(0x22),
-        ring_statements: vec![statement],
-        groups: None,
-        name: None,
         authority: None,
     };
-    let invitation = Invitation {
-        invite_id: host(0x33).host_id,
-        token_key: [2; 32],
+    let grant = Grant {
+        grant_id: host(0x33).host_id,
+        parent: Some(host(0x55).host_id),
+        admits: Admits::parse("permguard://localhost/global/local/data-plane/")
+            .expect("a prefix"),
         selector: Selector::parse("plane/data/*").expect("a selector"),
         tasks: vec![task("decisions", TaskType::DecisionsShip, "plane/data/*")],
-        expires: 9,
-        expected_fingerprint: None,
+        approval: Approval::Automatic,
+        auto_approve_limit: Some(4),
+        max_instances: None,
+        max_depth: 1,
+        expires: Some(9),
         min_assurance: Some(AssuranceProfile::Production),
-        max_uses: 1,
         created_at: 1,
-        created_by: "operator".to_owned(),
-        groups: None,
-        name: None,
+        created_by: "permguard://localhost/global/local/authority-plane/tenants/administration/identity/mario".to_owned(),
+        issuer: Some("permguard://localhost/global/local/authority-plane".to_owned()),
     };
     let entry = Entry {
         seq: 1,
@@ -164,12 +155,18 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
     let answer = MembershipAnswer {
         status: Status::Suspended,
         manifests: vec![vec![0x80]],
-        ring_statements: Vec::new(),
+        ring_statements: vec![statement],
         authority: None,
     };
     let enroll_answer = EnrollAnswer {
-        membership_id: host(0x44).host_id,
-        status: Status::Pending,
+        joined: vec![Joined {
+            membership_id: host(0x44).host_id,
+            grant_id: host(0x33).host_id,
+            status: Status::Pending,
+            selector: Selector::parse("plane/data/*").expect("a selector"),
+            tasks: vec![task("decisions", TaskType::DecisionsShip, "plane/data/*")],
+        }],
+        coordinator: host(0x11),
     };
 
     let manifest = manifest(2);
@@ -186,8 +183,8 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
         request
     );
     assert_eq!(
-        Invitation::decode(&invitation.encode().expect("e")).expect("d"),
-        invitation
+        Grant::decode(&grant.encode().expect("e")).expect("d"),
+        grant
     );
     assert_eq!(
         Entry::decode(&entry.encode().expect("e")).expect("d"),
@@ -209,7 +206,13 @@ fn every_record_reads_back_and_refuses_a_foreign_label() {
     assert!(Manifest::decode(&foreign(&manifest.encode().expect("e"))).is_err());
     assert!(Pending::decode(&foreign(&pending.encode().expect("e"))).is_err());
     assert!(EnrollRequest::decode(&foreign(&request.encode().expect("e"))).is_err());
-    assert!(Invitation::decode(&foreign(&invitation.encode().expect("e"))).is_err());
+    assert!(Grant::decode(&foreign(&grant.encode().expect("e"))).is_err());
+    // An automatic grant is bounded: a limit and an expiry.
+    let unbounded = Grant {
+        expires: None,
+        ..grant.clone()
+    };
+    assert!(Grant::decode(&unbounded.encode().expect("e")).is_err());
     assert!(Entry::decode(&foreign(&entry.encode().expect("e"))).is_err());
     assert!(MembershipRequest::decode(&foreign(&membership.encode().expect("e"))).is_err());
     assert!(MembershipAnswer::decode(&foreign(&answer.encode().expect("e"))).is_err());
@@ -222,7 +225,6 @@ fn a_task_type_carries_its_roles_and_an_unknown_one_is_refused() {
     assert_eq!(TaskType::DecisionsShip.provider(), Role::Member);
     assert_eq!(TaskType::EventsShip.provider(), Role::Member);
     assert_eq!(TaskType::EventsImport.provider(), Role::Coordinator);
-    assert_eq!(TaskType::AuditCheckpoints.provider(), Role::Member);
     assert_eq!(TaskType::ZoneSecrets.provider(), Role::Coordinator);
     for task in TaskType::ALL {
         assert_ne!(task.provider(), task.consumer());
@@ -498,7 +500,7 @@ fn the_task_session_records_read_back_and_refuse_what_they_forbid() {
         membership_id: host(0x44).host_id,
         task_id: "decisions".to_owned(),
         epoch: 1,
-        resource: "plane/data/zone/z1".to_owned(),
+        resource: "plane/data/tenant/application/profile/native/zone/z1".to_owned(),
         member_boot_id: [0xB1; 16],
         evidence: vec![("tpm-quote".to_owned(), vec![0xEE; 8])],
     };
@@ -543,10 +545,12 @@ fn the_task_session_records_read_back_and_refuse_what_they_forbid() {
         epoch: 1,
         coordinator: host(0x11).host_id,
         member: host(0x22).host_id,
+        coordinator_plane_id: [0xA0; 16],
+        member_plane_id: [0xA1; 16],
         coordinator_boot_id: [0xB0; 16],
         member_boot_id: [0xB1; 16],
         selector: Selector::parse("plane/data/*").expect("a selector"),
-        resource: "plane/data/zone/z1".to_owned(),
+        resource: "plane/data/tenant/application/profile/native/zone/z1".to_owned(),
         limits: limits(),
         issued_at: 10,
         expires_at: 20,
@@ -643,7 +647,7 @@ fn report() -> TaskProgress {
         report_seq: 7,
         reported_at: 1_800_000_040,
         resources: vec![ProgressResource {
-            resource: "plane/data/zone/z1".to_owned(),
+            resource: "plane/data/tenant/application/profile/native/zone/z1".to_owned(),
             state: "serving".to_owned(),
             frontier: Some("42".to_owned()),
             checkpoint_digest: Some(Digest::compute(b"checkpoint")),
@@ -949,92 +953,24 @@ fn a_lease_policy_refuses_every_zero_bound() {
     }
 }
 
-/// WP-4.5: a manifest pins one current set per owner and ring, and a retiring one only beside a
-/// current set of a later epoch; a cutover names 1 to 64 streams, in order, each once.
+/// A manifest pins no ring (`req1-iam-community.md` Key registration): a member's keys are its
+/// registration's, a coordinator's the ones its session's proof presents. Label 9, where a
+/// manifest pinned rings, is no label of a manifest, refused as any unknown one.
 #[test]
-fn a_retiring_pin_needs_a_later_current_set_and_a_cutover_names_its_streams_once() {
-    let pin = |epoch: u64, retiring: bool| RingPin {
-        owner: Role::Member,
-        ring: "data.attest".to_owned(),
-        epoch,
-        key_set_digest: [epoch as u8; 32],
-        binding: vec![0x84],
-        retiring,
-    };
-    let with = |pins: Vec<RingPin>| Manifest {
-        ring_pins: pins,
-        ..manifest(2)
-    };
-    let good = with(vec![pin(2, false), pin(1, true)]);
-    let bytes = good.encode().expect("encodes");
-    assert_eq!(Manifest::decode(&bytes).expect("reads back"), good);
-    for refused in [
-        vec![pin(2, false), pin(1, false)],
-        vec![pin(1, true)],
-        vec![pin(1, false), pin(2, true)],
-        vec![pin(3, false), pin(2, true), pin(1, true)],
-    ] {
-        let encoded = with(refused.clone()).encode().expect("encodes");
-        assert!(Manifest::decode(&encoded).is_err(), "{refused:?}");
-    }
-    // Label 6 is `true` or absent, never `false`.
-    let Value::Map(mut pairs) = pin(1, true).value().expect("a value") else {
+fn a_manifest_pins_no_ring() {
+    let bytes = manifest(2).encode().expect("encodes");
+    let Value::Map(mut pairs) = cbor::decode_canonical(&bytes).expect("canonical") else {
         panic!("a map")
     };
-    for (label, value) in &mut pairs {
-        if *label == Value::Int(6) {
-            *value = Value::Bool(false);
-        }
-    }
-    assert!(RingPin::read(Value::Map(pairs)).is_err());
-
-    let cutover = Cutover {
-        ring: "data.attest".to_owned(),
-        epoch: 2,
-        streams: vec![("a".to_owned(), 1), ("b".to_owned(), 2)],
-    };
-    let bytes = cutover.encode().expect("encodes");
-    assert_eq!(Cutover::decode(&bytes).expect("reads back"), cutover);
-    assert!(Cutover::decode(&foreign(&bytes)).is_err());
-    // A member signing no stream under the ring cuts over with none (after the review).
-    let none = Cutover {
-        streams: Vec::new(),
-        ..cutover.clone()
-    };
-    assert_eq!(
-        Cutover::decode(&none.encode().expect("encodes")).expect("reads back"),
-        none
-    );
-    let twice = Value::Map(vec![
-        (Value::Int(1), Value::Text("data.attest".to_owned())),
-        (Value::Int(2), Value::Int(2)),
-        (
-            Value::Int(3),
-            Value::Array(vec![
-                Value::Map(vec![
-                    (Value::Int(1), Value::Text("a".to_owned())),
-                    (Value::Int(2), Value::Int(1)),
-                ]),
-                Value::Map(vec![
-                    (Value::Int(1), Value::Text("a".to_owned())),
-                    (Value::Int(2), Value::Int(2)),
-                ]),
-            ]),
-        ),
-    ]);
-    assert!(Cutover::decode(&cbor::encode(&twice).expect("encodes")).is_err());
-    let acknowledgement = Acknowledgement {
-        ring: "data.attest".to_owned(),
-        epoch: 2,
-        stream: "a".to_owned(),
-        through_seq: 0,
-    };
-    let bytes = acknowledgement.encode().expect("encodes");
-    assert_eq!(
-        Acknowledgement::decode(&bytes).expect("reads back"),
-        acknowledgement
-    );
-    assert!(Acknowledgement::decode(&vec![0xA0; 2048]).is_err());
+    assert!(pairs.iter().all(|(label, _)| *label != Value::Int(9)));
+    pairs.push((Value::Int(9), Value::Array(Vec::new())));
+    pairs.sort_by(|left, right| {
+        cbor::encode(&left.0)
+            .expect("a key")
+            .cmp(&cbor::encode(&right.0).expect("a key"))
+    });
+    let pinned = cbor::encode(&Value::Map(pairs)).expect("encodes");
+    assert!(Manifest::decode(&pinned).is_err(), "ring pins are refused");
 }
 
 /// C8 and I6: a member reports an endpoint only when a peer can dial it, and a coordinator

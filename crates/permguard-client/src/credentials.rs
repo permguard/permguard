@@ -1,0 +1,550 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! What a client shows on a connection and sends on a request (`req1-iam-community.md` SDKs, Token
+//! profiles, Run a Plane with its attestation).
+//!
+//! A client with an attestation always offers its certificate on the wire, and asks the token of
+//! the listener's profile, which the handshake tells: a listener that asks for a client certificate
+//! runs mTLS, and takes the token bound to the certificate (`x5t#S256`); one that asks for none
+//! runs TLS, and takes the token bound to the key (`jkt`) with a DPoP proof. The attestation is
+//! read again for every connection: a certificate replaced on disk is the one the next connection
+//! shows and the one its token is asked with, so a certificate, its token and the connection that
+//! shows them rotate together (SEC-020).
+//!
+//! The transports ([`crate::http`], [`crate::grpc`]) ask an [`Authorizer`] for the attestation a
+//! connection shows and for the headers of each request on it; [`crate::token_source`] is the one
+//! that gets the tokens.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use rustls::client::ResolvesClientCert;
+use rustls::pki_types::pem::PemObject as _;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::sign::CertifiedKey;
+use zeroize::Zeroizing;
+
+use crate::dpop::ProofKey;
+use crate::failure::Failure;
+
+/// How the listener a connection reached authenticates its callers, as its handshake showed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Listener {
+    /// It asked for no client certificate: a token bound to a key travels with a DPoP proof.
+    Tls,
+    /// It asked for a client certificate: a token bound to it travels with it.
+    Mtls,
+}
+
+impl Listener {
+    /// The profile of a connection whose handshake did, or did not, ask for a certificate.
+    pub fn asked(certificate: bool) -> Self {
+        if certificate { Self::Mtls } else { Self::Tls }
+    }
+}
+
+/// An attestation as read now: the certificate, the key it was issued for, and what a token is
+/// bound to. Never printed: `Debug` names the identifier and the thumbprints.
+pub struct Attested {
+    /// The identifier its one URI SAN names: the `client_id` at the token endpoint.
+    pub identifier: String,
+    /// The certificate and the chain after it, as the files hold them.
+    chain: Vec<CertificateDer<'static>>,
+    /// The PEM of the chain, for a transport that takes text.
+    chain_pem: Vec<u8>,
+    key: Key,
+    /// The SHA-256 of the certificate in DER: what `cnf.x5t#S256` names.
+    pub x5t: String,
+    /// The key a DPoP proof is signed with: its thumbprint is what `cnf.jkt` names.
+    pub proof_key: ProofKey,
+    /// When the certificate stops being valid (seconds since the epoch): no token outlives it.
+    pub not_after: u64,
+    /// The SHA-256 of the certificate and key files: another digest is another attestation.
+    digest: [u8; 32],
+}
+
+/// Where an attestation's private key is: its PEM, read from its file, or the Host's custody.
+enum Key {
+    Pem(Zeroizing<Vec<u8>>),
+    Held(Arc<permguard_host::attestation::HeldKey>),
+}
+
+impl std::fmt::Debug for Attested {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Attested")
+            .field("identifier", &self.identifier)
+            .field("x5t", &self.x5t)
+            .field("jkt", &self.proof_key.jkt())
+            .field("not_after", &self.not_after)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Attested {
+    /// Reads the attestation at `certificate` and `key`: the certificate's one URI SAN, its end of
+    /// validity, its thumbprint, and the key, refused unless it is the certificate's.
+    pub fn read(certificate: &Path, key: &Path) -> Result<Self, String> {
+        let (chain_pem, key_pem) = read_files(certificate, &KeyAt::File(key.to_path_buf()))?;
+        Self::of(chain_pem, key_pem).map_err(|error| format!("{}: {error}", certificate.display()))
+    }
+
+    /// The attestation of the PEM texts `chain_pem` and `key_pem`.
+    pub fn of(chain_pem: Vec<u8>, key_pem: Zeroizing<Vec<u8>>) -> Result<Self, String> {
+        let digest = digest_of(&chain_pem, &key_pem);
+        Self::read_chain(chain_pem, digest, |leaf| {
+            Ok((ProofKey::of_certificate(leaf, &key_pem)?, Key::Pem(key_pem)))
+        })
+    }
+
+    /// The attestation of the PEM text `chain_pem` whose key the Host's custody holds: `key`,
+    /// already matched to the certificate. Every handshake and proof it makes signs in the
+    /// custody (`req1-iam-community.md` The key is the identity).
+    pub fn held(
+        chain_pem: Vec<u8>,
+        key: Arc<permguard_host::attestation::HeldKey>,
+    ) -> Result<Self, String> {
+        let digest = digest_of(&chain_pem, format!("{key:?}").as_bytes());
+        Self::read_chain(chain_pem, digest, |_| {
+            Ok((ProofKey::held(Arc::clone(&key))?, Key::Held(key)))
+        })
+    }
+
+    /// The attestation of `chain_pem`, its key and proof key from `key` given the leaf in DER.
+    fn read_chain(
+        chain_pem: Vec<u8>,
+        digest: [u8; 32],
+        key: impl FnOnce(&[u8]) -> Result<(ProofKey, Key), String>,
+    ) -> Result<Self, String> {
+        use x509_parser::prelude::{FromDer as _, GeneralName, X509Certificate};
+
+        let chain = CertificateDer::pem_slice_iter(&chain_pem)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "the certificate's PEM does not read".to_owned())?;
+        let leaf = chain
+            .first()
+            .ok_or_else(|| "the file holds no certificate".to_owned())?;
+        let (_, parsed) = X509Certificate::from_der(leaf.as_ref())
+            .map_err(|error| format!("the certificate does not read: {error}"))?;
+        let uris: Vec<&str> = parsed
+            .subject_alternative_name()
+            .ok()
+            .flatten()
+            .map(|extension| {
+                extension
+                    .value
+                    .general_names
+                    .iter()
+                    .filter_map(|name| match name {
+                        GeneralName::URI(uri) => Some(*uri),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let [identifier] = uris.as_slice() else {
+            return Err(format!(
+                "the certificate holds {} URI SANs: an attestation holds exactly one, the \
+                 workload's identifier",
+                uris.len()
+            ));
+        };
+        let not_after = u64::try_from(parsed.validity().not_after.timestamp()).unwrap_or(0);
+        let (proof_key, key) = key(leaf.as_ref())?;
+        let x5t = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(ring::digest::digest(&ring::digest::SHA256, leaf.as_ref()))
+        };
+        Ok(Self {
+            identifier: (*identifier).to_owned(),
+            chain,
+            chain_pem,
+            key,
+            x5t,
+            proof_key,
+            not_after,
+            digest,
+        })
+    }
+
+    /// Whether `other` holds the same certificate and key.
+    pub fn same_as(&self, other: &Self) -> bool {
+        self.digest == other.digest
+    }
+
+    /// The certificate chain, as a handshake presents it.
+    pub fn chain(&self) -> Vec<CertificateDer<'static>> {
+        self.chain.clone()
+    }
+
+    /// The chain's PEM, and the key's when the key is a file: `None` for a key the Host's custody
+    /// holds, which a transport shows only through [`Self::certified`].
+    pub fn pem(&self) -> (&[u8], Option<&[u8]>) {
+        let key = match &self.key {
+            Key::Pem(pem) => Some(pem.as_slice()),
+            Key::Held(_) => None,
+        };
+        (&self.chain_pem, key)
+    }
+
+    /// The certificate and key as a TLS client presents them: a key the custody holds signs the
+    /// handshake there.
+    pub(crate) fn certified(&self) -> Result<Arc<CertifiedKey>, String> {
+        let signing = match &self.key {
+            Key::Pem(pem) => {
+                let key = PrivateKeyDer::from_pem_slice(pem)
+                    .map_err(|_| "the attestation's key is not a PEM private key".to_owned())?;
+                // rustls 0.23.48 deprecates the ring provider; kept until a provider is chosen
+                // again.
+                #[allow(deprecated)]
+                let provider = rustls::crypto::ring::default_provider();
+                provider
+                    .key_provider
+                    .load_private_key(key)
+                    .map_err(|error| format!("the attestation's key: {error}"))?
+            }
+            Key::Held(key) => held_signing_key(key)?,
+        };
+        Ok(Arc::new(CertifiedKey::new(self.chain(), signing)))
+    }
+}
+
+/// The rustls signing key of a key the Host's custody holds: a handshake signs there, the client's
+/// or a listener's.
+pub fn held_signing_key(
+    key: &Arc<permguard_host::attestation::HeldKey>,
+) -> Result<Arc<dyn rustls::sign::SigningKey>, String> {
+    use permguard_host::identity::Suite;
+    let algorithm = match key.suite() {
+        Suite::Ed25519Sha256V1 => permguard_tls::HeldAlgorithm::Ed25519,
+        Suite::P256Sha256V1 => permguard_tls::HeldAlgorithm::EcdsaP256,
+    };
+    let signer = Arc::clone(key);
+    permguard_tls::HeldKey::signing(
+        algorithm,
+        key.public(),
+        Arc::new(move |message: &[u8]| signer.sign(message)),
+    )
+}
+
+/// An attestation kept in files, its key a file or held by the Host's custody, or read from the
+/// SPIFFE Workload API: read again whenever a connection needs it, a new [`Attested`] only when
+/// what it reads changed.
+#[derive(Debug)]
+pub struct AttestationFiles {
+    source: Source,
+    held: std::sync::Mutex<Option<Arc<Attested>>>,
+}
+
+/// Where an attestation is read from.
+enum Source {
+    /// A certificate file, and its key in a file or held as PEM (a key given by reference).
+    Files { certificate: PathBuf, key: KeyAt },
+    /// A certificate file whose key the Host's custody holds, matched to the certificate it
+    /// opened with.
+    Held {
+        certificate: PathBuf,
+        key: Arc<permguard_host::attestation::HeldKey>,
+    },
+    /// The X.509-SVID the Workload API gives (`req1-iam-community.md` CLI, SDKs).
+    #[cfg(feature = "grpc")]
+    Workload(crate::workload_api::WorkloadApi),
+}
+
+/// Where an attestation's key, read as PEM, is.
+enum KeyAt {
+    File(PathBuf),
+    Pem(Zeroizing<Vec<u8>>),
+}
+
+impl std::fmt::Debug for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Files { certificate, key } => f
+                .debug_struct("Files")
+                .field("certificate", certificate)
+                .field(
+                    "key",
+                    &match key {
+                        KeyAt::File(path) => path.display().to_string(),
+                        KeyAt::Pem(_) => crate::tls::Credential::MASK.to_owned(),
+                    },
+                )
+                .finish(),
+            Self::Held { certificate, key } => f
+                .debug_struct("Held")
+                .field("certificate", certificate)
+                .field("key", key)
+                .finish(),
+            #[cfg(feature = "grpc")]
+            Self::Workload(api) => f.debug_tuple("Workload").field(api).finish(),
+        }
+    }
+}
+
+impl AttestationFiles {
+    /// The attestation at `certificate` and `key`.
+    pub fn new(certificate: PathBuf, key: PathBuf) -> Self {
+        Self::of(Source::Files {
+            certificate,
+            key: KeyAt::File(key),
+        })
+    }
+
+    /// The attestation at `certificate`, its key the PEM `key_pem` holds: a key given by
+    /// reference rather than in a file.
+    pub fn with_key_pem(certificate: PathBuf, key_pem: Zeroizing<Vec<u8>>) -> Self {
+        Self::of(Source::Files {
+            certificate,
+            key: KeyAt::Pem(key_pem),
+        })
+    }
+
+    /// The attestation at `certificate`, whose key the Host's custody holds: `key`, matched to
+    /// the certificate it opened with. A certificate replaced on disk must be of the same key.
+    pub fn held(certificate: PathBuf, key: Arc<permguard_host::attestation::HeldKey>) -> Self {
+        Self::of(Source::Held { certificate, key })
+    }
+
+    /// The X.509-SVID the Workload API at `socket` gives, the one of `id` when it gives several.
+    #[cfg(feature = "grpc")]
+    pub fn svid(socket: &str, id: Option<&str>) -> Result<Self, String> {
+        crate::workload_api::WorkloadApi::new(socket, id).map(|api| Self::of(Source::Workload(api)))
+    }
+
+    fn of(source: Source) -> Self {
+        Self {
+            source,
+            held: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// The attestation as its source holds it now: the one held while it is unchanged, else the
+    /// new one, so a certificate replaced on disk, or an SVID the Workload API rotated, is what
+    /// the next connection shows.
+    pub fn current(&self) -> Result<Arc<Attested>, String> {
+        // The chain, the key's PEM when it is read (none for a key the custody holds), the digest
+        // that tells a change, and what the source is named in an error.
+        let (chain_pem, key_pem, digest, named) = match &self.source {
+            Source::Files { certificate, key } => {
+                let (chain_pem, key_pem) = read_files(certificate, key)?;
+                let digest = digest_of(&chain_pem, &key_pem);
+                (
+                    chain_pem,
+                    Some(key_pem),
+                    digest,
+                    certificate.display().to_string(),
+                )
+            }
+            Source::Held { certificate, key } => {
+                let chain_pem = std::fs::read(certificate)
+                    .map_err(|error| format!("reading {}: {error}", certificate.display()))?;
+                let digest = digest_of(&chain_pem, format!("{key:?}").as_bytes());
+                (chain_pem, None, digest, certificate.display().to_string())
+            }
+            #[cfg(feature = "grpc")]
+            Source::Workload(api) => {
+                let (chain_pem, key_pem) = api.fetch()?;
+                let digest = digest_of(&chain_pem, &key_pem);
+                (chain_pem, Some(key_pem), digest, api.to_string())
+            }
+        };
+        let mut held = self
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(kept) = held.as_ref()
+            && kept.digest == digest
+        {
+            return Ok(Arc::clone(kept));
+        }
+        let read = match (&self.source, key_pem) {
+            (_, Some(key_pem)) => Attested::of(chain_pem, key_pem),
+            (Source::Held { certificate, key }, None) => {
+                held_matches(certificate, key)?;
+                Attested::held(chain_pem, Arc::clone(key))
+            }
+            (_, None) => unreachable!("only a key the custody holds is not read"),
+        }
+        .map_err(|error| format!("{named}: {error}"))?;
+        let read = Arc::new(read);
+        *held = Some(Arc::clone(&read));
+        Ok(read)
+    }
+}
+
+/// Refuses a certificate at `certificate` that is not of the key the custody holds: a replaced
+/// certificate keeps its key, or the space opens its new key.
+fn held_matches(
+    certificate: &Path,
+    key: &permguard_host::attestation::HeldKey,
+) -> Result<(), String> {
+    let (suite, public) = permguard_host::attestation::public_key_of(certificate)?;
+    if suite != key.suite() || public != key.public() {
+        return Err(format!(
+            "{}: the certificate is not of the key the custody holds ({key:?})",
+            certificate.display()
+        ));
+    }
+    Ok(())
+}
+
+/// The certificate's bytes and the key's, the key's wiped once dropped.
+fn read_files(certificate: &Path, key: &KeyAt) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>), String> {
+    let chain_pem = std::fs::read(certificate)
+        .map_err(|error| format!("reading {}: {error}", certificate.display()))?;
+    let key_pem = match key {
+        KeyAt::File(key) => Zeroizing::new(
+            std::fs::read(key).map_err(|error| format!("reading {}: {error}", key.display()))?,
+        ),
+        KeyAt::Pem(pem) => pem.clone(),
+    };
+    Ok((chain_pem, key_pem))
+}
+
+/// The SHA-256 of an attestation's two files: another digest is another attestation.
+fn digest_of(chain_pem: &[u8], key_pem: &[u8]) -> [u8; 32] {
+    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    context.update(chain_pem);
+    context.update(key_pem);
+    let mut digest = [0u8; 32];
+    digest.copy_from_slice(context.finish().as_ref());
+    digest
+}
+
+/// `failure`, a refusal of the client's own credential toward the listener at `address`: when it
+/// is that the listener asks for a certificate an access key does not have, the sentence starts
+/// with the address, which is the listener's (`req1-iam-community.md` Example 4).
+pub fn at_address(failure: Failure, address: &str) -> Failure {
+    if failure.reason == permguard_core::codes::client::TLS_CLIENT_CERTIFICATE_REQUIRED {
+        return Failure {
+            detail: format!("{address} {}", failure.detail),
+            ..failure
+        };
+    }
+    failure
+}
+
+/// What a client sends to authenticate: asked by the transports for every connection and every
+/// request on it.
+pub trait Authorizer: Send + Sync + std::fmt::Debug {
+    /// The attestation the next connection shows, read now; none for a client without one.
+    fn attested(&self) -> Result<Option<Arc<Attested>>, Failure>;
+
+    /// Obtains, before the request is sent and outside any runtime, what a request on a connection
+    /// to `listener` showing `attested` needs: a token served from a cache costs nothing.
+    fn prepare(&self, listener: Listener, attested: Option<&Arc<Attested>>) -> Result<(), Failure>;
+
+    /// The headers of one request of `method` to `url` (without query) on such a connection, with
+    /// the `nonce` the connection was given, once it was given one: `Authorization`, and toward a
+    /// TLS listener its `DPoP` proof.
+    fn headers(
+        &self,
+        listener: Listener,
+        attested: Option<&Arc<Attested>>,
+        method: &str,
+        url: &str,
+        nonce: Option<&str>,
+    ) -> Result<Vec<(&'static str, String)>, Failure>;
+
+    /// The listener refused what was sent: a token is dropped, and the next request obtains
+    /// another.
+    fn refused(&self) {}
+}
+
+/// An attestation past its `notAfter`: no new token is asked with it and no connection shows it,
+/// and renewing it is its holder's to do, a usage error on every transport.
+pub(crate) fn expired(attested: &Attested) -> Failure {
+    Failure {
+        class: "validation".to_owned(),
+        reason: permguard_core::codes::client::USAGE.to_owned(),
+        detail: format!(
+            "the attestation of {} expired at {}: no new token is asked with it; renew the \
+             certificate",
+            attested.identifier,
+            permguard_core::time::to_rfc3339(i64::try_from(attested.not_after).unwrap_or(0))
+        ),
+        usage: true,
+    }
+}
+
+/// What a request to a server not proved yet sends of `inner`, the client's credential: the
+/// attestation on the handshake of a listener that asks for a certificate, its public half, and
+/// nothing else, no token obtained, no `Authorization` header and no DPoP proof
+/// (`req1-iam-community.md` CL CLI: a command checks the Plane's proof before sending anything
+/// else).
+#[derive(Debug)]
+pub(crate) struct ShowingOnly(pub(crate) Arc<dyn Authorizer>);
+
+impl Authorizer for ShowingOnly {
+    /// An attestation past its `notAfter` is refused as the token source refuses it.
+    fn attested(&self) -> Result<Option<Arc<Attested>>, Failure> {
+        let attested = self.0.attested()?;
+        match &attested {
+            Some(shown) if shown.not_after <= permguard_core::time::unix_now() => {
+                Err(expired(shown))
+            }
+            _ => Ok(attested),
+        }
+    }
+
+    fn prepare(&self, _: Listener, _: Option<&Arc<Attested>>) -> Result<(), Failure> {
+        Ok(())
+    }
+
+    fn headers(
+        &self,
+        _: Listener,
+        _: Option<&Arc<Attested>>,
+        _: &str,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<Vec<(&'static str, String)>, Failure> {
+        Ok(Vec::new())
+    }
+}
+
+/// The client certificate a connection shows, its attestation's or none, and whether its server
+/// asked for one: one per connection, so the handshake tells that connection's listener profile.
+/// A client with its own credential shows that credential alone, never another configured beside
+/// it: one credential at a time.
+#[derive(Debug)]
+pub(crate) struct Showing {
+    certified: Option<Arc<CertifiedKey>>,
+    asked: AtomicBool,
+}
+
+impl Showing {
+    /// The listener the handshake reached.
+    pub(crate) fn listener(&self) -> Listener {
+        Listener::asked(self.asked.load(Ordering::SeqCst))
+    }
+}
+
+impl ResolvesClientCert for Showing {
+    fn resolve(&self, _: &[&[u8]], _: &[rustls::SignatureScheme]) -> Option<Arc<CertifiedKey>> {
+        self.asked.store(true, Ordering::SeqCst);
+        self.certified.clone()
+    }
+
+    fn has_certs(&self) -> bool {
+        true
+    }
+}
+
+/// A connection's TLS configuration: `base`, showing `attested`, or no certificate without one,
+/// and telling whether its server asked for one.
+pub(crate) fn showing(
+    base: &Arc<rustls::ClientConfig>,
+    attested: Option<&Arc<Attested>>,
+) -> Result<(Arc<rustls::ClientConfig>, Arc<Showing>), String> {
+    let showing = Arc::new(Showing {
+        certified: attested.map(|attested| attested.certified()).transpose()?,
+        asked: AtomicBool::new(false),
+    });
+    let mut config = (**base).clone();
+    config.client_auth_cert_resolver = Arc::clone(&showing) as Arc<dyn ResolvesClientCert>;
+    Ok((Arc::new(config), showing))
+}

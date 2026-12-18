@@ -9,10 +9,11 @@ use super::*;
 use crate::api::keys::{PlanKeyRevoke, RunKeyRevoke};
 use crate::api::status::Assurance;
 use crate::api::testing::{actor, admin, facade, facade_with, grant_to};
-use crate::keys::ring::{CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS};
+use crate::keys::ring::HOST_OPERATIONS;
+use crate::keys::ring::testing::{CONTROL_ATTEST, DATA_ATTEST};
 
-const SECOND: &str = "sa:second";
-const THIRD: &str = "sa:third";
+const SECOND: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/second";
+const THIRD: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/third";
 
 fn code(refusal: &Refusal) -> &str {
     refusal.error().expect("a domain refusal").code()
@@ -31,10 +32,10 @@ async fn plan_key(
 ) -> Result<crate::api::Planned, Refusal> {
     let kid = active_kid(api, ring);
     api.plan_key_revoke(
-        &admin(),
+        &crate::api::testing::toward_ring(&admin(), ring),
         ring,
         PlanKeyRevoke {
-            request_id: request_id.to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
             kid,
             reason: "drill".to_owned(),
             compromised_at: None,
@@ -53,10 +54,10 @@ async fn run_key(
     receipt: &str,
 ) -> Result<crate::api::keys::KeyRevoked, Refusal> {
     api.run_key_revoke(
-        actor,
+        &crate::api::testing::toward_ring(actor, ring),
         ring,
         RunKeyRevoke {
-            request_id: request_id.to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
             receipt: receipt.to_owned(),
         },
     )
@@ -161,7 +162,7 @@ async fn a_replayed_run_answers_its_result_and_another_receipt_is_refused() {
     let refused = run_key(&api, &admin(), CONTROL_ATTEST, "r", &other.receipt)
         .await
         .expect_err("the request id names another run");
-    assert_eq!(code(&refused), codes::host::REQUEST_ID_REUSED);
+    assert_eq!(code(&refused), codes::iam::IDEMPOTENCY_CONFLICT);
 }
 
 #[tokio::test]
@@ -182,10 +183,10 @@ async fn under_regulated_reset_and_key_revocation_are_refused_below_the_approval
     let kid = active_kid(&api, DATA_ATTEST);
     let planned = api
         .plan_key_revoke(
-            &admin(),
+            &crate::api::testing::toward_ring(&admin(), DATA_ATTEST),
             DATA_ATTEST,
             PlanKeyRevoke {
-                request_id: "k".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("k".to_owned()),
                 kid: kid.clone(),
                 reason: "drill".to_owned(),
                 compromised_at: None,
@@ -206,10 +207,10 @@ async fn under_regulated_reset_and_key_revocation_are_refused_below_the_approval
     );
     let refused = api
         .run_key_revoke(
-            &admin(),
+            &crate::api::testing::toward_ring(&admin(), DATA_ATTEST),
             DATA_ATTEST,
             RunKeyRevoke {
-                request_id: "kr".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("kr".to_owned()),
                 receipt: planned.receipt.clone(),
             },
         )
@@ -241,10 +242,10 @@ async fn the_planner_cannot_approve_its_own_plan_and_an_approval_counts_once_per
     let kid = active_kid(&api, DATA_ATTEST);
     let planned = api
         .plan_key_revoke(
-            &admin(),
+            &crate::api::testing::toward_ring(&admin(), DATA_ATTEST),
             DATA_ATTEST,
             PlanKeyRevoke {
-                request_id: "k".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("k".to_owned()),
                 kid: kid.clone(),
                 reason: "drill".to_owned(),
                 compromised_at: None,
@@ -254,7 +255,7 @@ async fn the_planner_cannot_approve_its_own_plan_and_an_approval_counts_once_per
         .await
         .expect("planned");
     let approve = |request_id: &str| ApprovePlan {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
     };
     let refused = api
         .approve_plan(&admin(), &planned.plan_id, approve("a0"))
@@ -296,10 +297,10 @@ async fn the_planner_cannot_approve_its_own_plan_and_an_approval_counts_once_per
     // The approval presented as a receipt is no receipt.
     let refused = api
         .run_key_revoke(
-            &admin(),
+            &crate::api::testing::toward_ring(&admin(), DATA_ATTEST),
             DATA_ATTEST,
             RunKeyRevoke {
-                request_id: "kx".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("kx".to_owned()),
                 receipt: approved.plan.approvals[0].approval.clone(),
             },
         )
@@ -320,10 +321,10 @@ async fn the_planner_cannot_approve_its_own_plan_and_an_approval_counts_once_per
     assert_eq!(code(&refused), codes::host::PLAN_APPROVAL_REFUSED);
     // The planner runs it now.
     api.run_key_revoke(
-        &admin(),
+        &crate::api::testing::toward_ring(&admin(), DATA_ATTEST),
         DATA_ATTEST,
         RunKeyRevoke {
-            request_id: "kr".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("kr".to_owned()),
             receipt: planned.receipt.clone(),
         },
     )
@@ -423,7 +424,7 @@ async fn a_principal_approves_a_plan_once_whatever_the_count() {
     grant(SECOND, &[operations::KEYS_ADMIN]);
     grant(THIRD, &[operations::KEYS_ADMIN]);
     let approve = |request_id: &str| ApprovePlan {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
     };
     let first = api
         .approve_plan(&actor(SECOND), plan_id, approve("a1"))
@@ -448,7 +449,7 @@ async fn a_principal_approves_a_plan_once_whatever_the_count() {
 /// `identity.admin` approving an offline reset leaves it short, and the run step refuses it.
 #[tokio::test]
 async fn an_offline_plan_under_dual_control_is_not_completed_by_one_approver() {
-    const ALICE: &str = "spiffe://acme/operators/alice";
+    const ALICE: &str = "alice";
     let api = regulated(facade_with("plans-offline", vec![HOST_OPERATIONS]));
     let signer = api
         .keys
@@ -476,10 +477,15 @@ async fn an_offline_plan_under_dual_control_is_not_completed_by_one_approver() {
         )
         .expect("signed")
     };
-    let offline_planner = Principal::new(plan::OFFLINE_PLANNER).expect("a principal");
+    let offline_planner = Principal::Offline;
+    assert_eq!(offline_planner.to_string(), plan::OFFLINE_PLANNER);
     let offline = issue(&offline_planner, true);
     assert_eq!(offline.approvals_required, 2);
-    let alice = Principal::new(ALICE).expect("a principal");
+    let alice = Principal::of_subject(
+        "https://authority.test",
+        &format!("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{ALICE}"),
+    )
+    .expect("a principal");
     assert_eq!(
         issue(&alice, true).approvals_required,
         1,
@@ -508,7 +514,7 @@ async fn an_offline_plan_under_dual_control_is_not_completed_by_one_approver() {
         &actor(ALICE),
         &offline.plan.plan_id,
         ApprovePlan {
-            request_id: "offline-a1".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("offline-a1".to_owned()),
         },
     )
     .await
@@ -539,7 +545,12 @@ async fn a_receipt_of_another_host_identity_runs_nothing() {
         .cloned()
         .expect("the operations ring");
     let now = api.time.now_secs();
-    let planner = Principal::new("sa:planner").expect("a principal");
+    let planner =
+        Principal::of_subject(
+            "https://authority.test",
+            "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/planner",
+        )
+        .expect("a principal");
     let this = api.identity.as_ref().expect("an identity").host_id();
     let retired = {
         let mut other = this;
@@ -633,6 +644,7 @@ fn an_approval_stands_for_its_ttl_and_while_its_token_is_valid() {
             uri: "https://authority.test/l".to_owned(),
             index: 7,
         }),
+        issuer: None,
     };
     let tokens = Tokens::default();
     let standing = Standing {
@@ -692,7 +704,7 @@ async fn an_approval_lapses_when_its_approvers_token_is_revoked() {
     let planned = plan_key(&api, DATA_ATTEST, "k").await.expect("planned");
     grant(SECOND, &[operations::KEYS_ADMIN]);
     let approve = |request_id: &str| ApprovePlan {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
     };
     let approved = api
         .approve_plan(&actor(SECOND), &planned.plan_id, approve("a1"))

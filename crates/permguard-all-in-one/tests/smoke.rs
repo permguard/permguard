@@ -7,6 +7,8 @@
 
 #![allow(clippy::expect_used)]
 
+mod support;
+
 use std::process::Command;
 
 /// The binary, without the `PERMGUARD_*` variables of the shell that runs the tests: the server
@@ -80,6 +82,13 @@ fn an_unknown_permguard_variable_fails_startup_by_name() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .map(|address| address.port())
+        .expect("a free port")
+}
+
 /// Starts the binary on `config`, in a scratch directory of its own, and answers whether it
 /// started and what it said on stderr. A process still running after a minute was not refused:
 /// it is stopped and reported as started, so a start that is wrongly allowed fails the test
@@ -120,18 +129,20 @@ fn refused_start(tag: &str, config: &str) -> (bool, String) {
     (exited.is_none_or(|status| status.success()), said)
 }
 
-/// BUG-0464: a malformed `authority.operations` stops the start whatever Planes this process
-/// runs, its own Authority Plane external included.
+/// BUG-0464: a malformed `authorityPlane.operations` stops the start whatever Planes this process
+/// runs, the Authority Plane elsewhere included.
 #[test]
-fn a_malformed_authority_operation_stops_the_start_beside_an_external_authority() {
+fn a_malformed_authority_operation_stops_the_start_where_the_authority_plane_runs_elsewhere() {
     let (started, said) = refused_start(
         "external-operations",
-        concat!(
-            "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n",
-            "runtime:\n  planes: [control, data]\n",
-            "authority:\n  external: true\n  url: https://sts.example\n  operations: [control.x]\n",
-            "controlPlane:\n  public:\n    http: 127.0.0.1:0\n",
-            "dataPlane:\n  public:\n    http: 127.0.0.1:0\n",
+        &format!(
+            "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n\
+             runtime:\n  planes: [control, data]\n\
+             {}\
+             authorityPlane:\n  operations: [control.x]\n\
+             controlPlane:\n  public:\n    http: 127.0.0.1:0\n\
+             dataPlane:\n  public:\n    http: 127.0.0.1:0\n",
+            support::platform(free_port(), "https://sts.example", &support::SHARED),
         ),
     );
     assert!(!started, "{said}");
@@ -148,15 +159,17 @@ fn the_composed_runtime_starts_serves_and_stops() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("the scratch directory is created");
 
-    // Ephemeral ports everywhere: the test owns no number and collides with nobody.
+    // Ephemeral ports everywhere but the Platform Plane's, which every Host names.
     std::fs::write(
         dir.join("config.yml"),
-        concat!(
-            "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n",
-            "log:\n  level: info\n  format: json\n",
-            "telemetry:\n  addr: 127.0.0.1:0\n",
-            "controlPlane:\n  public:\n    http: 127.0.0.1:0\n",
-            "dataPlane:\n  public:\n    http: 127.0.0.1:0\n",
+        format!(
+            "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n\
+             log:\n  level: info\n  format: json\n\
+             telemetry:\n  addr: 127.0.0.1:0\n\
+             {}\
+             controlPlane:\n  public:\n    http: 127.0.0.1:0\n\
+             dataPlane:\n  public:\n    http: 127.0.0.1:0\n",
+            support::platform(free_port(), "https://localhost:8443", &support::SHARED),
         ),
     )
     .expect("the config writes");
@@ -201,15 +214,18 @@ fn a_zero_plane_deployment_serves_the_host_surface_and_nothing_else() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("the scratch directory is created");
 
-    // No plane selected and no plane address: the process is the Server Host alone. It must
-    // start, answer its whole operations surface, and advertise an empty plane registry.
+    // No plane selected and no plane address: the process is the Server Host alone, its Platform
+    // Plane elsewhere. It must start, answer its whole operations surface, and advertise an empty
+    // plane registry.
     std::fs::write(
         dir.join("config.yml"),
-        concat!(
-            "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n",
-            "log:\n  level: info\n  format: json\n",
-            "host:\n  addr: 127.0.0.1:0\n",
-            "runtime:\n  planes: []\n",
+        format!(
+            "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n\
+             log:\n  level: info\n  format: json\n\
+             host:\n  addr: 127.0.0.1:0\n\
+             runtime:\n  planes: []\n\
+             {}",
+            support::platform(free_port(), "https://localhost:8443", &support::SHARED),
         ),
     )
     .expect("the config writes");
@@ -265,11 +281,11 @@ fn a_zero_plane_deployment_serves_the_host_surface_and_nothing_else() {
     // Every plane says it was not selected — and none of their work runs: no listener binds,
     // no GC follows, no audit worker queues. The host's own lifecycle records for the gated
     // services remain, and rightly: a registered service that no-ops is still taken through its
-    // lifecycle.
+    // lifecycle. Six Planes: the Platform, Authority, Audit, Control, Data and Inventory Planes.
     assert_eq!(
         seen.matches("plane is not selected by runtime configuration")
             .count(),
-        3,
+        6,
         "{seen}"
     );
     for plane_work in [
@@ -310,9 +326,11 @@ fn an_optional_data_plane_whose_port_is_held_fails_with_its_duties_stopped() {
             "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n\
              log:\n  level: info\n  format: json\n\
              telemetry:\n  addr: 127.0.0.1:0\n\
-             runtime:\n  planes: [control, data]\n  optional_planes: [data]\n\
+             runtime:\n  planes: [platform, authority, control, data]\n  optional_planes: [data]\n\
+             {}\
              controlPlane:\n  public:\n    http: 127.0.0.1:0\n\
-             dataPlane:\n  public:\n    http: 127.0.0.1:{port}\n"
+             dataPlane:\n  public:\n    http: 127.0.0.1:{port}\n",
+            support::platform(free_port(), "https://localhost:8443", &support::SHARED),
         ),
     )
     .expect("the config writes");
@@ -346,8 +364,8 @@ fn an_optional_data_plane_whose_port_is_held_fails_with_its_duties_stopped() {
             Err(_) => break,
         }
     }
-    let health = control(&seen).and_then(|address| {
-        let mut stream = std::net::TcpStream::connect(&address).ok()?;
+    let ask = |address: &str| {
+        let mut stream = std::net::TcpStream::connect(address).ok()?;
         stream
             .set_read_timeout(Some(std::time::Duration::from_secs(5)))
             .ok()?;
@@ -358,6 +376,20 @@ fn an_optional_data_plane_whose_port_is_held_fails_with_its_duties_stopped() {
         stream.read_to_string(&mut answer).ok()?;
         let (_, body) = answer.split_once("\r\n\r\n")?;
         serde_json::from_str::<serde_json::Value>(body.trim()).ok()
+    };
+    // Asked until the Host holds the platform record, which it reads from its own Platform Plane
+    // once that listens, and no longer than the deadline.
+    let health = control(&seen).and_then(|address| {
+        loop {
+            let health = ask(&address);
+            let ready = health
+                .as_ref()
+                .is_some_and(|health| health["ready"] == true);
+            if ready || std::time::Instant::now() >= deadline {
+                break health;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
     });
     let _ = child.kill();
     let _ = child.wait();

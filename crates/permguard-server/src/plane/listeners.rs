@@ -45,13 +45,19 @@ impl Endpoint {
     }
 
     fn report(&self, id: &str) -> ListenerReport {
-        ListenerReport::of(
+        let report = ListenerReport::of(
             self.name(id),
             ListenerClass::PlanePublic,
             self.tls.as_ref(),
             self.terminated_upstream,
-            self.tls.as_ref().is_some_and(|tls| !tls.allow().is_empty()),
-        )
+        );
+        // The Authority Plane's own listener asks for a client certificate without requiring one
+        // (`req1-iam-community.md` Who can use mTLS).
+        if id == super::PlaneId::AUTHORITY.as_str() {
+            report.asking_client_certificate()
+        } else {
+            report
+        }
     }
 
     /// Refuses the endpoint where it falls below the Plane public class under `config`.

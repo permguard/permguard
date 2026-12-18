@@ -175,7 +175,10 @@ impl Coordinator for FakeCoordinator {
         run: &str,
     ) -> Result<Option<u64>, String> {
         assert_eq!((plane, stream_type), ("data", "decisions"));
-        assert_eq!(resource, "plane/data/zone/acme/ledger/main");
+        assert_eq!(
+            resource,
+            "plane/data/tenant/application/profile/native/zone/acme/ledger/main"
+        );
         Ok(self
             .acks
             .get(&(producer.to_owned(), run.to_owned()))

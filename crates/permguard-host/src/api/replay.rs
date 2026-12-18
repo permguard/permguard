@@ -141,6 +141,10 @@ pub struct Plan {
     pub approvals: Vec<PlanApproval>,
     #[serde(default)]
     pub created_at: u64,
+    /// The Authority Plane that vouched for the planner: a principal is the pair (`iss`, `sub`),
+    /// so a plan is run only by the planner under its own issuer; `None` for one no token names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
 }
 
 /// One principal's approval of a plan, as the Host attested it.
@@ -157,6 +161,9 @@ pub struct PlanApproval {
     /// approval made by certificate, or before approvals recorded it (BUG-0099).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<TokenEntry>,
+    /// The Authority Plane that vouched for the approver; `None` for one no token names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
 }
 
 /// An access token's entry in its issuer's status list.
@@ -299,7 +306,7 @@ impl Replay {
     /// Takes the `(principal, request_id)` pair for the duration of one mutation, or refuses a
     /// second arrival while the first is in flight: it retries once the first has answered.
     pub fn begin(&self, principal: &Principal, request_id: &str) -> Result<InFlight<'_>, Refusal> {
-        let key = (principal.as_str().to_owned(), request_id.to_owned());
+        let key = (principal.to_string(), request_id.to_owned());
         let mut in_flight = self
             .in_flight
             .lock()
@@ -310,7 +317,7 @@ impl Replay {
             return Err(Refusal::new(
                 ErrorClass::Unavailable,
                 codes::host::REQUEST_IN_FLIGHT,
-                "a mutation with this request id is in flight; retry once it has answered",
+                "a mutation with this idempotency key is in flight; retry once it has answered",
             ));
         }
         Ok(InFlight { replay: self, key })
@@ -333,13 +340,13 @@ impl Replay {
         digest: &str,
     ) -> Result<Option<T>, Refusal> {
         let now = self.time.now_secs();
-        let Some(stored) = self.store.result(principal.as_str(), request_id, now)? else {
+        let Some(stored) = self.store.result(&principal.to_string(), request_id, now)? else {
             return Ok(None);
         };
         if stored.operation != operation || stored.digest != digest {
             return Err(Refusal::new(
                 ErrorClass::Conflict,
-                codes::host::REQUEST_ID_REUSED,
+                codes::iam::IDEMPOTENCY_CONFLICT,
                 "this request id was already used for a different mutation inside the replay window",
             ));
         }
@@ -359,7 +366,11 @@ impl Replay {
     /// The plan `plan_id` of `principal`, when it is held, not yet consumed and not expired at
     /// `now`: `plan_unknown` otherwise, `plan_expired` when it was run or has aged out.
     pub fn plan_of(&self, principal: &Principal, plan_id: &str, now: u64) -> Result<Plan, Refusal> {
-        let Some((plan, consumed)) = self.store.plan(principal.as_str(), plan_id)? else {
+        let Some((plan, consumed)) = self
+            .store
+            .plan(&principal.to_string(), plan_id)?
+            .filter(|(plan, _)| plan.issuer.as_deref() == principal.issuer())
+        else {
             return Err(ReplayError::PlanUnknown.into());
         };
         if consumed {
@@ -384,7 +395,8 @@ impl Replay {
         principal: &Principal,
         plan_id: &str,
     ) -> Result<(), ReplayError> {
-        self.store.consume(applying, principal.as_str(), plan_id)
+        self.store
+            .consume(applying, &principal.to_string(), plan_id)
     }
 
     /// Records the approval `decide` answers for the plan `plan_id`, durably, inside the

@@ -4,7 +4,7 @@
   "info": {
     "title": "Permguard common wire types",
     "version": "1",
-    "description": "Components shared by every Permguard REST surface: the refusal body, the access gate's denial body and the JWKS served at the key-set endpoints."
+    "description": "Components shared by every Permguard REST surface: the refusal body, the access gate's denial body and the JWKS served at the key-set endpoints. It also holds what every management API shares (Management APIs): the answer of a change, `ManagementAnswer`, and the parameters `page_size`, `page_token` and `Idempotency-Key`; and how every Plane's API takes its token (Transport, Token profiles): the `DPoP` and `Bearer` schemes, the `DPoP` proof header, the `DPoP-Nonce` a replica gives, and the DPoP refusals."
   },
   "paths": {},
   "components": {
@@ -129,6 +129,206 @@
         "description": "The document served at a key-set endpoint.",
         "x-grpc-message": null,
         "x-grpc-note": "Carried as JSON bytes: `permguard.control.v1.GetKeyRingResponse.jwks` holds the same JWKS document the HTTP endpoint serves; the response message is a bytes wrapper, not a structured JwkSet."
+      },
+      "ManagementAnswer": {
+        "type": "object",
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "A UUID that correlates the answer with the audit and the logs.",
+            "x-grpc-field": "operation_id"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "committed",
+              "dry_run"
+            ],
+            "description": "`committed` once the change is durable, `dry_run` when nothing was applied.",
+            "x-grpc-field": "state"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The revision the change raised, the owner's; the one held, for a dry run.",
+            "x-grpc-field": "revision"
+          },
+          "tokens_revoked": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The tokens the change revoked, or would revoke for a dry run.",
+            "x-grpc-field": "tokens_revoked"
+          },
+          "propagation": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "pending",
+              "bounded"
+            ],
+            "description": "What is proved of the change's reach, never inferred from time passed: `complete` once every enforcement point it reaches has acknowledged it, or at commit for what takes effect where it is committed; `pending` until then; `bounded` for what no Plane acknowledges, rights, authorities and service accounts, with `bounded_at`.",
+            "x-grpc-field": "propagation"
+          },
+          "bounded_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "RFC 3339, with `bounded` only: from then no Plane serves under the state before the change, the commit plus `revocation.max_staleness`, and for `decision.evaluate` in `production` the end of the longest token the change revoked.",
+            "x-grpc-field": "bounded_at"
+          },
+          "witnessed": {
+            "type": "boolean",
+            "description": "Whether the Audit Plane acknowledged the change, on another Host than the Plane's.",
+            "x-grpc-field": "witnessed"
+          }
+        },
+        "required": [
+          "operation_id",
+          "state",
+          "revision",
+          "tokens_revoked",
+          "propagation",
+          "witnessed"
+        ],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "propagation": {
+                "const": "bounded"
+              }
+            },
+            "required": [
+              "bounded_at"
+            ]
+          },
+          {
+            "properties": {
+              "propagation": {
+                "enum": [
+                  "complete",
+                  "pending"
+                ]
+              },
+              "bounded_at": false
+            }
+          }
+        ],
+        "description": "What every change of a management API answers (Management APIs): how far it went. `propagation` claims no reach it has not proved: `bounded_at` comes with `bounded`, and only with it. Every package that serves a management API declares the message, `permguard.authority.v1.ManagementAnswer` and `permguard.control.v1.ManagementAnswer`, with these fields.",
+        "x-grpc-message": null,
+        "x-grpc-note": "one shape for every package: each declares its own `ManagementAnswer` with these fields, which the management API contract test holds equal"
+      }
+    },
+    "parameters": {
+      "PageSize": {
+        "name": "page_size",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "description": "How many items a page of a list carries: 1 to 1 000, 100 when absent (Management APIs)."
+      },
+      "PageToken": {
+        "name": "page_token",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "string"
+        },
+        "description": "Where the page starts: the `next_page_token` the page before answered; the first page when absent."
+      },
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "description": "A change retried (Management APIs): kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body, and the answer, in the commit of the change. The same key with the same request gets the first answer for 24 hours, authorized again first; with another request it is refused `idempotency_conflict`. Past 24 hours the key is forgotten. `idempotency_key` over gRPC."
+      },
+      "DPoP": {
+        "name": "DPoP",
+        "in": "header",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": "The DPoP proof (RFC 9449), with a `DPoP` token on a TLS listener: a JWT of `typ` `dpop+jwt`, an asymmetric `alg` and `jwk` the public key, signing `jti`, `htm` the request's method, `htu` the URL called without query, compared with the Plane's own `public_url` and the operation's path, `iat` within a minute, `nonce` the replica's current `DPoP-Nonce` and `ath` the SHA-256 of the token; the thumbprint (RFC 7638) of `jwk` is the token's `cnf.jkt`. A `jti` is accepted once at a replica while its nonce is valid (`dpop_proof_replayed`). `dpop` metadata over gRPC.",
+        "x-grpc-field": null,
+        "x-grpc-note": "the `dpop` metadata of a gRPC call, never a field of its message"
+      }
+    },
+    "securitySchemes": {
+      "DPoP": {
+        "type": "http",
+        "scheme": "DPoP",
+        "description": "A token bound to a key by `cnf.jkt`, on a TLS listener (RFC 9449): `Authorization: DPoP <JWT>` with the proof of that key in the `DPoP` header, for this request's method and URL. A token of `token_type` `DPoP` is never sent as `Bearer`. Over gRPC the same, as metadata: `authorization` `DPoP <JWT>` and `dpop` the proof, whose `htm` is `POST` and whose `htu` is `https://<host>:<port>/<service>/<method>` (Permguard's profile of RFC 9449 for gRPC).",
+        "x-grpc-note": "gRPC carries the scheme as the `authorization` metadata and the proof as the `dpop` metadata."
+      },
+      "Bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "`Authorization: Bearer <JWT>`: on an mTLS listener, a token bound by `cnf.x5t#S256` to the certificate the connection shows (RFC 8705); on a TLS listener, only an access key's token with no `cnf`. Over gRPC the same, as the `authorization` metadata.",
+        "x-grpc-note": "gRPC carries the scheme as the `authorization` metadata."
+      }
+    },
+    "headers": {
+      "DPoP-Nonce": {
+        "schema": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": "The replica's current nonce (RFC 9449, section 8), which every proof it accepts carries: changed every `dpop.nonce_lifetime` (5 minutes), at every start, and when its `jti` cache fills, so a proof works at one replica only. Over gRPC the `dpop-nonce` metadata of the refusal."
+      }
+    },
+    "responses": {
+      "UseDpopNonce": {
+        "description": "`use_dpop_nonce` (RFC 9449, section 8): a DPoP proof without the replica's current nonce, `401` with `WWW-Authenticate: DPoP error=\"use_dpop_nonce\"` and the nonce to use in `DPoP-Nonce`. The client signs the proof again with it, once, on the same connection; a second refusal is an error, never a loop. Over gRPC `UNAUTHENTICATED`, the code in `permguard-error-code` and the nonce in `dpop-nonce` metadata.",
+        "headers": {
+          "WWW-Authenticate": {
+            "schema": {
+              "type": "string",
+              "const": "DPoP error=\"use_dpop_nonce\""
+            },
+            "description": "The DPoP challenge naming the error."
+          },
+          "DPoP-Nonce": {
+            "$ref": "#/components/headers/DPoP-Nonce"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/WireDenial"
+            }
+          }
+        }
+      },
+      "InvalidDpopProof": {
+        "description": "`invalid_dpop_proof` (RFC 9449, section 7.1): a DPoP proof that does not verify, its header, signature, `htm`, `htu`, `iat` or `ath`, or a key whose thumbprint is not the token's `cnf.jkt`; `dpop_proof_replayed` when its `jti` was seen at this replica while its nonce is valid. `401` with `WWW-Authenticate: DPoP error=\"invalid_dpop_proof\"`. Over gRPC `UNAUTHENTICATED`, the code in `permguard-error-code` metadata.",
+        "headers": {
+          "WWW-Authenticate": {
+            "schema": {
+              "type": "string",
+              "const": "DPoP error=\"invalid_dpop_proof\""
+            },
+            "description": "The DPoP challenge naming the error."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/WireDenial"
+            }
+          }
+        }
       }
     }
   }

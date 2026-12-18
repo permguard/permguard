@@ -21,14 +21,15 @@
 //!
 //! A re-home of several ledgers checks every name free first, then creates and fills them one by
 //! one: a crash, or a ledger of the same name created meanwhile through the catalog, stops it
-//! after some, never replacing anything. The same `request_id` resumes it within the replay
-//! window, each ledger's create replayed and its objects landed write-once. An import of the same
-//! archive resumes it too, whatever its `request_id`: a ledger whose provenance names this
+//! after some, never replacing anything. The same idempotency key resumes it within its 24
+//! hours, each ledger's create replayed and its objects landed write-once. An import of the same
+//! archive resumes it too, whatever its key: a ledger whose provenance names this
 //! archive and its source ledger, and a head of which is not yet a root, was created and not
 //! filled, and its objects and roots are landed (BUG-0390). A ledger it filled keeps its name
 //! taken.
 
 use permguard_core::encoding::hex;
+use permguard_core::idempotency::Idempotency;
 use std::collections::{BTreeMap, BTreeSet};
 
 use permguard_core::authz::{Actor, operations};
@@ -77,13 +78,22 @@ pub struct Request<'a> {
     pub mode: Mode,
     /// The archive's name, or the one ledger's of a one-ledger archive re-homed.
     pub name: Option<&'a str>,
-    pub request_id: &'a str,
+    /// The import's idempotency key, `Idempotency-Key` over REST, `idempotency_key` over gRPC:
+    /// required, the name a retry resumes it by and its archive's provenance keeps (BUG-0187).
+    pub idempotency: &'a Idempotency,
     pub archive: &'a [u8],
     /// The source Host's keys bundle: its manifest and items.
     pub bundle_manifest: &'a [u8],
     pub bundle_items: &'a [Vec<u8>],
     /// The source Host's identity pin.
     pub pin: &'a str,
+}
+
+impl Request<'_> {
+    /// The import's key, as its archive's provenance keeps it.
+    fn request_id(&self) -> &str {
+        self.idempotency.given()
+    }
 }
 
 /// An archive verified whole: its manifest, what its bundle carries per ledger, and the digest an
@@ -160,14 +170,16 @@ fn internal(detail: impl std::fmt::Display) -> ApiError {
 /// source Host's keys bundle and pin, or a test's own key.
 pub type Check<'a> = &'a (dyn Fn(&[u8]) -> Result<exports::Verified, String> + Sync);
 
-/// Imports an archive into `zone` under `catalog.write` and `policy.push` on it (WP-7.10).
+/// Imports an archive into `zone` under `zones.write` and `policy.push` on it (WP-7.10): a zone
+/// operation of the platform, which writes policy heads too, so `policy.push` is kept beside it.
 #[tracing::instrument(name = "zone.import", skip_all)]
-pub async fn import(
+pub async fn import<'z>(
     facade: &CatalogFacade,
     actor: &Actor,
-    zone: &str,
+    zone: impl Into<super::ZoneRef<'z>>,
     request: Request<'_>,
 ) -> Result<Imported, Refusal> {
+    let zone = zone.into();
     let check = |envelope: &[u8]| {
         exports::verify(
             envelope,
@@ -180,15 +192,20 @@ pub async fn import(
 }
 
 /// [`import`], the manifest verified by `check`.
-pub(crate) async fn import_with(
+pub(crate) async fn import_with<'z>(
     facade: &CatalogFacade,
     actor: &Actor,
-    zone: &str,
+    zone: impl Into<super::ZoneRef<'z>>,
     request: &Request<'_>,
     check: Check<'_>,
 ) -> Result<Imported, Refusal> {
-    let zone = facade.resolve_zone(actor, operations::CATALOG_WRITE, zone)?;
-    facade.authorize(actor, operations::POLICY_PUSH, &zone_resource(&zone.id))?;
+    let zone = zone.into();
+    let zone = facade.resolve_zone(actor, operations::ZONES_WRITE, zone)?;
+    facade.authorize(
+        actor,
+        operations::POLICY_PUSH,
+        &zone_resource(zone.tenant, &zone.id),
+    )?;
     // Refused under a backup barrier like every catalog change, archive or re-home, before
     // anything is written (BUG-0208).
     if facade
@@ -206,16 +223,10 @@ pub(crate) async fn import_with(
     }
     // Named, as every catalog change names it, and bounded as the Host API bounds it: a retry
     // repeats it, and both modes answer a retry by it (BUG-0187).
-    if request.request_id.trim().is_empty() {
-        return Err(invalid("an import names its `request_id`, which a retry repeats").into());
-    }
-    if request.request_id.len() > permguard_host::api::MAX_REQUEST_ID_BYTES
-        || request.request_id.chars().any(char::is_control)
-    {
-        return Err(invalid(format!(
-            "a `request_id` is at most {} bytes, with no control character",
-            permguard_host::api::MAX_REQUEST_ID_BYTES
-        ))
+    if request.idempotency.key()?.is_none() {
+        return Err(invalid(
+            "an import names its `Idempotency-Key`, which a retry repeats and its archive keeps",
+        )
         .into());
     }
     let exports = facade.exports.as_deref().ok_or_else(|| {
@@ -231,13 +242,16 @@ pub(crate) async fn import_with(
         Mode::Archive => {
             // One request id names one import, whichever mode used it first and in whichever
             // zone (BUG-0187).
-            refuse_if_rehomed(facade, actor, request).await?;
+            refuse_if_rehomed(facade, actor, zone.tenant, request).await?;
             refuse_if_kept_elsewhere(exports.archives.as_ref(), &zone, request)?;
             let (record, replayed) = keep(exports.archives.as_ref(), &zone, request, &verified)?;
             // A retry answered with the archive it kept records nothing again.
             if !replayed {
                 facade
-                    .record("zone.archive_imported", &super::target::zone(&zone.id))
+                    .record(
+                        "zone.archive_imported",
+                        &super::target::zone(zone.tenant, &zone.id),
+                    )
                     .await?;
             }
             Imported {
@@ -424,9 +438,9 @@ fn keep(
         (None, [only]) => only.name.clone(),
         (None, _) => manifest.zone_name.clone(),
     };
-    permguard_core::catalog::validate_name(&name).map_err(super::api_error)?;
+    permguard_core::catalog::validate_name(&name).map_err(super::catalog_refusal)?;
     let asked = Requested {
-        request_id: request.request_id.to_owned(),
+        request_id: request.request_id().to_owned(),
         name: name.clone(),
         manifest_digest: verified.manifest_digest.clone(),
     };
@@ -452,7 +466,7 @@ fn keep(
             .collect(),
     };
     match archives
-        .keep(&zone.id, request.archive, &asked, &record)
+        .keep(zone.tenant, &zone.id, request.archive, &asked, &record)
         .map_err(internal)?
     {
         Keeping::Kept => Ok((record, false)),
@@ -461,11 +475,12 @@ fn keep(
         Keeping::Requested(kept, held) if held == asked => Ok((*kept, true)),
         Keeping::Requested(kept, _) => Err(ApiError::new(
             ErrorClass::Conflict,
-            codes::host::REQUEST_ID_REUSED,
+            codes::iam::IDEMPOTENCY_CONFLICT,
             format!(
                 "the request `{}` already kept the archive `{}` of another import: a new import \
-                 names a new `request_id`",
-                request.request_id, kept.name
+                 names a new idempotency key",
+                request.request_id(),
+                kept.name
             ),
         )
         .into()),
@@ -477,36 +492,38 @@ fn keep(
     }
 }
 
-/// The refusal of an `archive` import whose `request_id` a re-home already used: a re-home journals
+/// The refusal of an `archive` import whose key a re-home already used: a re-home journals
 /// its id per ledger, as the parts of its request, and the journal refuses a part asked for
 /// anything else, so asking it for the first part with this archive's request finds the re-home
-/// (BUG-0187). A part is a key no caller's `request_id` can be, so what a plain change journalled,
+/// (BUG-0187). A part is a key no caller's can be, so what a plain change journalled,
 /// `{id}#0` included, is never taken for a re-home (BUG-0349).
 async fn refuse_if_rehomed(
     facade: &CatalogFacade,
     actor: &Actor,
+    tenant: permguard_core::identifier::Tenant,
     request: &Request<'_>,
 ) -> Result<(), Refusal> {
     let probe = super::Change {
-        request_id: request.request_id,
-        request: serde_json::json!({ "archive": request.request_id }),
+        idempotency: request.idempotency,
+        tenant,
+        request: serde_json::json!({ "archive": request.request_id() }),
         name: None,
         part: Some(0),
     };
     match facade
-        .replayed::<Ledger>(actor, super::LEDGER_CREATE, &probe)
+        .replayed::<Ledger>(actor, super::REHOME_LEDGER, &probe)
         .await
     {
         Ok(None) => Ok(()),
-        Ok(Some(ledger)) => Err(reused_by_rehome(request.request_id, &ledger.name)),
-        Err(Refusal::Api(error)) if error.code() == codes::host::REQUEST_ID_REUSED => {
-            Err(reused_by_rehome(request.request_id, "another ledger"))
+        Ok(Some(ledger)) => Err(reused_by_rehome(request.request_id(), &ledger.name)),
+        Err(Refusal::Api(error)) if error.code() == codes::iam::IDEMPOTENCY_CONFLICT => {
+            Err(reused_by_rehome(request.request_id(), "another ledger"))
         }
         Err(other) => Err(other),
     }
 }
 
-/// The refusal of an import whose `request_id` an archive kept in another zone: the store keeps one
+/// The refusal of an import whose key an archive kept in another zone: the store keeps one
 /// archive a request id in each zone, and an import asks them all, so one id names one import
 /// across the zones (BUG-0187). The archive is another zone's, and is not named.
 fn refuse_if_kept_elsewhere(
@@ -515,18 +532,18 @@ fn refuse_if_kept_elsewhere(
     request: &Request<'_>,
 ) -> Result<(), Refusal> {
     let elsewhere = archives
-        .zones_keeping(request.request_id)
+        .zones_keeping(zone.tenant, request.request_id())
         .map_err(internal)?
         .iter()
         .any(|held| *held != zone.id);
     if elsewhere {
         return Err(ApiError::new(
             ErrorClass::Conflict,
-            codes::host::REQUEST_ID_REUSED,
+            codes::iam::IDEMPOTENCY_CONFLICT,
             format!(
                 "the request `{}` already kept an archive of another import: a new import names \
-                 a new `request_id`",
-                request.request_id
+                 a new idempotency key",
+                request.request_id()
             ),
         )
         .into());
@@ -534,48 +551,14 @@ fn refuse_if_kept_elsewhere(
     Ok(())
 }
 
-/// The answer an earlier release journalled for a part of a re-home, under `{id}#{index}`: a retry
-/// of that same request, inside the replay window, still learns the ledger it created. Anything
-/// else under that key is a change a caller named, never this import's, and refuses nothing
-/// (BUG-0349).
-async fn replayed_before_parts(
-    facade: &CatalogFacade,
-    actor: &Actor,
-    change: &super::Change<'_>,
-) -> Result<Option<Ledger>, Refusal> {
-    let Some(part) = change.part else {
-        return Ok(None);
-    };
-    let earlier = format!("{}#{part}", change.request_id);
-    // A key past the bound was never journalled: the earlier release refused it.
-    if earlier.len() > permguard_host::api::MAX_REQUEST_ID_BYTES {
-        return Ok(None);
-    }
-    let asked = super::Change {
-        request_id: &earlier,
-        request: change.request.clone(),
-        name: change.name,
-        part: None,
-    };
-    match facade.replayed(actor, super::LEDGER_CREATE, &asked).await {
-        Err(Refusal::Api(error))
-            if error.code() == codes::host::REQUEST_ID_REUSED
-                || error.code() == codes::host::REQUEST_IN_FLIGHT =>
-        {
-            Ok(None)
-        }
-        answered => answered,
-    }
-}
-
-/// `409 request_id_reused`: the id already named a re-home.
+/// `409 idempotency_conflict`: the key already named a re-home.
 fn reused_by_rehome(request_id: &str, what: &str) -> Refusal {
     ApiError::new(
         ErrorClass::Conflict,
-        codes::host::REQUEST_ID_REUSED,
+        codes::iam::IDEMPOTENCY_CONFLICT,
         format!(
             "the request `{request_id}` already re-homed `{what}`: a new import names a new \
-             `request_id`"
+             idempotency key"
         ),
     )
     .into()
@@ -601,7 +584,7 @@ fn unfilled(
     }
     let roots = exports
         .ledgers
-        .ledger(&zone.id, &ledger.id)
+        .ledger(zone.tenant, &zone.id, &ledger.id)
         .roots()
         .map_err(internal)?;
     Ok(source.refs.iter().any(|named| !roots.contains(&named.head)))
@@ -643,16 +626,17 @@ async fn rehome(
     // (BUG-0187).
     if let Some((record, _)) = exports
         .archives
-        .kept_by(&zone.id, request.request_id)
+        .kept_by(zone.tenant, &zone.id, request.request_id())
         .map_err(internal)?
     {
         return Err(ApiError::new(
             ErrorClass::Conflict,
-            codes::host::REQUEST_ID_REUSED,
+            codes::iam::IDEMPOTENCY_CONFLICT,
             format!(
                 "the request `{}` already kept the archive `{}`: a new import names a new \
-                 `request_id`",
-                request.request_id, record.name
+                 idempotency key",
+                request.request_id(),
+                record.name
             ),
         )
         .into());
@@ -676,7 +660,8 @@ async fn rehome(
     // Each ledger is a part of the request, journalled apart from every id a caller names
     // (BUG-0349).
     let change = |index: usize| super::Change {
-        request_id: request.request_id,
+        idempotency: request.idempotency,
+        tenant: zone.tenant,
         request: serde_json::json!({
             "zone": zone.id,
             "name": names[index],
@@ -686,23 +671,21 @@ async fn rehome(
         name: Some(&names[index]),
         part: Some(index),
     };
-    // What this request already created, a retry's to resume rather than to refuse, an earlier
-    // release's journal included.
+    // What this request already created, a retry's to resume rather than to refuse.
     let mut replayed = Vec::new();
     for index in 0..names.len() {
-        let asked = change(index);
-        let done = match facade.replayed(actor, super::LEDGER_CREATE, &asked).await? {
-            Some(done) => Some(done),
-            None => replayed_before_parts(facade, actor, &asked).await?,
-        };
-        replayed.push(done);
+        replayed.push(
+            facade
+                .replayed(actor, super::REHOME_LEDGER, &change(index))
+                .await?,
+        );
     }
     // Every other name free before anything is written; what the catalog creates meanwhile, or a
     // crash, can still stop the loop below after some (see the module's note).
     let held = facade
         .catalog
-        .list_ledgers(&Selector::Id(zone.id.clone()))
-        .map_err(super::api_error)?;
+        .list_ledgers(zone.tenant, &Selector::Id(zone.id.clone()))
+        .map_err(super::catalog_refusal)?;
     for (index, replayed) in replayed.iter_mut().enumerate() {
         if replayed.is_some() {
             continue;
@@ -780,7 +763,7 @@ async fn rehome(
             }
         };
         // The objects, write-once: a retry after a crash lands what the first did not.
-        let store = exports.ledgers.ledger(&zone.id, &ledger.id);
+        let store = exports.ledgers.ledger(zone.tenant, &zone.id, &ledger.id);
         for bytes in verified.objects[index].values() {
             if let Err(error) = store.publish_object(bytes) {
                 stopped(&created);
@@ -831,7 +814,11 @@ mod tests {
 
     fn actor() -> Actor {
         Actor::Authenticated(ActorContext::new(
-            Principal::new("spiffe://acme/operator").expect("a principal"),
+            Principal::of_subject(
+                "https://authority.test",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/operator",
+            )
+            .expect("a principal"),
             Credential::Certificate,
             None,
         ))
@@ -850,11 +837,14 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         let catalog = Arc::new(FileCatalog::new(root.join("zones")));
-        let zone = catalog.create_zone("target").expect("a zone");
-        let ring = crate::handles::ring_for_tests(&root.join("ring"));
+        let zone = catalog
+            .create_zone("target", permguard_core::identifier::Tenant::Application)
+            .expect("a zone");
+        let ring = crate::handles::ring_for_tests();
         let ledgers: Arc<dyn crate::store::Ledgers> =
             Arc::new(crate::store::FileLedgers::new(root.join("zones")));
         let target = CatalogFacade {
+            fences: crate::fences::Fences::open_for_tests(),
             host: None,
             authorization: Arc::new(permguard_host::composition::Authorization::permissive()),
             mutations: Some(crate::handles::catalog_mutations_for_tests(
@@ -873,6 +863,7 @@ mod tests {
                 [9; 16],
                 1 << 20,
             ))),
+            witness: None,
         };
         Fixture {
             archive: exported.archive,
@@ -920,7 +911,8 @@ mod tests {
         Request {
             mode,
             name,
-            request_id: id,
+            // A test's request lives as long as the test: its key with it.
+            idempotency: Box::leak(Box::new(Idempotency::keyed(id))),
             archive: &fixture.archive,
             bundle_manifest: &[],
             bundle_items: &[],
@@ -976,6 +968,9 @@ mod tests {
             !fixture
                 .root
                 .join("zones")
+                .join("tenants")
+                .join("application")
+                .join("zones")
                 .join(&fixture.zone.id)
                 .join(ARCHIVES)
                 .exists(),
@@ -1015,6 +1010,9 @@ mod tests {
             fixture
                 .root
                 .join("zones")
+                .join("tenants")
+                .join("application")
+                .join("zones")
                 .join(&fixture.zone.id)
                 .join(ARCHIVES)
                 .join(&record.id)
@@ -1026,7 +1024,10 @@ mod tests {
             fixture
                 .target
                 .catalog
-                .list_ledgers(&Selector::Id(fixture.zone.id.clone()))
+                .list_ledgers(
+                    permguard_core::identifier::Tenant::Application,
+                    &Selector::Id(fixture.zone.id.clone())
+                )
                 .expect("listed")
                 .is_empty(),
             "never a ledger of the target"
@@ -1052,14 +1053,18 @@ mod tests {
         .await
         .expect("another name");
         let held = FileArchives::new(fixture.root.join("zones"))
-            .archived(&fixture.zone.id)
+            .archived(
+                permguard_core::identifier::Tenant::Application,
+                &fixture.zone.id,
+            )
             .expect("listed");
         assert_eq!(held.len(), 2);
     }
 
-    /// BUG-0187: an archive import answers a retry by its `request_id`: the same request is
-    /// answered with the archive it kept, and keeps no second one; the same id asking another
-    /// name is `409 request_id_reused`; an empty id is `400` in both modes, nothing kept.
+    /// BUG-0187: an archive import answers a retry by its idempotency key: the same request is
+    /// answered with the archive it kept, and keeps no second one; the same key asking another
+    /// name is `409 idempotency_conflict`; no key, or one out of bounds, is `400` in both modes,
+    /// nothing kept.
     #[tokio::test]
     async fn an_archive_import_is_answered_by_its_request_id() {
         let fixture = fixture("archive-retry");
@@ -1100,7 +1105,7 @@ mod tests {
         assert_eq!(status(reused), 409);
 
         for mode in [Mode::Archive, Mode::ReHome] {
-            for id in ["", "   "] {
+            for id in ["", "a\u{7}b"] {
                 let refused = import_with(
                     &fixture.target,
                     &actor(),
@@ -1109,18 +1114,21 @@ mod tests {
                     &check,
                 )
                 .await
-                .expect_err("an empty request id");
+                .expect_err("no usable idempotency key");
                 assert_eq!(status(refused), 400, "{mode:?} {id:?}");
             }
         }
         let held = FileArchives::new(fixture.root.join("zones"))
-            .archived(&fixture.zone.id)
+            .archived(
+                permguard_core::identifier::Tenant::Application,
+                &fixture.zone.id,
+            )
             .expect("listed");
         assert_eq!(held.len(), 1, "one archive kept: {held:?}");
     }
 
-    /// BUG-0187: one `request_id` names one import, whichever mode used it first: an id a re-home
-    /// used is `409 request_id_reused` to an archive import, keeping nothing, and an id an archive
+    /// BUG-0187: one idempotency key names one import, whichever mode used it first: an id a re-home
+    /// used is `409 idempotency_conflict` to an archive import, keeping nothing, and an id an archive
     /// used is the same to a re-home, creating no ledger.
     #[tokio::test]
     async fn an_import_id_is_never_reused_across_modes() {
@@ -1147,7 +1155,10 @@ mod tests {
         assert_eq!(status(refused), 409);
         assert!(
             FileArchives::new(fixture.root.join("zones"))
-                .archived(&fixture.zone.id)
+                .archived(
+                    permguard_core::identifier::Tenant::Application,
+                    &fixture.zone.id
+                )
                 .expect("listed")
                 .is_empty(),
             "no archive kept"
@@ -1165,7 +1176,10 @@ mod tests {
         let ledgers_before = fixture
             .target
             .catalog
-            .list_ledgers(&Selector::Id(fixture.zone.id.clone()))
+            .list_ledgers(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(fixture.zone.id.clone()),
+            )
             .expect("listed")
             .len();
         let refused = import_with(
@@ -1182,7 +1196,10 @@ mod tests {
             fixture
                 .target
                 .catalog
-                .list_ledgers(&Selector::Id(fixture.zone.id.clone()))
+                .list_ledgers(
+                    permguard_core::identifier::Tenant::Application,
+                    &Selector::Id(fixture.zone.id.clone())
+                )
                 .expect("listed")
                 .len(),
             ledgers_before,
@@ -1198,8 +1215,8 @@ mod tests {
         }
     }
 
-    /// BUG-0187: one `request_id` names one import across the zones: an id an archive kept in one
-    /// zone is `409 request_id_reused` to an archive import or a re-home in another, keeping and
+    /// BUG-0187: one idempotency key names one import across the zones: an id an archive kept in one
+    /// zone is `409 idempotency_conflict` to an archive import or a re-home in another, keeping and
     /// creating nothing there, and an id a re-home used in one zone is the same to an archive in
     /// another; the first import is still answered to its retry.
     #[tokio::test]
@@ -1209,7 +1226,7 @@ mod tests {
         let other = fixture
             .target
             .catalog
-            .create_zone("another")
+            .create_zone("another", permguard_core::identifier::Tenant::Application)
             .expect("another zone");
         let import = |zone: &str, mode: Mode, name: &'static str, id: &'static str| {
             let (fixture, check, zone) = (&fixture, &check, zone.to_owned());
@@ -1229,7 +1246,10 @@ mod tests {
             fixture
                 .target
                 .catalog
-                .list_ledgers(&Selector::Id(zone.to_owned()))
+                .list_ledgers(
+                    permguard_core::identifier::Tenant::Application,
+                    &Selector::Id(zone.to_owned()),
+                )
                 .expect("listed")
                 .len()
         };
@@ -1250,7 +1270,7 @@ mod tests {
             assert_eq!(status(refused.clone()), 409, "{mode:?} {name}");
             assert_eq!(
                 code(&refused),
-                codes::host::REQUEST_ID_REUSED,
+                codes::iam::IDEMPOTENCY_CONFLICT,
                 "{refused:?}"
             );
             assert!(
@@ -1259,7 +1279,10 @@ mod tests {
             );
         }
         assert!(
-            archives.archived(&other.id).expect("listed").is_empty(),
+            archives
+                .archived(permguard_core::identifier::Tenant::Application, &other.id)
+                .expect("listed")
+                .is_empty(),
             "no archive kept in the other zone"
         );
         assert_eq!(
@@ -1282,10 +1305,15 @@ mod tests {
             .expect_err("the id re-homed a ledger in another zone");
         assert_eq!(
             code(&refused),
-            codes::host::REQUEST_ID_REUSED,
+            codes::iam::IDEMPOTENCY_CONFLICT,
             "{refused:?}"
         );
-        assert!(archives.archived(&other.id).expect("listed").is_empty());
+        assert!(
+            archives
+                .archived(permguard_core::identifier::Tenant::Application, &other.id)
+                .expect("listed")
+                .is_empty()
+        );
     }
 
     /// BUG-0349: an id and the same id followed by `#0` are two requests. A plain ledger create
@@ -1296,9 +1324,15 @@ mod tests {
         let fixture = fixture("import-id-part-suffix");
         let check = under(&fixture.ring);
         for (id, name) in [("cc#0", "plain-cc"), ("dd#0", "plain-dd")] {
-            super::super::ledgers::create(&fixture.target, &actor(), &fixture.zone.id, name, id)
-                .await
-                .expect("a plain create");
+            super::super::ledgers::create(
+                &fixture.target,
+                &actor(),
+                &fixture.zone.id,
+                name,
+                &permguard_core::idempotency::Idempotency::keyed(id),
+            )
+            .await
+            .expect("a plain create");
         }
         let kept = import_with(
             &fixture.target,
@@ -1330,7 +1364,7 @@ mod tests {
         )
         .await
         .expect_err("a re-home used `dd`");
-        assert_eq!(code(&refused), codes::host::REQUEST_ID_REUSED);
+        assert_eq!(code(&refused), codes::iam::IDEMPOTENCY_CONFLICT);
         assert!(
             format!("{refused:?}").contains("the request `dd` already re-homed"),
             "{refused:?}"
@@ -1341,76 +1375,11 @@ mod tests {
             &actor(),
             &fixture.zone.id,
             "plain-dd",
-            "dd#0",
+            &permguard_core::idempotency::Idempotency::keyed("dd#0"),
         )
         .await
         .expect("the plain create learns its own first answer");
         assert_eq!(again.name, "plain-dd");
-    }
-
-    /// BUG-0349: a re-home an earlier release journalled, its ledger under `{id}#0`, is still
-    /// answered to its retry inside the replay window: the ledger it created, never `name_taken`.
-    #[tokio::test]
-    async fn a_rehome_an_earlier_release_journalled_is_answered_to_its_retry() {
-        let fixture = fixture("rehome-earlier-journal");
-        let check = under(&fixture.ring);
-        let asked = request(&fixture, Mode::ReHome, None, "earlier");
-        let verified = verify(&asked, &check).expect("verified");
-        let source = &verified.manifest.ledgers[0];
-        // What an earlier release journalled and wrote: the ledger created under `earlier#0`,
-        // then filled.
-        let created = super::super::ledgers::create_rehomed(
-            &fixture.target,
-            &actor(),
-            &fixture.zone,
-            &source.name,
-            &Provenance {
-                manifest_digest: verified.manifest_digest.clone(),
-                source_host_id: hex(&verified.manifest.host_id),
-                source_zone_id: verified.manifest.zone_id.clone(),
-                source_ledger_id: source.id.clone(),
-                exported_at: verified.manifest.exported_at,
-                heads: source
-                    .refs
-                    .iter()
-                    .map(|named| permguard_core::ImportedHead {
-                        r#ref: named.name.clone(),
-                        head: named.head.to_string(),
-                    })
-                    .collect(),
-            },
-            super::super::Change {
-                request_id: "earlier#0",
-                request: serde_json::json!({
-                    "zone": fixture.zone.id,
-                    "name": source.name,
-                    "imported": verified.manifest_digest,
-                    "ledger": source.id,
-                }),
-                name: Some(&source.name),
-                part: None,
-            },
-        )
-        .await
-        .expect("created as an earlier release did");
-        let store = fixture
-            .target
-            .exports
-            .as_ref()
-            .expect("transfers")
-            .ledgers
-            .ledger(&fixture.zone.id, &created.id);
-        for bytes in verified.objects[0].values() {
-            store.publish_object(bytes).expect("landed");
-        }
-        let heads: Vec<_> = source.refs.iter().map(|named| named.head.clone()).collect();
-        store.keep_roots(&heads).expect("kept as roots");
-
-        let retried = import_with(&fixture.target, &actor(), &fixture.zone.id, &asked, &check)
-            .await
-            .expect("the retry is answered");
-        assert_eq!(retried.ledgers.len(), 1);
-        assert_eq!(retried.ledgers[0].id, created.id, "the ledger it created");
     }
 
     /// WP-7.10: a `re-home` import creates a new ledger under this Host, its provenance in its
@@ -1454,6 +1423,7 @@ mod tests {
             .target
             .catalog
             .get_ledger(
+                permguard_core::identifier::Tenant::Application,
                 &Selector::Id(fixture.zone.id.clone()),
                 &Selector::Id(ledger.id.clone()),
             )
@@ -1462,6 +1432,9 @@ mod tests {
         let store = crate::store::FileObjectStore::new(
             fixture
                 .root
+                .join("zones")
+                .join("tenants")
+                .join("application")
                 .join("zones")
                 .join(&fixture.zone.id)
                 .join("ledgers")
@@ -1526,6 +1499,9 @@ mod tests {
         let directory = fixture
             .root
             .join("zones")
+            .join("tenants")
+            .join("application")
+            .join("zones")
             .join(&fixture.zone.id)
             .join("ledgers")
             .join(&ledger.id);
@@ -1554,7 +1530,11 @@ mod tests {
         fixture
             .target
             .catalog
-            .create_ledger(&Selector::Id(fixture.zone.id.clone()), "plain")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(fixture.zone.id.clone()),
+                "plain",
+            )
             .expect("a ledger of the catalog");
         let refused = import(Some("plain"), "r-4")
             .await
@@ -1607,7 +1587,11 @@ mod tests {
         fixture
             .target
             .catalog
-            .create_ledger(&Selector::Id(fixture.zone.id.clone()), "plain")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(fixture.zone.id.clone()),
+                "plain",
+            )
             .expect("a ledger of the catalog");
         let imported = told(ledger.name.clone());
         let plain = told("plain".to_owned());
@@ -1617,6 +1601,9 @@ mod tests {
         // What a crash right after the ledger's create leaves: the record, no object, no root.
         let directory = fixture
             .root
+            .join("zones")
+            .join("tenants")
+            .join("application")
             .join("zones")
             .join(&fixture.zone.id)
             .join("ledgers")
@@ -1713,22 +1700,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// WP-7.10: an import needs `catalog.write` and `policy.push` on the zone; either alone is
-    /// refused before the archive is read.
+    /// WP-7.10: an import needs `zones.write` and `policy.push` on the zone; either alone, and
+    /// today's `catalog.write` in place of `zones.write`, is refused before the archive is read.
     #[tokio::test]
-    async fn an_import_needs_catalog_write_and_policy_push() {
+    async fn an_import_needs_zones_write_and_policy_push() {
         use permguard_core::authz::Selector as Granted;
         use permguard_host::authz::PublicGrant;
 
         let mut fixture = fixture("authz");
         let check = under(&fixture.ring);
-        for operation in [operations::CATALOG_WRITE, operations::POLICY_PUSH] {
+        for held in [
+            &[operations::ZONES_WRITE][..],
+            &[operations::POLICY_PUSH],
+            &[operations::CATALOG_WRITE, operations::POLICY_PUSH],
+        ] {
             fixture.target.authorization =
                 Arc::new(permguard_host::composition::Authorization::public_only(&[
-                    PublicGrant::new(
-                        &[operation],
-                        Granted::parse("plane/control/*").expect("a selector"),
-                    ),
+                    PublicGrant::new(held, Granted::parse("plane/control/*").expect("a selector")),
                 ]));
             let refused = import_with(
                 &fixture.target,
@@ -1739,7 +1727,7 @@ mod tests {
             )
             .await
             .expect_err("one grant alone");
-            assert_eq!(status(refused), 403, "{operation}");
+            assert_eq!(status(refused), 403, "{held:?}");
         }
     }
 
@@ -1792,7 +1780,7 @@ mod tests {
             let request = Request {
                 mode: Mode::Archive,
                 name: None,
-                request_id: "r",
+                idempotency: &permguard_core::idempotency::Idempotency::keyed("r"),
                 archive: &archive,
                 bundle_manifest: &[],
                 bundle_items: &[],
@@ -1809,14 +1797,14 @@ mod tests {
         let signed = Request {
             mode: Mode::Archive,
             name: None,
-            request_id: "r",
+            idempotency: &permguard_core::idempotency::Idempotency::keyed("r"),
             archive: &fixture.archive,
             bundle_manifest: &[],
             bundle_items: &[],
             pin: "",
         };
         verify(&signed, &under(&fixture.ring)).expect("verifies");
-        let other = crate::handles::ring_for_tests(&fixture.root.join("other-ring"));
+        let other = crate::handles::ring_for_tests();
         assert!(verify(&signed, &under(&other)).is_err(), "another key");
         // A bundle the manifest does not bind.
         refused(&manifest, &rebundled(entries[1..].to_vec()));
@@ -1917,7 +1905,8 @@ mod tests {
         Request {
             mode,
             name,
-            request_id: id,
+            // A test's request lives as long as the test: its key with it.
+            idempotency: Box::leak(Box::new(Idempotency::keyed(id))),
             archive,
             bundle_manifest: &[],
             bundle_items: &[],
@@ -1962,7 +1951,11 @@ mod tests {
         let taken = fixture
             .target
             .catalog
-            .create_ledger(&Selector::Id(fixture.zone.id.clone()), "rules")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(fixture.zone.id.clone()),
+                "rules",
+            )
             .expect("a ledger of the second name");
         let refused = import_with(
             &fixture.target,
@@ -1977,13 +1970,17 @@ mod tests {
         let held = fixture
             .target
             .catalog
-            .list_ledgers(&Selector::Id(fixture.zone.id.clone()))
+            .list_ledgers(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(fixture.zone.id.clone()),
+            )
             .expect("listed");
         assert_eq!(held.len(), 1, "nothing created: {held:?}");
         fixture
             .target
             .catalog
             .delete_ledger(
+                permguard_core::identifier::Tenant::Application,
                 &Selector::Id(fixture.zone.id.clone()),
                 &Selector::Id(taken.id.clone()),
             )

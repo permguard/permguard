@@ -1,10 +1,12 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The file backend of [`RingStore`]: `host/keys/<ring>/` on the volume.
+//! The file backend of [`RingStore`]: a ring's directory on the volume, in the space whose set it
+//! is (`req1-iam-community.md` Files on the volume): `host/keys/<set>/` for the Host's own,
+//! `spaces/<plane_id>/keys/<set>/` for a Plane's.
 //!
 //! ```text
-//! host/keys/<ring>/
+//! host/keys/<set>/  spaces/<plane_id>/keys/<set>/
 //! ├── journal.cborseq          lifecycle and epoch transitions; authoritative
 //! ├── ring.cbor                the materialized public view, rebuilt from the journal
 //! ├── binding.cose             the identity-signed binding of the current set
@@ -58,20 +60,40 @@ impl From<StorageError> for RingError {
     }
 }
 
-/// The directory of `ring` below `volume`, created when absent.
+/// The directory of `ring` below `volume`, created when absent: `host/keys/<set>` for the Host's
+/// own ring, `spaces/<plane_id>/keys/<set>` for a space's.
 pub fn directory(volume: &Volume, ring: &str) -> Result<Dir, StorageError> {
-    volume.host().subdir(DIRECTORY, true)?.subdir(ring, true)
+    let keys = match super::space_of(ring) {
+        Some(space) => Dir::open(volume.root())?
+            .subdir(crate::spaces::DIRECTORY, true)?
+            .subdir(&space.to_string(), true)?
+            .subdir(DIRECTORY, true)?,
+        None => volume.host().subdir(DIRECTORY, true)?,
+    };
+    keys.subdir(super::set_of(ring), true)
+}
+
+/// Where `ring` is kept, relative to the volume root: `host/keys/<set>` or
+/// `spaces/<plane_id>/keys/<set>`.
+pub fn relative(ring: &str) -> String {
+    match super::space_of(ring) {
+        Some(space) => format!(
+            "{}/{space}/{DIRECTORY}/{}",
+            crate::spaces::DIRECTORY,
+            super::set_of(ring)
+        ),
+        None => format!(
+            "{}/{DIRECTORY}/{}",
+            crate::storage::volume::HOST,
+            super::set_of(ring)
+        ),
+    }
 }
 
 /// Whether `volume` holds the ring `ring`: whether a start, under whatever configuration, laid it
 /// out. Read without creating anything.
 pub fn held(volume: &Volume, ring: &str) -> bool {
-    volume
-        .root()
-        .join("host")
-        .join(DIRECTORY)
-        .join(ring)
-        .is_dir()
+    volume.root().join(relative(ring)).is_dir()
 }
 
 /// The records of one ring's directory.
@@ -420,6 +442,16 @@ pub fn export(directory: &std::path::Path) -> Result<String, RingError> {
         &FileRing::to_read(Dir::open(directory)?),
         &directory.display().to_string(),
     )
+}
+
+/// The name of the ring whose directory is `dir`, read from the keys its journal records: a
+/// space's directory names only its set, the name its plane id and kind. `None` for a ring that
+/// recorded no key yet.
+pub fn name_in(dir: &Dir) -> Result<Option<String>, RingError> {
+    Ok(journal_entries(dir)?.into_iter().find_map(|entry| {
+        permguard_objects::crypto::thumbprint::split_kid(&entry.kid)
+            .map(|(ring, _)| ring.to_owned())
+    }))
 }
 
 /// Decodes `journal.cborseq`'s entries, for the tests and an offline reader.

@@ -2,14 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! One stream engine (WP-5.1): the Host owns it, and no Plane keeps a journal, a STATE or a reserve
-//! of its own beyond the legacy engines `permguard_stream::engine::LEGACY_ENGINES` names, which
-//! WP-6.1 and WP-6.2 adopt. A seeded engine is found wherever it is put.
+//! of its own; the one durable file a Plane may keep beside it is a derived index,
+//! `permguard_stream::engine::DERIVED_INDEXES` (`req1-iam-community.md` A structural change,
+//! S-001: the Data Plane's legacy spool and journals are gone). A seeded engine is found wherever
+//! it is put.
 
 #![allow(clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
 
-use permguard_stream::engine::LEGACY_ENGINES;
+use permguard_stream::engine::DERIVED_INDEXES;
 
 /// The crates whose code is a Plane's, or a Plane's record library.
 const PLANE_CRATES: [&str; 5] = [
@@ -62,11 +64,11 @@ fn sources(root: &Path, dir: &str) -> Vec<String> {
     found
 }
 
-/// The sources among `files`, with their text, that carry a marker and are no legacy engine.
+/// The sources among `files`, with their text, that carry a marker and are no derived index.
 fn offenders<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<String> {
     files
         .into_iter()
-        .filter(|(path, _)| !LEGACY_ENGINES.contains(path))
+        .filter(|(path, _)| !DERIVED_INDEXES.contains(path))
         .filter_map(|(path, text)| {
             MARKERS
                 .iter()
@@ -77,7 +79,7 @@ fn offenders<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<Str
 }
 
 #[test]
-fn no_plane_owns_a_stream_engine_beyond_the_named_legacy() {
+fn no_plane_owns_a_stream_engine_beyond_the_named_index() {
     let root = root();
     let files: Vec<(String, String)> = PLANE_CRATES
         .iter()
@@ -99,11 +101,16 @@ fn no_plane_owns_a_stream_engine_beyond_the_named_legacy() {
          (`permguard_stream::engine`) instead:\n{}",
         offenders.join("\n")
     );
-    // Every legacy engine still exists: one that moved, or was adopted, leaves the list.
-    for legacy in LEGACY_ENGINES {
+    // Every listed index still exists and still needs its place: one that moved, or no longer
+    // keeps a file, leaves the list.
+    for index in DERIVED_INDEXES {
+        let (_, text) = files
+            .iter()
+            .find(|(path, _)| path == index)
+            .unwrap_or_else(|| panic!("`{index}` is listed as a derived index and is gone"));
         assert!(
-            root.join(legacy).is_file(),
-            "`{legacy}` is listed as a legacy engine and is gone: take it off the list"
+            MARKERS.iter().any(|marker| text.contains(*marker)),
+            "`{index}` is listed as a derived index and keeps no file: take it off the list"
         );
     }
 }
@@ -119,7 +126,19 @@ fn a_seeded_stream_engine_is_found_wherever_it_is_put() {
         assert_eq!(seeded.len(), 1, "{marker}");
     }
     assert!(
-        offenders([(LEGACY_ENGINES[0], "const STATE: &str = \"STATE\";")]).is_empty(),
-        "a legacy engine is allowed"
+        offenders([(DERIVED_INDEXES[0], "use std::fs::OpenOptions;")]).is_empty(),
+        "a derived index is allowed"
     );
+    // The Data Plane's legacy spool and journals are gone, and so is their place on the list.
+    for gone in [
+        "crates/permguard-decisions/src/spool.rs",
+        "crates/permguard-data-plane/src/temporal/imports.rs",
+        "crates/permguard-data-plane/src/temporal/streams.rs",
+    ] {
+        assert_eq!(
+            offenders([(gone, "use std::fs::OpenOptions;")]).len(),
+            1,
+            "{gone}"
+        );
+    }
 }

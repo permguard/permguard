@@ -121,7 +121,7 @@
           "category": "temporal events",
           "credential": "access token",
           "operation": "event.submit",
-          "target": "plane/data/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/data/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -145,104 +145,6 @@
         "x-permguard-endpoint": {
           "plane": "data",
           "category": "discovery",
-          "credential": "no"
-        }
-      }
-    },
-    "/temporal/v1alpha1/zones/{zone}/ledgers/{ledger}/signers": {
-      "get": {
-        "operationId": "pdpTemporalSigners",
-        "summary": "This plane's journal watermarks and signer spans for one ledger.",
-        "parameters": [
-          {
-            "name": "zone",
-            "in": "path",
-            "required": true,
-            "description": "The zone.",
-            "schema": {
-              "type": "string"
-            },
-            "x-grpc-field": "zone"
-          },
-          {
-            "name": "ledger",
-            "in": "path",
-            "required": true,
-            "description": "The ledger.",
-            "schema": {
-              "type": "string"
-            },
-            "x-grpc-field": "ledger"
-          },
-          {
-            "name": "from_seq",
-            "in": "query",
-            "required": false,
-            "description": "Inclusive lower bound; 0 when absent.",
-            "schema": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "x-grpc-field": "from_seq"
-          },
-          {
-            "name": "until_seq",
-            "in": "query",
-            "required": false,
-            "description": "Inclusive upper bound; 0 or absent means unbounded.",
-            "schema": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "x-grpc-field": "until_seq"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The watermarks and the spans.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SignersResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "A journal is not named, or a bound is not a sequence number.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireError"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "This plane keeps no journal for the ledger.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireError"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The journal cannot be read now.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireError"
-                }
-              }
-            }
-          }
-        },
-        "x-grpc-rpc": "permguard.data.v1.TemporalPolicyDecisionPoint/GetSigners",
-        "x-permguard-endpoint": {
-          "plane": "data",
-          "category": "temporal events",
           "credential": "no"
         }
       }
@@ -284,6 +186,14 @@
         "type": "object",
         "description": "Which store an occurrence belongs to.",
         "properties": {
+          "tenant": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tenant the zone belongs to: `administration`, `application` or a UUID in lower case; `application` when absent. The zone and the ledger are looked for among that tenant's alone.",
+            "x-grpc-field": "tenant"
+          },
           "zone": {
             "type": [
               "string",
@@ -700,105 +610,6 @@
         ],
         "additionalProperties": false,
         "x-grpc-message": "permguard.data.v1.StoreScope"
-      },
-      "SignersResponse": {
-        "type": "object",
-        "description": "This plane's own journal watermarks and signer history for one ledger.",
-        "properties": {
-          "producer": {
-            "$ref": "#/components/schemas/Producer",
-            "x-grpc-field": null,
-            "x-grpc-note": "REST nests the producer identity in a `producer` object (class, id, instance); gRPC carries it flat as producer_class, producer and instance (see x-grpc-only)."
-          },
-          "durable_through": {
-            "type": "integer",
-            "minimum": 0,
-            "x-grpc-field": "durable_through"
-          },
-          "signed_through": {
-            "type": "integer",
-            "minimum": 0,
-            "x-grpc-field": "signed_through"
-          },
-          "acked_through": {
-            "type": "integer",
-            "minimum": 0,
-            "x-grpc-field": "acked_through"
-          },
-          "spans": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/SignerSpan"
-            },
-            "x-grpc-field": "spans"
-          }
-        },
-        "required": [
-          "producer",
-          "durable_through",
-          "signed_through",
-          "acked_through",
-          "spans"
-        ],
-        "additionalProperties": false,
-        "x-grpc-message": "permguard.data.v1.GetTemporalSignersResponse",
-        "x-grpc-only": [
-          "producer_class",
-          "producer",
-          "instance"
-        ],
-        "x-grpc-note": "The gRPC fields producer_class, producer and instance are the flat counterparts of REST `producer.class`, `producer.id` and `producer.instance`: same values, different nesting."
-      },
-      "Producer": {
-        "type": "object",
-        "properties": {
-          "class": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "instance": {
-            "type": "string",
-            "description": "The journal's incarnation."
-          }
-        },
-        "required": [
-          "class",
-          "id",
-          "instance"
-        ],
-        "additionalProperties": false,
-        "x-grpc-message": null,
-        "x-grpc-note": "REST-only grouping object; its members are the flat fields producer_class (class), producer (id) and instance (instance) of permguard.data.v1.GetTemporalSignersResponse."
-      },
-      "SignerSpan": {
-        "type": "object",
-        "properties": {
-          "from": {
-            "type": "integer",
-            "minimum": 0,
-            "description": "The first offset this key signed.",
-            "x-grpc-field": "from_seq"
-          },
-          "kid": {
-            "type": "string",
-            "x-grpc-field": "kid"
-          },
-          "jwk": {
-            "$ref": "common.json#/components/schemas/Jwk",
-            "description": "the public key, closed: a member a public JWK does not carry, a private `d` included, is refused",
-            "x-grpc-field": "jwk"
-          }
-        },
-        "required": [
-          "from",
-          "kid",
-          "jwk"
-        ],
-        "additionalProperties": false,
-        "x-grpc-message": "permguard.data.v1.TemporalSignerSpan",
-        "x-grpc-note": "`jwk` is a JSON object in REST and the same JWK serialised as JSON bytes in the gRPC `bytes jwk` field. `from` is the REST name of from_seq."
       },
       "FrontierRun": {
         "type": "object",

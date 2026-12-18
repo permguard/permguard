@@ -59,7 +59,7 @@ pub struct MirrorsSection {
     #[serde(default)]
     stale_after: Option<String>,
     /// How old it may grow before this plane refuses to answer from the
-    /// mirror (`503`). Absent or `0s`: no bound.
+    /// mirror (`503`). Absent or `0s`: no bound, which `regulated` refuses at start.
     #[serde(default)]
     expire_after: Option<String>,
     /// Whether this plane is ready while it holds no mirror it can answer from (BUG-0046).
@@ -180,8 +180,9 @@ pub struct MirrorLocal {
 /// Why a file naming `dataPlane.mirrors.servers` is refused (WP-7.7).
 pub const SERVERS_RETIRED: &str = "`dataPlane.mirrors.servers` is retired: a Data Plane no longer \
      mirrors a configured URL (v0.1.6 was the last release that did). A Data Plane in its own \
-     process mirrors the `policy.mirror` tasks of its Host's memberships: enroll it with \
-     `permguard host members join`, and narrow them with `mirrors.tasks`. A process hosting both \
+     process mirrors the `policy.mirror` tasks of its Host's memberships: name its Control Plane \
+     with `dataPlane.control`, where a grant admits its join at start, and narrow them with \
+     `mirrors.tasks`. A process hosting both \
      Planes mirrors its own Control Plane in-process: remove `servers`, and narrow it with \
      `mirrors.local`.";
 
@@ -449,7 +450,8 @@ mod tests {
             ]
         );
         assert!(
-            SERVERS_RETIRED.contains("members join") && SERVERS_RETIRED.contains("mirrors.local")
+            SERVERS_RETIRED.contains("dataPlane.control")
+                && SERVERS_RETIRED.contains("mirrors.local")
         );
 
         let section: MirrorsSection = serde_norway::from_str(

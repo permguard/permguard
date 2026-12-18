@@ -964,8 +964,15 @@
 }
 
 .pgx-principles article {
+  /* A grid item grows to its longest word unless told otherwise: a setting name in code would push
+     the card past the panel on a phone. */
+  min-width: 0;
   padding: 32px;
   background: var(--pgx-bg);
+}
+
+.pgx-principles code {
+  overflow-wrap: anywhere;
 }
 
 .pgx-principles span {

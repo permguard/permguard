@@ -522,9 +522,8 @@ fn the_offline_reset_runs_without_a_server_configuration_on_a_development_volume
         // The Planes' rings a server running all three laid out, which a configuration-less
         // reset retires as well (BUG-0360, BUG-0401).
         let opener = permguard_host::keys::registry::Opener {
-            home: Box::new(permguard_host::keys::migration::VolumeHome {
+            home: Box::new(permguard_host::keys::home::VolumeHome {
                 volume: &held,
-                profile: permguard_core::assurance::AssuranceProfile::Development,
                 time: std::sync::Arc::clone(&time),
             }),
             host_id,
@@ -533,7 +532,27 @@ fn the_offline_reset_runs_without_a_server_configuration_on_a_development_volume
             binder: None,
             recorder: None,
         };
-        for ring in ["authority.tokens", "control.attest", "data.attest"] {
+        // Each in its space, as the Host's registry holds the spaces.
+        {
+            use permguard_host::spaces::SpaceStore as _;
+            permguard_host::spaces::VolumeSpaces::new(&held)
+                .store(
+                    &permguard_host::spaces::Spaces::from_spaces(
+                        permguard_host::keys::ring::testing::spaces(),
+                    )
+                    .expect("the spaces"),
+                )
+                .expect("the registry is written");
+        }
+        use permguard_host::keys::ring::testing::{
+            AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST,
+        };
+        for ring in [
+            AUTHORITY_TOKENS,
+            AUTHORITY_TRUST,
+            CONTROL_ATTEST,
+            DATA_ATTEST,
+        ] {
             opener
                 .open(
                     ring,
@@ -543,7 +562,6 @@ fn the_offline_reset_runs_without_a_server_configuration_on_a_development_volume
                         rotate_every: config.keys_rotate_every(),
                         retain: config.keys_retain(),
                     },
-                    None,
                 )
                 .expect("laid out");
         }
@@ -565,9 +583,10 @@ fn the_offline_reset_runs_without_a_server_configuration_on_a_development_volume
     assert_eq!(
         retired,
         [
-            "authority.tokens",
-            "control.attest",
-            "data.attest",
+            permguard_host::keys::ring::testing::CONTROL_ATTEST,
+            permguard_host::keys::ring::testing::DATA_ATTEST,
+            permguard_host::keys::ring::testing::AUTHORITY_TOKENS,
+            permguard_host::keys::ring::testing::AUTHORITY_TRUST,
             "host.operations"
         ]
     );

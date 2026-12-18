@@ -17,7 +17,7 @@
 
 pub mod bundle;
 pub mod custody;
-pub mod migration;
+pub mod home;
 pub mod record;
 pub mod registry;
 pub mod ring;
@@ -30,7 +30,7 @@ use permguard_objects::crypto::suite::{SigningKey, Suite};
 use permguard_objects::crypto::thumbprint;
 use permguard_objects::digest::Digest;
 
-pub use permguard_objects::crypto::thumbprint::{is_thumbprint, selects};
+pub use permguard_objects::crypto::thumbprint::is_thumbprint;
 
 use slots::{Kind, SlotStore};
 
@@ -138,19 +138,6 @@ impl FileKeyProvider {
     /// Over the slots `slots` keeps.
     pub fn over(slots: Arc<dyn SlotStore>) -> Self {
         Self { slots }
-    }
-
-    /// Takes over a key held before the rings (WP-3.1): `pkcs8` of `suite` lands in the slot named
-    /// by its thumbprint, which is answered with the public half. The migration of a legacy ring
-    /// is its only caller; a key is still never generated twice.
-    pub fn import(&self, suite: Suite, pkcs8: &[u8]) -> Result<(String, PublicKey), KeyError> {
-        let key = SigningKey::from_pkcs8(suite, pkcs8)
-            .map_err(|error| KeyError::Malformed(format!("reading a {suite} key: {error:?}")))?;
-        let slot = thumbprint::jwk_thumbprint(suite, key.public_key())
-            .map_err(|error| KeyError::Malformed(error.to_string()))?;
-        self.publish(&slot, suite, pkcs8)?;
-        let public = self.public(&slot, suite)?;
-        Ok((slot, public))
     }
 
     /// Publishes `pkcs8` as `slot`, which must hold nothing yet.

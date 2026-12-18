@@ -221,9 +221,8 @@ impl Snapshot {
             config.time_max_clock_skew(),
         ));
         let opener = permguard_host::keys::registry::Opener {
-            home: Box::new(permguard_host::keys::migration::VolumeHome {
+            home: Box::new(permguard_host::keys::home::VolumeHome {
                 volume: &held,
-                profile: permguard_core::assurance::AssuranceProfile::Development,
                 time: std::sync::Arc::clone(&time),
             }),
             host_id: permguard_host::identity::host_id_of(&held)
@@ -234,7 +233,27 @@ impl Snapshot {
             binder: None,
             recorder: None,
         };
-        let ring = permguard_offline::factories::authority_tokens_keys_for(&config, &opener)
+        // The Authority Plane's space, as the Host's registry holds it: a server running the
+        // Authority Plane records it before it lays its sets out.
+        if lay_out {
+            use permguard_host::spaces::SpaceStore as _;
+            permguard_host::spaces::VolumeSpaces::new(&held)
+                .store(
+                    &permguard_host::spaces::Spaces::from_spaces(
+                        permguard_host::keys::ring::testing::spaces(),
+                    )
+                    .expect("the spaces"),
+                )
+                .expect("the registry is written");
+        }
+        let space = permguard_host::spaces::space_at(
+            held.root(),
+            permguard_core::identifier::Kind::AuthorityPlane,
+        )
+        .expect("the registry reads")
+        .expect("the Authority Plane's space")
+        .plane_id();
+        let ring = permguard_offline::factories::authority_tokens_keys_for(&config, &opener, space)
             .expect("the ring");
         if lay_out {
             ring.maintain_now().expect("its first key");
@@ -288,12 +307,18 @@ impl Snapshot {
             .expect("the operations ring");
         let engine = permguard_stream::engine::Streams::open(&held, &opened, operations, time)
             .expect("the streams");
-        let ledger = permguard_core::authz::Resource::ledger("data", "zone-a", "ledger-a");
+        let ledger = permguard_core::authz::Resource::ledger(
+            "data",
+            permguard_core::identifier::Tenant::Application,
+            "zone-a",
+            "ledger-a",
+        );
         let decided = if decisions == 0 {
             Vec::new()
         } else {
             let producer = engine
                 .register_producer(
+                    permguard_host::spaces::PlaneId::from_bytes([0x5a; 16]),
                     permguard_decisions::stream::descriptor(),
                     permguard_decisions::stream::Codec,
                 )
@@ -308,6 +333,7 @@ impl Snapshot {
         } else {
             let producer = engine
                 .register_producer(
+                    permguard_host::spaces::PlaneId::from_bytes([0x5a; 16]),
                     permguard_events::stream::descriptor(),
                     permguard_events::stream::Codec,
                 )
@@ -352,6 +378,26 @@ fn vector(name: &str, n: usize) -> serde_json::Value {
     }
 }
 
+/// The Control Plane's data on `volume`, in the space the Host's registry holds for it, registered
+/// as a first start registers it: where its catalog and ledgers are.
+fn control_data(volume: &Path) -> PathBuf {
+    let held = permguard_host::storage::volume::hold(volume).expect("the volume is held");
+    let control = permguard_core::identifier::Identifier::parse(
+        "permguard://localhost/global/local/control-plane/test",
+    )
+    .expect("an identifier");
+    let opened = permguard_host::spaces::open(
+        &permguard_host::spaces::VolumeSpaces::new(&held),
+        std::slice::from_ref(&control),
+        1_797_096_425_000,
+    )
+    .expect("the spaces open");
+    permguard_host::spaces::state_dir(volume, opened.spaces.of(&control).expect("its space"))
+        .expect("its data")
+        .path()
+        .to_path_buf()
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -383,8 +429,14 @@ fn a_dr_restore_keeps_the_host_under_a_new_boot_id_once_per_fence() {
     assert_eq!(planned["host_id"], host_id.as_str());
     assert_eq!(planned["generation"], previous.generation + 1);
     assert_eq!(planned["previous_boot_id"], hex(&previous.boot_id));
-    // A fresh volume holds no journal segment and no object: the scan reads nothing, and says so.
-    assert_eq!(planned["files_checked"], 0);
+    // A fresh volume holds no journal segment and no object, only whole files of the storage
+    // library, its views: the scan reads each, and says so.
+    assert!(
+        planned["files_checked"]
+            .as_u64()
+            .is_some_and(|checked| checked > 0),
+        "{planned}"
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -479,7 +531,9 @@ fn a_dr_restore_refuses_a_producer_stream_it_does_not_know() {
     let snapshot = Snapshot::new("dr-unknown-stream", "");
     let unknown = snapshot
         .volume
-        .join("host/streams/data/unknown/1/producer/somewhere");
+        .join("spaces")
+        .join(permguard_host::spaces::PlaneId::from_bytes([0x5a; 16]).to_string())
+        .join("streams/unknown/1/producer/somewhere");
     std::fs::create_dir_all(&unknown).expect("a producer directory");
     let previous = snapshot.boot();
     snapshot.claim(previous.generation + 1);
@@ -488,7 +542,7 @@ fn a_dr_restore_refuses_a_producer_stream_it_does_not_know() {
     let refused = snapshot.restore("dr", &plan);
     assert!(!refused.status.success());
     assert!(
-        stderr(&refused).contains("`data/unknown` version 1"),
+        stderr(&refused).contains("`unknown` version 1"),
         "{}",
         stderr(&refused)
     );
@@ -669,12 +723,12 @@ fn the_holds_of_a_forensic_volume_are_listed_and_never_written() {
     let zone = {
         use permguard_core::Catalog as _;
 
-        permguard_std::catalog::FileCatalog::new(snapshot.volume.join("data").join("zones"))
-            .create_zone("incident")
+        permguard_std::catalog::FileCatalog::new(control_data(&snapshot.volume))
+            .create_zone("incident", permguard_core::identifier::Tenant::Application)
             .expect("a zone")
             .id
     };
-    let resource = format!("plane/control/zone/{zone}");
+    let resource = format!("plane/control/tenant/application/profile/native/zone/{zone}");
     let added = json(&snapshot.run(&[
         "host",
         "holds",
@@ -785,6 +839,490 @@ fn a_receipt_of_another_volume_or_operation_is_refused() {
     assert_eq!(second.marker(), None);
 }
 
+/// The spaces of `identifiers` on `volume`, recorded in the Host's registry as a first start
+/// records them, each with its data laid out: the registry they make.
+fn spaces_of(volume: &Path, identifiers: &[&str]) -> permguard_host::spaces::Spaces {
+    let held = permguard_host::storage::volume::hold(volume).expect("the volume is held");
+    let configured: Vec<permguard_core::identifier::Identifier> = identifiers
+        .iter()
+        .map(|text| permguard_core::identifier::Identifier::parse(text).expect("an identifier"))
+        .collect();
+    let opened = permguard_host::spaces::open(
+        &permguard_host::spaces::VolumeSpaces::new(&held),
+        &configured,
+        1_797_096_425_000,
+    )
+    .expect("the spaces open");
+    for space in opened.spaces.iter() {
+        permguard_host::spaces::state_dir(volume, space).expect("its data");
+    }
+    opened.spaces
+}
+
+/// The registry the volume holds now.
+fn registry_of(volume: &Path) -> permguard_host::spaces::Spaces {
+    use permguard_host::spaces::SpaceStore as _;
+    let held = permguard_host::storage::volume::hold(volume).expect("the volume is held");
+    permguard_host::spaces::VolumeSpaces::new(&held)
+        .load()
+        .expect("reads")
+        .unwrap_or_default()
+}
+
+const AUTHORITY: &str = "permguard://localhost/global/local/authority-plane";
+const CONTROL: &str = "permguard://localhost/global/local/control-plane/test";
+const DATA: &str = "permguard://localhost/global/local/data-plane/test";
+
+/// SEC-007 and WP-18 (Restore and clone): a `dr` keeps every space and its identifier; the
+/// Authority Plane's status lists are retired, so the restored Plane draws no entry the Host lost
+/// may have drawn; and the marker leaves the Authority and Control Planes awaiting `restore
+/// reconcile`, never the Data Plane. A copied volume whose claim was not raised is never restored.
+#[test]
+fn sec_007_a_dr_keeps_every_space_and_leaves_the_authority_and_control_planes_awaiting_reconcile() {
+    use permguard_authority_plane::tokens::TokenStore as _;
+
+    let snapshot = Snapshot::new("dr-spaces", "");
+    let spaces = spaces_of(&snapshot.volume, &[AUTHORITY, CONTROL, DATA]);
+    let at = |identifier: &str| {
+        spaces
+            .of(&permguard_core::identifier::Identifier::parse(identifier).expect("parses"))
+            .expect("held")
+            .plane_id()
+    };
+    {
+        let held = snapshot.held();
+        let state = permguard_host::spaces::state_dir(
+            &snapshot.volume,
+            spaces
+                .get(at(AUTHORITY))
+                .expect("the Authority Plane's space"),
+        )
+        .expect("its data");
+        let (tokens, _) = permguard_authority_plane::tokens::files::FileTokens::open(
+            &state,
+            held.journal_options(permguard_host::storage::journal::Options::default()),
+        )
+        .expect("the tokens open");
+        tokens
+            .issue(
+                permguard_authority_plane::tokens::TokenDraft {
+                    subject: DATA.to_owned(),
+                    audience: CONTROL.to_owned(),
+                    details: vec![permguard_core::authz::AuthorizationDetail {
+                        actions: std::iter::once("policy.mirror".to_owned()).collect(),
+                        selector: permguard_core::authz::Selector::parse("plane/control/*")
+                            .expect("a selector"),
+                    }],
+                    expires_at: 4_000_000_000,
+                    ..Default::default()
+                },
+                1_800_000_000,
+            )
+            .expect("a token");
+    }
+    let plan = snapshot.dir.join("restore.plan");
+    // A copy of the volume, its claim not raised: never restored.
+    let refused = snapshot.plan("dr", &plan);
+    assert!(!refused.status.success());
+    assert!(!plan.exists());
+
+    snapshot.claim(snapshot.boot().generation + 1);
+    let planned = json(&snapshot.plan("dr", &plan));
+    assert_eq!(
+        planned["spaces"].as_array().map(Vec::len),
+        Some(3),
+        "{planned}"
+    );
+    let restored = json(&snapshot.restore("dr", &plan));
+    assert_eq!(restored["status_lists_retired"], 1, "{restored}");
+    assert_eq!(registry_of(&snapshot.volume), spaces, "every space kept");
+    let marker = snapshot.marker().expect("recorded");
+    let mut awaiting: Vec<_> = marker.awaiting.iter().map(|space| space.plane_id).collect();
+    awaiting.sort();
+    // The Host's own space too, whose records reconcile replays; no Plane of it waits.
+    let mut expected = vec![
+        at(AUTHORITY),
+        at(CONTROL),
+        permguard_host::spaces::PlaneId::HOST,
+    ];
+    expected.sort();
+    assert_eq!(awaiting, expected);
+    assert!(!marker.awaits(at(DATA)), "a Data Plane awaits nothing");
+    assert_eq!(
+        restored["awaiting_reconcile"].as_array().map(Vec::len),
+        Some(2),
+        "{restored}"
+    );
+    let state = permguard_host::spaces::state_dir(
+        &snapshot.volume,
+        spaces.get(at(AUTHORITY)).expect("held"),
+    )
+    .expect("its data");
+    let held = snapshot.held();
+    let (tokens, _) = permguard_authority_plane::tokens::files::FileTokens::open(
+        &state,
+        held.journal_options(permguard_host::storage::journal::Options::default()),
+    )
+    .expect("the tokens open");
+    assert!(
+        tokens.list_ids().expect("read").is_empty(),
+        "no list of the snapshot is drawn from again"
+    );
+}
+
+/// SEC-007 (Restore and clone: `clone` starts no copied space): a clone retires every space of the
+/// snapshot, from the registry and the volume, and says which.
+#[test]
+fn sec_007_a_clone_retires_every_copied_space() {
+    let snapshot = Snapshot::new("clone-spaces", "");
+    let spaces = spaces_of(&snapshot.volume, &[CONTROL, DATA]);
+    let plan = snapshot.dir.join("restore.plan");
+    snapshot.claim(snapshot.boot().generation + 1);
+    json(&snapshot.plan("clone", &plan));
+    let restored = json(&snapshot.restore("clone", &plan));
+    let mut retired: Vec<String> = restored["spaces_retired"]
+        .as_array()
+        .expect("the spaces retired")
+        .iter()
+        .map(|space| space.as_str().expect("text").to_owned())
+        .collect();
+    retired.sort();
+    let mut expected: Vec<String> = spaces
+        .iter()
+        .map(|space| format!("{} {}", space.plane_id(), space.identifier()))
+        .collect();
+    expected.sort();
+    assert_eq!(retired, expected);
+    assert!(registry_of(&snapshot.volume).is_empty());
+    for space in spaces.iter() {
+        assert!(
+            !snapshot.volume.join(space.directory()).exists(),
+            "{} is gone",
+            space.directory()
+        );
+    }
+    assert!(snapshot.marker().expect("recorded").awaiting.is_empty());
+}
+
+/// WP-18 (Restore and clone: the scan covers every space and its tenants): a tenant directory
+/// that names no tenant refuses the plan before anything is written.
+#[test]
+fn a_damaged_space_layout_is_not_restored() {
+    let snapshot = Snapshot::new("damaged-layout", "");
+    let spaces = spaces_of(&snapshot.volume, &[CONTROL]);
+    let space = spaces.iter().next().expect("one");
+    std::fs::create_dir_all(
+        snapshot
+            .volume
+            .join(space.directory())
+            .join("data/tenants/nobody"),
+    )
+    .expect("laid out");
+    snapshot.claim(snapshot.boot().generation + 1);
+    let plan = snapshot.dir.join("restore.plan");
+    let refused = snapshot.plan("dr", &plan);
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("not the directory of a tenant"),
+        "{}",
+        stderr(&refused)
+    );
+    assert!(!plan.exists());
+}
+
+const AUDIT: &str = "permguard://localhost/global/local/audit-plane";
+const INVENTORY: &str = "permguard://localhost/global/local/inventory-plane";
+
+/// The Audit Plane's and the Inventory Plane's state in their spaces on `volume`, written by
+/// their own stores on a volume: a Host's registration, its contact, a trail of it kept under its
+/// tenant and a batch of it in the quarantine at the space's root; a Host's report at the space's
+/// root (`req1-iam-community.md` Tenants on the volume, A space's own state).
+fn shared_planes_state(volume: &Path, spaces: &permguard_host::spaces::Spaces) {
+    use permguard_audit_plane::store::{Quarantined, Quota, Reason, Registered, Store as _};
+    use permguard_audit_plane::trail::{KeptRecord, Start, Trail, TrailKey};
+    use permguard_inventory_plane::hosts::HostStore as _;
+
+    const HOST: [u8; 16] = [1; 16];
+    const SPACE: [u8; 16] = [2; 16];
+    let space = |identifier: &str| {
+        spaces
+            .of(&permguard_core::identifier::Identifier::parse(identifier).expect("parses"))
+            .expect("its space")
+    };
+    let held = permguard_host::storage::volume::hold(volume).expect("the volume is held");
+
+    let audit = permguard_audit_plane::store::files::FileStore::open(
+        permguard_host::spaces::state_dir(volume, space(AUDIT)).expect("its data"),
+        held.journal_options(permguard_host::storage::journal::Options::default()),
+    )
+    .expect("the Audit Plane's store");
+    audit
+        .register(
+            &Registered {
+                identifier: format!(
+                    "permguard://localhost/global/local/host/{}",
+                    permguard_host::identity::record::uuid_text(&HOST)
+                ),
+                host_id: HOST,
+                host_key: "sha256:host".to_owned(),
+                attestation: "attested".to_owned(),
+                plane_id: None,
+                boot_id: [9; 16],
+                generation: 1,
+                operations: Some("{}".to_owned()),
+                epoch: 0,
+                earlier: None,
+                at: 1_800_000_000,
+            },
+            &|| Ok(()),
+        )
+        .expect("the store answers")
+        .expect("registered");
+    audit.contact(&HOST, 1_800_000_000).expect("a contact");
+    let name = "security:plane/control/tenant/application/profile/native/zone/z1";
+    let (key, tenant, zone) = TrailKey::parse(HOST, Some(SPACE), name).expect("a trail");
+    let mut previous = permguard_host::audit::record::genesis();
+    let mut records = Vec::new();
+    for seq in 0..2 {
+        let bytes = permguard_host::audit::record::AuditRecord {
+            trail: name.to_owned(),
+            seq,
+            operation_id: None,
+            phase: None,
+            host_id: HOST,
+            boot_id: [9; 16],
+            plane_id: Some(SPACE),
+            component: "catalog".to_owned(),
+            action: "zone.created".to_owned(),
+            principal: "system:catalog".to_owned(),
+            issuer: None,
+            resource: "plane/control/tenant/application/profile/native/zone/z1".to_owned(),
+            target: None,
+            outcome: "ok".to_owned(),
+            facts: std::collections::BTreeMap::new(),
+            build: "9.9.9".to_owned(),
+            config_revision: permguard_objects::digest::Digest::compute(b"settings"),
+            at: 1_800_000_000 + seq,
+            monotonic_offset: 0,
+            previous: previous.clone(),
+            audit_plane: None,
+            key: None,
+        }
+        .encode()
+        .expect("a record");
+        previous = permguard_host::audit::record::digest_of(&bytes);
+        records.push(KeptRecord {
+            seq,
+            at: 1_800_000_000 + seq,
+            digest: previous.to_string(),
+            bytes,
+            security_seq: None,
+            handover: None,
+        });
+    }
+    let keep = permguard_audit_plane::store::Keep {
+        trail: Trail {
+            key,
+            tenant,
+            zone,
+            start: Start::First,
+            first_seq: 0,
+            last_seq: 1,
+            last_record: previous.to_string(),
+            last_seal: None,
+            seals: 0,
+            bound: false,
+        },
+        expected: None,
+        records,
+        seals: Vec::new(),
+    };
+    audit
+        .keep(&keep, &|| Ok(()))
+        .expect("the store answers")
+        .expect("kept");
+    let refused = b"a batch that forked".to_vec();
+    assert!(
+        audit
+            .quarantine(
+                &Quarantined {
+                    host_id: HOST,
+                    digest: permguard_objects::digest::Digest::compute(&refused).to_string(),
+                    size: refused.len() as u64,
+                    arrived_at: 1_800_000_001,
+                    reason: Reason::Fork {
+                        trail: keep.trail.digest(),
+                        at_seq: 1,
+                    },
+                    bytes: Some(refused),
+                },
+                Quota {
+                    host: 1 << 20,
+                    total: 1 << 20,
+                },
+            )
+            .expect("the store answers"),
+        "quarantined"
+    );
+
+    let inventory = permguard_inventory_plane::hosts::files::FileHosts::new(
+        &permguard_host::spaces::state_dir(volume, space(INVENTORY)).expect("its data"),
+    )
+    .expect("the Inventory Plane's Hosts");
+    let host_id = permguard_host::identity::record::uuid_text(&HOST);
+    let report = permguard_host::inventory::Report {
+        host: format!("permguard://localhost/global/local/host/{host_id}"),
+        host_id: HOST,
+        boot_id: [9; 16],
+        generation: permguard_host::inventory::Generation::Claim(1),
+        sequence: 1,
+        issued_at: 1_800_000_000,
+        peer: None,
+        spaces: Vec::new(),
+        platform: permguard_host::inventory::PlatformStanding {
+            digest: "sha256:5b7e".to_owned(),
+            changed: None,
+            unreachable: None,
+        },
+    };
+    let step = permguard_inventory_plane::hosts::Step {
+        keep: Some(permguard_inventory_plane::hosts::Kept {
+            version: permguard_inventory_plane::hosts::VERSION,
+            report: permguard_inventory_plane::views::ReportView::of(&report),
+            digest: "00".repeat(32),
+            generation: 1,
+            boot_id: permguard_host::identity::record::uuid_text(&[9; 16]),
+            sequence: 1,
+            last_contact: 1_800_000_000,
+            usage: Vec::new(),
+            history: Vec::new(),
+        }),
+        ack: permguard_host::inventory::Ack {
+            inventory_plane: INVENTORY.to_owned(),
+            host_id: HOST,
+            sequence: 1,
+            digest: [0; 32],
+            received_at: 1_800_000_000,
+        },
+    };
+    inventory
+        .change(&host_id, &|_| Ok(step.clone()))
+        .expect("the store answers")
+        .expect("kept");
+}
+
+/// Restore and clone (the backup manifest and the scan cover every space under `spaces/`; `dr`
+/// keeps the spaces): the Audit Plane's and the Inventory Plane's spaces, their state written by
+/// their own stores, are in the manifest file by file; a damaged file of either refuses the
+/// restore before anything is written; and a `dr` keeps both spaces byte for byte.
+#[test]
+fn the_manifest_and_the_scan_cover_the_audit_and_inventory_planes_and_a_dr_keeps_them() {
+    let snapshot = Snapshot::new("shared-planes", "");
+    let spaces = spaces_of(&snapshot.volume, &[AUDIT, INVENTORY]);
+    shared_planes_state(&snapshot.volume, &spaces);
+    let directory = |identifier: &str| {
+        snapshot.volume.join(
+            spaces
+                .of(&permguard_core::identifier::Identifier::parse(identifier).expect("parses"))
+                .expect("its space")
+                .directory(),
+        )
+    };
+    let (audit, inventory) = (directory(AUDIT), directory(INVENTORY));
+    let files = |space: &Path| -> Vec<String> {
+        tree(space)
+            .into_iter()
+            .filter(|(path, _)| path.is_file())
+            .map(|(path, _)| {
+                path.strip_prefix(&snapshot.volume)
+                    .expect("below the volume")
+                    .to_str()
+                    .expect("UTF-8")
+                    .replace('\\', "/")
+            })
+            .collect()
+    };
+    let (audit_files, inventory_files) = (files(&audit), files(&inventory));
+    let named = |files: &[String], what: &str| {
+        files
+            .iter()
+            .find(|path| path.contains(what))
+            .unwrap_or_else(|| panic!("no {what} among {files:?}"))
+            .clone()
+    };
+    // The trail under its tenant; the quarantine, the contacts and the registrations, and the
+    // Hosts' reports, at the space's root.
+    let batch = named(&audit_files, "/batches/");
+    assert!(
+        batch.contains("/data/tenants/application/hosts/"),
+        "{batch}"
+    );
+    for at_the_root in ["/data/quarantine/", "/data/hosts", "/data/registrations"] {
+        named(&audit_files, at_the_root);
+    }
+    let report = named(&inventory_files, "/data/hosts/");
+
+    // The manifest lists every file of both spaces.
+    let listed: std::collections::BTreeSet<String> =
+        permguard_host::operations::backup::inventory(&snapshot.volume)
+            .expect("the inventory")
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect();
+    for file in audit_files.iter().chain(&inventory_files) {
+        assert!(listed.contains(file), "{file} is not in the manifest");
+    }
+
+    // The scan finds a damaged file of either, and nothing is planned.
+    snapshot.claim(snapshot.boot().generation + 1);
+    let plan = snapshot.dir.join("restore.plan");
+    for damaged in [&batch, &report] {
+        let path = snapshot.volume.join(damaged);
+        let kept = std::fs::read(&path).expect("reads");
+        let mut bytes = kept.clone();
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 0xff;
+        std::fs::write(&path, &bytes).expect("damaged");
+        let refused = snapshot.plan("dr", &plan);
+        assert!(!refused.status.success());
+        assert!(
+            stderr(&refused).contains("damaged file")
+                && stderr(&refused).contains(
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .expect("a name")
+                ),
+            "{}",
+            stderr(&refused)
+        );
+        assert!(!plan.exists());
+        std::fs::write(&path, &kept).expect("repaired");
+    }
+
+    // A `dr` keeps both spaces and what their Planes hold in them byte for byte; the Host may only
+    // add its own audit of the space beside them.
+    let state = |space: &Path| tree(&space.join("data"));
+    let (audit_before, inventory_before) = (tree(&audit), tree(&inventory));
+    let (audit_state, inventory_state) = (state(&audit), state(&inventory));
+    json(&snapshot.plan("dr", &plan));
+    json(&snapshot.restore("dr", &plan));
+    assert_eq!(registry_of(&snapshot.volume), spaces, "every space kept");
+    assert_eq!(state(&audit), audit_state, "the Audit Plane's state");
+    assert_eq!(
+        state(&inventory),
+        inventory_state,
+        "the Inventory Plane's state"
+    );
+    for (before, after) in [
+        (audit_before, tree(&audit)),
+        (inventory_before, tree(&inventory)),
+    ] {
+        for (path, bytes) in before {
+            assert_eq!(after.get(&path), Some(&bytes), "{} kept", path.display());
+        }
+    }
+}
+
 /// WP-7.9: a `clone` restore is a new Host: the emergency reset gives it a new identity and the
 /// old one retires, so nothing the snapshot's Host held is started under it.
 #[test]
@@ -822,7 +1360,7 @@ fn a_clone_restore_is_a_new_host() {
 fn a_damaged_volume_is_not_restored() {
     let snapshot = Snapshot::new("damaged", "");
     snapshot.claim(snapshot.boot().generation + 1);
-    let objects = snapshot.volume.join("data/zones/z1/l1/objects/ab");
+    let objects = snapshot.volume.join("spaces/0198f2aa-0000-7000-8000-000000000001/data/tenants/application/zones/z1/ledgers/l1/objects/ab");
     std::fs::create_dir_all(&objects).expect("the tree");
     std::fs::write(objects.join("c".repeat(62)), b"not an object").expect("written");
     let plan = snapshot.dir.join("restore.plan");
@@ -856,21 +1394,119 @@ fn under_dual_control_a_restore_is_refused() {
     assert!(!plan.exists());
 }
 
-/// Iteration 03, E5: a deployment whose backend keeps no volume has nothing a restore acts on:
-/// it is refused `storage_backend_unsupported` before the volume is held, and nothing changes.
+/// D-890 (Restore and clone: `recovery_uncertain` "serves only on the operator's confirmation …
+/// under `regulated`, `operations.dual_control`"): under dual control `--accept-risk` records a plan
+/// naming the space, the last number it holds, why and who, and settles nothing; the operator who
+/// planned it cannot approve it; another operator's `restore reconcile approve <plan>` settles the
+/// space as `risk_accepted`, both named, and opens its next epoch.
 #[test]
-fn a_backend_with_no_volume_refuses_a_restore() {
+fn under_dual_control_accepting_a_restores_risk_is_a_plan_another_operator_approves() {
+    let snapshot = Snapshot::new("risk-plan", "");
+    let spaces = spaces_of(&snapshot.volume, &[AUTHORITY, CONTROL]);
+    let control = spaces
+        .of(&permguard_core::identifier::Identifier::parse(CONTROL).expect("parses"))
+        .expect("held")
+        .plane_id();
+    snapshot.claim(snapshot.boot().generation + 1);
+    let plan = snapshot.dir.join("restore.plan");
+    json(&snapshot.plan("dr", &plan));
+    json(&snapshot.restore("dr", &plan));
+    // Dual control from here on; no Audit Plane answers: nothing is proved.
+    let config = std::fs::read_to_string(&snapshot.config).expect("the configuration");
+    std::fs::write(
+        &snapshot.config,
+        format!("assurance:\n  added_controls: [operations.dual_control]\n{config}"),
+    )
+    .expect("the configuration writes");
+
+    let planned = snapshot.run(&[
+        "restore",
+        "reconcile",
+        "--accept-risk",
+        "the Audit Plane was lost",
+        "--operator",
+        "mario",
+    ]);
+    assert!(!planned.status.success(), "nothing settled yet");
+    let reports: serde_json::Value = serde_json::from_slice(&planned.stdout)
+        .unwrap_or_else(|error| panic!("the reports: {error}: {}", stderr(&planned)));
+    let reports = reports.as_array().expect("a report a space");
+    assert!(
+        reports.iter().all(|space| space["state"] == "risk_planned"),
+        "{reports:?}"
+    );
+    let marker = snapshot.marker().expect("recorded");
+    assert!(marker.awaits(control), "a plan settles nothing");
+    let held = marker
+        .plans
+        .iter()
+        .find(|held| held.plane_id == control)
+        .expect("the Control Plane's plan");
+    assert_eq!(
+        (held.reason.as_str(), held.operator.as_str()),
+        ("the Audit Plane was lost", "mario")
+    );
+    let plan_id = reports
+        .iter()
+        .find(|space| space["plane_id"] == control.to_string())
+        .and_then(|space| space["plan"].as_str())
+        .expect("the plan named")
+        .to_owned();
+
+    let same = snapshot.run(&[
+        "restore",
+        "reconcile",
+        "approve",
+        &plan_id,
+        "--operator",
+        "mario",
+    ]);
+    assert!(!same.status.success());
+    assert!(stderr(&same).contains("dual_control"), "{}", stderr(&same));
+    assert!(snapshot.marker().expect("recorded").awaits(control));
+
+    let approved = json(&snapshot.run(&[
+        "restore",
+        "reconcile",
+        "approve",
+        &plan_id,
+        "--operator",
+        "lucia",
+    ]));
+    assert_eq!(approved[0]["state"], "risk_accepted", "{approved}");
+    let marker = snapshot.marker().expect("recorded");
+    assert!(!marker.awaits(control));
+    let settled = marker.settled(control).expect("settled");
+    assert_eq!(settled.settlement.as_str(), "risk_accepted");
+    assert_eq!(settled.by, "lucia");
+    assert!(
+        matches!(&settled.settlement, permguard_host::restore::Settlement::RiskAccepted { reason } if reason.contains("mario")),
+        "{settled:?}"
+    );
+    assert_eq!(
+        settled.watermark.map(|seq| seq.epoch()),
+        Some(1),
+        "the next epoch opened"
+    );
+    assert!(marker.plans.iter().all(|held| held.plane_id != control));
+}
+
+/// Restore and clone on `postgresql-s3`: with the configuration of a server that keeps its state in
+/// its database and its bucket, a restore restores them, never the volume it is also given; the
+/// database does not answer here, so nothing is planned and the volume is as it was.
+#[test]
+fn a_restore_of_a_backend_with_no_volume_goes_to_its_database() {
     let snapshot = Snapshot::new("no-volume", "");
     snapshot.claim(snapshot.boot().generation + 1);
     let mut config = std::fs::read_to_string(&snapshot.config).expect("the configuration");
-    config.push_str("storage:\n  backend: postgresql-s3\n  postgresql:\n    host: db.internal\n    database: permguard\n    user: permguard\n  s3:\n    endpoint: https://s3.internal:9000\n    region: eu-west-1\n    bucket: permguard\n    access_key: AKIA\n    secret_ref: s3-secret\n");
+    config.push_str("storage:\n  backend: postgresql-s3\n  postgresql:\n    host: 127.0.0.1\n    port: 1\n    database: permguard\n    user: permguard\n  s3:\n    endpoint: https://127.0.0.1:1\n    region: eu-west-1\n    bucket: permguard\n    access_key: AKIA\n    secret_ref: s3-secret\n");
     std::fs::write(&snapshot.config, config).expect("the configuration writes");
     let before = tree(&snapshot.volume);
     let plan = snapshot.dir.join("restore.plan");
     let refused = snapshot.plan("dr", &plan);
     assert!(!refused.status.success());
     assert!(
-        stderr(&refused).contains(permguard_core::codes::storage::BACKEND_UNSUPPORTED),
+        stderr(&refused).contains("opening the `postgresql-s3` storage backend"),
         "{}",
         stderr(&refused)
     );
@@ -881,7 +1517,8 @@ fn a_backend_with_no_volume_refuses_a_restore() {
 /// BUG-0347: with the configuration of a server that keeps its state in its database and its
 /// bucket, no offline command acts on the volume it is also given. The holds, an identity reset
 /// and a migration's status are refused `storage_backend_unsupported`; a provisioning and a
-/// bootstrap go to the database, which does not answer here. The volume is as it was.
+/// bootstrap go to the database, which does not answer here; the import, whose work is to move a
+/// volume into that backend, is not refused for it. The volume is as it was.
 #[test]
 fn a_backend_with_no_volume_leaves_the_volume_it_is_given_alone() {
     let snapshot = Snapshot::new("no-volume-host", "");
@@ -939,6 +1576,12 @@ fn a_backend_with_no_volume_leaves_the_volume_it_is_given_alone() {
             stderr(&refused)
         );
     }
+    let import = snapshot.run(&["migrate", "import"]);
+    assert!(
+        !stderr(&import).contains(permguard_core::codes::storage::BACKEND_UNSUPPORTED),
+        "the import is refused for the backend it imports into: {}",
+        stderr(&import)
+    );
     assert!(!plan.exists());
     assert_eq!(tree(&snapshot.volume), before, "the volume is as it was");
 }
@@ -951,7 +1594,7 @@ fn damage_after_the_plan_refuses_the_run() {
     snapshot.claim(snapshot.boot().generation + 1);
     let plan = snapshot.dir.join("restore.plan");
     json(&snapshot.plan("dr", &plan));
-    let objects = snapshot.volume.join("data/zones/z1/l1/objects/ab");
+    let objects = snapshot.volume.join("spaces/0198f2aa-0000-7000-8000-000000000001/data/tenants/application/zones/z1/ledgers/l1/objects/ab");
     std::fs::create_dir_all(&objects).expect("the tree");
     std::fs::write(objects.join("c".repeat(62)), b"not an object").expect("written");
     let refused = snapshot.restore("dr", &plan);
@@ -963,7 +1606,12 @@ fn damage_after_the_plan_refuses_the_run() {
     );
     assert_eq!(snapshot.marker(), None);
     // The plan is unspent: repaired, the volume restores under it.
-    std::fs::remove_dir_all(snapshot.volume.join("data/zones/z1")).expect("repaired");
+    std::fs::remove_dir_all(
+        snapshot
+            .volume
+            .join("spaces/0198f2aa-0000-7000-8000-000000000001/data/tenants/application/zones/z1"),
+    )
+    .expect("repaired");
     json(&snapshot.restore("dr", &plan));
 }
 
@@ -975,7 +1623,7 @@ fn a_missing_ring_key_refuses_the_run_before_any_write() {
     snapshot.claim(snapshot.boot().generation + 1);
     let plan = snapshot.dir.join("restore.plan");
     json(&snapshot.plan("clone", &plan));
-    let private = snapshot.volume.join("host/keys/host.operations/private");
+    let private = snapshot.volume.join("host/keys/operations/private");
     let moved = snapshot.dir.join("private");
     std::fs::rename(&private, &moved).expect("the key moved away");
     let refused = snapshot.restore("clone", &plan);
@@ -1113,4 +1761,353 @@ fn a_wrong_recovery_key_refuses_the_run_before_any_write() {
         stderr(&refused)
     );
     assert_eq!(snapshot.marker(), None, "nothing recorded");
+}
+
+/// CL Offline restore ("every durable step of a restore has a crash point") and CL Verification
+/// (crash points for reconciliation): a `dr` restore run crashed at every named crash point it
+/// passes, at its first and second pass, ends restored once, by the procedure its refusal names.
+/// Every round restores a copy of one snapshot, its claim raised and its plan made as an operator
+/// makes them. A `clone` interrupted inside its identity's reset is not recovered so (D-WP38-12).
+#[cfg(all(unix, feature = "crash-points"))]
+mod crashing {
+    use super::*;
+
+    use permguard_host::storage::crash::{CRASH_AT, CRASH_HIT, POINTS};
+
+    /// Every file below `from`, copied to `to`.
+    fn copy_tree(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).expect("the copy");
+        for entry in std::fs::read_dir(from).expect("lists").flatten() {
+            let target = to.join(entry.file_name());
+            if entry.file_type().expect("a type").is_dir() {
+                copy_tree(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), &target).expect("copied");
+            }
+        }
+    }
+
+    impl Snapshot {
+        /// A copy of this snapshot under `name`, its configuration and volume as they are.
+        fn copied(&self, name: &str) -> Snapshot {
+            let dir = scratch(name);
+            copy_tree(&self.dir, &dir);
+            Snapshot {
+                volume: dir.join("volume"),
+                config: dir.join("server.yml"),
+                dir,
+            }
+        }
+
+        /// `restore run` aborted at `point`'s `hit`-th pass; whether it died of that abort.
+        fn restore_crashed(&self, mode: &str, plan: &Path, point: &str, hit: u64) -> bool {
+            use std::os::unix::process::ExitStatusExt as _;
+            let output = Command::new(env!("CARGO_BIN_EXE_permguard"))
+                .arg("-w")
+                .arg(&self.dir)
+                .arg("-o")
+                .arg("json")
+                .args(["restore", "run", "--mode", mode, "--confirm-file"])
+                .arg(plan)
+                .arg("--volume")
+                .arg(&self.volume)
+                .arg("--server-config")
+                .arg(&self.config)
+                .env("PERMGUARD_CONFIG", self.dir.join("cli-config.yml"))
+                .env("NO_COLOR", "1")
+                .env(CRASH_AT, point)
+                .env(CRASH_HIT, hit.to_string())
+                .output()
+                .expect("the binary runs");
+            if output.status.signal() == Some(6) {
+                return true;
+            }
+            assert!(
+                output.status.success(),
+                "{point} pass {hit}: the run failed otherwise: {}",
+                stderr(&output)
+            );
+            false
+        }
+    }
+
+    /// `restore run --mode <mode>` aborted at every named crash point of the storage library, at
+    /// its first and second pass, each round on a copy of `base` whose claim was raised and plan
+    /// made; then the procedure the state names, and `ended` judges the round, given the copy, the
+    /// plan that ran and where it crashed. Answers how many rounds crashed.
+    fn crash_round(
+        base: &Snapshot,
+        mode: &str,
+        ended: impl Fn(&Snapshot, &serde_json::Value, &str),
+    ) -> usize {
+        let mut crashed = 0;
+        for point in POINTS {
+            for hit in 1..=2 {
+                let round = base.copied(&format!("crash-{mode}-{}-{hit}", point.replace('.', "-")));
+                let mut claimed = round.boot().generation + 1;
+                round.claim(claimed);
+                let plan = round.dir.join("restore.plan");
+                let mut planned = json(&round.plan(mode, &plan));
+                if !round.restore_crashed(mode, &plan, point, hit) {
+                    let _ = std::fs::remove_dir_all(&round.dir);
+                    continue;
+                }
+                crashed += 1;
+                let at = format!("{mode}: {point} pass {hit}");
+
+                // A `clone` stopped once its receipt was spent: nothing starts on the Host, and
+                // the same command with the same receipt completes it (D-1166).
+                let under_way = permguard_host::restore::under_way(
+                    &permguard_host::restore::VolumeRestore(&round.held()),
+                )
+                .expect("reads");
+                if let Some(spent) = under_way {
+                    let refused = permguard_host::restore::serving_refused(&round.held())
+                        .expect("reads")
+                        .unwrap_or_else(|| panic!("{at}: a start is refused"));
+                    assert!(
+                        refused.contains("`restore run --mode clone`"),
+                        "{at}: {refused}"
+                    );
+                    let resumed = round.restore(mode, &plan);
+                    assert!(resumed.status.success(), "{at}: {}", stderr(&resumed));
+                    let resumed = json(&resumed);
+                    assert_eq!(
+                        resumed["resumed_after"].as_str(),
+                        Some(spent.step.as_str()),
+                        "{at}: {resumed}"
+                    );
+                } else {
+                    // The same command again: it finishes the restore, or the marker it left
+                    // already records it and refuses a second one. A run that crashed after its
+                    // open of the identity recorded a boot is refused until the operator fences
+                    // the volume again and plans again, as the refusal says: then that run
+                    // restores it.
+                    let again = round.restore(mode, &plan);
+                    if !again.status.success() {
+                        let said = stderr(&again);
+                        if said.contains("raise it again with `volume claim` and plan again") {
+                            claimed += 1;
+                            round.claim(claimed);
+                            let replanned = round.dir.join("restore-again.plan");
+                            planned = json(&round.plan(mode, &replanned));
+                            json(&round.restore(mode, &replanned));
+                        } else {
+                            assert!(said.contains("the Host was restored"), "{at}: {said}");
+                        }
+                    }
+                }
+                let marker = round
+                    .marker()
+                    .unwrap_or_else(|| panic!("{at}: restored once, the marker recorded"));
+                assert_eq!(marker.mode.as_str(), mode, "{at}");
+                assert_eq!(
+                    hex(&marker.plan_id),
+                    planned["plan_id"].as_str().expect("an id"),
+                    "{at}: the marker names the plan run"
+                );
+                ended(&round, &planned, &at);
+                let _ = std::fs::remove_dir_all(&round.dir);
+            }
+        }
+        crashed
+    }
+
+    #[test]
+    fn every_crash_point_of_a_dr_restore_run_recovers_to_one_restore() {
+        let base = Snapshot::new("crash-base", "");
+        let spaces = spaces_of(&base.volume, &[CONTROL, DATA]);
+        let control = spaces
+            .of(&permguard_core::identifier::Identifier::parse(CONTROL).expect("parses"))
+            .expect("held")
+            .plane_id();
+        let crashed = crash_round(&base, "dr", |round, _, at| {
+            assert_eq!(registry_of(&round.volume), spaces, "{at}: every space kept");
+            let marker = round.marker().expect("recorded");
+            assert!(marker.awaits(control), "{at}: the Control Plane awaits");
+        });
+        assert!(
+            crashed >= 4,
+            "only {crashed} rounds crashed: the points are not on the run's path"
+        );
+    }
+
+    /// D-1166 (Restore and clone: `clone` starts no copied space; SEC-007; CL Offline restore):
+    /// a `clone` run aborted at every crash point ends in one clone. A run stopped before it spent
+    /// its receipt is run again, or planned again, as a `dr` is; one stopped after is completed by
+    /// the same receipt, and until then no start is served. Every round ends with the marker
+    /// naming the plan run, every copied space retired, one identity reset, the snapshot's, and
+    /// the Host starting once under its new identity.
+    #[test]
+    fn every_crash_point_of_a_clone_restore_run_recovers_to_one_clone() {
+        let base = Snapshot::new("crash-clone-base", "");
+        let spaces = spaces_of(&base.volume, &[CONTROL, DATA]);
+        let snapshot_host = base.host_id();
+        let crashed = crash_round(&base, "clone", |round, _, at| {
+            assert!(registry_of(&round.volume).is_empty(), "{at}: the registry");
+            for space in spaces.iter() {
+                assert!(
+                    !round.volume.join(space.directory()).exists(),
+                    "{at}: {} retired",
+                    space.directory()
+                );
+            }
+            let retired: Vec<String> =
+                std::fs::read_dir(round.volume.join("host/identity/retired"))
+                    .expect("the retired identities")
+                    .map(|entry| entry.expect("listed").file_name().to_string_lossy().into())
+                    .collect();
+            assert_eq!(retired, vec![snapshot_host.clone()], "{at}: one reset");
+            assert_eq!(
+                permguard_host::restore::serving_refused(&round.held()).expect("reads"),
+                None,
+                "{at}: the clone is served"
+            );
+            let boot = round.volume.join("host/identity/BOOT");
+            let before = std::fs::read(&boot).ok();
+            round.start();
+            assert_ne!(round.host_id(), snapshot_host, "{at}: a new Host");
+            assert_ne!(
+                std::fs::read(&boot).ok(),
+                before,
+                "{at}: started once, its start recorded"
+            );
+        });
+        assert!(
+            crashed >= 20,
+            "only {crashed} rounds crashed: the points are not on the run's path"
+        );
+    }
+
+    /// The Host's own security records on `volume`, every day of its trail.
+    fn host_security_records(volume: &Path) -> Vec<permguard_host::audit::record::AuditRecord> {
+        use permguard_host::audit::trail;
+        let security = volume
+            .join("host/audit/trails/security")
+            .join(trail::resource_digest(permguard_host::audit::HOST));
+        let dir = permguard_host::storage::Dir::open(&security).expect("the Host's trail");
+        trail::days(&dir)
+            .expect("listed")
+            .iter()
+            .flat_map(|day| trail::read_day(&dir, day).expect("read"))
+            .collect()
+    }
+
+    /// D-1166: a `clone` run stopped inside its identity reset leaves a Host nothing starts on and
+    /// no other restore runs on: a start, a plan of any mode, the receipt as another mode and
+    /// another receipt are refused, each naming the run to complete. The same receipt completes
+    /// it, from the step it reached, no step twice and no new approval: the reset it stopped
+    /// inside completed, the marker written, the resumption recorded in the Host's trail.
+    #[test]
+    fn a_clone_stopped_inside_its_identity_reset_is_completed_by_its_receipt_alone() {
+        let snapshot = Snapshot::new("clone-stopped", "");
+        let spaces = spaces_of(&snapshot.volume, &[CONTROL, DATA]);
+        let snapshot_host = snapshot.host_id();
+        let mut claimed = snapshot.boot().generation + 1;
+        snapshot.claim(claimed);
+        let plan = snapshot.dir.join("restore.plan");
+        let planned = json(&snapshot.plan("clone", &plan));
+        assert!(
+            snapshot.restore_crashed("clone", &plan, "identity.reset_marked", 1),
+            "the run stops inside the reset"
+        );
+        let spent = permguard_host::restore::under_way(&permguard_host::restore::VolumeRestore(
+            &snapshot.held(),
+        ))
+        .expect("reads")
+        .expect("a clone under way");
+        assert_eq!(spent.step, permguard_host::restore::Step::SpacesRetired);
+        assert!(
+            registry_of(&snapshot.volume).is_empty(),
+            "retired before the reset"
+        );
+
+        let refused = permguard_host::restore::serving_refused(&snapshot.held())
+            .expect("reads")
+            .expect("no start");
+        assert!(refused.contains("restore run --mode clone"), "{refused}");
+        claimed += 1;
+        snapshot.claim(claimed);
+        for mode in ["dr", "clone", "forensic"] {
+            let other = snapshot.dir.join(format!("{mode}.plan"));
+            let said = stderr(&snapshot.plan(mode, &other));
+            assert!(
+                said.contains("only `restore run --mode clone`"),
+                "{mode}: {said}"
+            );
+            assert!(!other.exists(), "{mode}: no receipt written");
+        }
+        let said = stderr(&snapshot.restore("dr", &plan));
+        assert!(said.contains("only `restore run --mode clone`"), "{said}");
+        let forged = snapshot.dir.join("forged.plan");
+        let mut bytes = std::fs::read(&plan).expect("the receipt");
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        std::fs::write(&forged, bytes).expect("written");
+        let said = stderr(&snapshot.restore("clone", &forged));
+        assert!(said.contains("only `restore run --mode clone`"), "{said}");
+        assert_eq!(snapshot.marker(), None, "nothing ran");
+
+        let resumed = json(&snapshot.restore("clone", &plan));
+        assert_eq!(resumed["resumed_after"], "spaces_retired", "{resumed}");
+        assert_eq!(resumed["plan_id"], planned["plan_id"]);
+        assert_eq!(resumed["reset"]["old_host_id"], snapshot_host.as_str());
+        assert_eq!(
+            snapshot.host_id(),
+            resumed["host_id"].as_str().expect("an id")
+        );
+        assert_ne!(snapshot.host_id(), snapshot_host);
+        let marker = snapshot.marker().expect("recorded");
+        assert_eq!(marker.mode, permguard_host::restore::Mode::Clone);
+        assert_eq!(
+            hex(&marker.plan_id),
+            planned["plan_id"].as_str().expect("an id")
+        );
+        assert_eq!(marker.generation, claimed);
+        for space in spaces.iter() {
+            assert!(!snapshot.volume.join(space.directory()).exists());
+        }
+        {
+            let held = snapshot.held();
+            let done = permguard_host::restore::VolumeRestore(&held);
+            let spent = permguard_host::restore::RestoreStore::spent(&done)
+                .expect("reads")
+                .expect("kept");
+            assert_eq!(spent.step, permguard_host::restore::Step::IdentityReset);
+            assert_eq!(spent.resumed, 1);
+            assert_eq!(
+                permguard_host::restore::under_way(&done).expect("reads"),
+                None
+            );
+            assert_eq!(
+                permguard_host::restore::serving_refused(&held).expect("reads"),
+                None
+            );
+        }
+        let records = host_security_records(&snapshot.volume);
+        let actions = |action: &str| {
+            records
+                .iter()
+                .filter(|record| {
+                    record.action == action && record.phase.as_deref() == Some("applied")
+                })
+                .count()
+        };
+        assert_eq!(
+            actions(permguard_host::restore::AUDIT_RESUMED),
+            1,
+            "one resumption"
+        );
+        assert_eq!(
+            actions(permguard_host::restore::AUDIT_SPENT),
+            1,
+            "spent once"
+        );
+        assert_eq!(actions("host.plan.consumed"), 1, "the plan spent once");
+        assert_eq!(actions("host.restore.completed"), 1, "one restore");
+
+        // Done: the receipt runs nothing more.
+        let said = stderr(&snapshot.restore("clone", &plan));
+        assert!(said.contains("the Host was restored"), "{said}");
+    }
 }

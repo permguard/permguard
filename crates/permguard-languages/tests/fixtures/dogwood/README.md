@@ -7,6 +7,7 @@
 `dogwood-docs/examples/read_login_not_logout` example, copied verbatim from the reviewed upstream
 revision (see `THIRD_PARTY_NOTICES.md` for the dependency inventory, and
 `crates/permguard-languages/Cargo.toml` for the revision itself).
+`pinned.dwschema` is the event schema that pins every event to the request's principal, `callerPrincipal`, and `session-pinned.dwschema` upstream's alternative that pins it to the session, `sessionId`; the tests of `permguard-language-dogwood` compile both.
 
 They are here rather than paraphrased so the test that uses them proves something worth proving:
 that Permguard's Dogwood partition, loaded from a ledger commit and driven through Permguard's own

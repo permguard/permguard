@@ -16,15 +16,25 @@
 //!
 //! # What a missing identity means
 //!
-//! No extension at all, which is different from an empty one. A surface without mutual TLS never
-//! sees this type, and a surface with it can treat absence as "unauthenticated" without wondering
-//! whether it merely failed to parse — because a client whose certificate does not parse never
-//! completes the handshake in the first place.
+//! No extension at all, which is different from an empty one. A surface that asks no client
+//! certificate never sees this type, and a surface that asks one can treat absence as "no key
+//! proved" without wondering whether it merely failed to parse — because a client whose
+//! certificate does not parse never completes the handshake in the first place.
+//!
+//! # Which proof of a key the connection carries
+//!
+//! Every request also carries the connection's [`ListenerProfile`] (`req1-iam-community.md` Token
+//! profiles, Accept or refuse): `Attestation` when the handshake proved the key of a client
+//! certificate, `Tls` otherwise. The listener decides it, never the token: an `attestation`
+//! listener proves a key on every connection, a TLS listener on none, and the Authority Plane's own
+//! listener, which asks for a certificate without requiring one, on the connections that present
+//! one.
 
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 
 use axum_server::accept::Accept;
@@ -34,6 +44,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::server::TlsStream;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
+use permguard_core::authz::ListenerProfile;
 use permguard_core::{ChannelBinding, PeerIdentity};
 
 /// The address of the client a request came from, on every request: what a per-source bound keys on
@@ -42,6 +53,12 @@ use permguard_core::{ChannelBinding, PeerIdentity};
 /// (Iteration 06, D12), resolved once by the listener.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeerAddress(pub std::net::IpAddr);
+
+/// The URL callers reach the listener a request came on at, its `public_url`, on every request:
+/// what a DPoP proof's `htu` names, joined to the request's path, never what the request says its
+/// host was. Read by a route that checks a proof itself, the token endpoint's (RFC 9449, section 5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListenerUrl(pub std::sync::Arc<str>);
 
 /// Accepts a cleartext connection and remembers the address it came from.
 #[derive(Debug, Clone, Default)]
@@ -68,6 +85,8 @@ where
                 address,
                 identity: None,
                 binding: None,
+                profile: ListenerProfile::Tls,
+                shown: None,
             },
         )))
     }
@@ -77,15 +96,27 @@ where
 #[derive(Clone)]
 pub struct PeerAcceptor {
     inner: RustlsAcceptor,
-    /// The surface's record of the connections a client certificate authenticated, which a
-    /// reload verifies again (BUG-0101).
-    held: Arc<crate::held::Held>,
+    /// The spaces' attestations the handshake picked from, by server name: each request is told
+    /// which space the connection was shown.
+    attestations: Option<Arc<crate::attestations::Attestations>>,
 }
 
 impl PeerAcceptor {
     /// Wraps the acceptor that does the handshake.
-    pub(crate) fn new(inner: RustlsAcceptor, held: Arc<crate::held::Held>) -> Self {
-        Self { inner, held }
+    pub(crate) fn new(inner: RustlsAcceptor) -> Self {
+        Self {
+            inner,
+            attestations: None,
+        }
+    }
+
+    /// Tells every request which of `attestations` its connection was shown.
+    pub(crate) fn showing(
+        mut self,
+        attestations: Option<Arc<crate::attestations::Attestations>>,
+    ) -> Self {
+        self.attestations = attestations;
+        self
     }
 }
 
@@ -100,7 +131,7 @@ where
     I: AsyncRead + AsyncWrite + crate::guard::PeerIp + Unpin + Send + 'static,
     S: Send + 'static,
 {
-    type Stream = crate::held::Revocable<TlsStream<I>>;
+    type Stream = TlsStream<Lingering<I>>;
     // The handshake's own acceptor wraps the service to hand every request what the TLS layer
     // knows of the connection (`axum-server` 0.9): the peer's identity is added around that.
     type Service = WithPeer<axum_server::tls::TlsService<S>>;
@@ -110,46 +141,183 @@ where
         let address = stream
             .peer_ip()
             .map(|ip| Arc::new(PeerAddress(ip.to_canonical())));
-        let handshake = self.inner.accept(stream, service);
-        let held = Arc::clone(&self.held);
+        let established = Arc::new(AtomicBool::new(false));
+        let handshake = self.inner.accept(
+            Lingering {
+                inner: Some(stream),
+                established: Arc::clone(&established),
+            },
+            service,
+        );
+        let attestations = self.attestations.clone();
 
         Box::pin(async move {
             let (stream, service) = handshake.await?;
-            // A connection a client certificate authenticated is held, so a revocation the next
-            // reload reads ends it (BUG-0101).
-            let holding = stream.get_ref().1.peer_certificates().map(|chain| {
-                held.hold(
-                    chain
-                        .iter()
-                        .map(|certificate| certificate.clone().into_owned())
-                        .collect(),
-                )
-            });
-
-            // `peer_certificates` is populated only when the verifier demanded one, so a surface
-            // without mutual TLS produces no identity and pays for no parsing.
-            let identity = stream
-                .get_ref()
-                .1
-                .peer_certificates()
-                .and_then(<[CertificateDer<'_>]>::first)
-                .and_then(identity_of)
+            established.store(true, Ordering::SeqCst);
+            // The space whose attestation the handshake showed, picked by the name the caller
+            // asked: the one audience its tokens may name.
+            let shown = attestations
+                .and_then(|attestations| attestations.shown(stream.get_ref().1.server_name()))
                 .map(Arc::new);
+
+            // `peer_certificates` is populated only when the verifier asked for one and one was
+            // presented, so a surface that asks none produces no identity and pays for no parsing.
+            let identity = stream.get_ref().1.peer_certificates().and_then(|chain| {
+                let first = <[CertificateDer<'_>]>::first(chain)?;
+                identity_of(first).map(|identity| {
+                    Arc::new(
+                        identity.with_chain(
+                            chain
+                                .iter()
+                                .map(|certificate| certificate.as_ref().to_vec())
+                                .collect(),
+                        ),
+                    )
+                })
+            });
             // Computed once, here, where the connection is: a request handler never sees the TLS
             // state, so the binding a peer session signs cannot come from anywhere else (WP-2.3).
             let binding = channel_binding(stream.get_ref().1).map(Arc::new);
+            // The handshake proved a client certificate's key, or proved none.
+            let profile = if identity.is_some() {
+                ListenerProfile::Attestation
+            } else {
+                ListenerProfile::Tls
+            };
 
             Ok((
-                crate::held::Revocable::new(stream, holding),
+                stream,
                 WithPeer {
                     inner: service,
                     address,
                     identity,
                     binding,
+                    profile,
+                    shown,
                 },
             ))
         })
     }
+}
+
+/// How long a connection whose handshake failed is kept open for its client to read the refusal.
+const LINGER: std::time::Duration = std::time::Duration::from_secs(1);
+/// How much of what such a client sent is read and dropped before the connection is closed.
+const LINGER_BYTES: usize = 64 * 1024;
+
+/// A connection a TLS handshake is made on. When the handshake fails, the connection is closed so
+/// that its client reads the refusal: the alert the handshake wrote last is followed by the end
+/// of the connection's write side, and what the client sent is read and dropped, at most
+/// [`LINGER_BYTES`] within [`LINGER`], before it is closed. A socket closed with bytes it never
+/// read is reset, and the reset can reach the client before the alert: the client then reads a
+/// reset where the server refused it, plaintext sent to a TLS listener or a certificate the
+/// listener does not accept (D-316).
+pub struct Lingering<I: AsyncRead + AsyncWrite + Unpin + Send + 'static> {
+    inner: Option<I>,
+    /// Set once the handshake completed: the connection then closes as any other.
+    established: Arc<AtomicBool>,
+}
+
+impl<I: AsyncRead + AsyncWrite + Unpin + Send + 'static> Lingering<I> {
+    fn io(&mut self) -> io::Result<&mut I> {
+        self.inner
+            .as_mut()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))
+    }
+}
+
+impl<I: AsyncRead + AsyncWrite + Unpin + Send + 'static> AsyncRead for Lingering<I> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match self.io() {
+            Ok(io) => Pin::new(io).poll_read(context, buffer),
+            Err(error) => Poll::Ready(Err(error)),
+        }
+    }
+}
+
+impl<I: AsyncRead + AsyncWrite + Unpin + Send + 'static> AsyncWrite for Lingering<I> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.io() {
+            Ok(io) => Pin::new(io).poll_write(context, bytes),
+            Err(error) => Poll::Ready(Err(error)),
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.io() {
+            Ok(io) => Pin::new(io).poll_flush(context),
+            Err(error) => Poll::Ready(Err(error)),
+        }
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.io() {
+            Ok(io) => Pin::new(io).poll_shutdown(context),
+            Err(error) => Poll::Ready(Err(error)),
+        }
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffers: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        match self.io() {
+            Ok(io) => Pin::new(io).poll_write_vectored(context, buffers),
+            Err(error) => Poll::Ready(Err(error)),
+        }
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.as_ref().is_some_and(I::is_write_vectored)
+    }
+}
+
+impl<I: AsyncRead + AsyncWrite + Unpin + Send + 'static> Drop for Lingering<I> {
+    fn drop(&mut self) {
+        if self.established.load(Ordering::SeqCst) {
+            return;
+        }
+        // Outside a runtime there is nothing to linger on: the connection closes as it is.
+        let (Some(io), Ok(runtime)) = (self.inner.take(), tokio::runtime::Handle::try_current())
+        else {
+            return;
+        };
+        runtime.spawn(linger(io));
+    }
+}
+
+/// Ends the write side of `io`, after the alert its failed handshake wrote, and reads what its
+/// client sent until the client closes, at most [`LINGER_BYTES`] within [`LINGER`].
+async fn linger<I: AsyncRead + AsyncWrite + Unpin>(mut io: I) {
+    let drained = async {
+        if std::future::poll_fn(|context| Pin::new(&mut io).poll_shutdown(context))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let mut sink = [0u8; 4096];
+        let mut read = 0;
+        while read < LINGER_BYTES {
+            let mut buffer = tokio::io::ReadBuf::new(&mut sink);
+            match std::future::poll_fn(|context| Pin::new(&mut io).poll_read(context, &mut buffer))
+                .await
+            {
+                Ok(()) if !buffer.filled().is_empty() => read += buffer.filled().len(),
+                _ => return,
+            }
+        }
+    };
+    let _ = tokio::time::timeout(LINGER, drained).await;
 }
 
 /// A service that hands every request the identity of the connection it arrived on.
@@ -159,6 +327,8 @@ pub struct WithPeer<S> {
     address: Option<Arc<PeerAddress>>,
     identity: Option<Arc<PeerIdentity>>,
     binding: Option<Arc<ChannelBinding>>,
+    profile: ListenerProfile,
+    shown: Option<Arc<crate::attestations::ShownSpace>>,
 }
 
 impl<S, B> tower_service::Service<http::Request<B>> for WithPeer<S>
@@ -182,6 +352,10 @@ where
         }
         if let Some(binding) = &self.binding {
             request.extensions_mut().insert(Arc::clone(binding));
+        }
+        request.extensions_mut().insert(self.profile);
+        if let Some(shown) = &self.shown {
+            request.extensions_mut().insert(Arc::clone(shown));
         }
 
         self.inner.call(request)
@@ -208,9 +382,9 @@ pub fn identity_of(certificate: &CertificateDer<'_>) -> Option<PeerIdentity> {
         _ => None,
     };
 
-    // The URI names, in certificate order: what a mapper rule reads a principal from (WP-2.4).
-    // A SAN extension that does not parse yields no names, and the certificate still has its
-    // fingerprint and key: it is then a certificate no URI rule can match, which is the truth.
+    // The URI names, in certificate order: what an attestation names its workload by. A SAN
+    // extension that does not parse yields no names, and the certificate still has its
+    // fingerprint and key.
     let san_uris: Vec<String> = parsed
         .subject_alternative_name()
         .ok()
@@ -242,9 +416,9 @@ pub fn identity_of(certificate: &CertificateDer<'_>) -> Option<PeerIdentity> {
 
 /// Returns the SHA-256 of a certificate, lowercase hex — the value every other tool prints.
 ///
-/// One line, because the digest itself lives in [`crate::digest`]: an allowlist entry, a reload
-/// record and an audit chain all have to agree on what "the fingerprint of these bytes" is, and two
-/// implementations of it eventually do not.
+/// One line, because the digest itself lives in [`crate::digest`]: a reload record, a token's
+/// binding and an audit chain all have to agree on what "the fingerprint of these bytes" is, and
+/// two implementations of it eventually do not.
 pub fn fingerprint(certificate: &CertificateDer<'_>) -> String {
     crate::digest::digest(certificate.as_ref())
 }

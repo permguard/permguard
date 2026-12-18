@@ -73,7 +73,7 @@ tasks:
       - k6 run --tag testid=decide-$(date +%Y%m%d-%H%M%S) {{.K6_ARGS}} bench/decide.js
 
   bench:temporal:
-    desc: What an occurrence costs — recorded, decided, and under overlap. Needs `task run:experimental`.
+    desc: What an occurrence costs — recorded, decided, and under overlap. Needs `task run:experimental` and K6_ARGS="-e PERMGUARD_PDP_URL=https://localhost:7443", its CA trusted.
     cmds:
       - k6 run --tag testid=temporal-$(date +%Y%m%d-%H%M%S) {{.K6_ARGS}} bench/temporal.js
 
@@ -204,6 +204,9 @@ tasks:
       - python3 contracts/vectors/ring_statement.py | diff - contracts/vectors/ring-statement.json
       - python3 contracts/vectors/signed_response.py | diff - contracts/vectors/signed-response.json
       - python3 contracts/vectors/host_cli.py | diff - contracts/vectors/host-cli.json
+      - python3 contracts/vectors/identifiers.py | diff - contracts/vectors/identifiers.json
+      - python3 contracts/vectors/selectors.py | diff - contracts/vectors/selectors.json
+      - python3 contracts/vectors/dpop.py | diff - contracts/vectors/dpop.json
 
   check:traceability:
     desc: Check that every section and finding of the blueprint is traced to code and tests (WP-7.13); the report is target/traceability.json.
@@ -288,7 +291,7 @@ tasks:
         --all-targets --all-features {{.ARGS}} -- -D warnings
 
   plane:run:
-    desc: Run one plane locally. PLANE is control or data.
+    desc: Run one plane locally. PLANE is platform, authority, audit, control, data or inventory.
     vars:
       PLANE: '{{.PLANE | default .DEFAULT_PLANE}}'
       CONFIG: '{{.CONFIG | default "config.local.yml"}}'
@@ -301,11 +304,23 @@ tasks:
         --bin permguard-{{.PLANE}}-plane
         -- crates/permguard-{{.PLANE}}-plane/{{.CONFIG}} {{.ARGS}}
 
+  run:platform:
+    desc: Run the platform plane locally, which every other plane reads the partition's planes from.
+    cmds:
+      - task: plane:run
+        vars: { PLANE: platform, CONFIG: '{{.CONFIG | default "config.local.yml"}}', ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
+
   run:authority:
     desc: Run the authority plane locally.
     cmds:
       - task: plane:run
         vars: { PLANE: authority, CONFIG: '{{.CONFIG | default "config.local.yml"}}', ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
+
+  run:audit:
+    desc: Run the audit plane locally, which serves while the platform plane names it.
+    cmds:
+      - task: plane:run
+        vars: { PLANE: audit, CONFIG: '{{.CONFIG | default "config.local.yml"}}', ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
 
   run:control:
     desc: Run the control plane locally.
@@ -319,11 +334,17 @@ tasks:
       - task: plane:run
         vars: { PLANE: data, CONFIG: '{{.CONFIG | default "config.local.yml"}}', ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
 
+  run:inventory:
+    desc: Run the inventory plane locally, beside the platform plane that names it.
+    cmds:
+      - task: plane:run
+        vars: { PLANE: inventory, CONFIG: '{{.CONFIG | default "config.local.yml"}}', ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
+
   run:all:
     desc: Run the all-in-one Permguard runtime locally.
     vars:
       CONFIG: '{{.CONFIG | default "config.local.yml"}}'
-      PLANES: '{{.PLANES | default "control,data"}}'
+      PLANES: '{{.PLANES | default "platform,authority,audit,control,data,inventory"}}'
       RELEASE: '{{.RELEASE | default ""}}'
       ARGS: '{{.ARGS | default ""}}'
     cmds:
@@ -346,10 +367,10 @@ tasks:
         vars: { PLANE: data, CONFIG: config.local-experimental.yml, ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
 
   run:experimental:
-    desc: Run both planes in one process with every experimental runtime this build carries turned on (today, Dogwood).
+    desc: Run every Plane in one process, each over TLS with its attestation, with every experimental runtime this build carries turned on (today, Dogwood).
     cmds:
       - task: run:all
-        vars: { CONFIG: config.local-experimental.yml, ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
+        vars: { CONFIG: config.local-experimental-tls.yml, ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
 
   run-as-tls:authority:
     desc: Run the authority plane locally, with TLS.
@@ -394,7 +415,7 @@ tasks:
         vars: { CONFIG: config.local-mtls.yml, ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
 
   lab:up:
-    desc: Start one Compose lab profile, enrolled by the lab's authority. PROFILE is all-in-one, split-plane (default), multi-data-plane, multi-group or temporal-replicas.
+    desc: Start one Compose lab profile, attested by the lab's authority, the Platform Plane first, its Data Planes granted and joined. PROFILE is all-in-one, split-plane (default), multi-data-plane, multi-group or temporal-replicas.
     cmds:
       - COMPOSE_PROFILES={{.PROFILE | default "split-plane"}} docker compose -f docker-compose.lab.yml up --build {{.ARGS | default "-d"}}
       - task: lab:where
@@ -406,7 +427,7 @@ tasks:
         vars: { PROFILE: all-in-one, ARGS: '{{.ARGS}}' }
 
   lab:test:
-    desc: Run the Compose lab's gate — every profile, or PROFILE — on fresh volumes, and tear it down (TD-3).
+    desc: Run the Compose lab's gate — every profile, or PROFILE — on fresh volumes, its end to end and its checks, and tear it down (TD-3). SPIFFE=1, BACKEND=postgresql-s3 or import, ROTATION=1, DRILLS=1 and SHIP_DRILLS=1 as scripts/compose-lab.sh says.
     cmds:
       - scripts/compose-lab.sh {{.PROFILE}}
 
@@ -457,14 +478,10 @@ tasks:
         if printf '%s\n' "${running}" | grep -qx prometheus; then printf 'Prometheus  http://127.0.0.1:%s\n' "${PERMGUARD_PROMETHEUS_PORT:-7591}"; fi
         if printf '%s\n' "${running}" | grep -qx loki; then printf 'Loki        http://127.0.0.1:%s\n' "${PERMGUARD_LOKI_PORT:-7592}"; fi
         docker compose -f docker-compose.lab.yml --profile '*' ps
-        printf '\nThe certificates name the service: pass --tls-server-name <service> with the lab authority,\n'
-        printf 'docker compose -f docker-compose.lab.yml cp lab-pki:/lab/pki/ca.crt .\n'
-        for coordinator in all-in-one control-plane; do
-          if authority="$(docker compose -f docker-compose.lab.yml port "${coordinator}" 8443 2>/dev/null)" && [ -n "${authority}" ]; then
-            printf '\nThe Authority Plane  https://%s  (service %s): tokens for a client on the host, with\n' "${authority}" "${coordinator}"
-            printf "%s %s and admin's key: docker compose -f docker-compose.lab.yml cp %s:/var/lib/permguard/volume/planes/authority/admin.key .\n" --authority-tls-server-name "${coordinator}" "${coordinator}"
-          fi
-        done
+        printf '\nEvery Plane is proved by its identifier under the lab authority, whose certificate is\n'
+        printf 'docker compose -f docker-compose.lab.yml cp lab-ca:/lab/pki/ca.crt .\n'
+        printf 'The Platform Plane publishes the addresses of the lab network: act as its administrator from it,\n'
+        printf 'docker compose -f docker-compose.lab.yml run --rm lab pg authority whoami\n'
 
   test:
     desc: Run tests.

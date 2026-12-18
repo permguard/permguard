@@ -67,46 +67,143 @@ working_dir: /var/lib/permguard/data-plane
 #   mirror_staleness: 1h
 #   evidence_shipping_lag: 1d    # at least 38s: below it is measured as 30s, a reconnection and a watch pass
 #   spool_headroom: 20%
-#   checkpoint_export_lag: 1d
+#   audit_ingestion_lag: 1d
+#   audit_acknowledgement_lag: 1d
+#   audit_silence: 1d
 #   backup_interval: 1d
 #   restore_test_interval: 30d
 #   key_recovery_owner: security-team  # who recovers the keys: a label, never a secret
+
+# The partition's Platform Plane (target): the one every space of this Host reads, which names the
+# Authority, Audit and Inventory Plane. `url`, `identifier` and `anchor` together: the identifier is
+# a `platform-plane` of this Host's own org and partition, the anchor the certificate of the
+# authority that attests the Platform Plane and the Authority Plane. Read again every `refresh`.
+# No Host names its Audit or Inventory Plane: an address or an identifier under `audit` or
+# `inventory` is refused at start.
+# platform:
+#   url: "https://platform.acme.com:11443"
+#   identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
+#   anchor: /etc/permguard/attestation/chain.pem
+#   refresh: "5m"                      # the default
+
+# The Host's own attestation (target): a certificate whose URI SAN is `…/host/<host_id>`, its key,
+# readable by its owner alone, and the chain sent with it; or the one X.509-SVID `spiffe.id` names,
+# from the SPIFFE Workload API. Each Plane states its own in its section. Never an authority the
+# Authority Plane trusts: those are its runtime state (`permguard authority attestations`).
+# attestation:
+#   cert: /etc/permguard/attestation/host.pem
+#   key: /etc/permguard/attestation/host.key
+#   # or a key the Host's custody holds, never a file: `pkcs11:<label>` (`attestation:<thumbprint>`)
+#   # or `kms:<name>` (`pg-attestation-<random>`), the reference a ring's key is kept under there
+#   chain: /etc/permguard/attestation/chain.pem
+#   # or, in place of the files:
+#   # spiffe:
+#   #   socket: unix:///run/spire/sockets/agent.sock
+#   #   id: spiffe://acme.com/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
+
+# The Host's Peer API: other Hosts and their Planes reach every Control, Audit and Inventory Plane
+# of this Host on one listener, `5445` by convention, beside the Operations API on `5444`: the
+# PeerChannel of membership requests, joins and task sessions, key registration, `audit.ship` and
+# `inventory.report`.
+# The TLS handshake shows the attestation of the space whose DNS name the caller asks, so each such
+# space's certificate names its DNS name beside its URI SAN; a token's `aud` must be that space.
+# None unless stated: a Host whose spaces open every connection themselves needs none.
+# peer:
+#   addr: 0.0.0.0:5445
+#   public_url: "https://h-01a26437.acme.internal:5445"   # https; `https://<addr>` unless stated
+
+# The revocation and DPoP bounds every Plane keeps: the status lists and keys read every
+# `refresh`, degraded mode past `max_staleness`, which is longer; a replica's DPoP nonce renewed
+# every `nonce_lifetime`, the proofs' `jti` it remembers, and one principal's share of them. A DPoP
+# proof names the listener's `public_url` and the operation's path: set it behind a gateway.
+# revocation:
+#   refresh: "30s"                     # the default
+#   max_staleness: "5m"                # the default
+# dpop:
+#   nonce_lifetime: "5m"               # the default
+#   jti_cache: 100000                  # the default
+#   jti_per_principal: 1000            # the default, at most jti_cache
+
+# Shipping to the Audit Plane and reporting to the Inventory Plane (target): a batch, a report or
+# a heartbeat every interval, and a checkpoint of each trail every `checkpoint_interval`. The Audit
+# and Inventory Plane hold a Host stale after three intervals without a contact and dead after
+# `host_dead_after`, which is longer; the Audit Plane bounds its quarantine per Host and in all.
+# audit:
+#   ship_interval: "60s"               # the default
+#   checkpoint_interval: "1h"          # the default
+#   host_dead_after: "15m"             # the default
+#   quarantine:
+#     retention: "30d"                 # the default
+#     host_quota: 1G                   # the default, at most quota
+#     quota: 20G                       # the default
+# inventory:
+#   report_interval: "60s"             # the default
+#   host_dead_after: "15m"             # the default
+
+# The Host's clock guard (`req1-iam-community.md` Revocation bounds): how far a Plane's clock may
+# differ from another's, added wherever an instant read on one machine bounds a read on another; a
+# backward step of the wall clock larger than it is a clock anomaly, `degraded: time`.
+# time:
+#   max_clock_skew: "30s"              # the default
+
+# The Host's Operations API: `/host/v1` and `permguard.host.v1`, for operators on a private
+# network only, every route deciding by the caller's token for the space or for `…/host/<host_id>`;
+# `5444` by convention, never reached by other Hosts, which use the Peer API. None unless stated.
+# admin:
+#   addr: 0.0.0.0:5444
+#   tls:
+#     cert: /etc/permguard/tls/server.pem
+#     key: /etc/permguard/tls/server.key
+#     client_auth: attestation          # off a development loopback
 
 log:
   level: info
   format: json
 
-# Where this Server verifies access tokens (`2-security/8`): the Authority Plane's URL, which every
-# token names as its issuer; its keys and status lists are fetched from there over HTTPS, checked
-# against `tls.ca` beside the system's authorities. Without it every token is refused here.
-# authority:
-#   url: "https://permguard-control-plane:8443"
-#   tls:
-#     ca: tls/ca.pem
+# The partition's Platform Plane (`req1-iam-community.md` Platform Plane): where this Host reads which
+# Authority, Audit and Inventory Plane the partition uses, for every space it runs, never from this
+# file. Whoever answers at `url` must prove `identifier` by its attestation under `anchor`; a Host
+# that has never read its document is not ready, and one that holds it keeps working while the
+# Platform Plane is unreachable. Read again every `refresh`, 5 minutes unless stated.
+platform:
+  url: "https://localhost:11443"
+  identifier: "permguard://localhost/global/local/platform-plane"
+  anchor: /etc/permguard/attestation/chain.pem
 
 dataPlane:
+  # The plane's own attestation (target), as the Host's `attestation`: the certificate whose URI
+  # SAN is its identifier, or its SVID.
+  # attestation:
+  #   cert: /etc/permguard/attestation/data-plane.pem
+  #   key: /etc/permguard/attestation/data-plane.key
+  #   chain: /etc/permguard/attestation/chain.pem
+  # The Control Plane it follows (target): `url` its Peer API, where to connect, `identifier` who
+  # must answer there, proved by its attestation under the authorities the Authority Plane
+  # publishes. The Host registers this plane's keys there with this plane's own token, at start,
+  # at every rotation and every `audit.ship_interval`; of the Host's own org and partition.
+  # control:
+  #   url: "https://cp.billing.acme.internal:5445"
+  #   identifier: "permguard://acme.com/global/eu-west-1/control-plane/billing"
   # The plane's signing ring: it will sign the decision responses this plane returns. Part of
   # the model, like the control plane's ring — its own keys, never the operations ring that
   # seals the audit trail. Published as JWKS at /data-plane/v1/keys and named by
   # /.well-known/server-configuration. Lifecycle follows operations.keys.
   # keys:
   #   enabled: "true"          # absent: follows operations.keys.enabled
-  #   directory: keys/data     # on the volume, unless said otherwise
   public:
     http:
       enabled: true
       addr: 0.0.0.0:7443
       # From the `production` profile a public listener beyond loopback serves TLS, or the
       # deployment says an ingress or a mesh sidecar terminates TLS in front of it (WP-2.11).
-      # HTTP and gRPC share this address, so they state the same block.
+      # HTTP and gRPC share this address, so they state the same block. The certificate is the
+      # Plane's attestation, whose URI SAN the CLI and the SDKs prove before they send anything;
+      # the development one, `tls/data-plane.pem`, under `autogenerate`.
       tls:
-        cert: tls/server.pem
-        key: tls/server.key
-        # client_ca: tls/clients.pem
-        # crl: tls/clients.crl
-        # allow:                          # who, of everybody client_ca signed, this endpoint answers
-        #   - cn:the-billing-service      # empty/absent: the handshake is the whole decision
-        #   - sha256:<fingerprint>
+        cert: /etc/permguard/attestation/data-plane.pem
+        key: /etc/permguard/attestation/data-plane.key
+        # client_auth: attestation        # mTLS: a certificate required, its key proved, no authority;
+        #                                  # `none`, TLS, when absent: what a caller may do is in its token
         # min_version: "1.3"
         # Behind an ingress or a sidecar that terminates TLS, replace cert and key with this line,
         # in this block and in the gRPC one below alike: published as `upstream_tls`, it is the
@@ -116,13 +213,15 @@ dataPlane:
       enabled: true
       addr: 0.0.0.0:7443
       tls:
-        cert: tls/server.pem
-        key: tls/server.key
+        cert: /etc/permguard/attestation/data-plane.pem
+        key: /etc/permguard/attestation/data-plane.key
 
   # ── What this plane mirrors ──────────────────────────────────────────────────────────────────
   # Sync belongs to the data plane: it is the plane that answers decisions that needs the policies,
-  # and a control plane has nothing to mirror. Each followed ledger becomes its own directory under
-  # <working_dir>/mirrors/<authority>/<zone-id>/<ledger-id>, and they are all kept current at once.
+  # and a control plane has nothing to mirror. Each followed ledger becomes its own directory in the
+  # plane's space, under the tenant its zone belongs to,
+  # <working_dir>/spaces/<plane_id>/data/tenants/<tenant>/zones/<zone-id>/ledgers/<ledger-id>, and
+  # they are all kept current at once.
   #
   # A plane fed by other means — a sidecar running `permguard pull`, a baked image, a mounted
   # volume — leaves this out entirely and serves whatever its volume holds.
@@ -146,6 +245,8 @@ dataPlane:
   #   expire_after: "0s"     # how old it may grow before this plane refuses to answer from the
   #                          # mirror (503). A revocation that matters makes "indefinitely" wrong;
   #                          # a flaky link makes "minutes" wrong — this is the deployment's number.
+  #                          # Required, above zero, under the `regulated` profile: the bound of a
+  #                          # tenant fence on a Data Plane cut off from its Control Plane.
   #                          # The coordinator's own bound applies besides: past the offline grace
   #                          # its lease policy signs, a task's mirrors are refused the same way.
   #   ready_without_mirrors: "false"  # with no mirror it can answer from — no coordinator answered
@@ -228,7 +329,6 @@ dataPlane:
   #     # past either, decisions are refused `unavailable`, so a coordinator outage costs disk up
   #     # to a bound, never an unrecorded answer.
   #     spool:
-  #       directory: "data/decisions/spool"       # a legacy version 1 spool, and the zone key witness
   #       bytes: "512M"                # unacknowledged record bytes
   #       age: "24h"                   # how old the oldest unacknowledged batch may be
   #
@@ -249,8 +349,8 @@ dataPlane:
   #     # not start being recorded by itself. Their keyed commitments are always recorded, which
   #     # proves what the decision saw without keeping it.
   #     # The input commitments are keyed per ledger, and the subjects' pseudonyms per zone, by the
-  #     # zone keys the Host holds (WP-3.3): derived from `operations.secrets.coordinator_root_ref`,
-  #     # or, on a member holding no root, delivered by its coordinator over `zone.secrets`. Until
+  #     # zone keys the Host holds (WP-3.3): derived from the zone root of the zone's tenant, which
+  #     # the Host's Control Plane space mints, or delivered by its coordinator over `zone.secrets`. Until
   #     # they are held the plane records nothing, answers nothing and is not ready: a commitment
   #     # keyed by anything public is a dictionary away from the attribute it hides.
   #     # `["*"]`, alone in its list, keeps every member the caller sends: a stated choice, published
@@ -275,14 +375,12 @@ dataPlane:
   # events:
   #   enabled: "true"
   #   # the stream is named by the Host's `host_id` and run: no producer id is configured
-  #   directory: data/events         # under the working directory
   #
   #   stream:
   #     # On the Host event stream `max_bytes` bounds the records no required subscription has
-  #     # acknowledged: with no membership nothing is owed and the history is kept; and
-  #     # `segment_bytes` sizes the legacy journals only (`host config show` notes both).
+  #     # acknowledged: with no membership nothing is owed and the history is kept
+  #     # (`host config show` notes it).
   #     max_bytes: "10G"             # EVENT RECORDS ONLY; the reserve is kept outside this bound
-  #     segment_bytes: "32M"         # when a segment is closed and a new one started
   #     max_record_bytes: "256K"     # the largest single record this journal accepts
   #     group_commit_max_delay: "5ms"  # a latency budget, never a durability one: a receipt is
   #                                    # still withheld until the record is on disk. What this buys
@@ -358,14 +456,14 @@ experimental:
 
 # Server Host operations surface: process discovery, health, readiness, version, metrics — and
 # the operations ring published as a JWKS at /server-host/v1/keys (a redirect to a Host listener
-# that serves plain TLS; behind a client CA the ring stays here). This surface is what every
+# that serves plain TLS; behind `client_auth: attestation` the ring stays here). This surface is what every
 # Permguard deployment exposes identically, so it defaults to 0.0.0.0:5443 even when this
 # section is absent; `addr: off` is the explicit opt-out for a process that must expose nothing.
 host:
   addr: 0.0.0.0:5443
   # What the process-level well-known and the Host jwks_uri publish, when where this surface is
   # reached is not where it binds — a Service, an Ingress, a load balancer.
-  # advertised_url: "https://ops.example.com"
+  # public_url: "https://ops.example.com"
 
 # What one surface — and one client — may spend. Every value has a bounded default; this block exists
 # to move them, not to enable them.
@@ -381,7 +479,7 @@ host:
 #   header_bytes: "64k"             # bytes one request head may carry, on HTTP/1.1 and HTTP/2; at least 8k
 #   header_fields: 100              # fields one request head may carry, on HTTP/1.1 and HTTP/2: past it, 431
 #   body_bytes: "1M"                # bytes one request body may carry
-#   connection_lifetime: "0s"       # how long one connection may exist; "0s" leaves it unbounded (a reload whose crl revokes a client ends its connections either way)
+#   connection_lifetime: "0s"       # how long one connection may exist; "0s" leaves it unbounded
 #   write_stall_timeout: "30s"      # a response making no progress: the client stopped reading
 
 operations:
@@ -409,8 +507,11 @@ operations:
                                # below (audit-pseudonym, decision-commitment, …) must exist
                                # there before a production plane will start.
   audit:
-    sink: file
     retention: 90d
+    # ship:
+    #   max_lag: 2h          # from `production`, the Host is `degraded: audit_shipping` while its
+    #                        # oldest record or seal not acknowledged by its Audit Plane, or the
+    #                        # Audit Plane's silence, is older than this
     # refusals: "false"      # "true": denied operations (name taken, not found, invalid name) are
     #                        # recorded on the trail as <operation>.refused — for a compliance
     #                        # regime that wants denied attempts on the record. Internal faults
@@ -419,7 +520,7 @@ operations:
     #                        # Leave it off on an unauthenticated surface: the refusal rate is the
     #                        # attacker's to choose, and each refusal is a synchronous write into
     #                        # the evidentiary record. Turn it on only behind authenticated callers
-    #                        # (tls.allow) or an ingress that limits the rate. Anonymous refusals
+    #                        # (`client_auth: attestation`) or an ingress that limits the rate. Anonymous refusals
     #                        # belong in the metrics, which cannot be inflated into gigabytes.
     pseudonym:
       enabled: true

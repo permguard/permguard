@@ -16,4 +16,12 @@ fuzz_target!(|data: &[u8]| {
     // refused, never a panic, and never a label.
     let missing = std::path::Path::new("/nonexistent/permguard-fuzz-snapshot");
     assert!(backup::verify(missing, data, data, &[data.to_vec()], "pin").is_err());
+    // An inventory a restored database holds: whatever decodes re-encodes to the same bytes.
+    if let Ok(entries) = backup::decode_inventory(data, &["bucket", "database"]) {
+        let encoded: Vec<u8> = entries
+            .iter()
+            .flat_map(|entry| entry.encode().unwrap_or_default())
+            .collect();
+        assert_eq!(encoded, data);
+    }
 });

@@ -16,6 +16,8 @@ use super::v1;
 use super::v1::identity_service_server::IdentityService;
 use super::v1::key_service_server::KeyService;
 use super::v1::operations_service_server::OperationsService;
+use super::v1::registration_service_server::RegistrationService;
+use super::v1::shared_plane_service_server::SharedPlaneService;
 use super::wire;
 
 mod evidence;
@@ -28,12 +30,25 @@ type Answer<T> = Result<Response<T>, Status>;
 pub struct Served {
     api: Arc<HostApi>,
     disclosure: Disclosure,
+    /// Whether these services are the Peer API's, the one listener that serves the PeerChannel
+    /// (`req1-iam-community.md` APIs): the Operations API refuses it.
+    peer_api: bool,
 }
 
 impl Served {
     /// The services over `api`, refusing as `disclosure` allows. For the composition and tests.
     pub fn new(api: Arc<HostApi>, disclosure: Disclosure) -> Self {
-        Self { api, disclosure }
+        Self {
+            api,
+            disclosure,
+            peer_api: false,
+        }
+    }
+
+    /// The same services as the Peer API serves them: the PeerChannel answers.
+    pub fn on_the_peer_api(mut self) -> Self {
+        self.peer_api = true;
+        self
     }
 
     fn refuse(&self, refusal: Refusal) -> Status {
@@ -115,11 +130,6 @@ fn key_states_out(states: api::RingKeyStates) -> v1::GetKeyRingStatesResponse {
             })
             .collect(),
         archived: states.archived,
-        held_activation: states.held_activation.map(|held| v1::HeldActivation {
-            epoch: held.epoch,
-            due_at: held.due_at,
-            waiting: held.waiting,
-        }),
     }
 }
 
@@ -195,16 +205,162 @@ fn blank(text: String) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// Key registration at a Control Plane of this Host, on the Peer API alone (`req1-iam-community.md`
+/// Memberships, step 3): the same facade as the REST routes, the attestation key the certificate
+/// the connection showed.
+#[tonic::async_trait]
+impl RegistrationService for Served {
+    async fn challenge(
+        &self,
+        request: Request<v1::RegistrationChallengeRequest>,
+    ) -> Answer<v1::RegistrationChallengeResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let answered = self
+            .blocking(move |api| api.registration_challenge(&actor))
+            .await?;
+        Ok(Response::new(v1::RegistrationChallengeResponse {
+            challenge: answered.challenge,
+        }))
+    }
+
+    async fn enroll(
+        &self,
+        request: Request<v1::EnrollHostRequest>,
+    ) -> Answer<v1::EnrollHostResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let enroll = api::registrations::EnrollHost {
+            enrollment: b64(&request.into_inner().enrollment),
+        };
+        let answered = self
+            .blocking(move |api| api.enroll_host(&actor, enroll))
+            .await?;
+        Ok(Response::new(v1::EnrollHostResponse {
+            revision: answered.revision,
+        }))
+    }
+
+    async fn register(
+        &self,
+        request: Request<v1::RegisterKeysRequest>,
+    ) -> Answer<v1::RegisterKeysResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let peer = request
+            .extensions()
+            .get::<Arc<permguard_core::PeerIdentity>>()
+            .cloned();
+        let register = api::registrations::RegisterKeys {
+            registration: b64(&request.into_inner().registration),
+        };
+        let answered = self
+            .blocking(move |api| api.register_keys(&actor, peer.as_deref(), register))
+            .await?;
+        Ok(Response::new(v1::RegisterKeysResponse {
+            plane_id: answered.plane_id,
+            digest: answered.digest,
+            revision: answered.revision,
+        }))
+    }
+}
+
+/// The Audit and Inventory Plane of this Host on the Peer API alone (`req1-iam-community.md` Audit
+/// Plane, `audit.ship`; Inventory Plane, `inventory.report`): the same facade as the REST routes,
+/// the attestation key the certificate the connection showed.
+#[tonic::async_trait]
+impl SharedPlaneService for Served {
+    async fn ship(&self, request: Request<v1::ShipRequest>) -> Answer<v1::DeliveryAck> {
+        let (actor, peer) = caller(&request);
+        let body = api::peer_planes::ShipBatch {
+            batch: b64(&request.into_inner().batch),
+        };
+        let answered = self
+            .blocking(move |api| api.ship_audit(&actor, peer.as_deref(), body))
+            .await?;
+        delivered(&answered)
+    }
+
+    async fn ship_heartbeat(
+        &self,
+        request: Request<v1::HeartbeatRequest>,
+    ) -> Answer<v1::DeliveryAck> {
+        let (actor, peer) = caller(&request);
+        let body = api::peer_planes::SendHeartbeat {
+            heartbeat: b64(&request.into_inner().heartbeat),
+        };
+        let answered = self
+            .blocking(move |api| api.ship_audit_heartbeat(&actor, peer.as_deref(), body))
+            .await?;
+        delivered(&answered)
+    }
+
+    async fn report(&self, request: Request<v1::ReportRequest>) -> Answer<v1::DeliveryAck> {
+        let (actor, peer) = caller(&request);
+        let body = api::peer_planes::SendReport {
+            report: b64(&request.into_inner().report),
+        };
+        let answered = self
+            .blocking(move |api| api.send_inventory_report(&actor, peer.as_deref(), body))
+            .await?;
+        delivered(&answered)
+    }
+
+    async fn report_heartbeat(
+        &self,
+        request: Request<v1::HeartbeatRequest>,
+    ) -> Answer<v1::DeliveryAck> {
+        let (actor, peer) = caller(&request);
+        let body = api::peer_planes::SendHeartbeat {
+            heartbeat: b64(&request.into_inner().heartbeat),
+        };
+        let answered = self
+            .blocking(move |api| api.send_inventory_heartbeat(&actor, peer.as_deref(), body))
+            .await?;
+        delivered(&answered)
+    }
+}
+
+/// Who calls: the actor the listener verified, and the certificate the connection showed.
+fn caller<T>(
+    request: &Request<T>,
+) -> (
+    Arc<permguard_core::authz::Actor>,
+    Option<Arc<permguard_core::PeerIdentity>>,
+) {
+    (
+        permguard_transport::actor_of(request.extensions()),
+        request
+            .extensions()
+            .get::<Arc<permguard_core::PeerIdentity>>()
+            .cloned(),
+    )
+}
+
+/// The acknowledgement the facade answered, as gRPC carries it: its bytes.
+fn delivered(answered: &api::peer_planes::Delivered) -> Answer<v1::DeliveryAck> {
+    Ok(Response::new(v1::DeliveryAck {
+        ack: raw(&answered.ack)?,
+    }))
+}
+
 #[tonic::async_trait]
 impl IdentityService for Served {
     type PeerChannelStream = tonic::codegen::BoxStream<v1::PeerFrame>;
 
-    /// A peer session (WP-2.3): no grant is asked, the listener's mutual TLS and the session's
-    /// proof and pin admit it; the connection's own channel binding is the one signed.
+    /// A membership session (`req1-iam-community.md` Memberships, Transport): the stream's
+    /// `authorization`, verified by the listener on its mutual TLS connection into the actor, is
+    /// the token of the space it acts for; its `aud` picks the Control Plane space that answers,
+    /// before any frame is read.
     async fn peer_channel(
         &self,
         request: Request<tonic::Streaming<v1::PeerFrame>>,
     ) -> Answer<Self::PeerChannelStream> {
+        // Membership requests, joins, key registration and task sessions are the Peer API's,
+        // `peer` on its own listener; the Operations API is for operators only.
+        if !self.peer_api {
+            return Err(Status::unimplemented(
+                "the PeerChannel is served by the Peer API listener, `peer.addr`, not by the \
+                 Operations API",
+            ));
+        }
         let peer = request
             .extensions()
             .get::<Arc<permguard_core::PeerIdentity>>()
@@ -213,9 +369,10 @@ impl IdentityService for Served {
             .extensions()
             .get::<Arc<permguard_core::ChannelBinding>>()
             .cloned();
+        let actor = permguard_transport::actor_of(request.extensions());
         let responder = self
             .api
-            .peer_responder(peer.as_deref(), binding.as_deref())
+            .peer_responder(&actor, peer.as_deref(), binding.as_deref())
             .map_err(|refusal| self.refuse(refusal))?;
         Ok(Response::new(super::peer::respond(
             responder,
@@ -260,13 +417,13 @@ impl IdentityService for Served {
                 &actor,
                 api::identity::VerifyIdentity {
                     address: asked.address,
-                    host_id: asked.host_id,
-                    fingerprint: asked.fingerprint,
+                    identifier: asked.identifier,
                 },
             )
             .await
             .map_err(|refusal| self.refuse(refusal))?;
         Ok(Response::new(v1::VerifyIdentityResponse {
+            identifier: proved.identifier,
             host_id: proved.host_id,
             epoch: proved.epoch,
             fingerprint: proved.fingerprint,
@@ -280,13 +437,17 @@ impl IdentityService for Served {
         request: Request<v1::RotateIdentityRequest>,
     ) -> Answer<v1::RotateIdentityResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let rotated = self
             .api
             .rotate_identity(
                 &actor,
                 api::RotateIdentity {
-                    request_id: asked.request_id,
+                    idempotency,
                     expected_epoch: asked.expected_epoch,
                 },
             )
@@ -303,13 +464,17 @@ impl IdentityService for Served {
         request: Request<v1::PlanIdentityResetRequest>,
     ) -> Answer<v1::PlanIdentityResetResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let planned = self
             .api
             .plan_identity_reset(
                 &actor,
                 api::reset::PlanIdentityReset {
-                    request_id: asked.request_id,
+                    idempotency,
                     mode: asked.mode,
                     reason: asked.reason,
                 },
@@ -331,7 +496,7 @@ impl IdentityService for Served {
                     membership_id: held.membership_id,
                     role: held.role,
                     status: held.status,
-                    peer: Some(members::host_out(held.peer)),
+                    peer: Some(members::space_out(held.peer)),
                     address: held.address,
                     step: held.step,
                 })
@@ -344,13 +509,17 @@ impl IdentityService for Served {
         request: Request<v1::RunIdentityResetRequest>,
     ) -> Answer<v1::RunIdentityResetResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let done = self
             .api
             .run_identity_reset(
                 &actor,
                 api::reset::RunIdentityReset {
-                    request_id: asked.request_id,
+                    idempotency,
                     receipt: b64(&asked.receipt),
                 },
             )
@@ -380,11 +549,98 @@ impl IdentityService for Served {
                 .into_iter()
                 .map(|held| v1::ResetOrphaned {
                     membership_id: held.membership_id,
-                    coordinator: Some(members::host_out(held.coordinator)),
+                    coordinator: Some(members::space_out(held.coordinator)),
                     address: held.address,
                 })
                 .collect(),
             restart_required: done.restart_required,
+        }))
+    }
+
+    async fn plan_authority_trust(
+        &self,
+        request: Request<v1::PlanAuthorityTrustRequest>,
+    ) -> Answer<v1::PlanAuthorityTrustResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
+        let asked = request.into_inner();
+        let planned = self
+            .api
+            .plan_authority_trust(
+                &actor,
+                api::authority::PlanAuthorityTrust {
+                    idempotency,
+                    identity: asked.identity,
+                    reason: asked.reason,
+                },
+            )
+            .await
+            .map_err(|refusal| self.refuse(refusal))?;
+        Ok(Response::new(v1::PlanAuthorityTrustResponse {
+            plan_id: planned.plan_id,
+            plan_digest: planned.plan_digest,
+            expires: planned.expires,
+            revision: planned.revision,
+            receipt: raw(&planned.receipt)?,
+            approvals_required: planned.approvals_required,
+        }))
+    }
+
+    async fn run_authority_trust(
+        &self,
+        request: Request<v1::RunAuthorityTrustRequest>,
+    ) -> Answer<v1::RunAuthorityTrustResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
+        let asked = request.into_inner();
+        let trusted = self
+            .api
+            .run_authority_trust(
+                &actor,
+                api::authority::RunAuthorityTrust {
+                    idempotency,
+                    receipt: b64(&asked.receipt),
+                },
+            )
+            .await
+            .map_err(|refusal| self.refuse(refusal))?;
+        Ok(Response::new(v1::RunAuthorityTrustResponse {
+            receipt: Some(receipt(trusted.receipt)),
+            identity: trusted.identity,
+            previous: trusted.previous,
+        }))
+    }
+
+    async fn list_attestations(
+        &self,
+        request: Request<v1::ListAttestationsRequest>,
+    ) -> Answer<v1::ListAttestationsResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let listed = self
+            .api
+            .attestations(&actor)
+            .map_err(|refusal| self.refuse(refusal))?;
+        Ok(Response::new(v1::ListAttestationsResponse {
+            attestations: listed
+                .attestations
+                .into_iter()
+                .map(|held| v1::SpaceAttestation {
+                    space: held.space,
+                    identifier: held.identifier,
+                    source: held.source,
+                    key: held.key,
+                    authority: held.authority,
+                    expires: held.expires,
+                    x5t_s256: held.x5t_s256,
+                    spiffe_id: held.spiffe_id,
+                })
+                .collect(),
         }))
     }
 
@@ -466,6 +722,10 @@ impl KeyService for Served {
         request: Request<v1::RotateKeyRingRequest>,
     ) -> Answer<v1::RotateKeyRingResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let rotated = self
             .api
@@ -473,7 +733,7 @@ impl KeyService for Served {
                 &actor,
                 &asked.ring,
                 api::RotateRing {
-                    request_id: asked.request_id,
+                    idempotency,
                     expected_epoch: asked.expected_epoch,
                 },
             )
@@ -490,6 +750,10 @@ impl KeyService for Served {
         request: Request<v1::PlanKeyRevokeRequest>,
     ) -> Answer<v1::PlanKeyRevokeResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let planned = self
             .api
@@ -497,7 +761,7 @@ impl KeyService for Served {
                 &actor,
                 &asked.ring,
                 api::PlanKeyRevoke {
-                    request_id: asked.request_id,
+                    idempotency,
                     kid: asked.kid,
                     reason: asked.reason,
                     compromised_at: asked.compromised_at,
@@ -521,6 +785,10 @@ impl KeyService for Served {
         request: Request<v1::RunKeyRevokeRequest>,
     ) -> Answer<v1::RunKeyRevokeResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let revoked = self
             .api
@@ -528,7 +796,7 @@ impl KeyService for Served {
                 &actor,
                 &asked.ring,
                 api::RunKeyRevoke {
-                    request_id: asked.request_id,
+                    idempotency,
                     receipt: b64(&asked.receipt),
                 },
             )
@@ -629,7 +897,6 @@ impl OperationsService for Served {
                     name: listener.name,
                     class: listener.class,
                     authentication: listener.authentication,
-                    client_allow: listener.client_allow,
                     tls_min_version: listener.tls_min_version,
                 })
                 .collect(),
@@ -763,6 +1030,10 @@ impl OperationsService for Served {
     /// `POST /host/v1/gc/{job}/plan` (WP-7.11b): the job's sweep is read off the async workers.
     async fn plan_gc(&self, request: Request<v1::PlanGcRequest>) -> Answer<v1::PlanGcResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let job = asked.job;
         let planned = self
@@ -771,7 +1042,7 @@ impl OperationsService for Served {
                     &actor,
                     &job,
                     api::gc::PlanGc {
-                        request_id: asked.request_id,
+                        idempotency,
                         resource: blank(asked.resource),
                     },
                 )
@@ -792,6 +1063,10 @@ impl OperationsService for Served {
     /// `POST /host/v1/gc/{job}/run` (WP-7.11b).
     async fn run_gc(&self, request: Request<v1::RunGcRequest>) -> Answer<v1::RunGcResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let job = asked.job;
         let ran = self
@@ -800,7 +1075,7 @@ impl OperationsService for Served {
                     &actor,
                     &job,
                     api::gc::RunGc {
-                        request_id: asked.request_id,
+                        idempotency,
                         receipt: b64(&asked.receipt),
                     },
                 )
@@ -840,15 +1115,17 @@ impl OperationsService for Served {
         request: Request<v1::ApprovePlanRequest>,
     ) -> Answer<v1::ApprovePlanResponse> {
         let actor = permguard_transport::actor_of(request.extensions());
+        let idempotency = permguard_transport::idempotency_in(
+            request.extensions(),
+            &request.get_ref().idempotency_key,
+        );
         let asked = request.into_inner();
         let approved = self
             .api
             .approve_plan(
                 &actor,
                 &asked.plan_id,
-                api::plans::ApprovePlan {
-                    request_id: asked.request_id,
-                },
+                api::plans::ApprovePlan { idempotency },
             )
             .await
             .map_err(|refusal| self.refuse(refusal))?;

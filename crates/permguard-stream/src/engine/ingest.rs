@@ -16,9 +16,9 @@
 
 use std::sync::Arc;
 
+use permguard_core::authz::Resource;
 use permguard_core::codes;
-use permguard_host::membership::Store;
-use permguard_host::membership::record::RingPin;
+use permguard_host::composition::MemberKeys;
 use permguard_host::membership::task::{Incidents, TaskContext, TaskHandler};
 use permguard_host::session::Refusal;
 use permguard_objects::cbor::Value;
@@ -168,8 +168,9 @@ pub struct Shipping<'a> {
     pub member: [u8; 16],
     /// The lease's resource, canonical.
     pub resource: &'a str,
-    /// The member's pins that verify `(stream, seq)`: current, or retiring below its cutover.
-    pub pins: &'a dyn Fn(&str, u64) -> Vec<RingPin>,
+    /// Whether a public key is one the member's space registered at the coordinator for what
+    /// the stream is signed with, under a registration that stands.
+    pub registered: &'a dyn Fn(&[u8]) -> bool,
 }
 
 /// A fork the ingest found: the stream and the first sequence that differed.
@@ -179,92 +180,18 @@ pub struct Forked {
     pub at_seq: u64,
 }
 
-/// Where the member's pins are read: the membership store, or a test's own.
-pub trait StreamPins: Send + Sync {
-    /// The member's pins of `ring` that verify sequence `seq` of `stream` under `membership_id`.
-    fn verifying_pins(
-        &self,
-        membership_id: &[u8; 16],
-        ring: &str,
-        stream: &str,
-        seq: u64,
-    ) -> Vec<RingPin>;
-}
-
-impl StreamPins for Store {
-    fn verifying_pins(
-        &self,
-        membership_id: &[u8; 16],
-        ring: &str,
-        stream: &str,
-        seq: u64,
-    ) -> Vec<RingPin> {
-        Store::verifying_pins(self, membership_id, ring, stream, seq)
-    }
-}
-
-/// The pins of the local ship tasks (`permguard_host::membership::local`): this Host's own
-/// `ring`, for the local membership only. Any other membership is answered no pin, so this source
-/// never verifies a peer's batch.
-pub struct LocalPins {
-    pub ring: Arc<permguard_host::keys::ring::Ring>,
-}
-
-impl StreamPins for LocalPins {
-    fn verifying_pins(
-        &self,
-        membership_id: &[u8; 16],
-        ring: &str,
-        _stream: &str,
-        _seq: u64,
-    ) -> Vec<RingPin> {
-        if *membership_id != permguard_host::membership::local::LOCAL_MEMBERSHIP {
-            return Vec::new();
-        }
-        permguard_host::membership::local::local_pins(&self.ring)
-            .into_iter()
-            .filter(|pin| pin.ring == ring)
-            .collect()
-    }
-}
-
 /// The coordinator's handler of a ship task, `decisions.ship` or `events.ship` version 1: the
-/// consumer of the task's descriptor, where the member's pins are read, and the catalog whose
-/// zones it takes evidence of.
+/// consumer of the task's descriptor, where the member's registered keys are read, and the
+/// receipt check of the Plane that keeps what it receives.
 pub struct Ingest<C> {
     pub consumer: Arc<Consumer<C>>,
-    pub pins: Arc<dyn StreamPins>,
-    /// The zones this coordinator created: a batch of any other is answered `gone` (iteration
-    /// 05, C15). `None` takes every zone, as a Host composing no catalog has none to ask.
-    pub zones: Option<Arc<dyn KnownZones>>,
-}
-
-/// Whether a zone is one this coordinator created (iteration 05, C15).
-pub trait KnownZones: Send + Sync {
-    /// `true` for a zone the catalog holds or keeps the tombstone of; an error when the catalog
-    /// cannot say.
-    fn created(&self, zone_id: &str) -> Result<bool, String>;
-}
-
-/// A catalog's zones: held, or deleted and kept as a tombstone. A zone deleted is still one this
-/// coordinator created, and what was decided in it before its Data Planes learned of the delete
-/// is taken.
-pub struct CatalogZones(pub Arc<dyn permguard_core::catalog::Catalog>);
-
-impl KnownZones for CatalogZones {
-    fn created(&self, zone_id: &str) -> Result<bool, String> {
-        use permguard_core::catalog::{CatalogError, Selector};
-
-        match self.0.get_zone(&Selector::Id(zone_id.to_owned())) {
-            Ok(_) => Ok(true),
-            Err(CatalogError::NotFound { .. }) => self
-                .0
-                .zone_tombstone(zone_id)
-                .map(|tombstone| tombstone.is_some())
-                .map_err(|error| error.to_string()),
-            Err(error) => Err(error.to_string()),
-        }
-    }
+    /// The keys the members' spaces registered here: the coordinating space's registrations,
+    /// or this Host's own set for its local tasks.
+    pub keys: Arc<dyn MemberKeys>,
+    /// Whether the Plane receiving the run keeps it (Tenants on the volume, Filed on receipt): a
+    /// batch it refuses is refused whole and kept nowhere. `None` keeps every run, as a consumer
+    /// composed with no Plane to ask does.
+    pub receipt: Option<Arc<dyn permguard_host::composition::RunReceipt>>,
 }
 
 impl<C: RecordCodec> Ingest<C> {
@@ -274,17 +201,18 @@ impl<C: RecordCodec> Ingest<C> {
         body: &[u8],
         incidents: Option<&dyn Incidents>,
     ) -> Result<Vec<u8>, Refusal> {
-        let ring = self.consumer.ring();
-        let pins = |stream: &str, seq: u64| {
-            self.pins
-                .verifying_pins(&context.membership_id, ring, stream, seq)
+        let purpose = self.consumer.ring();
+        let registered = |public: &[u8]| {
+            self.keys
+                .check(&context.member_plane_id, purpose, public)
+                .is_ok()
         };
         let shipping = Shipping {
             membership_id: context.membership_id,
             epoch: context.epoch,
             member: context.member,
             resource: &context.resource,
-            pins: &pins,
+            registered: &registered,
         };
         let deferred = |error: StreamError| {
             // The member retries; the coordinator says why (after the review).
@@ -300,17 +228,26 @@ impl<C: RecordCodec> Ingest<C> {
                 reason: format!("the stream cannot keep the batch now: {error}"),
             }
         };
-        if let Some(zone) = self.unknown_zone(&context.resource).map_err(deferred)? {
+        // Filed on receipt (Tenants on the volume): only for a zone and a ledger the Plane holds,
+        // under a fence that takes the run; a refused batch is kept nowhere, so a late batch never
+        // brings back a deleted zone or tenant.
+        if let Some(receipt) = &self.receipt
+            && let Err(refusal) = Resource::parse(&context.resource)
+                .map_err(|error| Refusal {
+                    code: codes::stream::LEDGER_NOT_HELD,
+                    reason: format!("the lease names no resource this Plane holds: {error}"),
+                })
+                .and_then(|resource| receipt.receives(&resource))
+        {
             tracing::warn!(
-                event.name = "stream.ingest_zone_unknown",
+                event.name = "stream.ingest_refused",
                 component = "stream",
                 task = %context.task_id,
-                zone = %zone,
+                code = refusal.code,
                 member = %permguard_core::encoding::hex(&context.member),
-                "a batch of a zone this coordinator never created is answered gone: nothing of it \
-                 is kept"
+                "a shipped batch is refused on receipt: nothing of it is kept"
             );
-            return Answer::of(Outcome::Gone, 0).encode().map_err(deferred);
+            return Err(refusal);
         }
         // The task's signed bound on a batch (BUG-0399), read from what the batch claims: one over
         // it is refused whole, before anything of it is verified or kept.
@@ -351,29 +288,6 @@ impl<C: RecordCodec> Ingest<C> {
             }
         }
         answer.encode().map_err(deferred)
-    }
-}
-
-impl<C> Ingest<C> {
-    /// The zone `resource` names, when it is not one this coordinator created.
-    fn unknown_zone(&self, resource: &str) -> Result<Option<String>, StreamError> {
-        use permguard_core::authz::Resource;
-
-        let Some(zones) = &self.zones else {
-            return Ok(None);
-        };
-        let zone = match Resource::parse(resource) {
-            Ok(Resource::Zone { zone_id, .. } | Resource::Ledger { zone_id, .. }) => zone_id,
-            // A lease names one stream's resource, a ledger; anything wider names no zone to ask.
-            _ => return Ok(None),
-        };
-        match zones.created(&zone) {
-            Ok(true) => Ok(None),
-            Ok(false) => Ok(Some(zone)),
-            Err(error) => Err(StreamError::Invalid(format!(
-                "the catalog could not say whether it created the zone {zone}: {error}"
-            ))),
-        }
     }
 }
 

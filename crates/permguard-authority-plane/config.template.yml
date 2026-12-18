@@ -1,0 +1,132 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+# The Authority Plane (`req1-iam-community.md` Authority Plane): one per partition, the one its
+# Platform Plane names, `permguard://{org}/{partition}/{region}/authority-plane`. It turns an
+# attestation, an SVID or an access key into a token for one destination, signed with its own keys,
+# and is the only one that signs tokens. Recommended in production: alone on its Host, two replicas
+# over one PostgreSQL database. What it trusts and who may do what is its runtime state, changed
+# through its API (`permguard authority attestations`, `permguard authority rights`), never this
+# file: a configuration whose `authorityPlane` holds `rights` or `attestation` authorities is
+# refused at start.
+development_mode: false
+autogenerate: false
+
+working_dir: /var/lib/permguard
+
+# Where it keeps its state: `files`, a volume with one writer, the default; or `postgresql-s3`, two
+# replicas over one database, tokens issued side by side (`storage.postgresql`, `storage.s3`, as
+# the Control Plane's template documents them).
+# storage:
+#   backend: postgresql-s3
+
+host:
+  addr: 0.0.0.0:5443
+
+runtime:
+  planes:
+    - authority
+
+# Every Host names its Platform Plane, this one's included: never its Authority, Audit or Inventory
+# Plane, which the Platform Plane names. The Authority Plane reads there the succession of the Audit
+# and Inventory Planes it issues write tokens toward.
+platform:
+  url: "https://platform.acme.com:11443"
+  identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
+  # The certificate of the authority that attests the Platform Plane and the Authority Plane.
+  anchor: /etc/permguard/attestation/chain.pem
+  # Read again every `refresh`, 5 minutes unless stated.
+  # refresh: "5m"
+
+# The Host's own attestation.
+attestation:
+  cert: /etc/permguard/attestation/host.pem
+  # or a key the Host's custody holds, never a file: `pkcs11:<label>` or `kms:<name>`
+  key: /etc/permguard/attestation/host.key
+  chain: /etc/permguard/attestation/chain.pem
+  # or, in place of the files, the one X.509-SVID `spiffe.id` names, from the SPIFFE Workload API:
+  # spiffe:
+  #   socket: unix:///run/spire/sockets/agent.sock
+  #   id: spiffe://acme.com/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
+
+# The Host's clock guard: how far a Plane's clock may differ from another's, added wherever an
+# instant read on one machine bounds a read on another, a succession's cutover barrier among them.
+# time:
+#   max_clock_skew: "30s"              # the default
+
+# This Host's own trail and report: shipped to the Audit Plane, a batch or a heartbeat every
+# `audit.ship_interval`, a checkpoint of each trail sealed every `audit.checkpoint_interval`;
+# reported to the Inventory Plane every `inventory.report_interval`. Give `…/authority-plane`
+# `audit-member@plane/audit/*` toward `…/audit-plane`, and `…/host/` its `host-member` rows.
+# audit:
+#   ship_interval: "60s"               # the default
+#   checkpoint_interval: "1h"          # the default
+# inventory:
+#   report_interval: "60s"             # the default
+
+# The Host's Operations API, for operators on a private network only, `5444` by convention.
+# admin:
+#   addr: 0.0.0.0:5444
+#   tls:
+#     cert: /etc/permguard/tls/server.pem
+#     key: /etc/permguard/tls/server.key
+#     client_auth: attestation
+
+log:
+  level: info
+  format: json
+
+# Its first start makes `admin`, the platform's service account, its access key and secret key in
+# spaces/<plane_id>/data/admin.key on the volume, readable by the volume's owner alone: move them
+# somewhere safe and delete the file. In `production` no access key holds an administrative
+# operation: the first person gets them from `permguard authority rights bootstrap`, offline.
+authorityPlane:
+  # Its own attestation, `…/authority-plane`: what its listener serves, and what every Host and the
+  # CLI prove under the platform anchor.
+  attestation:
+    cert: /etc/permguard/attestation/authority-plane.pem
+    key: /etc/permguard/attestation/authority-plane.key
+    chain: /etc/permguard/attestation/chain.pem
+  # The private networks its trust fetcher may reach, addresses or CIDR networks: none unless
+  # listed, so no bundle endpoint or CRL address that resolves to a loopback, private, link-local
+  # or unspecified address is fetched.
+  # egress:
+  #   allow: [10.20.0.0/16]
+  # Its listener asks for a client certificate without requiring one, verified against the
+  # authorities it registered: certificates and SVIDs come with one, access keys without, so
+  # `client_auth: attestation` is refused on it. `public_url` is the issuer its tokens name, the
+  # `url` the Platform Plane publishes for it.
+  public:
+    http:
+      enabled: true
+      addr: 0.0.0.0:8443
+      public_url: "https://ap.acme.com:8443"
+      tls:
+        cert: /etc/permguard/attestation/authority-plane.pem
+        key: /etc/permguard/attestation/authority-plane.key
+    grpc:
+      enabled: true
+      addr: 0.0.0.0:8443
+      tls:
+        cert: /etc/permguard/attestation/authority-plane.pem
+        key: /etc/permguard/attestation/authority-plane.key
+
+experimental:
+  dogwood:
+    # The Authority Plane serves no ledger; written out, as in every shipped configuration.
+    enabled: "false"
+
+operations:
+  keys:
+    enabled: true
+    publish_ahead: 1h
+    rotate_every: 30d
+    retain: 365d
+  secrets:
+    provider: directory
+  audit:
+    retention: 90d
+    pseudonym:
+      enabled: true
+      key_ref: audit-pseudonym
+      key_version: "v1"

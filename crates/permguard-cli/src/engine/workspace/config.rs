@@ -15,13 +15,20 @@ pub const HEAD_PATH: &str = ".permguard/HEAD";
 
 /// The `.permguard` layout this build reads and writes. Bumped only when the
 /// layout itself changes shape (v2: objects at rest are zlib-compressed);
-/// additive fields never bump it.
+/// additive fields never bump it. A remote of before the identifier, or a tracked ledger of
+/// before its tenant, is no layout of this release: it does not parse, and the workspace is
+/// cloned again (`req1-iam-community.md` A structural change).
 pub const FORMAT_VERSION: u32 = 2;
 
-/// One named remote: a URL, and optionally its own trust.
+/// One named remote (`req1-iam-community.md` Workspace remotes): the Control Plane's identifier,
+/// the address it is reached at when one was given, and the Host identity it is pinned to.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RemoteConfig {
-    pub url: String,
+    /// The Control Plane's identifier: who must answer, whatever address is reached.
+    pub identifier: String,
+    /// The remote's own address, `remote add --url`: the first resolution applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -38,6 +45,8 @@ pub struct RemoteConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct LedgerConfig {
     pub remote: String,
+    /// The tenant the zone belongs to: `application` unless the zone was created under another.
+    pub tenant: String,
     /// As given: name or GUID.
     pub zone: String,
     pub ledger: String,

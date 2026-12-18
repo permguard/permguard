@@ -33,8 +33,13 @@ fn test_the_authority_api_declares_its_services() {
         served::<authority_v1::authority_plane_client::AuthorityPlaneClient<()>>(),
         served::<authority_v1::token_service_client::TokenServiceClient<()>>(),
         served::<authority_v1::service_account_service_client::ServiceAccountServiceClient<()>>(),
+        // The rights, the roles and the authorities (`req1-iam-community.md`, Manage the rights,
+        // Trust the CA at the Authority Plane).
+        served::<authority_v1::rights_service_client::RightsServiceClient<()>>(),
+        served::<authority_v1::roles_service_client::RolesServiceClient<()>>(),
+        served::<authority_v1::attestation_service_client::AttestationServiceClient<()>>(),
     ];
-    assert_eq!(services.len(), 3);
+    assert_eq!(services.len(), 6);
 }
 
 /// The messages whose operations the Host listener serves (WP-2.5): the only ones with fields.
@@ -50,7 +55,6 @@ const SHAPED: &[&str] = &[
     "GetKeyRingStatesRequest",
     "GetKeyRingStatesResponse",
     "KeyState",
-    "HeldActivation",
     "Jwk",
     "GetStatusResponse",
     "HostDegraded",
@@ -69,6 +73,8 @@ const SHAPED: &[&str] = &[
     "HostListener",
     "ListRingBindingsResponse",
     "RingBinding",
+    "ListAttestationsResponse",
+    "SpaceAttestation",
     "RotateKeyRingRequest",
     "RotateKeyRingResponse",
     "PlanKeyRevokeRequest",
@@ -97,20 +103,14 @@ const SHAPED: &[&str] = &[
     "ExportAuditRequest",
     "ExportAuditResponse",
     // The memberships (WP-4.1).
-    "CreateInviteRequest",
-    "CreateInviteResponse",
     "MembershipTask",
     "TaskLimits",
-    "ListInvitesResponse",
-    "Invite",
-    "DeleteInviteRequest",
-    "DeleteInviteResponse",
     "ListMembersRequest",
     "ListMembersResponse",
     "GetMemberRequest",
     "GetMemberResponse",
     "Member",
-    "MembershipHost",
+    "MembershipSpace",
     "LeasePolicy",
     "MembershipScope",
     "ApproveMemberRequest",
@@ -149,9 +149,6 @@ const SHAPED: &[&str] = &[
     "PlanMemberRevokeResponse",
     "RunMemberRevokeRequest",
     "RunMemberRevokeResponse",
-    "JoinMembershipRequest",
-    "MembershipCoordinator",
-    "JoinMembershipResponse",
     "SyncMembershipRequest",
     "SyncMembershipResponse",
     // The `control` coordinator replaced or released (iteration 05, decision C10).
@@ -169,6 +166,11 @@ const SHAPED: &[&str] = &[
     "RunIdentityResetResponse",
     "ResetEnded",
     "ResetOrphaned",
+    // The Authority Plane's Host identity an operator confirms (`host authority trust`, WP-13).
+    "PlanAuthorityTrustRequest",
+    "PlanAuthorityTrustResponse",
+    "RunAuthorityTrustRequest",
+    "RunAuthorityTrustResponse",
     // A peer's identity verified and a member's proof asked for (WP-4.8).
     "VerifyIdentityRequest",
     "VerifyIdentityResponse",
@@ -226,7 +228,6 @@ const SHAPED: &[&str] = &[
     "CheckpointAuditRequest",
     "CheckpointAuditResponse",
     // A member's audit trail refused as a fork, in its member view (BUG-0154).
-    "AuditFork",
     // An operator's acceptance of a gap in imported history (BUG-0128).
     "AcceptImportGapsRequest",
     "AcceptImportGapsResponse",
@@ -236,6 +237,30 @@ const SHAPED: &[&str] = &[
     "MemberEndpoints",
     // Where a member's task stands by its lease and offline grace (BUG-0437).
     "TaskLease",
+    // The grants (`req1-iam-community.md`, Grants and delegation): shaped from the specification
+    // ahead of their handlers, listed unmapped in `host.json` until WP-24 serves them.
+    "Grant",
+    "CreateGrantRequest",
+    "ListGrantsRequest",
+    "ListGrantsResponse",
+    "GetGrantRequest",
+    "GetGrantResponse",
+    "GrantChangeRequest",
+    "GrantResponse",
+    "ManagementAnswer",
+    // Key registration at a Control Plane of this Host, on the Peer API (`req1-iam-community.md`
+    // Memberships, step 3; Key registration).
+    "RegistrationChallengeResponse",
+    "EnrollHostRequest",
+    "EnrollHostResponse",
+    "RegisterKeysRequest",
+    "RegisterKeysResponse",
+    // `audit.ship` and `inventory.report` to the Audit and Inventory Plane of this Host, on the
+    // Peer API (`req1-iam-community.md` Audit Plane; Inventory Plane).
+    "ShipRequest",
+    "ReportRequest",
+    "HeartbeatRequest",
+    "DeliveryAck",
 ];
 
 /// Every message outside [`SHAPED`] is empty: no field number is assigned ahead of the contract.

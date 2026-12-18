@@ -25,7 +25,6 @@ use crate::identity::ProductIdentity;
 use crate::keys::KeyManager;
 use crate::metrics::Metrics;
 use crate::pseudonym::Pseudonymizer;
-use crate::realm::{Realm, Realms};
 use crate::storage::Storage;
 
 /// A way to record audit events that outlives the call it was obtained in.
@@ -42,12 +41,36 @@ use crate::storage::Storage;
 pub struct AuditRecorder {
     sink: Arc<dyn AuditSink>,
     policy: Option<Arc<dyn Pseudonymizer>>,
+    /// The space every record names, by its plane id, when the Host gave the recorder to a Plane
+    /// it runs in one.
+    space: Option<[u8; 16]>,
 }
 
 impl AuditRecorder {
     /// Records to `sink`, with no pseudonymisation.
     pub fn new(sink: Arc<dyn AuditSink>) -> Self {
-        Self { sink, policy: None }
+        Self {
+            sink,
+            policy: None,
+            space: None,
+        }
+    }
+
+    /// This recorder, every record it writes naming the space `plane_id`: what the Host hands a
+    /// Plane it runs in that space, so its records are kept in the space's own trails.
+    #[must_use]
+    pub fn in_space(mut self, plane_id: [u8; 16]) -> Self {
+        self.space = Some(plane_id);
+
+        self
+    }
+
+    /// The event as this recorder writes it: in its space, when it has one.
+    fn placed<'a>(&self, event: AuditEvent<'a>) -> AuditEvent<'a> {
+        match self.space {
+            Some(space) => event.in_space(space),
+            None => event,
+        }
     }
 
     /// Applies `policy` to every subject that has one applied.
@@ -80,7 +103,7 @@ impl AuditRecorder {
         subject: Subject<'a>,
     ) -> BoxFuture<'a, std::result::Result<(), crate::error::AuditError>> {
         Box::pin(async move {
-            let event = AuditEvent::new(action, subject);
+            let event = self.placed(AuditEvent::new(action, subject));
 
             self.sink.record(&event, self.policy.as_deref()).await
         })
@@ -94,7 +117,7 @@ impl AuditRecorder {
         target: &'a str,
     ) -> BoxFuture<'a, std::result::Result<(), crate::error::AuditError>> {
         Box::pin(async move {
-            let event = AuditEvent::new(action, subject).on(target);
+            let event = self.placed(AuditEvent::new(action, subject).on(target));
 
             self.sink.record(&event, self.policy.as_deref()).await
         })
@@ -106,7 +129,11 @@ impl AuditRecorder {
         &'a self,
         event: &'a AuditEvent<'a>,
     ) -> BoxFuture<'a, std::result::Result<(), crate::error::AuditError>> {
-        self.sink.record(event, self.policy.as_deref())
+        Box::pin(async move {
+            let event = self.placed(*event);
+
+            self.sink.record(&event, self.policy.as_deref()).await
+        })
     }
 }
 
@@ -116,6 +143,7 @@ impl std::fmt::Debug for AuditRecorder {
             .debug_struct("AuditRecorder")
             .field("sink", &self.sink.name())
             .field("pseudonymised", &self.policy.is_some())
+            .field("in_space", &self.space.is_some())
             .finish()
     }
 }
@@ -217,16 +245,46 @@ pub struct ServerContext<'a> {
     /// The Host's credential mapper, which every Plane surface decides its actor with (WP-2.4).
     /// The composition sets it; a Plane never reaches it, its context having no accessor.
     authenticator: Option<Arc<dyn crate::authz::Authenticator>>,
+    /// The identifiers this Host answers as, each read from its attestation: the Host's own, under
+    /// [`HOST_IDENTIFIER`], and each Plane's, under its Plane id. A listener admits only tokens
+    /// whose `aud` is the identifier of what it serves (`req1-iam-community.md` One audience a
+    /// Plane).
+    identifiers: std::collections::BTreeMap<&'static str, crate::identifier::Identifier>,
+    /// The Planes this Host runs, each in its own space, by the kind's Plane id (`control`) in the
+    /// order of the configuration: one for a kind whose section is a mapping, one per entry for a
+    /// kind whose section is a list (`req1-iam-community.md` Host, several Planes of one kind).
+    instances: std::collections::BTreeMap<&'static str, Vec<PlaneInstance>>,
     services: &'a [Box<dyn Service>],
     health: Health,
     /// Shared rather than borrowed, for the same reason the key ring is: what records a number is
     /// usually work that outlives the call it was started from.
     metrics: Metrics,
-    /// The issuers this deployment hosts, each with its own keys, trail and pseudonymisation. Empty
-    /// for a plain single-issuer server. The collaborators above — `keys`, `audit`, `pseudonymizer` —
-    /// are the **server's own** (the system trail, the key that signs it); a realm's are reached
-    /// through here.
-    realms: Realms,
+}
+
+/// The key the Host's own identifier, `…/host/<host_id>`, is recorded under among the Planes'.
+pub const HOST_IDENTIFIER: &str = "host";
+
+/// One Plane the Host runs in a space of its own: what its surfaces, its background work and its
+/// handles are found under, and the configuration and catalog of that space alone.
+#[derive(Clone)]
+pub struct PlaneInstance {
+    /// What the Plane's handles, identifier and lifecycle are kept under: the kind's Plane id
+    /// (`control`) when the Host runs one Plane of the kind, else one of the space's own.
+    pub key: &'static str,
+    /// The configuration of this Plane: the process's, its kind's section the space's own entry.
+    pub config: Arc<Config>,
+    /// The catalog of zones and ledgers this Plane keeps, when it keeps one.
+    pub catalog: Option<Arc<dyn Catalog>>,
+}
+
+impl std::fmt::Debug for PlaneInstance {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PlaneInstance")
+            .field("key", &self.key)
+            .field("catalog", &self.catalog.is_some())
+            .finish()
+    }
 }
 
 /// The empty service list a context starts from.
@@ -256,10 +314,11 @@ impl<'a> ServerContext<'a> {
             host_handles: None,
             extensions: Vec::new(),
             authenticator: None,
+            identifiers: std::collections::BTreeMap::new(),
+            instances: std::collections::BTreeMap::new(),
             services: NO_SERVICES,
             health: Health::new(),
             metrics: Metrics::none(),
-            realms: Realms::default(),
         }
     }
 
@@ -351,6 +410,51 @@ impl<'a> ServerContext<'a> {
         self.authenticator.clone()
     }
 
+    /// Records `identifier` as what `plane`, a Plane id or [`HOST_IDENTIFIER`], answers as.
+    pub fn with_identifier(
+        mut self,
+        plane: &'static str,
+        identifier: crate::identifier::Identifier,
+    ) -> Self {
+        self.identifiers.insert(plane, identifier);
+
+        self
+    }
+
+    /// What `plane`, a Plane id or [`HOST_IDENTIFIER`], answers as: the audience its listener
+    /// admits; `None` when the composition read no attestation for it.
+    pub fn identifier(&self, plane: &str) -> Option<&crate::identifier::Identifier> {
+        self.identifiers.get(plane)
+    }
+
+    /// Every identifier this Host answers as: what its Operations API admits as an audience, the
+    /// Host's own for its own resources and each space's for its memberships and grants.
+    pub fn identifiers(&self) -> Vec<crate::identifier::Identifier> {
+        self.identifiers.values().cloned().collect()
+    }
+
+    /// Adds `instance`, a Plane of the kind `plane` this Host runs in a space of its own.
+    pub fn with_plane_instance(mut self, plane: &'static str, instance: PlaneInstance) -> Self {
+        self.instances.entry(plane).or_default().push(instance);
+
+        self
+    }
+
+    /// The Planes of the kind `plane` this Host runs, each in its space, in the configuration's
+    /// order: empty when the composition named none, and the kind is then served once, under its
+    /// id, with the process's configuration.
+    pub fn plane_instances(&self, plane: &str) -> &[PlaneInstance] {
+        self.instances.get(plane).map_or(&[], Vec::as_slice)
+    }
+
+    /// The Plane kept under `key`, whatever its kind.
+    pub fn plane_instance(&self, key: &str) -> Option<&PlaneInstance> {
+        self.instances
+            .values()
+            .flatten()
+            .find(|instance| instance.key == key)
+    }
+
     /// Adds the services the host is expected to start.
     pub fn with_services(mut self, services: &'a [Box<dyn Service>]) -> Self {
         self.services = services;
@@ -374,17 +478,6 @@ impl<'a> ServerContext<'a> {
     /// flips, not a copy of it.
     pub fn with_health(mut self, health: Health) -> Self {
         self.health = health;
-
-        self
-    }
-
-    /// Adds the issuers this deployment hosts, each with its own collaborators.
-    ///
-    /// Composed once at the root and never mutated: a surface resolving a realm reads this registry,
-    /// and a read takes no lock. A deployment with no separate realm passes nothing and gets the
-    /// empty registry the context starts with.
-    pub fn with_realms(mut self, realms: Realms) -> Self {
-        self.realms = realms;
 
         self
     }
@@ -468,19 +561,6 @@ impl<'a> ServerContext<'a> {
     /// nothing has to guard a measurement.
     pub fn metrics(&self) -> &Metrics {
         &self.metrics
-    }
-
-    /// Returns every issuer this deployment hosts.
-    ///
-    /// The server-level `keys()`/`audit()`/`pseudonymizer()` above are **not** among these: they are
-    /// the server's own, for the system trail. A realm's collaborators are reached through the realm.
-    pub fn realms(&self) -> &Realms {
-        &self.realms
-    }
-
-    /// Returns the realm called `name`, when this deployment hosts it.
-    pub fn realm(&self, name: &str) -> Option<&Realm> {
-        self.realms.by_name(name)
     }
 
     /// Records one audit event under the policy this context carries.

@@ -5,6 +5,9 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+#[path = "../../permguard-server/tests/support/members.rs"]
+mod members;
+
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::net::SocketAddr;
@@ -22,21 +25,21 @@ use permguard_host::api::{Assurance, Composition, Effective, HostApi};
 use permguard_host::authz::Authorization;
 use permguard_host::identity::{Identity, Suite, directories};
 use permguard_host::keys::FileKeyProvider;
-use permguard_host::keys::ring::{DATA_ATTEST, HOST_OPERATIONS, Policy, Ring};
+use permguard_host::keys::ring::testing::DATA_ATTEST;
+use permguard_host::keys::ring::{HOST_OPERATIONS, Policy, Ring};
 use permguard_host::membership::appraisal::{
     Appraisal, Appraised, Policy as AppraisalPolicy, Verifier, Verifiers,
 };
-use permguard_host::membership::record::HostRef;
-use permguard_host::membership::record::{Role, TaskType};
+use permguard_host::membership::record::{Role, SpaceRef, TaskType};
 use permguard_host::membership::{Capabilities, Store};
 use permguard_host::session::Context;
-use permguard_host::session::peers::Peers;
+use permguard_host::spaces::{PlaneId, Space};
 use permguard_host::storage::volume::Volume;
 use permguard_host::time::TimeGuard;
 use permguard_transport::Surface;
 use serde_json::Value;
 
-const ADMIN: &str = "sa:admin";
+const ADMIN: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/admin";
 const SERVED: PeerSessionsReport = PeerSessionsReport {
     served: true,
     reason: None,
@@ -106,22 +109,40 @@ struct MutualTlsAdmin;
 impl permguard_core::authz::Authenticator for MutualTlsAdmin {
     fn authenticate(
         &self,
-        peer: Option<&permguard_core::PeerIdentity>,
-        _bearer: Option<&str>,
+        presented: &permguard_core::authz::Presented<'_>,
     ) -> Result<permguard_core::authz::Actor, permguard_core::AccessDenial> {
-        use permguard_core::authz::{Actor, ActorContext, TokenGrant, TokenScope};
-        let scope = |operations: &[&str], resource: &str| TokenScope {
-            operations: operations.iter().map(|op| (*op).to_owned()).collect(),
+        let peer = presented.peer;
+        use permguard_core::authz::{Actor, ActorContext, AuthorizationDetail, TokenGrant};
+        let scope = |operations: &[&str], resource: &str| AuthorizationDetail {
+            actions: operations.iter().map(|op| (*op).to_owned()).collect(),
             selector: Selector::under(Resource::parse(resource).expect("a resource")),
         };
         Ok(match peer {
             Some(_) => Actor::Authenticated(ActorContext::of_token(
-                Principal::new(ADMIN).expect("the administrator principal"),
+                Principal::of_subject("https://authority.test", ADMIN)
+                    .expect("the administrator principal"),
                 TokenGrant {
-                    scopes: vec![
+                    tenant: None,
+                    expires_at: u64::MAX,
+                    degraded: false,
+                    // A token for the Host: what a call about the Host's own asks.
+                    audience: "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
+                    confirmation: permguard_core::authz::Confirmation::Bearer,
+                    details: vec![
                         scope(operations::ALL, "host"),
                         scope(&[operations::STREAMS_READ], "plane/data"),
                         scope(&[operations::GC_MANAGE], "plane/control"),
+                        // A membership-manager's grants, and their reading on the space's
+                        // selector (Grants and delegation).
+                        scope(
+                            &[
+                                operations::MEMBERS_GRANT,
+                                operations::MEMBERS_APPROVE,
+                                operations::MEMBERS_REVOKE,
+                                operations::MEMBERSHIP_READ,
+                            ],
+                            "plane/data",
+                        ),
                     ],
                     jti: "0198f2aa-0000-7000-8000-0000000000ad".to_owned(),
                     list_uri: "https://authority.example/authority/v1/status-lists/l".to_owned(),
@@ -152,7 +173,7 @@ struct GoldenVerifier;
 impl Verifier for GoldenVerifier {
     fn appraise(
         &self,
-        _member: &HostRef,
+        _member: &SpaceRef,
         _nonce: &[u8; 32],
         evidence: &[u8],
         now: u64,
@@ -185,19 +206,61 @@ fn golden_appraisal() -> Appraisal {
 
 #[derive(Clone)]
 struct Endpoint {
+    /// The Operations API.
     address: SocketAddr,
+    /// The Peer API: where its Control Plane's members reach it, `https://localhost:<port>`.
+    peer: String,
     host_id: String,
     fingerprint: String,
+    /// The Control Plane it runs, and the registrations that Control Plane holds.
+    control: permguard_core::identifier::Identifier,
+    registrations: Arc<permguard_host::membership::registration::control::ControlRegistrations>,
+    /// Its facade and the Data Plane it runs: what its join at start asks.
+    api: Arc<HostApi>,
+    data: permguard_host::spaces::PlaneId,
 }
 
+impl Endpoint {
+    /// The join this Host makes at start, as `permguard-runtime`'s driver asks it: one membership
+    /// under each grant of the Control Plane its Data Plane follows.
+    fn join(&self) -> Vec<permguard_host::api::members::MemberView> {
+        let (api, data) = (Arc::clone(&self.api), self.data);
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a runtime")
+                .block_on(api.join_followed(data))
+                .expect("joined")
+        })
+        .join()
+        .expect("the join answers")
+    }
+}
+
+/// The Control Plane a member Host's Data Plane follows: where, which, and the registrations it
+/// keeps, where the member registers before any session.
+struct Follows {
+    url: String,
+    control: permguard_core::identifier::Identifier,
+    registrations: Arc<permguard_host::membership::registration::control::ControlRegistrations>,
+}
+
+/// A Host on its own runtime: its Operations API over `certificate`, its Control Plane `stem`
+/// served on its Peer API by the Control Plane's attestation under `trusted`'s CA, its Data Plane
+/// following `follows` when given, registered there before any session.
 fn launch_host(
     root: PathBuf,
     certificate: PathBuf,
     key: PathBuf,
-    authority: PathBuf,
     role: Role,
+    trusted: &Arc<members::Trusted>,
+    stem: &str,
+    follows: Option<Follows>,
 ) -> Endpoint {
     let (ready, started) = std::sync::mpsc::channel();
+    let trusted = Arc::clone(trusted);
+    let stem = stem.to_owned();
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -266,14 +329,22 @@ fn launch_host(
                 ring.maintain().expect("the first key");
                 ring
             };
-            let rings = vec![open_ring(HOST_OPERATIONS), open_ring(DATA_ATTEST)];
+            // The Control Plane space's `control.attest` beside them, which every session's proof
+            // presents.
+            let rings = vec![
+                open_ring(HOST_OPERATIONS),
+                open_ring(DATA_ATTEST),
+                open_ring(permguard_host::keys::ring::testing::CONTROL_ATTEST),
+            ];
+            let data_ring = Arc::clone(&rings[1]);
             audit.seal_with(Arc::clone(&rings[0])
                 as Arc<dyn permguard_host::audit::checkpoint::CheckpointSigner>);
             let keys = Arc::new(permguard_host::keys::registry::Registry::new(
                 Some(Arc::clone(&identity)),
                 rings,
             ));
-            let members = Store::open(&volume).expect("the membership store opens");
+            let members = Store::open(&volume, permguard_host::membership::sides::testing::SPACE)
+                .expect("the membership store opens");
             let capabilities = Capabilities::default().declare(TaskType::DecisionsShip, role);
             let tasks = Arc::new(permguard_host::membership::task::Tasks {
                 handlers: permguard_host::membership::task::TaskHandlers::default()
@@ -281,25 +352,35 @@ fn launch_host(
                     .expect("the task handler registers"),
                 ..permguard_host::membership::task::Tasks::default()
             });
-            let peers = Arc::new(Peers::new(
-                Arc::new(
-                    permguard_host::session::peers::files::FileSeen::open(&volume)
-                        .expect("the peers open"),
-                ),
-                &[],
-            ));
-            peers.with_source(
-                Arc::clone(&members) as Arc<dyn permguard_host::session::peers::PinSource>
+            // The Host's spaces and their attestations under the test Authority Plane's CA.
+            let control = Space::new(
+                permguard_host::keys::ring::testing::CONTROL_SPACE,
+                members::control_plane(&stem),
+            )
+            .expect("a space");
+            let data = Space::new(
+                PlaneId::from_bytes(identity.host_id()),
+                members::data_plane(&stem),
+            )
+            .expect("a space");
+            let attestations = root.join("attestation");
+            let host_attestation = trusted.attest(
+                &attestations,
+                "host",
+                &members::host_identifier(&identity),
+                false,
             );
-            let context = Context {
-                identity: Arc::clone(&identity),
-                peers,
-                time: Arc::clone(&time),
-                declared_assurance: AssuranceProfile::Production,
-                audit: None,
-                metrics: permguard_core::Metrics::none(),
-                service: Some(Arc::new(
-                    permguard_host::membership::service::Coordinating {
+            let control_attestation =
+                trusted.attest(&attestations, "control", control.identifier(), true);
+            let data_attestation = trusted.attest(&attestations, "data", data.identifier(), false);
+            let (coordinating, registrations) = members::coordinating(
+                &trusted,
+                members::Coordinator {
+                    volume: &volume,
+                    space: &control,
+                    attestation: &control_attestation,
+                    service: Arc::new(permguard_host::membership::service::Coordinating {
+                        space: control.clone(),
                         store: Arc::clone(&members),
                         mutations: Arc::clone(&mutations) as _,
                         identity: Arc::clone(&identity),
@@ -307,18 +388,17 @@ fn launch_host(
                         capabilities: capabilities.clone(),
                         time: Arc::clone(&time),
                         tasks: Arc::clone(&tasks),
-                    },
-                )),
-            };
-            let settings = TlsSettings::new(&certificate, &key).with_client_ca(&authority);
-            let connector = permguard_server::host_api::peer::member_client(Some(&settings))
-                .expect("the peer client builds")
-                .map(|tls| {
-                    Arc::new(permguard_server::host_api::peer::PeerConnector::new(
-                        context.clone(),
-                        tls,
-                    )) as Arc<dyn permguard_host::membership::member::Connector>
-                });
+                    }),
+                    sessions: Arc::clone(&tasks.live)
+                        as Arc<dyn permguard_host::membership::registration::registrar::Sessions>,
+                    mutations: Arc::clone(&mutations),
+                    time: Arc::clone(&time),
+                },
+            );
+            let connector = Arc::new(trusted.connector(&host_attestation, &data_attestation))
+                as Arc<dyn permguard_host::membership::member::Connector>;
+            let settings = TlsSettings::new(&certificate, &key)
+                .with_client_auth(permguard_core::ClientAuth::Attestation);
             let api = Arc::new(
                 HostApi::new(Composition {
                     authorization: Arc::new(Authorization::closed()),
@@ -351,32 +431,60 @@ fn launch_host(
                     trail: "test".to_owned(),
                     mutations: Some(Arc::clone(&mutations) as _),
                     identity: Some(Arc::clone(&identity)),
-                    time,
+                    time: Arc::clone(&time),
                     peer_sessions: PeerSessions {
                         report: SERVED,
-                        context: Some(context),
+                        context: Some(Context {
+                            time,
+                            audit: None,
+                            metrics: permguard_core::Metrics::none(),
+                        }),
+                        spaces: vec![coordinating],
                     },
                     listeners: Vec::new(),
                     audit: Some(audit),
-                    memberships: Some(Arc::new(permguard_host::api::members::MembershipService {
+                    memberships: vec![Arc::new(permguard_host::api::members::MembershipService {
+                        space: data.clone(),
+                        control: follows.as_ref().map(|follows| {
+                            permguard_core::planes::settings::FollowedControl {
+                                url: follows.url.clone(),
+                                identifier: follows.control.clone(),
+                            }
+                        }),
                         store: members,
                         capabilities,
-                        connector,
+                        connector: Some(connector),
                         appraisal: golden_appraisal(),
                         live: Arc::clone(&tasks.live),
-                        streams: None,
                         shipping: None,
                         importing: None,
-                    })),
+                    })],
                 })
                 .with_streams(Arc::new(FixedStreams))
+                // The spaces whose sets this Host holds.
+                .with_spaces(permguard_host::keys::ring::testing::spaces())
+                // The Host's own attestation (`host attestation show`): its listener's certificate.
+                .with_attestations(vec![permguard_host::attestation::SpaceAttestation {
+                    space: None,
+                    identifier: permguard_core::identifier::Identifier::parse(&format!(
+                        "permguard://localhost/global/local/host/{}",
+                        identity.host_id_text()
+                    ))
+                    .expect("the Host's identifier"),
+                    source: permguard_host::attestation::Source::Files {
+                        certificate: certificate.clone(),
+                        key: permguard_host::attestation::KeyAt::File(key.clone()),
+                    },
+                }])
                 // The application-consistent backups (TC-3).
                 .with_backups(
-                    Arc::new(
-                        permguard_host::operations::backup::Backups::open(&volume)
-                            .expect("the backups open"),
-                    ),
-                    Arc::clone(&mutations),
+                    Arc::new(permguard_host::operations::backup::OnVolume::new(
+                        Arc::new(
+                            permguard_host::operations::backup::Backups::open(&volume)
+                                .expect("the backups open"),
+                        ),
+                        Arc::clone(&mutations),
+                    )),
                     None,
                     None,
                 ),
@@ -386,33 +494,72 @@ fn launch_host(
                 .provide(
                     permguard_host::gc::OBJECTS,
                     "control",
+                    None,
                     Arc::new(Sweep) as Arc<dyn permguard_host::gc::GcJob>,
                 )
                 .expect("the sweep is provided");
             let surface = Surface::listener(
                 "host-api",
                 "127.0.0.1:0",
-                permguard_server::host_api::routes(api, Disclosure::Full),
+                permguard_server::host_api::routes(Arc::clone(&api), Disclosure::Full),
             )
             .tls(Some(&settings))
             .authenticator(Some(Arc::new(MutualTlsAdmin)))
-            .streaming([permguard_server::host_api::peer::channel_path()])
             .start()
             .await
             .expect("the Host listener binds");
+            // The Peer API, apart from the Operations API (`req1-iam-community.md` APIs): the
+            // Control Plane's attestation shown, every call under its caller's token.
+            let peer = members::peer_api(
+                Arc::clone(&api),
+                &trusted,
+                &control_attestation,
+                "127.0.0.1:0",
+            )
+            .await;
+            // A Data Plane registers at the Control Plane it follows before any session.
+            if let Some(follows) = &follows {
+                members::register(
+                    &follows.registrations,
+                    &identity,
+                    &data,
+                    &data_attestation,
+                    &data_ring,
+                )
+                .expect("registered");
+            }
             ready
                 .send(Endpoint {
                     address: surface.address(),
+                    peer: format!("https://localhost:{}", peer.address().port()),
                     host_id: identity.host_id_text(),
                     fingerprint: identity.first_fingerprint().to_owned(),
+                    control: control.identifier().clone(),
+                    registrations,
+                    api: Arc::clone(&api),
+                    data: data.plane_id(),
                 })
                 .expect("the test waits");
             std::future::pending::<()>().await;
+            drop(peer);
             drop(surface);
             drop(volume);
         });
     });
     started.recv().expect("the Host listener starts")
+}
+
+/// A Host that follows no Control Plane, under a test Authority Plane of its own.
+fn launch_alone(root: PathBuf, certificate: PathBuf, key: PathBuf) -> Endpoint {
+    launch_host(
+        root,
+        certificate,
+        key,
+        Role::Coordinator,
+        &members::Trusted::new(),
+        "alone",
+        None,
+    )
 }
 
 struct OperatorTls {
@@ -461,38 +608,14 @@ fn call(workdir: &Path, endpoint: &str, tls: &OperatorTls, args: &[String]) -> V
     serde_json::from_slice(&output.stdout).expect("the CLI answers JSON")
 }
 
-fn call_local(workdir: &Path, args: &[String]) -> Value {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_permguard"));
-    for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("PERMGUARD_") {
-            command.env_remove(name);
-        }
-    }
-    let output = command
-        .current_dir(workdir)
-        .env("PERMGUARD_CONFIG", workdir.join("cli-config.yml"))
-        .args(["-o", "json", "-w"])
-        .arg(workdir)
-        .args(args)
-        .output()
-        .expect("the local CLI runs");
-    assert!(
-        output.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).expect("the local CLI answers JSON")
-}
-
 fn words(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_owned()).collect()
 }
 
 fn revision(value: &Value) -> String {
-    value["receipt"]["revision"]
+    value["answer"]["revision"]
         .as_u64()
-        .expect("a receipt revision")
+        .expect("the revision the change answered")
         .to_string()
 }
 
@@ -508,28 +631,39 @@ fn lifecycle(scheme: &str) {
     };
     let (coordinator_certificate, coordinator_key) = pki.issue("coordinator", "127.0.0.1");
     let (member_certificate, member_key) = pki.issue("member", "127.0.0.1");
+    // One test Authority Plane for both Hosts: the coordinator's Control Plane attested under its
+    // CA, the member's Data Plane following it.
+    let trusted = members::Trusted::new();
     let coordinator = launch_host(
         root.join("coordinator"),
         coordinator_certificate,
         coordinator_key,
-        authority.clone(),
         Role::Coordinator,
+        &trusted,
+        "coordinator",
+        None,
     );
     let member = launch_host(
         root.join("member"),
         member_certificate,
         member_key,
-        authority,
         Role::Member,
+        &trusted,
+        "member",
+        Some(Follows {
+            url: coordinator.peer.clone(),
+            control: coordinator.control.clone(),
+            registrations: Arc::clone(&coordinator.registrations),
+        }),
     );
     let coordinator_endpoint = format!("{scheme}://127.0.0.1:{}", coordinator.address.port());
     let member_endpoint = format!("{scheme}://127.0.0.1:{}", member.address.port());
-    let coordinator_peer = format!("https://127.0.0.1:{}", coordinator.address.port());
+    let coordinator_peer = coordinator.peer.clone();
+    let control = coordinator.control.to_string();
 
-    // The public document alone is not the answer: the member Host initiates a fresh
-    // connection-bound proof. Its administrative request rides each scheme in this fixture,
-    // while the peer channel is always canonical HTTPS. Completing it sends no enrollment Task
-    // frame and therefore creates no pending membership.
+    // The public document alone is not the answer: the member Host opens a `prove` session with
+    // its own token, and the Control Plane's attestation and first-contact proof name the
+    // identifier asked for. Completing it sends no enrollment and creates no pending membership.
     let proved = call(
         &root,
         &member_endpoint,
@@ -539,13 +673,32 @@ fn lifecycle(scheme: &str) {
             "identity",
             "verify",
             &coordinator_peer,
+            "--identifier",
+            &control,
             "--fingerprint",
             &coordinator.fingerprint,
         ]),
     );
+    assert_eq!(proved["identifier"], control.as_str());
     assert_eq!(proved["host_id"], coordinator.host_id);
-    assert_eq!(proved["fingerprint"], coordinator.fingerprint);
+    assert_eq!(proved["first_fingerprint"], coordinator.fingerprint);
     assert_eq!(proved["verified"], true);
+    // Another identifier at that address is never proved, whatever Host answers there.
+    let other = members::control_plane("elsewhere").to_string();
+    let refused = cli(
+        &root,
+        &member_endpoint,
+        &tls,
+        &words(&[
+            "host",
+            "identity",
+            "verify",
+            &coordinator_peer,
+            "--identifier",
+            &other,
+        ]),
+    );
+    assert_ne!(refused.status.code(), Some(0), "{refused:?}");
     let untouched = call(
         &root,
         &coordinator_endpoint,
@@ -585,175 +738,52 @@ fn lifecycle(scheme: &str) {
     )
     .expect("assurance result writes");
 
-    let invited = call(
+    // The grant on the coordinator's space: every Data Plane of the partition, the tasks of the
+    // file, approved by an operator.
+    let granted = call(
         &root,
         &coordinator_endpoint,
         &tls,
         &words(&[
             "host",
             "members",
-            "invite",
+            "grants",
+            "--space",
+            &control,
             "create",
+            "--prefix",
+            "permguard://localhost/global/local/data-plane/",
             "--selector",
             "plane/data/*",
             "--tasks",
             "tasks.json",
-            "--expect-fingerprint",
-            &member.fingerprint,
+            "--approval",
+            "manual",
             "--min-assurance",
             "production",
         ]),
     );
-    assert_eq!(invited["version"], 1);
-    assert_eq!(invited["coordinator"]["host_id"], coordinator.host_id);
-    assert_eq!(
-        invited["coordinator"]["address"],
-        coordinator_endpoint
-            .replace("grpcs://", "https://")
-            .as_str(),
-        "without a stated address, where this command reached the Host"
-    );
-    // TD-5: where the members reach the Host, stated when the operator came through another way.
-    let elsewhere = call(
-        &root,
-        &coordinator_endpoint,
-        &tls,
-        &words(&[
-            "host",
-            "members",
-            "invite",
-            "create",
-            "--selector",
-            "plane/data/*",
-            "--tasks",
-            "tasks.json",
-            "--coordinator-address",
-            "https://iam.internal:5444",
-        ]),
-    );
-    assert_eq!(
-        elsewhere["coordinator"]["address"],
-        "https://iam.internal:5444"
-    );
-    let listed_before = call(
-        &root,
-        &coordinator_endpoint,
-        &tls,
-        &words(&["host", "members", "invite", "list"]),
-    );
-    // BUG-0290: only `https://<host>:<port>` names a listener a member can join; anything else
-    // is a usage error before an invitation is created.
-    for address in [
-        "http://iam.internal:5444",
-        "https://iam.internal:5444/x?y#z",
-        "https://iam.internal:5444/path",
-        "https://user@iam.internal:5444",
-        "https://iam.internal",
-        "https://:5444",
-        "https://iam.internal:0",
-        "https://iam internal:5444",
-    ] {
-        let refused = cli(
-            &root,
-            &coordinator_endpoint,
-            &tls,
-            &words(&[
-                "host",
-                "members",
-                "invite",
-                "create",
-                "--selector",
-                "plane/data/*",
-                "--tasks",
-                "tasks.json",
-                "--coordinator-address",
-                address,
-            ]),
-        );
-        assert_eq!(refused.status.code(), Some(64), "{address}: {refused:?}");
-        let stderr = String::from_utf8_lossy(&refused.stderr);
-        assert!(
-            stderr.contains("--coordinator-address") && stderr.contains("https://<host>:<port>"),
-            "{address}: {stderr}"
-        );
-    }
-    assert_eq!(
-        call(
-            &root,
-            &coordinator_endpoint,
-            &tls,
-            &words(&["host", "members", "invite", "list"]),
-        ),
-        listed_before,
-        "nothing is created for an address no member could reach"
-    );
-    let token = invited["token"].as_str().expect("the one-time token");
+    assert_eq!(granted["answer"]["state"], "committed");
+    let grant_id = granted["grant"]["grant_id"].as_str().expect("a grant id");
     let listed = call(
         &root,
         &coordinator_endpoint,
         &tls,
-        &words(&["host", "members", "invite", "list"]),
+        &words(&["host", "members", "grants", "--space", &control, "list"]),
     );
-    assert!(
-        !listed.to_string().contains(token),
-        "the token is printed once"
-    );
+    assert_eq!(listed["grants"][0]["grant_id"], grant_id);
 
-    let handoff = root.join("invitation.json");
-    std::fs::write(
-        &handoff,
-        serde_json::to_vec_pretty(&invited).expect("handoff serializes"),
-    )
-    .expect("handoff writes");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&handoff, std::fs::Permissions::from_mode(0o600))
-            .expect("the handoff is private");
-    }
-    let peer_address = invited["coordinator"]["address"]
-        .as_str()
-        .expect("a coordinator address");
-    if scheme == "grpcs" {
-        let pinned = call_local(
-            &root,
-            &words(&[
-                "host",
-                "identity",
-                "pin",
-                "add",
-                peer_address,
-                "--host-id",
-                &coordinator.host_id,
-                "--fingerprint",
-                &coordinator.fingerprint,
-            ]),
-        );
-        assert_eq!(pinned["pins"][0]["host_id"], coordinator.host_id);
-    }
-    let mut join = words(&[
-        "--token-file",
-        "invitation.json",
-        "host",
-        "members",
-        "join",
-        peer_address,
-    ]);
-    if scheme == "https" {
-        join.extend([
-            "--pin-fingerprint".to_owned(),
-            coordinator.fingerprint.clone(),
-        ]);
-    }
-    let joined = call(&root, &member_endpoint, &tls, &join);
+    // The member's Host joins at start: nothing to run on its side.
+    let joined = member
+        .join()
+        .into_iter()
+        .find(|view| view.grant_id == grant_id)
+        .expect("a membership under the grant");
     assert_eq!(
-        (joined["status"].as_str(), joined["role"].as_str()),
-        (Some("pending"), Some("member"))
+        (joined.status.as_str(), joined.role.as_str()),
+        ("pending", "member")
     );
-    assert!(
-        !joined.to_string().contains(token),
-        "join never repeats the token"
-    );
+    let joined = serde_json::to_value(&joined).expect("a view");
     let id = joined["membership_id"].as_str().expect("a membership id");
     let pending = call(
         &root,
@@ -981,7 +1011,7 @@ fn the_cli_drives_a_two_host_membership_lifecycle_over_grpc() {
     lifecycle("grpcs");
 }
 
-/// One decision stream on `plane/data/zone/<Z>/ledger/<L>`, its prefix through 4 deleted
+/// One decision stream on `plane/data/tenant/<tenant>/profile/native/zone/<Z>/ledger/<L>`, its prefix through 4 deleted
 /// (WP-5.7b).
 struct FixedStreams;
 
@@ -1008,10 +1038,10 @@ impl permguard_host::api::streams::StreamReads for FixedStreams {
             version: 1,
             role: "producer".to_owned(),
             retention: "evidence".to_owned(),
-            ring: "data.attest".to_owned(),
+            ring: permguard_host::keys::ring::testing::DATA_ATTEST.to_owned(),
             task: Some("decisions.ship".to_owned()),
             resources: vec![permguard_host::api::streams::ResourceState {
-                resource: "plane/data/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003".to_owned(),
+                resource: "plane/data/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003".to_owned(),
                 state: "open".to_owned(),
             }],
         }])
@@ -1120,14 +1150,8 @@ fn the_stream_commands_answer_the_same_over_both_transports() {
         key: operator_key,
     };
     let (certificate, key) = pki.issue("host", "127.0.0.1");
-    let host = launch_host(
-        root.join("host"),
-        certificate,
-        key,
-        authority,
-        Role::Coordinator,
-    );
-    let resource = "plane/data/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003";
+    let host = launch_alone(root.join("host"), certificate, key);
+    let resource = "plane/data/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003";
     let mut answers: Vec<Vec<Value>> = Vec::new();
     for scheme in ["https", "grpcs"] {
         let endpoint = format!("{scheme}://127.0.0.1:{}", host.address.port());
@@ -1225,13 +1249,7 @@ fn the_host_operations_commands_answer_over_both_transports() {
         key: operator_key,
     };
     let (certificate, key) = pki.issue("host", "127.0.0.1");
-    let host = launch_host(
-        root.join("host"),
-        certificate,
-        key,
-        authority,
-        Role::Coordinator,
-    );
+    let host = launch_alone(root.join("host"), certificate, key);
     let mut configs = Vec::new();
     let mut refusals = Vec::new();
     let mut first_records = Vec::new();
@@ -1252,7 +1270,12 @@ fn the_host_operations_commands_answer_over_both_transports() {
             .filter_map(|ring| ring["ring"].as_str())
             .collect();
         assert!(names.contains(&"host.operations"), "{scheme}: {names:?}");
-        let ring = call(&["host", "keys", "show", "data.attest"]);
+        let ring = call(&[
+            "host",
+            "keys",
+            "show",
+            permguard_host::keys::ring::testing::DATA_ATTEST,
+        ]);
         let epoch = ring["epoch"].as_u64().expect("an epoch");
         let before: Vec<String> = ring["keys"]
             .as_array()
@@ -1266,7 +1289,7 @@ fn the_host_operations_commands_answer_over_both_transports() {
             "host",
             "keys",
             "rotate",
-            "data.attest",
+            permguard_host::keys::ring::testing::DATA_ATTEST,
             "--expected-epoch",
             &epoch.to_string(),
         ]);
@@ -1277,7 +1300,12 @@ fn the_host_operations_commands_answer_over_both_transports() {
         );
         // BUG-0439: `show` prints each key's state beside the published set, which carries
         // none: the successor prepublished, with when it falls due, beside the active key.
-        let shown = call(&["host", "keys", "show", "data.attest"]);
+        let shown = call(&[
+            "host",
+            "keys",
+            "show",
+            permguard_host::keys::ring::testing::DATA_ATTEST,
+        ]);
         let states = shown["states"]["keys"].as_array().expect("key states");
         let successor = states
             .iter()
@@ -1311,7 +1339,7 @@ fn the_host_operations_commands_answer_over_both_transports() {
             "keys",
             "revoke",
             "plan",
-            "data.attest",
+            permguard_host::keys::ring::testing::DATA_ATTEST,
             &retired,
             "--reason",
             "compromise",
@@ -1328,7 +1356,7 @@ fn the_host_operations_commands_answer_over_both_transports() {
                 "keys",
                 "revoke",
                 "plan",
-                "data.attest",
+                permguard_host::keys::ring::testing::DATA_ATTEST,
                 &retired,
                 "--reason",
                 "compromise",
@@ -1358,7 +1386,7 @@ fn the_host_operations_commands_answer_over_both_transports() {
             "keys",
             "revoke",
             "run",
-            "data.attest",
+            permguard_host::keys::ring::testing::DATA_ATTEST,
             "--confirm-file",
             plan_file.to_str().expect("UTF-8"),
         ]);
@@ -1579,13 +1607,7 @@ fn the_backup_commands_drive_a_snapshot_over_both_transports() {
     };
     let (certificate, key) = pki.issue("host", "127.0.0.1");
     let host_root = root.join("host");
-    let host = launch_host(
-        host_root.clone(),
-        certificate,
-        key,
-        authority,
-        Role::Coordinator,
-    );
+    let host = launch_alone(host_root.clone(), certificate, key);
     for scheme in ["https", "grpcs"] {
         let endpoint = format!("{scheme}://127.0.0.1:{}", host.address.port());
         let call = |args: &[&str]| call(&root, &endpoint, &tls, &words(args));
@@ -1805,13 +1827,7 @@ fn the_object_sweep_is_planned_and_run_over_both_transports() {
         key: operator_key,
     };
     let (certificate, key) = pki.issue("host", "127.0.0.1");
-    let host = launch_host(
-        root.join("host"),
-        certificate,
-        key,
-        authority,
-        Role::Coordinator,
-    );
+    let host = launch_alone(root.join("host"), certificate, key);
     let mut runs = Vec::new();
     let mut plans: Vec<Value> = Vec::new();
     for scheme in ["https", "grpcs"] {
@@ -1827,7 +1843,7 @@ fn the_object_sweep_is_planned_and_run_over_both_transports() {
                     "--ledger",
                     "0198f3bb-0000-7000-8000-000000000003",
                 ],
-                "plane/control/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003",
+                "plane/control/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003",
             ),
         ] {
             let file = root.join(format!("{scheme}-{}-gc.plan", args.len()));
@@ -1895,7 +1911,8 @@ fn the_object_sweep_is_planned_and_run_over_both_transports() {
         ]);
         let before = SWEEPS_RUN.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(
-            planned["resource"], "plane/control/zone/0198f3bb-0000-7000-8000-000000000002",
+            planned["resource"],
+            "plane/control/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002",
             "{scheme}"
         );
         assert_eq!(planned["approvals_required"], 0, "{scheme}");
@@ -1922,12 +1939,12 @@ fn the_object_sweep_is_planned_and_run_over_both_transports() {
         );
         assert_eq!(
             report["resumes_at"],
-            "plane/control/zone/0198f3bb-0000-7000-8000-000000000002/ledger/l9",
+            "plane/control/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/l9",
             "{scheme}"
         );
         assert_eq!(
             report["skipped"][0],
-            "plane/control/zone/0198f3bb-0000-7000-8000-000000000002/ledger/l2: unreadable"
+            "plane/control/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/l2: unreadable"
         );
         let mut plan = planned.clone();
         for minted in ["receipt", "plan_id", "plan_digest", "expires"] {
@@ -2044,13 +2061,7 @@ fn the_evidence_anchors_answer_over_both_transports() {
         key: operator_key,
     };
     let (certificate, key) = pki.issue("host", "127.0.0.1");
-    let host = launch_host(
-        root.join("host"),
-        certificate,
-        key,
-        authority,
-        Role::Coordinator,
-    );
+    let host = launch_alone(root.join("host"), certificate, key);
     let mut answers = Vec::new();
     for scheme in ["https", "grpcs"] {
         let endpoint = format!("{scheme}://127.0.0.1:{}", host.address.port());
@@ -2067,7 +2078,7 @@ fn the_evidence_anchors_answer_over_both_transports() {
         );
         assert_eq!(
             anchors["resource"],
-            "plane/data/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003",
+            "plane/data/tenant/application/profile/native/zone/0198f3bb-0000-7000-8000-000000000002/ledger/0198f3bb-0000-7000-8000-000000000003",
             "{scheme}"
         );
         let decisions = &anchors["streams"][0];
@@ -2157,16 +2168,32 @@ fn the_identity_and_bootstrap_commands_answer_over_both_transports() {
         key: operator_key,
     };
     let (certificate, key) = pki.issue("host", "127.0.0.1");
-    let host = launch_host(
-        root.join("host"),
-        certificate,
-        key,
-        authority,
-        Role::Coordinator,
-    );
+    let host = launch_alone(root.join("host"), certificate, key);
     for scheme in ["https", "grpcs"] {
         let endpoint = format!("{scheme}://127.0.0.1:{}", host.address.port());
         let call = |args: &[&str]| call(&root, &endpoint, &tls, &words(args));
+        // Each space's attestation, the Host's first (`req1-iam-community.md` Run a Plane with its
+        // attestation): its identifier, its source, its authority, its expiry and `x5t#S256`.
+        let attested = call(&["host", "attestation", "show"]);
+        let host_attestation = &attested["attestations"][0];
+        assert_eq!(host_attestation["space"], "host", "{scheme}: {attested}");
+        assert_eq!(
+            host_attestation["identifier"],
+            format!("permguard://localhost/global/local/host/{}", host.host_id),
+            "{scheme}"
+        );
+        assert_eq!(
+            (&host_attestation["source"], &host_attestation["key"]),
+            (&serde_json::json!("files"), &serde_json::json!("file")),
+            "{scheme}"
+        );
+        assert!(
+            host_attestation["x5t_s256"]
+                .as_str()
+                .is_some_and(|x5t| x5t.len() == 43),
+            "{scheme}: {attested}"
+        );
+        assert!(host_attestation["expires"].is_string(), "{scheme}");
         // The identity rotates to its next epoch online; a rotation from a stale epoch is refused.
         let shown = call(&["host", "identity", "show"]);
         let epoch = shown["epoch"].as_u64().expect("an epoch");

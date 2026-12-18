@@ -71,6 +71,30 @@ builds:
     prebuilt:
       path: prebuilt/{{ .Os }}_{{ .Arch }}/permguard-authority-plane
 
+  - id: permguard_platform_plane
+    builder: prebuilt
+    binary: permguard-platform-plane
+    goos: *cross_goos
+    goarch: *cross_goarch
+    prebuilt:
+      path: prebuilt/{{ .Os }}_{{ .Arch }}/permguard-platform-plane
+
+  - id: permguard_audit_plane
+    builder: prebuilt
+    binary: permguard-audit-plane
+    goos: *cross_goos
+    goarch: *cross_goarch
+    prebuilt:
+      path: prebuilt/{{ .Os }}_{{ .Arch }}/permguard-audit-plane
+
+  - id: permguard_inventory_plane
+    builder: prebuilt
+    binary: permguard-inventory-plane
+    goos: *cross_goos
+    goarch: *cross_goarch
+    prebuilt:
+      path: prebuilt/{{ .Os }}_{{ .Arch }}/permguard-inventory-plane
+
   # The Apple binaries are not cross-compiled: they are built on macOS, by the `macos-binaries` job,
   # and imported here.
   #
@@ -119,6 +143,30 @@ builds:
     goarch: [amd64, arm64]
     prebuilt:
       path: prebuilt/{{ .Os }}_{{ .Arch }}/permguard-authority-plane
+
+  - id: permguard_platform_plane_darwin
+    builder: prebuilt
+    binary: permguard-platform-plane
+    goos: [darwin]
+    goarch: [amd64, arm64]
+    prebuilt:
+      path: prebuilt/{{ .Os }}_{{ .Arch }}/permguard-platform-plane
+
+  - id: permguard_audit_plane_darwin
+    builder: prebuilt
+    binary: permguard-audit-plane
+    goos: [darwin]
+    goarch: [amd64, arm64]
+    prebuilt:
+      path: prebuilt/{{ .Os }}_{{ .Arch }}/permguard-audit-plane
+
+  - id: permguard_inventory_plane_darwin
+    builder: prebuilt
+    binary: permguard-inventory-plane
+    goos: [darwin]
+    goarch: [amd64, arm64]
+    prebuilt:
+      path: prebuilt/{{ .Os }}_{{ .Arch }}/permguard-inventory-plane
 
 checksum:
   name_template: "checksums.txt"
@@ -177,6 +225,30 @@ archives:
     ids: ["permguard_authority_plane", "permguard_authority_plane_darwin"]
     name_template: >-
       permguard_authority_plane_{{- title .Os }}_{{- if eq .Arch "amd64" }}x86_64{{- else if eq .Arch "386" }}i386{{- else }}{{ .Arch }}{{ end }}{{- if .Arm }}v{{ .Arm }}{{ end }}
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+  - formats: [tar.gz]
+    id: permguard_platform_plane
+    ids: ["permguard_platform_plane", "permguard_platform_plane_darwin"]
+    name_template: >-
+      permguard_platform_plane_{{- title .Os }}_{{- if eq .Arch "amd64" }}x86_64{{- else if eq .Arch "386" }}i386{{- else }}{{ .Arch }}{{ end }}{{- if .Arm }}v{{ .Arm }}{{ end }}
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+  - formats: [tar.gz]
+    id: permguard_audit_plane
+    ids: ["permguard_audit_plane", "permguard_audit_plane_darwin"]
+    name_template: >-
+      permguard_audit_plane_{{- title .Os }}_{{- if eq .Arch "amd64" }}x86_64{{- else if eq .Arch "386" }}i386{{- else }}{{ .Arch }}{{ end }}{{- if .Arm }}v{{ .Arm }}{{ end }}
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+  - formats: [tar.gz]
+    id: permguard_inventory_plane
+    ids: ["permguard_inventory_plane", "permguard_inventory_plane_darwin"]
+    name_template: >-
+      permguard_inventory_plane_{{- title .Os }}_{{- if eq .Arch "amd64" }}x86_64{{- else if eq .Arch "386" }}i386{{- else }}{{ .Arch }}{{ end }}{{- if .Arm }}v{{ .Arm }}{{ end }}
     format_overrides:
       - goos: windows
         formats: [zip]
@@ -344,6 +416,84 @@ dockers_v2:
       BINARY_NAME: permguard-authority-plane
     labels:
       org.opencontainers.image.title: "permguard-authority-plane"
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.source: "github.com/permguard/permguard"
+
+  # The Platform Plane (`req1-iam-community.md` Platform Plane): the partition's entry point for discovery: it names the Authority, Audit and Inventory Plane from its configuration and publishes them read only; one per partition.
+  - id: permguard_platform_plane_image
+    dockerfile: ./docker/release/platform-plane.Dockerfile
+    ids:
+      - permguard_platform_plane
+    extra_files:
+      - LICENSE
+      - docker/rootfs
+    images:
+      - "ghcr.io/permguard/permguard/platform-plane"
+      - "permguard/platform-plane"
+    tags:
+      - "{{ .Version }}"
+      - "latest"
+      - "{{ .Major }}.{{ .Minor }}"
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    build_args:
+      BINARY_NAME: permguard-platform-plane
+    labels:
+      org.opencontainers.image.title: "permguard-platform-plane"
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.source: "github.com/permguard/permguard"
+
+  # The Audit Plane (`req1-iam-community.md` Audit Plane): where every Host of the partition ships its audit trails, and readers read them by tenant; one per partition.
+  - id: permguard_audit_plane_image
+    dockerfile: ./docker/release/audit-plane.Dockerfile
+    ids:
+      - permguard_audit_plane
+    extra_files:
+      - LICENSE
+      - docker/rootfs
+    images:
+      - "ghcr.io/permguard/permguard/audit-plane"
+      - "permguard/audit-plane"
+    tags:
+      - "{{ .Version }}"
+      - "latest"
+      - "{{ .Major }}.{{ .Minor }}"
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    build_args:
+      BINARY_NAME: permguard-audit-plane
+    labels:
+      org.opencontainers.image.title: "permguard-audit-plane"
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.source: "github.com/permguard/permguard"
+
+  # The Inventory Plane (`req1-iam-community.md` Inventory Plane): where every Host of the partition reports what it runs, and administrators read the topology; one per partition.
+  - id: permguard_inventory_plane_image
+    dockerfile: ./docker/release/inventory-plane.Dockerfile
+    ids:
+      - permguard_inventory_plane
+    extra_files:
+      - LICENSE
+      - docker/rootfs
+    images:
+      - "ghcr.io/permguard/permguard/inventory-plane"
+      - "permguard/inventory-plane"
+    tags:
+      - "{{ .Version }}"
+      - "latest"
+      - "{{ .Major }}.{{ .Minor }}"
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    build_args:
+      BINARY_NAME: permguard-inventory-plane
+    labels:
+      org.opencontainers.image.title: "permguard-inventory-plane"
       org.opencontainers.image.version: "{{ .Version }}"
       org.opencontainers.image.revision: "{{ .FullCommit }}"
       org.opencontainers.image.source: "github.com/permguard/permguard"

@@ -19,10 +19,12 @@ use std::sync::Arc;
 
 /// A canned HTTP/1.1 answerer: method+path → (status, body), the query left out of the match.
 /// Unknown paths answer 404 with the structured refusal shape. Every request is kept, as
-/// `METHOD target body`, for a test that asserts what the CLI sent.
+/// `METHOD target body`, for a test that asserts what the CLI sent, and its `Idempotency-Key`
+/// beside it, `None` when it sent none.
 struct Stub {
     address: String,
     requests: Arc<std::sync::Mutex<Vec<String>>>,
+    keys: Arc<std::sync::Mutex<Vec<Option<String>>>>,
     _server: std::thread::JoinHandle<()>,
 }
 
@@ -35,17 +37,36 @@ fn serve(routes: HashMap<(&'static str, &'static str), (u16, String)>) -> Stub {
 }
 
 fn serve_owned(routes: HashMap<(String, String), (u16, String)>) -> Stub {
+    serve_sequenced(
+        routes
+            .into_iter()
+            .map(|(route, answer)| (route, vec![answer]))
+            .collect(),
+    )
+}
+
+/// A stub whose routes answer in turn: the n-th request of a route gets its n-th answer, the last
+/// one again once they are used up.
+fn serve_sequenced(routes: HashMap<(String, String), Vec<(u16, String)>>) -> Stub {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port is free");
     let address = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let routes = Arc::new(routes);
+    let routes = Arc::new(std::sync::Mutex::new(
+        routes
+            .into_iter()
+            .map(|(route, answers)| (route, (0usize, answers)))
+            .collect::<HashMap<_, _>>(),
+    ));
     let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
     let kept = Arc::clone(&requests);
+    let keys = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kept_keys = Arc::clone(&keys);
 
     let server = std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
             let routes = Arc::clone(&routes);
             let kept = Arc::clone(&kept);
+            let kept_keys = Arc::clone(&kept_keys);
             std::thread::spawn(move || {
                 // One exchange per connection: the client sends
                 // `Connection: close` and reads to EOF, so the stub answers
@@ -62,6 +83,7 @@ fn serve_owned(routes: HashMap<(String, String), (u16, String)>) -> Stub {
 
                     // Drain headers; honour a body via content-length.
                     let mut length = 0usize;
+                    let mut key = None;
                     loop {
                         let mut header = String::new();
                         if reader.read_line(&mut header).unwrap_or(0) == 0 {
@@ -70,6 +92,11 @@ fn serve_owned(routes: HashMap<(String, String), (u16, String)>) -> Stub {
                         let header = header.trim();
                         if header.is_empty() {
                             break;
+                        }
+                        if let Some((name, value)) = header.split_once(':')
+                            && name.eq_ignore_ascii_case("idempotency-key")
+                        {
+                            key = Some(value.trim().to_owned());
                         }
                         if let Some(value) = header
                             .to_ascii_lowercase()
@@ -89,15 +116,22 @@ fn serve_owned(routes: HashMap<(String, String), (u16, String)>) -> Stub {
                         "{method} {path} {}",
                         String::from_utf8_lossy(&body)
                     ));
+                    kept_keys.lock().expect("the log").push(key);
                     let route = path.split('?').next().unwrap_or_default().to_owned();
                     let (status, answer) = routes
-                        .get(&(method.clone(), route))
-                        .cloned()
+                        .lock()
+                        .expect("the routes")
+                        .get_mut(&(method.clone(), route))
+                        .map(|(taken, answers)| {
+                            let answer = answers[(*taken).min(answers.len() - 1)].clone();
+                            *taken += 1;
+                            answer
+                        })
                         .unwrap_or((
-                        404,
-                        r#"{"class":"not_found","code":"not_found","message":"nothing answers"}"#
-                            .to_owned(),
-                    ));
+                            404,
+                            r#"{"class":"not_found","code":"not_found","message":"nothing answers"}"#
+                                .to_owned(),
+                        ));
                     let response = format!(
                         "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n\
                          content-length: {}\r\nconnection: close\r\n\r\n{answer}",
@@ -113,6 +147,7 @@ fn serve_owned(routes: HashMap<(String, String), (u16, String)>) -> Stub {
     Stub {
         address,
         requests,
+        keys,
         _server: server,
     }
 }
@@ -135,6 +170,16 @@ fn run(workdir: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("PERMGUARD_CONFIG", workdir.join("cli-config.yml"))
         .env("NO_COLOR", "1")
+        // The Planes every command toward one names, by identifier (`req1-iam-community.md` CLI):
+        // the development ones; each test reaches them at the endpoint it gives.
+        .env(
+            "PERMGUARD_CONTROL_PLANE",
+            "permguard://localhost/global/local/control-plane/local",
+        )
+        .env(
+            "PERMGUARD_DATA_PLANE",
+            "permguard://localhost/global/local/data-plane/local",
+        )
         .output()
         .expect("the binary runs")
 }
@@ -147,8 +192,17 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+/// What a change of a zone answers (Management APIs): how far it went, and the zone.
+fn zone_answer(zone: &str) -> String {
+    format!(
+        r#"{{"answer":{{"operation_id":"op-1","state":"committed","revision":1,"tokens_revoked":0,"propagation":"complete","witnessed":false}},"zone":{zone}}}"#
+    )
+}
+
 fn zone_json(id: &str, name: &str) -> String {
-    format!(r#"{{"id":"{id}","name":"{name}","created_at":1,"updated_at":1,"revision":1}}"#)
+    format!(
+        r#"{{"id":"{id}","name":"{name}","tenant":"application","created_at":1,"updated_at":1,"revision":1}}"#
+    )
 }
 
 #[test]
@@ -159,7 +213,7 @@ fn zones_commands_speak_to_a_server_end_to_end() {
         (
             200,
             format!(
-                "[{},{}]",
+                r#"{{"zones":[{},{}],"next_page_token":""}}"#,
                 zone_json("z-1", "acme"),
                 zone_json("z-2", "beta")
             ),
@@ -167,7 +221,7 @@ fn zones_commands_speak_to_a_server_end_to_end() {
     );
     routes.insert(
         ("POST", "/catalog/v1/zones"),
-        (200, zone_json("z-3", "gamma")),
+        (200, zone_answer(&zone_json("z-3", "gamma"))),
     );
     routes.insert(
         ("GET", "/catalog/v1/zones/acme"),
@@ -176,7 +230,7 @@ fn zones_commands_speak_to_a_server_end_to_end() {
     // Read by name, changed by the id read (BUG-0146).
     routes.insert(
         ("PATCH", "/catalog/v1/zones/z-1"),
-        (200, zone_json("z-1", "renamed")),
+        (200, zone_answer(&zone_json("z-1", "renamed"))),
     );
     routes.insert(
         ("GET", "/catalog/v1/zones/z-2"),
@@ -184,7 +238,7 @@ fn zones_commands_speak_to_a_server_end_to_end() {
     );
     routes.insert(
         ("DELETE", "/catalog/v1/zones/z-2"),
-        (200, zone_json("z-2", "beta")),
+        (200, zone_answer(&zone_json("z-2", "beta"))),
     );
     routes.insert(("GET", "/catalog/v1/zones/missing"), (
         404,
@@ -197,19 +251,29 @@ fn zones_commands_speak_to_a_server_end_to_end() {
 
     let list = run(
         &dir,
-        &["--endpoint", &endpoint, "-o", "json", "zones", "list"],
+        &[
+            "--control-endpoint",
+            &endpoint,
+            "-o",
+            "json",
+            "zones",
+            "list",
+        ],
     );
     assert!(list.status.success(), "{}", stderr(&list));
     assert!(stdout(&list).contains("acme"), "{}", stdout(&list));
 
-    let create = run(&dir, &["--endpoint", &endpoint, "zones", "create", "gamma"]);
+    let create = run(
+        &dir,
+        &["--control-endpoint", &endpoint, "zones", "create", "gamma"],
+    );
     assert!(create.status.success(), "{}", stderr(&create));
     assert!(stdout(&create).contains("gamma"));
 
     let get = run(
         &dir,
         &[
-            "--endpoint",
+            "--control-endpoint",
             &endpoint,
             "-o",
             "yaml",
@@ -223,7 +287,7 @@ fn zones_commands_speak_to_a_server_end_to_end() {
     let rename = run(
         &dir,
         &[
-            "--endpoint",
+            "--control-endpoint",
             &endpoint,
             "zones",
             "update",
@@ -234,11 +298,17 @@ fn zones_commands_speak_to_a_server_end_to_end() {
     );
     assert!(rename.status.success(), "{}", stderr(&rename));
 
-    let delete = run(&dir, &["--endpoint", &endpoint, "zones", "delete", "z-2"]);
+    let delete = run(
+        &dir,
+        &["--control-endpoint", &endpoint, "zones", "delete", "z-2"],
+    );
     assert!(delete.status.success(), "{}", stderr(&delete));
 
     // A refusal carries the server's class and code and exits as usage.
-    let missing = run(&dir, &["--endpoint", &endpoint, "zones", "get", "missing"]);
+    let missing = run(
+        &dir,
+        &["--control-endpoint", &endpoint, "zones", "get", "missing"],
+    );
     assert_eq!(missing.status.code(), Some(64));
     assert!(
         stderr(&missing).contains("nothing answers"),
@@ -303,7 +373,7 @@ fn ledgers_commands_speak_to_a_server_end_to_end() {
             "l-1",
         ),
     ] {
-        let mut full = vec!["--endpoint", endpoint.as_str()];
+        let mut full = vec!["--control-endpoint", endpoint.as_str()];
         full.extend(args.iter().copied());
         let output = run(&dir, &full);
         assert!(output.status.success(), "{args:?}: {}", stderr(&output));
@@ -317,18 +387,24 @@ fn ledgers_commands_speak_to_a_server_end_to_end() {
 
 /// WP-7.3a, owner decision of 2026-10-20: a rename or a delete names the revision a read just
 /// before answered, or the one `--expected-revision` gave without reading; every change carries a
-/// fresh request id.
+/// fresh idempotency key, the `Idempotency-Key` header, and no body names one.
 #[test]
 fn the_cli_renames_with_the_revision_it_read() {
-    let zone = r#"{"id":"z-1","name":"acme","created_at":1,"updated_at":1,"revision":7}"#;
+    let zone = r#"{"id":"z-1","name":"acme","tenant":"application","created_at":1,"updated_at":1,"revision":7}"#;
     let ledger = r#"{"id":"l-1","zone_id":"z-1","name":"main-ledger","default_ref":"main","created_at":1,"updated_at":1,"revision":4}"#;
     let mut routes = HashMap::new();
     // A change after a read is sent for the record read, by its ids; one given its revision is
     // sent by the names it was given (BUG-0146).
     routes.insert(("GET", "/catalog/v1/zones/acme"), (200, zone.to_owned()));
-    routes.insert(("PATCH", "/catalog/v1/zones/acme"), (200, zone.to_owned()));
-    routes.insert(("PATCH", "/catalog/v1/zones/z-1"), (200, zone.to_owned()));
-    routes.insert(("DELETE", "/catalog/v1/zones/z-1"), (200, zone.to_owned()));
+    routes.insert(
+        ("PATCH", "/catalog/v1/zones/acme"),
+        (200, zone_answer(zone)),
+    );
+    routes.insert(("PATCH", "/catalog/v1/zones/z-1"), (200, zone_answer(zone)));
+    routes.insert(
+        ("DELETE", "/catalog/v1/zones/z-1"),
+        (200, zone_answer(zone)),
+    );
     let path = "/catalog/v1/zones/acme/ledgers/main-ledger";
     routes.insert(("GET", path), (200, ledger.to_owned()));
     routes.insert(("DELETE", path), (200, ledger.to_owned()));
@@ -339,11 +415,17 @@ fn the_cli_renames_with_the_revision_it_read() {
     let dir = scratch("revisions");
     let sent = |args: &[&str]| {
         stub.requests.lock().expect("the log").clear();
-        let mut full = vec!["--endpoint", endpoint.as_str(), "-o", "json"];
+        stub.keys.lock().expect("the log").clear();
+        let mut full = vec!["--control-endpoint", endpoint.as_str(), "-o", "json"];
         full.extend(args);
         let output = run(&dir, &full);
         assert!(output.status.success(), "{args:?}: {}", stderr(&output));
         stub.requests.lock().expect("the log").clone()
+    };
+    let key = |index: usize| -> String {
+        stub.keys.lock().expect("the log")[index]
+            .clone()
+            .expect("an Idempotency-Key")
     };
     let body = |request: &str| -> serde_json::Value {
         serde_json::from_str(request.splitn(3, ' ').nth(2).expect("a body")).expect("JSON")
@@ -359,10 +441,8 @@ fn the_cli_renames_with_the_revision_it_read() {
     let rename = body(&read_first[1]);
     assert_eq!(rename["expected_revision"], 7);
     assert_eq!(rename["name"], "renamed");
-    let first_id = rename["request_id"]
-        .as_str()
-        .expect("a request id")
-        .to_owned();
+    assert!(rename.get("request_id").is_none(), "{rename}");
+    let first_id = key(1);
     assert_eq!(first_id.len(), 32);
 
     let given = sent(&[
@@ -376,11 +456,7 @@ fn the_cli_renames_with_the_revision_it_read() {
     ]);
     assert_eq!(given.len(), 1, "no read: {given:?}");
     assert_eq!(body(&given[0])["expected_revision"], 3);
-    assert_ne!(
-        body(&given[0])["request_id"],
-        first_id.as_str(),
-        "a fresh id"
-    );
+    assert_ne!(key(0), first_id, "a fresh key");
 
     let delete = sent(&["zones", "delete", "acme"]);
     assert!(
@@ -388,7 +464,8 @@ fn the_cli_renames_with_the_revision_it_read() {
         "{delete:?}"
     );
     assert!(delete[1].contains("expected_revision=7"), "{delete:?}");
-    assert!(delete[1].contains("request_id="), "{delete:?}");
+    assert!(!delete[1].contains("request_id="), "{delete:?}");
+    assert_eq!(key(1).len(), 32, "{delete:?}");
 
     let ledger_rename = sent(&[
         "ledgers",
@@ -423,7 +500,7 @@ fn the_cli_renames_with_the_revision_it_read() {
     let shown = run(
         &dir,
         &[
-            "--endpoint",
+            "--control-endpoint",
             &endpoint,
             "-o",
             "json",
@@ -467,7 +544,8 @@ fn the_cli_archives_and_restores_with_the_revision_it_read() {
     let dir = scratch("archive");
     let sent = |args: &[&str]| {
         stub.requests.lock().expect("the log").clear();
-        let mut full = vec!["--endpoint", endpoint.as_str(), "-o", "json"];
+        stub.keys.lock().expect("the log").clear();
+        let mut full = vec!["--control-endpoint", endpoint.as_str(), "-o", "json"];
         full.extend(args);
         let output = run(&dir, &full);
         assert!(output.status.success(), "{args:?}: {}", stderr(&output));
@@ -484,7 +562,14 @@ fn the_cli_archives_and_restores_with_the_revision_it_read() {
     assert!(requests[1].starts_with(&format!("POST {by_ids}/archive ")));
     let archive = body(&requests[1]);
     assert_eq!(archive["expected_revision"], 6);
-    assert_eq!(archive["request_id"].as_str().map(str::len), Some(32));
+    assert!(archive.get("request_id").is_none(), "{archive}");
+    assert_eq!(
+        stub.keys.lock().expect("the log")[1]
+            .as_deref()
+            .map(str::len),
+        Some(32),
+        "a fresh Idempotency-Key"
+    );
     assert_eq!(
         (report["action"].as_str(), report["state"].as_str()),
         (Some("archived"), Some("archived"))
@@ -507,8 +592,12 @@ fn the_cli_archives_and_restores_with_the_revision_it_read() {
     );
 }
 
+/// `req1-iam-community.md` Workspace remotes: today's `remote add <name> <url>` is refused with
+/// the target form; a remote is remembered only once whatever answers at its address proves the
+/// identifier, and one in the clear, which can prove nothing under the anchor, is refused before
+/// any contact and nothing is kept (D-1069).
 #[test]
-fn remote_add_verifies_discovery_before_remembering() {
+fn remote_add_proves_the_identifier_before_remembering() {
     let mut routes = HashMap::new();
     routes.insert(
         ("GET", "/.well-known/server-configuration"),
@@ -523,41 +612,52 @@ fn remote_add_verifies_discovery_before_remembering() {
     std::fs::write(dir.join("manifest.yml"), "metadata:\n  kind: policy\n  name: x\nruntimes:\n  cedar:\n    language: { name: cedar, constraint: \">=4.0.0\" }\n    engine: { name: permguard, constraint: \">=0.1.0\" }\npartitions:\n  app: { runtime: cedar, schema: false }\nprofiles:\n  default: { type: permguard.api.pdp.native.v1, partitions: [app] }\n").unwrap();
     assert!(run(&dir, &["init", "x"]).status.success());
 
-    let add = run(&dir, &["remote", "add", "origin", &endpoint]);
-    assert!(add.status.success(), "{}", stderr(&add));
+    let today = run(&dir, &["remote", "add", "origin", &endpoint]);
+    assert_eq!(today.status.code(), Some(64), "{}", stderr(&today));
     assert!(
-        stdout(&add).contains("discovery verified"),
-        "{}",
-        stdout(&add)
+        stderr(&today).contains("permguard remote add origin <identifier> [--url <url>]"),
+        "the target form is named: {}",
+        stderr(&today)
     );
 
-    let list = run(&dir, &["-o", "json", "remote", "list"]);
-    assert!(stdout(&list).contains(&endpoint), "{}", stdout(&list));
-
-    let remove = run(&dir, &["remote", "remove", "origin"]);
-    assert!(remove.status.success(), "{}", stderr(&remove));
-
-    // A URL that answers, but is not a Permguard plane: refused.
-    let mut routes = HashMap::new();
-    routes.insert(
-        ("GET", "/.well-known/server-configuration"),
-        (200, r#"{"hello":"world"}"#.to_owned()),
-    );
-    let imposter = serve(routes);
+    let anchor = dir.join("anchor.pem");
+    std::fs::write(
+        &anchor,
+        permguard_host::x509::testing::Ca::new("acme", None).pem(),
+    )
+    .unwrap();
     let add = run(
         &dir,
         &[
+            "--platform-anchor",
+            anchor.to_str().unwrap(),
+            "--platform-endpoint",
+            "https://127.0.0.1:1",
+            "--platform",
+            "permguard://localhost/global/local/platform-plane",
             "remote",
             "add",
             "origin",
-            &format!("http://{}", imposter.address),
+            "permguard://localhost/global/local/control-plane/local",
+            "--url",
+            &endpoint,
         ],
     );
-    assert_eq!(add.status.code(), Some(64));
+    // Under the anchor a remote proves its identifier, which a plane in the clear cannot: refused
+    // before any contact (D-1069).
+    assert_eq!(add.status.code(), Some(64), "{}", stderr(&add));
+    assert!(stderr(&add).contains("tls_expected"), "{}", stderr(&add));
+    assert!(stderr(&add).contains(&endpoint), "{}", stderr(&add));
     assert!(
-        stderr(&add).contains("not with a Permguard plane"),
-        "{}",
-        stderr(&add)
+        stub.requests.lock().unwrap().is_empty(),
+        "no first contact: {:?}",
+        stub.requests.lock().unwrap()
+    );
+    let list = run(&dir, &["-o", "json", "remote", "list"]);
+    assert!(
+        !stdout(&list).contains("origin"),
+        "nothing is remembered: {}",
+        stdout(&list)
     );
 }
 
@@ -597,7 +697,7 @@ fn inspect_reads_both_planes_and_gates_on_readiness() {
     let output = run(
         &dir,
         &[
-            "--endpoint",
+            "--control-endpoint",
             &format!("http://{}", control.address),
             "--data-endpoint",
             &format!("http://{}", data.address),
@@ -1199,7 +1299,7 @@ fn inspect_reports_each_plane_state_and_its_interfaces() {
     let dir = scratch("inspect-state");
     let args = |format: Option<&'static str>| {
         let mut args = vec![
-            "--endpoint".to_owned(),
+            "--control-endpoint".to_owned(),
             format!("http://{}", control.address),
             "--data-endpoint".to_owned(),
             format!("http://{}", data.address),
@@ -1236,7 +1336,7 @@ fn inspect_with_nobody_listening_exits_unreachable() {
     let output = run(
         &dir,
         &[
-            "--endpoint",
+            "--control-endpoint",
             "http://127.0.0.1:1",
             "--data-endpoint",
             "http://127.0.0.1:1",
@@ -1994,4 +2094,1013 @@ fn stopping_workspace(dir: &Path, semantic: &str, expect: &str) {
     .expect("the cases are written");
 
     run(dir, &["init", "stop-cases"]);
+}
+
+/// A fence answer of `tenant` in `state`, one replica participating.
+fn fence_json(tenant: &str, state: &str, cleanup: Option<&str>) -> String {
+    let cleanup = cleanup.map_or(String::new(), |cleanup| {
+        format!(r#","cleanup":"{cleanup}""#)
+    });
+    format!(
+        r#"{{"tenant":"{tenant}","state":"{state}","generation":2,"in_force":false,"participants":[{{"data_plane":"permguard://localhost/global/local/data-plane/local","host_id":"01a26437-4af8-7cdf-a862-9ef8d58f9abf","plane_id":"0198f2aa-0000-7000-8000-000000000002","acknowledged_generation":1{cleanup}}}]}}"#
+    )
+}
+
+fn fence_answer(tenant: &str, state: &str, cleanup: Option<&str>) -> String {
+    format!(
+        r#"{{"answer":{{"operation_id":"0198f2b0-0000-7000-8000-000000000042","state":"committed","revision":2,"tokens_revoked":0,"propagation":"pending","witnessed":false}},"fence":{}}}"#,
+        fence_json(tenant, state, cleanup)
+    )
+}
+
+/// `req1-iam-community.md` CL CLI (`zones …`, `ledgers …` with `--tenant`): the zone and ledger
+/// commands name their tenant to the Control Plane `control-plane.identifier` names, reached at
+/// `--control-endpoint`; `application` when left out, which the Control Plane reads a call naming
+/// none as; `administration` is refused where a zone is created.
+#[test]
+fn zones_and_ledgers_name_their_tenant() {
+    const TENANT: &str = "0198f2aa-0000-7000-8000-0000000000aa";
+    let ledger = r#"{"id":"l-1","zone_id":"z-1","name":"main-ledger","default_ref":"main","created_at":1,"updated_at":1,"revision":1,"state":"active"}"#;
+    let mut routes = HashMap::new();
+    routes.insert(
+        ("GET", "/catalog/v1/zones"),
+        (
+            200,
+            format!(
+                r#"{{"zones":[{}],"next_page_token":""}}"#,
+                zone_json("z-1", "acme")
+            ),
+        ),
+    );
+    routes.insert(
+        ("POST", "/catalog/v1/zones"),
+        (200, zone_answer(&zone_json("z-3", "gamma"))),
+    );
+    routes.insert(
+        ("GET", "/catalog/v1/zones/acme/ledgers"),
+        (200, format!("[{ledger}]")),
+    );
+    routes.insert(
+        ("POST", "/catalog/v1/zones/acme/ledgers"),
+        (200, ledger.to_owned()),
+    );
+    let stub = serve(routes);
+    let endpoint = format!("http://{}", stub.address);
+    let dir = scratch("tenants-named");
+    for args in [
+        vec!["zones", "create", "gamma", "--tenant", TENANT],
+        vec!["zones", "list", "--tenant", TENANT],
+        vec!["zones", "list"],
+        vec!["ledgers", "list", "--zone", "acme", "--tenant", TENANT],
+        vec![
+            "ledgers",
+            "create",
+            "--zone",
+            "acme",
+            "main-ledger",
+            "--tenant",
+            TENANT,
+        ],
+    ] {
+        let mut full = vec!["--control-endpoint", endpoint.as_str(), "-o", "json"];
+        full.extend(args.iter().copied());
+        let output = run(&dir, &full);
+        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+    }
+    let requests = stub.requests.lock().unwrap().clone();
+    let first_line = |index: usize| {
+        requests[index]
+            .split(' ')
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(
+        first_line(0),
+        format!("POST /catalog/v1/zones?tenant={TENANT}"),
+        "{requests:?}"
+    );
+    assert_eq!(
+        first_line(1),
+        format!("GET /catalog/v1/zones?tenant={TENANT}"),
+        "{requests:?}"
+    );
+    assert_eq!(first_line(2), "GET /catalog/v1/zones", "{requests:?}");
+    assert_eq!(
+        first_line(3),
+        format!("GET /catalog/v1/zones/acme/ledgers?tenant={TENANT}"),
+        "{requests:?}"
+    );
+    assert_eq!(
+        first_line(4),
+        format!("POST /catalog/v1/zones/acme/ledgers?tenant={TENANT}"),
+        "{requests:?}"
+    );
+    // Every one toward the Control Plane named, never another.
+    let refused = run(
+        &dir,
+        &[
+            "--control-endpoint",
+            &endpoint,
+            "--control-plane",
+            "permguard://localhost/global/local/data-plane/local",
+            "zones",
+            "list",
+        ],
+    );
+    assert_eq!(refused.status.code(), Some(64), "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains("not a `control-plane` identifier"),
+        "{}",
+        stderr(&refused)
+    );
+}
+
+/// `req1-iam-community.md` Tenants, CL CLI (`tenants fence`, `status`, `exclude`): the fence is
+/// set, read and a replica excluded through `/catalog/v1/tenants/{tenant}/fence`, each change with
+/// its idempotency key, the answer printed with its participants.
+#[test]
+fn tenants_fence_sets_reads_and_excludes() {
+    const TENANT: &str = "0198f2aa-0000-7000-8000-0000000000aa";
+    let fence = format!("/catalog/v1/tenants/{TENANT}/fence");
+    let exclusions = format!("{fence}/exclusions");
+    let mut routes: HashMap<(String, String), (u16, String)> = HashMap::new();
+    routes.insert(
+        ("PUT".into(), fence.clone()),
+        (200, fence_answer(TENANT, "deleting", Some("pending"))),
+    );
+    routes.insert(
+        ("GET".into(), fence.clone()),
+        (
+            200,
+            format!(
+                r#"{{"fence":{}}}"#,
+                fence_json(TENANT, "deleting", Some("pending"))
+            ),
+        ),
+    );
+    routes.insert(
+        ("POST".into(), exclusions.clone()),
+        (200, fence_answer(TENANT, "deleting", Some("excluded"))),
+    );
+    let stub = serve_owned(routes);
+    let endpoint = format!("http://{}", stub.address);
+    let dir = scratch("tenants-fence");
+    let fenced = run(
+        &dir,
+        &[
+            "--control-endpoint",
+            &endpoint,
+            "-o",
+            "json",
+            "tenants",
+            "fence",
+            TENANT,
+            "--state",
+            "deleting",
+            "--expected-revision",
+            "1",
+        ],
+    );
+    assert!(fenced.status.success(), "{}", stderr(&fenced));
+    let fenced: serde_json::Value = serde_json::from_slice(&fenced.stdout).expect("JSON");
+    assert_eq!(fenced["fence"]["state"], "deleting", "{fenced}");
+    let status = run(
+        &dir,
+        &[
+            "--control-endpoint",
+            &endpoint,
+            "-o",
+            "json",
+            "tenants",
+            "fence",
+            "status",
+            TENANT,
+        ],
+    );
+    assert!(status.status.success(), "{}", stderr(&status));
+    let status: serde_json::Value = serde_json::from_slice(&status.stdout).expect("JSON");
+    let participants = status
+        .get("participants")
+        .or_else(|| status["fence"].get("participants"))
+        .expect("the participants");
+    assert_eq!(participants[0]["cleanup"], "pending", "{status}");
+    let excluded = run(
+        &dir,
+        &[
+            "--control-endpoint",
+            &endpoint,
+            "-o",
+            "json",
+            "tenants",
+            "fence",
+            "exclude",
+            TENANT,
+            "--data-plane",
+            "permguard://localhost/global/local/data-plane/local",
+            "--host",
+            "01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+            "--barrier",
+            "expired",
+        ],
+    );
+    assert!(excluded.status.success(), "{}", stderr(&excluded));
+    let excluded: serde_json::Value = serde_json::from_slice(&excluded.stdout).expect("JSON");
+    assert_eq!(
+        excluded["fence"]["participants"][0]["cleanup"], "excluded",
+        "{excluded}"
+    );
+
+    let requests = stub.requests.lock().unwrap().clone();
+    assert!(
+        requests[0].starts_with(&format!("PUT {fence} ")),
+        "{requests:?}"
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(requests[0].splitn(3, ' ').nth(2).unwrap()).expect("a body");
+    assert_eq!(
+        body,
+        serde_json::json!({"state": "deleting", "expected_revision": 1})
+    );
+    assert!(
+        requests[1].starts_with(&format!("GET {fence} ")),
+        "{requests:?}"
+    );
+    assert!(
+        requests[2].starts_with(&format!("POST {exclusions} ")),
+        "{requests:?}"
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(requests[2].splitn(3, ' ').nth(2).unwrap()).expect("a body");
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "data_plane": "permguard://localhost/global/local/data-plane/local",
+            "host_id": "01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+            "barrier": "expired",
+        })
+    );
+    let keys = stub.keys.lock().unwrap().clone();
+    assert!(
+        keys[0].is_some() && keys[2].is_some(),
+        "every change carries its key: {keys:?}"
+    );
+}
+
+/// `req1-iam-community.md` Who the server is, CL CLI (`host authority trust`): one command names
+/// the Host by its identifier; another kind of identifier is refused before anything is sent, a
+/// Host that answers with another `host_id` is told apart, and the plan and run of today are
+/// refused, naming the one command.
+#[test]
+fn host_authority_trust_names_the_host_by_its_identifier() {
+    let stub = serve_owned(trust_routes(0, &[]));
+    let endpoint = format!("http://{}", stub.address);
+    let dir = scratch("host-authority-trust");
+    let fingerprint = format!("sha256:{}", "a".repeat(64));
+    let not_a_host = run(
+        &dir,
+        &[
+            "--host-endpoint",
+            &endpoint,
+            "host",
+            "authority",
+            "trust",
+            "--host",
+            "permguard://localhost/global/local/data-plane/local",
+            "--identity",
+            &fingerprint,
+        ],
+    );
+    assert_eq!(
+        not_a_host.status.code(),
+        Some(64),
+        "{}",
+        stderr(&not_a_host)
+    );
+    assert!(
+        stderr(&not_a_host).contains("is not a Host's identifier"),
+        "{}",
+        stderr(&not_a_host)
+    );
+    assert!(stub.requests.lock().unwrap().is_empty(), "nothing is sent");
+
+    let unnamed = run(
+        &dir,
+        &[
+            "--host-endpoint",
+            &endpoint,
+            "host",
+            "authority",
+            "trust",
+            "--identity",
+            &fingerprint,
+        ],
+    );
+    assert_eq!(unnamed.status.code(), Some(64), "{}", stderr(&unnamed));
+    assert!(stderr(&unnamed).contains("--host"), "{}", stderr(&unnamed));
+
+    for step in ["plan", "run"] {
+        let today = run(
+            &dir,
+            &[
+                "--host-endpoint",
+                &endpoint,
+                "host",
+                "authority",
+                "trust",
+                step,
+                "--host",
+                &format!("permguard://localhost/global/local/host/{TRUST_HOST_ID}"),
+            ],
+        );
+        assert_eq!(today.status.code(), Some(64), "{}", stderr(&today));
+        assert!(
+            stderr(&today).contains(&format!("`host authority trust {step}` is removed"))
+                && stderr(&today).contains("--host <identifier> --identity <fingerprint>"),
+            "{}",
+            stderr(&today)
+        );
+    }
+    assert!(stub.requests.lock().unwrap().is_empty(), "nothing is sent");
+
+    let another = run(
+        &dir,
+        &[
+            "--host-endpoint",
+            &endpoint,
+            "host",
+            "authority",
+            "trust",
+            "--host",
+            "permguard://localhost/global/local/host/0198f2aa-0000-7000-8000-0000000000bb",
+            "--identity",
+            &fingerprint,
+        ],
+    );
+    assert_eq!(another.status.code(), Some(64), "{}", stderr(&another));
+    assert!(
+        stderr(&another).contains("nothing was sent"),
+        "{}",
+        stderr(&another)
+    );
+    let requests = stub.requests.lock().unwrap().clone();
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.starts_with("GET /host/v1/identity")),
+        "only the Host's identity is read: {requests:?}"
+    );
+}
+
+/// The Host the `host authority trust` tests reach.
+const TRUST_HOST_ID: &str = "01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+
+/// The routes of a Host whose plan of a trust needs `approvals` approvals, whose plan list answers
+/// `listed` in turn, the caller's own plan with its receipt.
+fn trust_routes(approvals: u64, listed: &[&str]) -> HashMap<(String, String), (u16, String)> {
+    let mut routes: HashMap<(String, String), (u16, String)> = HashMap::new();
+    routes.insert(
+        ("GET".into(), "/host/v1/identity".into()),
+        (
+            200,
+            format!(
+                r#"{{"host_id":"{TRUST_HOST_ID}","epoch":1,"fingerprint":"sha256:00","first_fingerprint":"sha256:00","document":"AA","successions":[],"first_public_key":"AA","protocol_versions":[]}}"#
+            ),
+        ),
+    );
+    routes.insert(
+        ("POST".into(), "/host/v1/authority/trust/plan".into()),
+        (
+            200,
+            format!(
+                r#"{{"plan_id":"p1","plan_digest":"sha256:01","expires":"2099-01-01T00:00:00Z","revision":0,"receipt":"cmVjZWlwdA","approvals_required":{approvals}}}"#
+            ),
+        ),
+    );
+    routes.insert(
+        ("POST".into(), "/host/v1/authority/trust/run".into()),
+        (
+            200,
+            format!(
+                r#"{{"receipt":{{"operation_id":"o1","revision":0,"audit":{{"trail":"security","seq":null,"digest":null}}}},"identity":"sha256:{}","previous":null}}"#,
+                "a".repeat(64)
+            ),
+        ),
+    );
+    routes.insert(
+        ("GET".into(), "/host/v1/plans".into()),
+        (
+            200,
+            listed.first().unwrap_or(&r#"{"plans":[]}"#).to_string(),
+        ),
+    );
+    routes
+}
+
+/// A plan list holding the caller's own plan `p1` to trust `sha256:aa…` in `status`.
+fn own_trust_plan(status: &str) -> String {
+    format!(
+        r#"{{"plans":[{{"plan_id":"p1","operation":"authority.trust","target":"sha256:{}","revision":0,"principal":"me","plan_digest":"sha256:01","expires":"2099-01-01T00:00:00Z","approvals_required":1,"approvals":[],"status":"{status}","receipt":"cmVjZWlwdA"}}]}}"#,
+        "a".repeat(64)
+    )
+}
+
+/// `req1-iam-community.md` Who the server is (D-876): without dual control `host authority trust`
+/// plans and runs at once, one command.
+#[test]
+fn host_authority_trust_acts_at_once_without_dual_control() {
+    let stub = serve_owned(trust_routes(0, &[]));
+    let dir = scratch("host-authority-trust-once");
+    let trusted = run(
+        &dir,
+        &[
+            "--host-endpoint",
+            &format!("http://{}", stub.address),
+            "-o",
+            "json",
+            "host",
+            "authority",
+            "trust",
+            "--host",
+            &format!("permguard://localhost/global/local/host/{TRUST_HOST_ID}"),
+            "--identity",
+            &format!("sha256:{}", "a".repeat(64)),
+        ],
+    );
+    assert_eq!(trusted.status.code(), Some(0), "{}", stderr(&trusted));
+    let answer: serde_json::Value = serde_json::from_str(&stdout(&trusted)).expect("json");
+    assert_eq!(answer["identity"], format!("sha256:{}", "a".repeat(64)));
+    let requests = stub.requests.lock().unwrap().clone();
+    let posted: Vec<&str> = requests
+        .iter()
+        .filter(|request| request.starts_with("POST"))
+        .map(|request| request.split(' ').nth(1).unwrap_or_default())
+        .collect();
+    assert_eq!(
+        posted,
+        [
+            "/host/v1/authority/trust/plan",
+            "/host/v1/authority/trust/run"
+        ],
+        "{requests:?}"
+    );
+}
+
+/// `req1-iam-community.md` Who the server is (D-876): under dual control the plan waits for
+/// another operator's approval and runs once it is ready; out of time, the same command resumes
+/// the caller's own plan, never plans again.
+#[test]
+fn host_authority_trust_waits_for_the_approval_under_dual_control_and_resumes() {
+    let host = format!("permguard://localhost/global/local/host/{TRUST_HOST_ID}");
+    let fingerprint = format!("sha256:{}", "a".repeat(64));
+    let mut routes: HashMap<(String, String), Vec<(u16, String)>> = trust_routes(1, &[])
+        .into_iter()
+        .map(|(route, answer)| (route, vec![answer]))
+        .collect();
+    // No plan held yet, then the one planned pending, then approved.
+    routes.insert(
+        ("GET".into(), "/host/v1/plans".into()),
+        vec![
+            (200, r#"{"plans":[]}"#.to_owned()),
+            (200, own_trust_plan("pending")),
+            (200, own_trust_plan("ready")),
+        ],
+    );
+    let stub = serve_sequenced(routes);
+    let dir = scratch("host-authority-trust-dual");
+    let trusted = run(
+        &dir,
+        &[
+            "--host-endpoint",
+            &format!("http://{}", stub.address),
+            "host",
+            "authority",
+            "trust",
+            "--host",
+            &host,
+            "--identity",
+            &fingerprint,
+            "--wait",
+            "30s",
+        ],
+    );
+    assert_eq!(trusted.status.code(), Some(0), "{}", stderr(&trusted));
+    assert!(
+        stderr(&trusted).contains("permguard host plans approve p1"),
+        "the operator is told who approves what: {}",
+        stderr(&trusted)
+    );
+    let requests = stub.requests.lock().unwrap().clone();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.starts_with("POST /host/v1/authority/trust/run"))
+            .count(),
+        1,
+        "run once, once approved: {requests:?}"
+    );
+
+    // Out of time, nothing trusted: the same command resumes the plan held, and plans no other.
+    let pending = serve_sequenced(
+        trust_routes(1, &[])
+            .into_iter()
+            .map(|(route, answer)| (route, vec![answer]))
+            .chain([(
+                ("GET".to_owned(), "/host/v1/plans".to_owned()),
+                vec![(200, own_trust_plan("pending"))],
+            )])
+            .collect(),
+    );
+    let waited = run(
+        &dir,
+        &[
+            "--host-endpoint",
+            &format!("http://{}", pending.address),
+            "host",
+            "authority",
+            "trust",
+            "--host",
+            &host,
+            "--identity",
+            &fingerprint,
+            "--wait",
+            "1s",
+        ],
+    );
+    assert_eq!(waited.status.code(), Some(69), "{}", stderr(&waited));
+    assert!(
+        stderr(&waited).contains("plan_approvals_missing")
+            && stderr(&waited).contains("run the same command again"),
+        "{}",
+        stderr(&waited)
+    );
+    let requests = pending.requests.lock().unwrap().clone();
+    assert!(
+        requests.iter().all(|request| !request.starts_with("POST")),
+        "the plan held is resumed, none planned and nothing run: {requests:?}"
+    );
+}
+
+/// `req1-iam-community.md` CL CLI (`host members …`: `--space <identifier>`, the coordinator's
+/// space), D-WP41-6: every member command takes `--space`, given anywhere after `host`; `grants`
+/// needs it, and `--host` is refused there, before anything is sent.
+#[test]
+fn host_members_name_the_space_their_call_is_about() {
+    let stub = serve_owned(HashMap::new());
+    let endpoint = format!("http://{}", stub.address);
+    let dir = scratch("members-space");
+    let unnamed = run(
+        &dir,
+        &[
+            "--host-endpoint",
+            &endpoint,
+            "host",
+            "members",
+            "grants",
+            "list",
+        ],
+    );
+    assert_eq!(unnamed.status.code(), Some(64), "{}", stderr(&unnamed));
+    assert!(stderr(&unnamed).contains("--space"), "{}", stderr(&unnamed));
+    let host = run(
+        &dir,
+        &[
+            "--host-endpoint",
+            &endpoint,
+            "host",
+            "members",
+            "list",
+            "--host",
+            &format!("permguard://localhost/global/local/host/{TRUST_HOST_ID}"),
+        ],
+    );
+    assert_eq!(host.status.code(), Some(64), "{}", stderr(&host));
+    assert!(stderr(&host).contains("--space"), "{}", stderr(&host));
+    assert!(stub.requests.lock().unwrap().is_empty(), "nothing is sent");
+    // `--space` after the subcommand reaches the Host listener, whose side of that space answers.
+    let listed = run(
+        &dir,
+        &[
+            "--host-endpoint",
+            &endpoint,
+            "host",
+            "members",
+            "list",
+            "--space",
+            "permguard://localhost/global/local/control-plane/local",
+        ],
+    );
+    assert!(!stderr(&listed).contains("--space"), "{}", stderr(&listed));
+    let requests = stub.requests.lock().unwrap().clone();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.starts_with("GET /host/v1/members")),
+        "{requests:?}"
+    );
+}
+
+/// The JSON refusal a command printed under `-o json`: its code and its message.
+fn refusal(output: &Output) -> (String, String) {
+    let refused: serde_json::Value = serde_json::from_slice(&output.stderr)
+        .unwrap_or_else(|_| panic!("a JSON refusal: {}", stderr(output)));
+    (
+        refused["code"].as_str().unwrap_or_default().to_owned(),
+        refused["message"].as_str().unwrap_or_default().to_owned(),
+    )
+}
+
+/// `req1-iam-community.md` CL CLI ("Every form of today the table changes is refused with the
+/// target form in the message; nothing of today stays as an alias"; `authority scopes get`, `set`:
+/// "Removed: `authority rights`"; `service-accounts create` "takes no scope"), D-1042: each form
+/// exits 64 before anything is sent, naming what replaces it.
+#[test]
+fn the_scopes_the_account_scope_and_the_endpoint_flag_of_today_are_refused_naming_the_target() {
+    let stub = serve_owned(HashMap::new());
+    let endpoint = format!("http://{}", stub.address);
+    let dir = scratch("removed-scopes");
+    for (args, said) in [
+        (
+            vec![
+                "--control-endpoint",
+                &endpoint,
+                "authority",
+                "scopes",
+                "get",
+                "billing",
+            ],
+            "permguard authority rights",
+        ),
+        (
+            vec![
+                "--control-endpoint",
+                &endpoint,
+                "authority",
+                "scopes",
+                "set",
+                "billing",
+                "--scope",
+                "catalog.read",
+            ],
+            "permguard authority rights set",
+        ),
+        (
+            vec![
+                "--control-endpoint",
+                &endpoint,
+                "authority",
+                "service-accounts",
+                "create",
+                "billing",
+                "--tenant",
+                "application",
+                "--scope",
+                "catalog.read",
+            ],
+            "`--tenant <tenant>` alone",
+        ),
+        (
+            vec!["--endpoint", &endpoint, "zones", "list"],
+            "--control-plane <identifier>",
+        ),
+        (
+            vec![&format!("--endpoint={endpoint}"), "zones", "list"],
+            "--control-endpoint <url>",
+        ),
+    ] {
+        let mut line = vec!["-o", "json"];
+        line.extend(args.iter().copied());
+        let output = run(&dir, &line);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        let (code, message) = refusal(&output);
+        assert_eq!(code, "usage", "{args:?}: {message}");
+        assert!(message.contains("is removed"), "{args:?}: {message}");
+        assert!(message.contains(said), "{args:?}: {message}");
+    }
+    assert!(
+        stub.requests.lock().unwrap().is_empty(),
+        "nothing is sent: {:?}",
+        stub.requests.lock().unwrap()
+    );
+}
+
+/// An access key's key file, owner-only, as `authority keys create` writes one.
+fn access_key_file(dir: &Path) -> PathBuf {
+    let file = dir.join("billing.key");
+    std::fs::write(
+        &file,
+        "access_key: pgak_0123456789abcdef\nsecret_key: pgsk_0123456789abcdef0123456789abcdef\n",
+    )
+    .expect("written");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("0600");
+    }
+    file
+}
+
+/// `req1-iam-community.md` APIs ("A call to the Operations API carries a token for what it is
+/// about"), After the token (one `aud` per destination), CL CLI ("Refuse more than one credential
+/// configured together"): a `host` command naming neither `--host` nor `--space` never sends a
+/// token its credential obtains, the Authority Plane's included, to whatever answers at
+/// `--host-endpoint`. An access key or an SVID is refused naming `--host` and `--space`; two
+/// credentials are refused as one configuration; a call that names its Host with no Platform
+/// Plane to ask the token of is refused naming it. The Host listener and the Platform Plane
+/// receive nothing.
+#[test]
+fn a_host_command_naming_nothing_sends_no_token_its_credential_obtains() {
+    let host = serve_owned(HashMap::new());
+    let platform = serve_owned(HashMap::new());
+    let host_endpoint = format!("http://{}", host.address);
+    let platform_endpoint = format!("https://{}", platform.address);
+    let dir = scratch("host-names-nothing");
+    let key = access_key_file(&dir);
+    let key = key.to_str().expect("a UTF-8 path");
+    let certificate = dir.join("operator.pem");
+    let certificate_key = dir.join("operator.key");
+    std::fs::write(&certificate, "not read before the refusal").expect("written");
+    std::fs::write(&certificate_key, "not read before the refusal").expect("written");
+    let named_host = format!("permguard://localhost/global/local/host/{TRUST_HOST_ID}");
+    for (credential, said) in [
+        (
+            vec!["--secret-key-file", key],
+            "an access key asks its token for what a call is about",
+        ),
+        (
+            vec!["--spiffe-socket", "unix:///run/spire/sockets/agent.sock"],
+            "an SVID asks its token for what a call is about",
+        ),
+        (
+            vec![
+                "--secret-key-file",
+                key,
+                "--tls-cert-file",
+                certificate.to_str().expect("a UTF-8 path"),
+                "--tls-key-file",
+                certificate_key.to_str().expect("a UTF-8 path"),
+            ],
+            "one credential per configuration",
+        ),
+    ] {
+        let mut line = vec![
+            "-o",
+            "json",
+            "--host-endpoint",
+            &host_endpoint,
+            "--platform-endpoint",
+            &platform_endpoint,
+        ];
+        line.extend(credential.iter().copied());
+        line.extend(["host", "status"]);
+        let output = run(&dir, &line);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "{line:?}: {}",
+            stderr(&output)
+        );
+        let (_, message) = refusal(&output);
+        assert!(message.contains(said), "{line:?}: {message}");
+        if said.contains("what a call is about") {
+            assert!(
+                message.contains("--host <identifier>") && message.contains("--space <identifier>"),
+                "{message}"
+            );
+        }
+    }
+    // The Host named, and no Platform Plane to ask its token of: refused, naming it.
+    let output = run(
+        &dir,
+        &[
+            "-o",
+            "json",
+            "--host-endpoint",
+            &host_endpoint,
+            "--secret-key-file",
+            key,
+            "host",
+            "status",
+            "--host",
+            &named_host,
+        ],
+    );
+    assert_eq!(output.status.code(), Some(64), "{}", stderr(&output));
+    let (_, message) = refusal(&output);
+    assert!(message.contains(&named_host), "{message}");
+    assert!(message.contains("--platform-endpoint"), "{message}");
+    assert!(
+        host.requests.lock().unwrap().is_empty(),
+        "the Host listener receives nothing: {:?}",
+        host.requests.lock().unwrap()
+    );
+    assert!(
+        platform.requests.lock().unwrap().is_empty(),
+        "no token is asked: {:?}",
+        platform.requests.lock().unwrap()
+    );
+}
+
+/// D-1069 (settled on the owner's delegation), D-883, D-1036; `req1-iam-community.md` CL CLI
+/// ("Every command that talks to a Plane … checks the Plane's proof before sending anything
+/// else"): once `auth.client.platform_anchor` is set, a Plane at an `http://` or `grpc://` address
+/// is refused before anything is sent, exit 64, `tls_expected`, naming the address; without an
+/// anchor the same command reaches it, with no credential and no proof.
+#[test]
+fn under_the_anchor_a_plane_in_the_clear_is_refused_before_anything_is_sent() {
+    let stub = serve_owned(HashMap::new());
+    let dir = scratch("anchor-clear");
+    let anchor = dir.join("anchor.pem");
+    std::fs::write(
+        &anchor,
+        permguard_host::x509::testing::Ca::new("the test's platform anchor", None).pem(),
+    )
+    .expect("written");
+    let anchor = anchor.to_str().expect("a UTF-8 path");
+    std::fs::write(
+        dir.join("request.json"),
+        r#"{"subject":{"type":"u","id":"a"},"action":{"name":"read"},"resource":{"type":"d","id":"b"}}"#,
+    )
+    .expect("written");
+    for (scheme, command) in [
+        ("http", vec!["zones", "list"]),
+        ("grpc", vec!["zones", "list"]),
+        ("http", vec!["tenants", "fence", "status", "application"]),
+        (
+            "http",
+            vec!["decisions", "list", "--zone", "acme", "--ledger", "main"],
+        ),
+        (
+            "grpc",
+            vec![
+                "check",
+                "--file",
+                "request.json",
+                "--zone",
+                "acme",
+                "--ledger",
+                "main",
+            ],
+        ),
+    ] {
+        let address = format!("{scheme}://{}", stub.address);
+        let flag = if command[0] == "check" {
+            "--data-endpoint"
+        } else {
+            "--control-endpoint"
+        };
+        let mut line = vec!["-o", "json", "--platform-anchor", anchor, flag, &address];
+        line.extend(command.iter().copied());
+        let output = run(&dir, &line);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "{line:?}: {}",
+            stderr(&output)
+        );
+        let (code, message) = refusal(&output);
+        assert_eq!(code, "tls_expected", "{line:?}: {message}");
+        assert!(message.contains(&address), "{line:?}: {message}");
+        assert!(message.contains("auth.client.platform_anchor"), "{message}");
+    }
+    assert!(
+        stub.requests.lock().unwrap().is_empty(),
+        "the server receives no request: {:?}",
+        stub.requests.lock().unwrap()
+    );
+    // Without the anchor, a development workspace reaches the Plane in the clear.
+    let address = format!("http://{}", stub.address);
+    let output = run(
+        &dir,
+        &[
+            "-o",
+            "json",
+            "--control-endpoint",
+            &address,
+            "zones",
+            "list",
+        ],
+    );
+    let (code, message) = refusal(&output);
+    assert_eq!(code, "not_found", "the stub's own answer: {message}");
+    assert!(
+        !stub.requests.lock().unwrap().is_empty(),
+        "reached without the anchor"
+    );
+}
+
+/// D-880 (settled), D-266; `req1-iam-community.md` Tenants on the volume (step 4: a `stopped`
+/// barrier under `operations.dual_control`): `tenants fence exclude` without a plan carries the
+/// Control Plane's refusal, `plan_approvals_missing`, naming the plan; `tenants fence approve
+/// <tenant> <plan>` sends that plan's approval, with its own idempotency key; the exclusion sent
+/// again with `--plan` carries the plan. The rules the Control Plane judges them by are
+/// `sec_038_a_stopped_barrier_under_dual_control_takes_a_second_principal`'s.
+#[test]
+fn d_880_tenants_fence_approve_sends_the_plan_the_exclusion_runs_with() {
+    const TENANT: &str = "0198f2aa-0000-7000-8000-0000000000aa";
+    const PLAN: &str = "0198f2b0-0000-7000-8000-000000000043";
+    const HOST: &str = "01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+    let fence = format!("/catalog/v1/tenants/{TENANT}/fence");
+    let exclusions = format!("{fence}/exclusions");
+    let approve = format!("{fence}/plans/{PLAN}:approve");
+    let mut routes: HashMap<(String, String), Vec<(u16, String)>> = HashMap::new();
+    routes.insert(
+        ("POST".into(), exclusions.clone()),
+        vec![
+            (
+                409,
+                format!(
+                    r#"{{"class":"conflict","code":"plan_approvals_missing","message":"plan {PLAN} waits for the approval of another principal holding `tenants.fence`"}}"#
+                ),
+            ),
+            (200, fence_answer(TENANT, "deleting", Some("excluded"))),
+        ],
+    );
+    routes.insert(
+        ("POST".into(), approve.clone()),
+        vec![(200, fence_answer(TENANT, "deleting", Some("pending")))],
+    );
+    let stub = serve_sequenced(routes);
+    let endpoint = format!("http://{}", stub.address);
+    let dir = scratch("tenants-fence-approve");
+    let exclude = |plan: Option<&str>| {
+        let mut line = vec![
+            "--control-endpoint",
+            &endpoint,
+            "-o",
+            "json",
+            "tenants",
+            "fence",
+            "exclude",
+            TENANT,
+            "--data-plane",
+            "permguard://localhost/global/local/data-plane/local",
+            "--host",
+            HOST,
+            "--barrier",
+            "stopped",
+        ];
+        if let Some(plan) = plan {
+            line.extend(["--plan", plan]);
+        }
+        run(&dir, &line)
+    };
+    let planned = exclude(None);
+    assert!(!planned.status.success(), "{}", stderr(&planned));
+    let (code, message) = refusal(&planned);
+    assert_eq!(code, "plan_approvals_missing", "{message}");
+    assert!(message.contains(PLAN), "{message}");
+    let approved = run(
+        &dir,
+        &[
+            "--control-endpoint",
+            &endpoint,
+            "-o",
+            "json",
+            "tenants",
+            "fence",
+            "approve",
+            TENANT,
+            PLAN,
+        ],
+    );
+    assert!(approved.status.success(), "{}", stderr(&approved));
+    let ran = exclude(Some(PLAN));
+    assert!(ran.status.success(), "{}", stderr(&ran));
+    let ran: serde_json::Value = serde_json::from_slice(&ran.stdout).expect("JSON");
+    assert_eq!(
+        ran["fence"]["participants"][0]["cleanup"], "excluded",
+        "{ran}"
+    );
+
+    let requests = stub.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 3, "{requests:?}");
+    assert!(
+        requests[0].starts_with(&format!("POST {exclusions} ")),
+        "{requests:?}"
+    );
+    assert!(
+        requests[1].starts_with(&format!("POST {approve} ")),
+        "{requests:?}"
+    );
+    assert!(
+        requests[2].starts_with(&format!("POST {exclusions} ")),
+        "{requests:?}"
+    );
+    let body = |at: usize| -> serde_json::Value {
+        serde_json::from_str(requests[at].splitn(3, ' ').nth(2).unwrap()).expect("a body")
+    };
+    assert_eq!(body(0).get("plan"), None, "{requests:?}");
+    assert_eq!(body(2)["plan"], PLAN, "{requests:?}");
+    assert_eq!(body(2)["barrier"], "stopped", "{requests:?}");
+    let keys = stub.keys.lock().unwrap().clone();
+    assert!(
+        keys.iter().all(Option::is_some),
+        "every change carries its key: {keys:?}"
+    );
 }

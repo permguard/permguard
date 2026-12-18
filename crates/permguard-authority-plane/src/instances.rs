@@ -13,10 +13,12 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use permguard_core::assurance::AssuranceProfile;
-use permguard_core::authz::{Selector, TokenScope};
+use permguard_core::authz::{AuthorizationDetail, Selector};
 use permguard_host::authz::Authorization;
+use permguard_host::authz::testing::AuthorityRings;
 use permguard_host::composition::{
-    AUTHORITY_TOKENS, AccessTokenV1, Declaration, Host, StatusListTokenV1,
+    AUTHORITY_TOKENS, AUTHORITY_TRUST, AccessTokenV1, AuthoritiesV1, Declaration, Host, Presenter,
+    StatusListTokenV1,
 };
 use permguard_host::identity::record::uuid_text;
 use permguard_host::time::TimeGuard;
@@ -26,39 +28,99 @@ use crate::PLANE;
 use crate::accounts::postgres::PostgresAccounts;
 use crate::authority::{Authority, Parts};
 use crate::marks::MarkStore;
+use crate::state::postgres::PostgresTable;
 use crate::tokens::postgres::{PostgresMarks, PostgresTokens};
 use crate::tokens::{TokenDraft, TokenStore, status};
 
-/// An Authority Plane of one instance over `database`, signing lists with the keys at `keys`.
-fn instance(database: &permguard_postgres::Database, keys: &std::path::Path) -> Authority {
-    instance_feeding(database, keys, None)
+/// An Authority Plane of one instance over `database`, signing with `rings`, the Host's.
+fn instance(database: &permguard_postgres::Database, rings: &AuthorityRings) -> Authority {
+    instance_feeding(database, rings, None, None)
 }
 
-/// [`instance`], also signing tokens, feeding the trust `trust` of its Host when one is given.
+/// [`writer`], keeping the successions of the partition's Audit and Inventory Plane in the state.
+fn following(database: &permguard_postgres::Database, rings: &AuthorityRings) -> Authority {
+    let engine = Arc::new(permguard_postgres::testing::engine(database.clone()));
+    let mut parts = parts(
+        database,
+        rings,
+        None,
+        Some(
+            permguard_host::composition::MutationHandle::over(engine, crate::successions::DOMAIN)
+                .in_subsystem(PLANE),
+        ),
+    );
+    parts.successions = Some(Arc::new(PostgresTable::new(
+        database.clone(),
+        crate::state::postgres::space(database),
+        crate::successions::STORE,
+    )));
+    Authority::new(parts).expect("the Authority is made")
+}
+
+/// [`instance`], its changes run by a mutation engine over `database`: one that writes.
+fn writer(database: &permguard_postgres::Database, rings: &AuthorityRings) -> Authority {
+    let engine = Arc::new(permguard_postgres::testing::engine(database.clone()));
+    instance_feeding(
+        database,
+        rings,
+        None,
+        Some(
+            permguard_host::composition::MutationHandle::over(engine, crate::accounts::DOMAIN)
+                .in_subsystem(PLANE),
+        ),
+    )
+}
+
+/// [`instance`], feeding the trust `trust` of its Host when one is given.
 fn instance_feeding(
     database: &permguard_postgres::Database,
-    keys: &std::path::Path,
+    rings: &AuthorityRings,
     trust: Option<Arc<permguard_host::authz::authority::AuthorityTrust>>,
+    mutations: Option<permguard_host::composition::MutationHandle>,
 ) -> Authority {
-    let ring: Arc<dyn permguard_core::KeyManager> =
-        Arc::new(permguard_std::keys::DirectoryKeyManager::new(
-            keys.to_path_buf(),
-            permguard_std::keys::KeyPolicy {
-                publish_ahead: std::time::Duration::ZERO,
-                rotate_every: std::time::Duration::from_secs(3600),
-                retain: std::time::Duration::from_secs(3600),
-                verify_retain: std::time::Duration::from_secs(3600),
-            },
-        ));
-    ring.maintain().expect("the ring publishes");
-    ring.maintain().expect("the ring activates");
+    Authority::new(parts(database, rings, trust, mutations)).expect("the Authority is made")
+}
+
+/// What [`instance_feeding`] makes its Authority Plane of.
+fn parts(
+    database: &permguard_postgres::Database,
+    rings: &AuthorityRings,
+    trust: Option<Arc<permguard_host::authz::authority::AuthorityTrust>>,
+    mutations: Option<permguard_host::composition::MutationHandle>,
+) -> Parts {
+    // The Authority Plane runs in the space whose sets the rings are.
+    let space = permguard_host::authz::testing::AUTHORITY_SPACE;
     let registration = Host::builder()
-        .ring(AUTHORITY_TOKENS, ring)
+        .space(
+            PLANE,
+            permguard_host::spaces::Space::new(
+                space,
+                permguard_core::identifier::Identifier::parse(
+                    "permguard://localhost/global/local/authority-plane",
+                )
+                .expect("an identifier"),
+            )
+            .expect("a space"),
+        )
+        .space_ring(
+            space,
+            AUTHORITY_TOKENS,
+            Arc::clone(&rings.tokens) as Arc<dyn permguard_core::KeyManager>,
+        )
+        .space_ring(
+            space,
+            AUTHORITY_TRUST,
+            Arc::clone(&rings.trust) as Arc<dyn permguard_core::KeyManager>,
+        )
+        .presenter(Arc::clone(&rings.presenter) as Arc<dyn Presenter>)
         .build()
         .register(
             Declaration::new(PLANE)
                 .signs::<AccessTokenV1>()
-                .signs::<StatusListTokenV1>(),
+                .signs::<StatusListTokenV1>()
+                .signs::<AuthoritiesV1>()
+                .presents_ring(AUTHORITY_TOKENS)
+                .presents_ring(AUTHORITY_TRUST),
         )
         .expect("the declaration registers");
     let lists = registration
@@ -69,23 +131,93 @@ fn instance_feeding(
         .signer::<AccessTokenV1>()
         .expect("a signer")
         .expect("the ring is composed");
-    Authority::new(Parts {
-        accounts: Arc::new(PostgresAccounts::new(database.clone())),
-        registry: Arc::new(PostgresTokens::new(database.clone())),
+    // The Authority Plane's space: its stores and its `security_seq` are the space's.
+    let space = crate::state::postgres::space(database);
+    let publishing = crate::authority::Publishing {
+        published: Arc::new(PostgresTable::new(
+            database.clone(),
+            space,
+            crate::authority::PUBLISHED_STORE,
+        )),
+        signer: registration
+            .signer::<AuthoritiesV1>()
+            .expect("a signer")
+            .expect("the trust ring is composed"),
+        tokens: registration
+            .ring_presentation(AUTHORITY_TOKENS)
+            .expect("declared")
+            .expect("presented"),
+        trust: registration
+            .ring_presentation(AUTHORITY_TRUST)
+            .expect("declared")
+            .expect("presented"),
+    };
+    Parts {
+        own: permguard_core::identifier::Identifier::parse(
+            "permguard://acme.com/global/eu-west-1/authority-plane",
+        )
+        .expect("an identifier"),
+        accounts: Arc::new(PostgresAccounts::new(database.clone(), space)),
+        registry: Arc::new(PostgresTokens::new(database.clone(), space)),
+        rights: Arc::new(PostgresTable::new(
+            database.clone(),
+            space,
+            crate::rights::STORE,
+        )),
+        moves: Arc::new(PostgresTable::new(
+            database.clone(),
+            space,
+            crate::rights::MOVES,
+        )),
+        // The space's row of the Host's shared state, raised by the database's mutation engine.
+        security: crate::security::Counter(permguard_host::spaces::SecurityCounter::new(
+            Arc::new(permguard_postgres::testing::engine(database.clone())),
+            space,
+        )),
+        plans: Arc::new(PostgresTable::new(
+            database.clone(),
+            space,
+            crate::authority::PLANS_STORE,
+        )),
+        revocations: Arc::new(PostgresTable::new(
+            database.clone(),
+            space,
+            crate::revocations::STORE,
+        )),
+        dpop: Arc::new(permguard_host::authz::dpop::Replica::new(
+            permguard_host::authz::dpop::Settings::default(),
+            permguard_core::Metrics::none(),
+            permguard_core::time::unix_now(),
+        )),
+        authorities: Arc::new(PostgresTable::new(
+            database.clone(),
+            space,
+            crate::authorities::STORE,
+        )),
+        issuing: crate::issuing::Issuing::Database(database.clone(), space),
         tokens: Some(tokens),
         lists: Some(lists),
+        publishing: Some(publishing),
         issuer: "https://authority.example:8443".to_owned(),
-        audience: "permguard".to_owned(),
         profile: AssuranceProfile::Development,
         authorization: Arc::new(Authorization::permissive()),
-        mutations: None,
+        mutations,
         audit: None,
         trust,
         time: Arc::new(TimeGuard::system(std::time::Duration::from_secs(30))),
-        marks: Some(Arc::new(PostgresMarks::new(database.clone())) as Arc<dyn MarkStore>),
+        marks: Some(Arc::new(PostgresMarks::new(database.clone(), space)) as Arc<dyn MarkStore>),
         plane_operations: std::collections::BTreeSet::new(),
-    })
-    .expect("the Authority is made")
+        directory: Arc::new(permguard_core::extension::FixedTenants),
+        policy: Arc::new(permguard_core::extension::TenantBound),
+        admission: Arc::new(permguard_core::extension::AdmitAll),
+        credentials: Vec::new(),
+        platform: None,
+        successions: None,
+        restored: None,
+        max_clock_skew: 30,
+        dual_control: false,
+        max_staleness: 300,
+    }
 }
 
 /// What a signed list says: its `iat` and its bits.
@@ -112,24 +244,30 @@ fn instances_sign_one_list_past_each_other_and_lose_no_revocation_on_postgresql(
     };
     let cases = Cases::new(server);
     let database = cases.next();
-    let keys = std::env::temp_dir().join(format!("pg-authority-instances-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&keys);
+    let rings = AuthorityRings::new(
+        &std::env::temp_dir().join(format!("pg-authority-instances-{}", std::process::id())),
+    );
     // Both made before either signs: each read the marks as they were then, none.
-    let (one, other) = (instance(&database, &keys), instance(&database, &keys));
-    let registry = PostgresTokens::new(database.clone());
+    let (one, other) = (instance(&database, &rings), instance(&database, &rings));
+    let registry = PostgresTokens::new(database.clone(), crate::state::postgres::space(&database));
     let now = permguard_core::time::unix_now();
     let draft = || TokenDraft {
-        account: "billing".to_owned(),
+        subject: "billing".to_owned(),
         access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
-        scopes: vec![TokenScope {
-            operations: std::iter::once("decision.evaluate".to_owned()).collect(),
+        audience: "permguard://acme.com/global/eu-west-1/data-plane/x".to_owned(),
+        details: vec![AuthorizationDetail {
+            actions: std::iter::once("decision.evaluate".to_owned()).collect(),
             selector: Selector::parse("plane/data/*").expect("a selector"),
         }],
         expires_at: now + 3_600,
+        ..TokenDraft::default()
     };
     let first = registry.issue(draft(), now).expect("issued");
-    let second = registry.issue(draft(), now).expect("issued");
-    assert_eq!(first.list_id, second.list_id);
+    // A second token in the same list: several are open at once, each drawn from at random.
+    let second = (0..200)
+        .map(|_| registry.issue(draft(), now).expect("issued"))
+        .find(|token| token.list_id == first.list_id)
+        .expect("a second token in the first list");
     let list = uuid_text(&first.list_id);
 
     let (signed, _) = read(&one.list_token(&list).expect("signed"));
@@ -165,7 +303,6 @@ fn instances_sign_one_list_past_each_other_and_lose_no_revocation_on_postgresql(
     let (last, both) = read(&one.list_token(&list).expect("signed"));
     assert!(last > later);
     assert_ne!(both, bits, "the second revocation is in the list");
-    let _ = std::fs::remove_dir_all(keys);
 }
 
 /// An instance that read the marks at its start signs a list after another instance signed
@@ -179,41 +316,45 @@ fn an_instance_behind_on_another_list_still_signs_on_postgresql() {
     };
     let cases = Cases::new(server);
     let database = cases.next();
-    let keys = std::env::temp_dir().join(format!("pg-authority-behind-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&keys);
+    let rings = AuthorityRings::new(
+        &std::env::temp_dir().join(format!("pg-authority-behind-{}", std::process::id())),
+    );
     // Another list the tokens hold, signed up to 10 when this instance starts.
     let other_list = [9_u8; 16];
+    let space = crate::state::postgres::space(&database);
     database
         .write(|unit| {
             unit.execute(
                 "INSERT INTO permguard_authority_lists
-                     (list_id, open, drawn, latest_expiry, changed_at)
-                 VALUES ($1, false, 0, 0, 0)",
-                &[&other_list.as_slice()],
+                     (plane_id, list_id, open, drawn, latest_expiry, changed_at)
+                 VALUES ($1, $2, false, 0, 0, 0)",
+                &[&space.as_bytes().as_slice(), &other_list.as_slice()],
             )
         })
         .expect("a list");
-    let marks = PostgresMarks::new(database.clone());
+    let marks = PostgresMarks::new(database.clone(), space);
     marks
         .keep(&std::collections::BTreeMap::from([(other_list, 10)]))
         .expect("kept");
-    let behind = instance(&database, &keys);
+    let behind = instance(&database, &rings);
     // Another instance signs that list past it.
     marks
         .keep(&std::collections::BTreeMap::from([(other_list, 20)]))
         .expect("kept");
-    let registry = PostgresTokens::new(database.clone());
+    let registry = PostgresTokens::new(database.clone(), crate::state::postgres::space(&database));
     let now = permguard_core::time::unix_now();
     let issued = registry
         .issue(
             TokenDraft {
-                account: "billing".to_owned(),
+                subject: "billing".to_owned(),
                 access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
-                scopes: vec![TokenScope {
-                    operations: std::iter::once("decision.evaluate".to_owned()).collect(),
+                audience: "permguard://acme.com/global/eu-west-1/data-plane/x".to_owned(),
+                details: vec![AuthorizationDetail {
+                    actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                     selector: Selector::parse("plane/data/*").expect("a selector"),
                 }],
                 expires_at: now + 3_600,
+                ..TokenDraft::default()
             },
             now,
         )
@@ -226,7 +367,6 @@ fn an_instance_behind_on_another_list_still_signs_on_postgresql() {
         Some(&20),
         "and never lowered"
     );
-    let _ = std::fs::remove_dir_all(keys);
 }
 
 /// WP-28.7: a token another instance issued names a list it opened a moment ago. This instance's
@@ -243,29 +383,30 @@ fn a_list_another_instance_opened_is_fed_when_a_token_wants_it_on_postgresql() {
     };
     let cases = Cases::new(server);
     let database = cases.next();
-    let keys =
-        std::env::temp_dir().join(format!("pg-authority-instances-fed-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&keys);
+    let rings = AuthorityRings::new(
+        &std::env::temp_dir().join(format!("pg-authority-instances-fed-{}", std::process::id())),
+    );
     let issuer = "https://authority.example:8443";
     let trust = Arc::new(permguard_host::authz::authority::AuthorityTrust::in_memory(
         Some(issuer),
-        "permguard",
     ));
-    let this = instance_feeding(&database, &keys, Some(Arc::clone(&trust)));
+    let this = instance_feeding(&database, &rings, Some(Arc::clone(&trust)), None);
     this.feed_trust();
     assert!(!this.trust_wanted(), "nothing wanted yet");
     // Another instance issues, through the store both keep, from a list it opens.
     let now = permguard_core::time::unix_now();
-    let issued = PostgresTokens::new(database.clone())
+    let issued = PostgresTokens::new(database.clone(), crate::state::postgres::space(&database))
         .issue(
             TokenDraft {
-                account: "billing".to_owned(),
+                subject: "billing".to_owned(),
                 access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
-                scopes: vec![TokenScope {
-                    operations: std::iter::once("decision.evaluate".to_owned()).collect(),
+                audience: "permguard://acme.com/global/eu-west-1/data-plane/x".to_owned(),
+                details: vec![AuthorizationDetail {
+                    actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                     selector: Selector::parse("plane/data/*").expect("a selector"),
                 }],
                 expires_at: now + 3_600,
+                ..TokenDraft::default()
             },
             now,
         )
@@ -281,5 +422,997 @@ fn a_list_another_instance_opened_is_fed_when_a_token_wants_it_on_postgresql() {
         trust.lists().list(issuer, &uri).is_some(),
         "the feed hands the list over"
     );
-    let _ = std::fs::remove_dir_all(keys);
+}
+
+/// The authorities' document as it says it: its revision and `issued_at`.
+fn document(compact: &str) -> (u64, u64) {
+    let payload = compact.split('.').nth(1).expect("a payload");
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .expect("base64url");
+    let payload: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
+    (
+        payload["revision"].as_u64().expect("a revision"),
+        payload["issued_at"].as_u64().expect("an issued_at"),
+    )
+}
+
+/// Who the server is (SEC-013): two replicas over one database serve one authorities' document,
+/// signed once for both whichever asks first, even both at once, and the same again after a
+/// change of the authorities: a Plane reading from either never meets one revision issued twice.
+#[test]
+fn two_replicas_serve_one_authorities_document_on_postgresql() {
+    let Some(server) = server("two_replicas_serve_one_authorities_document_on_postgresql") else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let rings = AuthorityRings::new(
+        &std::env::temp_dir().join(format!("pg-authority-published-{}", std::process::id())),
+    );
+    let (one, other) = (instance(&database, &rings), instance(&database, &rings));
+    let both = || {
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| one.authorities_document().expect("served"));
+            let second = scope.spawn(|| other.authorities_document().expect("served"));
+            (
+                first.join().expect("the first replica answered"),
+                second.join().expect("the second replica answered"),
+            )
+        })
+    };
+    let (first, second) = both();
+    assert_eq!(first, second, "one document, signed once for both replicas");
+    assert_eq!(one.authorities_document().expect("served"), first);
+    assert_eq!(other.authorities_document().expect("served"), first);
+    let (revision, issued_at) = document(&first);
+
+    // A change of the authorities, committed by either: both serve the one new document.
+    let authorities: PostgresTable<crate::authorities::Trusted> = PostgresTable::new(
+        database.clone(),
+        crate::state::postgres::space(&database),
+        crate::authorities::STORE,
+    );
+    let ca = permguard_host::x509::testing::Ca::new("acme CA", None);
+    crate::state::Table::change(
+        &authorities,
+        None,
+        vec![crate::state::Written::put(crate::authorities::Trusted {
+            owner: crate::state::PLATFORM.to_owned(),
+            id: "acme-ca".to_owned(),
+            state: crate::authorities::State::Active,
+            format: crate::authorities::X509.to_owned(),
+            anchors: vec![ca.pem()],
+            crl: None,
+            prefixes: vec![
+                crate::key::Key::parse("permguard://acme.com/global/eu-west-1/").expect("a prefix"),
+            ],
+            spiffe: None,
+            fetched: None,
+        })],
+        "test",
+        permguard_core::time::unix_now(),
+    )
+    .expect("an authority");
+    let (first, second) = both();
+    assert_eq!(first, second);
+    let (changed, changed_at) = document(&first);
+    assert!(changed > revision);
+    assert!(changed_at >= issued_at);
+}
+
+/// The rights' write path on PostgreSQL (Manage the rights, One check; SEC-028): the one check
+/// runs at commit under the revision row, so two writers giving one Data Plane two Control Planes
+/// at once leave it one, the other refused `cluster_conflict`; its removal records the move in the
+/// shared state, and the next `rights set` meets the barrier.
+#[test]
+fn sec_028_two_writers_racing_leave_one_control_plane_on_postgresql() {
+    use permguard_core::authz::operations;
+
+    use crate::authority::{DeleteGrant, Refusal, SetGrant};
+
+    let Some(server) = server("sec_028_two_writers_racing_leave_one_control_plane_on_postgresql")
+    else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let rings = AuthorityRings::new(
+        &std::env::temp_dir().join(format!("pg-authority-racing-{}", std::process::id())),
+    );
+    let (one, other) = (writer(&database, &rings), writer(&database, &rings));
+    let admin = crate::bench::bearer(
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/admin",
+        &[(
+            &[operations::RIGHTS_READ, operations::RIGHTS_WRITE],
+            "plane/authority",
+        )],
+    );
+    let dp = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
+    let member = "data-plane-member@plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
+    let toward = |resource: &str| SetGrant {
+        identifier: dp.to_owned(),
+        resource: resource.to_owned(),
+        scopes: vec![member.to_owned()],
+        ..SetGrant::default()
+    };
+    let billing = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    let payments = "permguard://acme.com/global/eu-west-1/control-plane/payments";
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| one.set_grant(&admin, toward(billing)));
+        let second = scope.spawn(|| other.set_grant(&admin, toward(payments)));
+        (
+            first.join().expect("the first writer answered"),
+            second.join().expect("the second writer answered"),
+        )
+    });
+    let code = |result: &Result<_, Refusal>| match result {
+        Err(Refusal::Api(error)) => error.code().to_owned(),
+        Err(Refusal::Denied(denial)) => denial.code().to_owned(),
+        Ok(_) => "ok".to_owned(),
+    };
+    let mut codes = [code(&first), code(&second)];
+    codes.sort();
+    assert_eq!(
+        codes,
+        [
+            permguard_core::codes::iam::CLUSTER_CONFLICT.to_owned(),
+            "ok".to_owned()
+        ],
+        "one writer wins, the other is refused at commit"
+    );
+    let held = one
+        .rights()
+        .table()
+        .get(dp)
+        .expect("read")
+        .expect("the entry");
+    assert_eq!(held.grants.len(), 1, "one Control Plane");
+    let kept = held.grants[0].resource.to_string();
+
+    // Its removal records the move in the shared state: the other replica meets the barrier.
+    one.delete_grant(
+        &admin,
+        DeleteGrant {
+            identifier: dp.to_owned(),
+            resource: Some(kept.clone()),
+            ..DeleteGrant::default()
+        },
+    )
+    .expect("step 2");
+    let moved = other.moves().get(dp).expect("read").expect("the move");
+    assert_eq!(moved.control_plane.to_string(), kept);
+    let next = if kept == billing { payments } else { billing };
+    assert_eq!(
+        code(&other.set_grant(&admin, toward(next))),
+        permguard_core::codes::iam::BARRIER_UNMET
+    );
+}
+
+/// SEC-008 and SEC-042 on PostgreSQL: a Host one instance revoked gets no token from the other,
+/// which reads the revocations in the token's own transaction, and a start of either completes
+/// the tokens the revocation left; each token keeps its certificate's serial and key.
+#[test]
+fn a_host_revoked_gets_no_token_from_any_instance_on_postgresql() {
+    use crate::authority::{CLIENT_CREDENTIALS, TokenRefusal, TokenRequest};
+    use crate::revocations::Revoked;
+    use crate::state::Written;
+
+    let Some(server) = server("a_host_revoked_gets_no_token_from_any_instance_on_postgresql")
+    else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let rings = AuthorityRings::new(&std::env::temp_dir().join(format!(
+        "pg-authority-instances-revoked-{}",
+        std::process::id()
+    )));
+    let (one, other) = (instance(&database, &rings), instance(&database, &rings));
+    let now = permguard_core::time::unix_now();
+    const HOST: &str =
+        "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
+    let ca = permguard_host::x509::testing::Ca::new("acme CA", None);
+    one.authorities()
+        .change(
+            None,
+            vec![Written::put(crate::authorities::Trusted {
+                owner: "platform".to_owned(),
+                id: "acme-ca".to_owned(),
+                state: crate::authorities::State::Active,
+                format: crate::authorities::X509.to_owned(),
+                anchors: vec![ca.pem()],
+                crl: None,
+                prefixes: vec![
+                    crate::key::Key::parse("permguard://acme.com/global/eu-west-1/")
+                        .expect("a prefix"),
+                ],
+                spiffe: None,
+                fetched: None,
+            })],
+            "test",
+            now,
+        )
+        .expect("trusted");
+    one.rights()
+        .seed(
+            crate::rights::Entry {
+                identifier: crate::key::Key::parse("permguard://acme.com/global/eu-west-1/host/")
+                    .expect("a key"),
+                grants: vec![crate::rights::Grant {
+                    resource: crate::key::Key::parse(
+                        "permguard://acme.com/global/eu-west-1/control-plane/billing",
+                    )
+                    .expect("a destination"),
+                    scopes: vec![crate::rights::Written(
+                        permguard_core::authz::Scope::parse("hosts.enroll@plane/control/*")
+                            .expect("a scope"),
+                    )],
+                }],
+            },
+            "test",
+            now,
+        )
+        .expect("seeded");
+    let (certificate, _) = ca.attest(HOST);
+    let asked = TokenRequest {
+        grant_type: CLIENT_CREDENTIALS.to_owned(),
+        client_id: HOST.to_owned(),
+        resource: Some("permguard://acme.com/global/eu-west-1/control-plane/billing".to_owned()),
+        chain: vec![certificate],
+        ..TokenRequest::default()
+    };
+    let issued = other.issue_token(&asked, "192.0.2.1").expect("issued");
+    let registry = PostgresTokens::new(database.clone(), crate::state::postgres::space(&database));
+    let jti = crate::tokens::parse_id(&issued.jti).expect("a jti");
+    let kept = registry.token(&jti).expect("read").expect("held");
+    assert!(
+        kept.serial.is_some() && kept.key.is_some(),
+        "kept with the token"
+    );
+
+    // The revocation alone, committed by one instance.
+    one.revocations()
+        .change(
+            None,
+            vec![Written::put(Revoked::Host {
+                identifier: permguard_core::identifier::Identifier::parse(HOST)
+                    .expect("an identifier"),
+                at: now,
+            })],
+            "test",
+            now,
+        )
+        .expect("revoked");
+    assert!(matches!(
+        other.issue_token(&asked, "192.0.2.1"),
+        Err(TokenRefusal::InvalidClient)
+    ));
+    let completed = crate::completion::complete_revocations(
+        &registry,
+        &**other.authorities(),
+        &**other.revocations(),
+        now,
+    )
+    .expect("completed");
+    assert_eq!(completed, 1);
+    assert_eq!(
+        registry.token(&jti).expect("read").expect("held").status,
+        status::INVALID
+    );
+}
+
+/// SEC-008 and SEC-042 on PostgreSQL, Revocation, Access key deleted: an access key one instance
+/// deletes ends every token the other issued under it, and gets no token from either again; a
+/// token of another key of the same account stays valid.
+#[test]
+fn sec_008_a_deleted_access_key_ends_every_token_it_got_on_postgresql() {
+    use permguard_core::authz::operations;
+    use permguard_core::identifier::Tenant;
+    use zeroize::Zeroizing;
+
+    use crate::access_keys;
+    use crate::accounts::{AccessKey, Account};
+    use crate::authority::{CLIENT_CREDENTIALS, Change, TokenRefusal, TokenRequest};
+
+    let Some(server) = server("sec_008_a_deleted_access_key_ends_every_token_it_got_on_postgresql")
+    else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let rings = AuthorityRings::new(
+        &std::env::temp_dir().join(format!("pg-authority-instances-key-{}", std::process::id())),
+    );
+    let (one, other) = (writer(&database, &rings), instance(&database, &rings));
+    let now = permguard_core::time::unix_now();
+    let drawn = || {
+        let access_key = access_keys::draw_access_key().expect("an access key");
+        let secret = access_keys::draw_secret_key().expect("a secret");
+        let key = AccessKey {
+            access_key: access_key.clone(),
+            secret_hash: access_keys::hash(&secret).expect("hashed"),
+            created_at: now,
+            expires_at: None,
+        };
+        (access_key, secret, key)
+    };
+    let (deleted_key, deleted_secret, first) = drawn();
+    let (kept_key, kept_secret, second) = drawn();
+    let mut account = Account::new(Tenant::Application, "billing", "", now);
+    account.keys = vec![first, second];
+    one.accounts()
+        .create(None, account, "test", now)
+        .expect("the account is written");
+    one.rights()
+        .seed(
+            crate::rights::Entry {
+                identifier: crate::key::Key::parse(
+                    "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing",
+                )
+                .expect("a key"),
+                grants: vec![crate::rights::Grant {
+                    resource: crate::key::Key::parse(
+                        "permguard://acme.com/global/eu-west-1/data-plane/",
+                    )
+                    .expect("a destination"),
+                    scopes: vec![crate::rights::Written(
+                        permguard_core::authz::Scope::parse(
+                            "evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*",
+                        )
+                        .expect("a scope"),
+                    )],
+                }],
+            },
+            "test",
+            now,
+        )
+        .expect("seeded");
+    let asked = |access_key: &str, secret: &Zeroizing<String>| TokenRequest {
+        grant_type: CLIENT_CREDENTIALS.to_owned(),
+        client_id: access_key.to_owned(),
+        client_secret: secret.clone(),
+        resource: Some("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned()),
+        ..TokenRequest::default()
+    };
+    let ended = [
+        other
+            .issue_token(&asked(&deleted_key, &deleted_secret), "192.0.2.1")
+            .expect("issued"),
+        one.issue_token(&asked(&deleted_key, &deleted_secret), "192.0.2.1")
+            .expect("issued"),
+    ];
+    let untouched = other
+        .issue_token(&asked(&kept_key, &kept_secret), "192.0.2.1")
+        .expect("issued");
+
+    let admin = crate::bench::bearer(
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/admin",
+        &[(&[operations::ACCOUNTS_WRITE], "plane/authority")],
+    );
+    let deleted = one
+        .delete_key(
+            &admin,
+            Tenant::Application,
+            "billing",
+            &deleted_key,
+            Change {
+                idempotency: permguard_core::idempotency::Idempotency::keyed(
+                    "pg-delete-key".to_owned(),
+                ),
+                expected_revision: None,
+            },
+        )
+        .expect("deleted");
+    assert_eq!(deleted.answer.tokens_revoked, 2);
+    let registry = PostgresTokens::new(database.clone(), crate::state::postgres::space(&database));
+    let status_of = |jti: &str| {
+        registry
+            .token(&crate::tokens::parse_id(jti).expect("a jti"))
+            .expect("read")
+            .expect("held")
+            .status
+    };
+    for issued in &ended {
+        assert_eq!(status_of(&issued.jti), status::INVALID, "{}", issued.jti);
+    }
+    assert_eq!(status_of(&untouched.jti), status::VALID);
+    for instance in [&one, &other] {
+        assert!(matches!(
+            instance.issue_token(&asked(&deleted_key, &deleted_secret), "192.0.2.1"),
+            Err(TokenRefusal::InvalidClient)
+        ));
+    }
+    other
+        .issue_token(&asked(&kept_key, &kept_secret), "192.0.2.1")
+        .expect("the other key still gets one");
+}
+
+/// SEC-023 and SEC-042 on `postgresql-s3`: the Authority Plane's state is kept by its space, as a
+/// volume keeps it under `spaces/<plane_id>/data/` (`req1-iam-community.md` Tenants on the volume,
+/// Every backend; CL Storage backends): two spaces over one database share no account, token,
+/// list, table item or revision; a token is kept under the tenant its `sub` names, a workload's
+/// under `administration`; and a tenant's listing reads that tenant's rows only.
+#[test]
+fn sec_042_two_spaces_of_one_database_keep_the_authority_state_apart_on_postgresql() {
+    use permguard_core::identifier::Tenant;
+    use permguard_host::spaces::PlaneId;
+
+    use crate::accounts::{Account, AccountStore as _};
+    use crate::state::Table as _;
+    use crate::state::postgres::open_space;
+    use crate::state::suite::Thing;
+
+    let Some(server) =
+        server("sec_042_two_spaces_of_one_database_keep_the_authority_state_apart_on_postgresql")
+    else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let (one, other) = (PlaneId::from_bytes([1; 16]), PlaneId::from_bytes([2; 16]));
+    for space in [&one, &other] {
+        open_space(&database, space).expect("the space's rows");
+    }
+    open_space(&database, &one).expect("made again, nothing changes");
+
+    let accounts = PostgresAccounts::new(database.clone(), one);
+    let elsewhere = PostgresAccounts::new(database.clone(), other);
+    accounts
+        .create(
+            None,
+            Account::new(Tenant::Application, "billing", "", 1),
+            "t",
+            1,
+        )
+        .expect("created");
+    elsewhere
+        .create(
+            None,
+            Account::new(Tenant::Administration, "billing", "", 1),
+            "t",
+            1,
+        )
+        .expect("one name in each space");
+    assert_eq!(accounts.tenants().expect("read"), [Tenant::Application]);
+    assert_eq!(elsewhere.tenants().expect("read"), [Tenant::Administration]);
+    assert!(
+        accounts
+            .list(Tenant::Administration)
+            .expect("read")
+            .is_empty()
+    );
+    assert_eq!(
+        (
+            accounts.revision().expect("read"),
+            accounts.count().expect("read")
+        ),
+        (1, 1)
+    );
+
+    let tokens = PostgresTokens::new(database.clone(), one);
+    let now = permguard_core::time::unix_now();
+    let draft = |subject: &str| TokenDraft {
+        subject: subject.to_owned(),
+        audience: "permguard://acme.com/global/eu-west-1/data-plane/x".to_owned(),
+        details: vec![AuthorizationDetail {
+            actions: std::iter::once("decision.evaluate".to_owned()).collect(),
+            selector: Selector::parse("plane/data/*").expect("a selector"),
+        }],
+        expires_at: now + 600,
+        ..TokenDraft::default()
+    };
+    let principal = tokens
+        .issue(
+            draft("permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia"),
+            now,
+        )
+        .expect("issued");
+    let workload = tokens
+        .issue(
+            draft("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"),
+            now,
+        )
+        .expect("issued");
+    let filed: Vec<(Vec<u8>, String)> = database
+        .write(|unit| {
+            Ok(unit
+                .query(
+                    "SELECT jti, tenant FROM permguard_authority_tokens ORDER BY tenant",
+                    &[],
+                )?
+                .into_iter()
+                .map(|row| (row.get(0), row.get(1)))
+                .collect())
+        })
+        .expect("read");
+    assert_eq!(
+        filed,
+        [
+            (workload.jti.to_vec(), "administration".to_owned()),
+            (principal.jti.to_vec(), "application".to_owned()),
+        ]
+    );
+    let apart = PostgresTokens::new(database.clone(), other);
+    assert_eq!(apart.token(&principal.jti).expect("read"), None);
+    assert!(apart.list_ids().expect("read").is_empty());
+    assert!(apart.live_tokens(now).expect("read").is_empty());
+    assert_eq!(tokens.live_tokens(now).expect("read").len(), 2);
+
+    let table = PostgresTable::<Thing>::new(database.clone(), one, crate::rights::STORE);
+    table
+        .change(
+            None,
+            vec![crate::state::Written::put(Thing::new(
+                "a",
+                "platform",
+                &["x"],
+            ))],
+            "t",
+            1,
+        )
+        .expect("written");
+    let beside = PostgresTable::<Thing>::new(database.clone(), other, crate::rights::STORE);
+    assert!(beside.all().expect("read").is_empty());
+    assert!(beside.matching(&["x".to_owned()]).expect("read").is_empty());
+    assert_eq!(
+        (
+            table.revision().expect("read"),
+            beside.revision().expect("read")
+        ),
+        (1, 0)
+    );
+}
+
+/// Changing the Audit Plane, step 4, on `postgresql-s3` (D-448): the succession rows are written
+/// and read back. The first record read names the active Audit and Inventory Plane; a successor
+/// the record declares is one row more, from the Plane the state held; another instance over the
+/// same database reads the same rows and, following the same record, writes none.
+#[test]
+fn a_succession_is_written_and_read_back_on_postgresql() {
+    use crate::state::Table as _;
+    use crate::successions::Held;
+    use permguard_core::identifier::Identifier;
+    use permguard_core::platform::{AuthorityPlane, PlatformRecord, Predecessor, SharedPlane};
+
+    let Some(server) = server("a_succession_is_written_and_read_back_on_postgresql") else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let rings = AuthorityRings::new(
+        &std::env::temp_dir().join(format!("pg-authority-successions-{}", std::process::id())),
+    );
+    let planes = "permguard://acme.com/global/eu-west-1";
+    let id = |text: &str| Identifier::parse(text).expect("an identifier");
+    let record = |active: &str, history: &[&str]| -> PlatformRecord {
+        let shared = |active: &str, history: &[&str]| SharedPlane {
+            identifier: id(active),
+            peer: "https://peer.acme.internal:5445".to_owned(),
+            url: "https://audit.acme.com".to_owned(),
+            history: history
+                .iter()
+                .map(|before| Predecessor {
+                    identifier: id(before),
+                    url: "https://audit-old.acme.com".to_owned(),
+                })
+                .collect(),
+        };
+        permguard_host::platform::document::sealed(
+            id(&format!("{planes}/platform-plane")),
+            AuthorityPlane {
+                identifier: id(&format!("{planes}/authority-plane")),
+                url: "https://authority.example:8443".to_owned(),
+                issuer: "https://authority.example:8443".to_owned(),
+            },
+            shared(active, history),
+            shared(&format!("{planes}/inventory-plane"), &[]),
+        )
+        .expect("a record")
+    };
+    let audit = format!("{planes}/audit-plane");
+    let successor = format!("{planes}/audit-plane/2027");
+    let one = following(&database, &rings);
+    one.follow_platform(&record(&audit, &[]), true)
+        .expect("the first record");
+    one.follow_platform(&record(&successor, &[&audit]), true)
+        .expect("the succession");
+
+    let table = PostgresTable::<Held>::new(
+        database.clone(),
+        crate::state::postgres::space(&database),
+        crate::successions::STORE,
+    );
+    let read = || -> Vec<(String, Option<String>, String)> {
+        let mut rows: Vec<_> = table
+            .all()
+            .expect("read")
+            .iter()
+            .filter_map(Held::succession)
+            .map(|row| {
+                (
+                    row.kind.clone(),
+                    row.from.as_ref().map(ToString::to_string),
+                    row.to.to_string(),
+                )
+            })
+            .collect();
+        rows.sort();
+        rows
+    };
+    let expected = vec![
+        ("audit-plane".to_owned(), None, audit.clone()),
+        (
+            "audit-plane".to_owned(),
+            Some(audit.clone()),
+            successor.clone(),
+        ),
+        (
+            "inventory-plane".to_owned(),
+            None,
+            format!("{planes}/inventory-plane"),
+        ),
+    ];
+    assert_eq!(read(), expected);
+    let revision = table.revision().expect("the table's revision row");
+    assert_eq!(revision, 2, "one change a record that declared something");
+
+    // Another instance of the Host: the same rows, and the same record writes nothing more.
+    let other = following(&database, &rings);
+    other
+        .follow_platform(&record(&successor, &[&audit]), true)
+        .expect("read again");
+    assert_eq!(read(), expected);
+    assert_eq!(table.revision().expect("read"), revision);
+}
+
+/// SEC-006 on `postgresql-s3` (`req1-iam-community.md` One identifier, one writer): a token whose
+/// record does not commit is never signed nor returned, and a status list states only what the
+/// store committed: a revocation that does not commit is in no list signed after it.
+#[test]
+fn sec_006_nothing_is_signed_for_a_token_or_a_list_the_store_did_not_commit_on_postgresql() {
+    use crate::authority::{CLIENT_CREDENTIALS, RevokeToken, TokenRefusal, TokenRequest};
+    use crate::state::Written;
+    use crate::tokens::uncommitted::Uncommitted;
+
+    let Some(server) = server(
+        "sec_006_nothing_is_signed_for_a_token_or_a_list_the_store_did_not_commit_on_postgresql",
+    ) else {
+        return;
+    };
+    let cases = Cases::new(server);
+    let database = cases.next();
+    let rings = AuthorityRings::new(&std::env::temp_dir().join(format!(
+        "pg-authority-instances-committed-{}",
+        std::process::id()
+    )));
+    let space = crate::state::postgres::space(&database);
+    let store = Arc::new(PostgresTokens::new(database.clone(), space));
+    let commits = Arc::new(Uncommitted::new(Arc::clone(&store) as Arc<dyn TokenStore>));
+    // Its changes, the revocation among them, run in the database's mutation transaction.
+    let engine = Arc::new(permguard_postgres::testing::engine(database.clone()));
+    let mut built = parts(
+        &database,
+        &rings,
+        None,
+        Some(
+            permguard_host::composition::MutationHandle::over(engine, crate::accounts::DOMAIN)
+                .in_subsystem(PLANE),
+        ),
+    );
+    built.registry = Arc::clone(&commits) as Arc<dyn TokenStore>;
+    let authority = Authority::new(built).expect("the Authority is made");
+    let now = permguard_core::time::unix_now();
+    const DP: &str = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
+    const CP: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+    let ca = permguard_host::x509::testing::Ca::new("acme CA", None);
+    authority
+        .authorities()
+        .change(
+            None,
+            vec![Written::put(crate::authorities::Trusted {
+                owner: "platform".to_owned(),
+                id: "acme-ca".to_owned(),
+                state: crate::authorities::State::Active,
+                format: crate::authorities::X509.to_owned(),
+                anchors: vec![ca.pem()],
+                crl: None,
+                prefixes: vec![
+                    crate::key::Key::parse("permguard://acme.com/global/eu-west-1/")
+                        .expect("a prefix"),
+                ],
+                spiffe: None,
+                fetched: None,
+            })],
+            "test",
+            now,
+        )
+        .expect("trusted");
+    authority
+        .rights()
+        .seed(
+            crate::rights::Entry {
+                identifier: crate::key::Key::parse(
+                    "permguard://acme.com/global/eu-west-1/data-plane/",
+                )
+                .expect("a key"),
+                grants: vec![crate::rights::Grant {
+                    resource: crate::key::Key::parse(CP).expect("a destination"),
+                    scopes: vec![crate::rights::Written(
+                        permguard_core::authz::Scope::parse("data-plane-member@plane/control/*")
+                            .expect("a scope"),
+                    )],
+                }],
+            },
+            "test",
+            now,
+        )
+        .expect("seeded");
+    let (certificate, _) = ca.attest(DP);
+    let asked = TokenRequest {
+        grant_type: CLIENT_CREDENTIALS.to_owned(),
+        client_id: DP.to_owned(),
+        resource: Some(CP.to_owned()),
+        chain: vec![certificate],
+        ..TokenRequest::default()
+    };
+
+    // A token: no commit, no token.
+    commits.fail(true);
+    assert!(
+        matches!(
+            authority.issue_token(&asked, "192.0.2.1"),
+            Err(TokenRefusal::Unavailable(_))
+        ),
+        "no token leaves"
+    );
+    assert!(
+        store.live_tokens(now).expect("read").is_empty(),
+        "nothing recorded"
+    );
+    commits.fail(false);
+    let issued = authority
+        .issue_token(&asked, "192.0.2.1")
+        .expect("issued once its record commits");
+    let jti = crate::tokens::parse_id(&issued.jti).expect("a jti");
+    let held = store
+        .token(&jti)
+        .expect("read")
+        .expect("the token signed is committed");
+
+    // A list: the committed revocation is in the next list signed, one that does not commit in
+    // none.
+    let list = uuid_text(&held.list_id);
+    let second = (0..200)
+        .map(|_| authority.issue_token(&asked, "192.0.2.1").expect("issued"))
+        .find(|other| {
+            let id = crate::tokens::parse_id(&other.jti).expect("a jti");
+            store
+                .token(&id)
+                .expect("read")
+                .is_some_and(|token| token.list_id == held.list_id)
+        })
+        .expect("a second token in the first list");
+    let operator =
+        permguard_core::authz::Actor::Authenticated(permguard_core::authz::ActorContext::new(
+            permguard_core::authz::Principal::bootstrap(&"ab".repeat(32)).expect("a principal"),
+            permguard_core::authz::Credential::Certificate,
+            None,
+        ));
+    let revoke = |jti: &str| {
+        authority.revoke_token(
+            &operator,
+            jti,
+            RevokeToken {
+                idempotency: permguard_core::idempotency::Idempotency::none(),
+            },
+        )
+    };
+    let (_, before) = read(&authority.list_token(&list).expect("signed"));
+    revoke(&issued.jti).expect("revoked");
+    let (_, revoked) = read(&authority.list_token(&list).expect("signed"));
+    assert_ne!(
+        revoked, before,
+        "the committed revocation is in the next list"
+    );
+    commits.fail(true);
+    revoke(&second.jti).expect_err("the revocation does not commit");
+    assert_eq!(
+        read(&authority.list_token(&list).expect("signed")).1,
+        revoked,
+        "no list states a revocation the store did not commit"
+    );
+}
+
+/// SEC-044 and SEC-042 on PostgreSQL (`req1-iam-community.md` Rights; Verification: several
+/// Authority Plane replicas issue tokens concurrently while what they issue changes): two
+/// replicas, each with a pool of its own over one database, issue side by side, and a change that
+/// alters what `/token` issues orders against every issue. Many issues run at once on both, each
+/// drawing its own list entry. While a transaction holds the tokens' revision row in share mode,
+/// as an issue under way does, both replicas still issue, so no issue waits for another; an
+/// account suspended on one replica waits for it, and once it commits no token either replica
+/// issued for the account, before it or beside it, is left valid, and neither issues one again.
+#[test]
+fn sec_044_two_replicas_issue_side_by_side_and_a_change_orders_against_them_on_postgresql() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use permguard_core::authz::operations;
+    use permguard_core::identifier::Tenant;
+    use zeroize::Zeroizing;
+
+    use crate::access_keys;
+    use crate::accounts::{AccessKey, Account, Status};
+    use crate::authority::{CLIENT_CREDENTIALS, Change, TokenRefusal, TokenRequest};
+
+    const BILLING: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing";
+    let test =
+        "sec_044_two_replicas_issue_side_by_side_and_a_change_orders_against_them_on_postgresql";
+    let Some(server) = server(test) else {
+        return;
+    };
+    let case = permguard_postgres::testing::scratch(&server);
+    let first = (*case.database).clone();
+    let second = permguard_postgres::Database::connect(permguard_postgres::testing::config(
+        &server,
+        Some(case.schema.clone()),
+        4,
+    ))
+    .expect("the second replica connects");
+    let rings = AuthorityRings::new(&std::env::temp_dir().join(format!(
+        "pg-authority-instances-side-by-side-{}",
+        std::process::id()
+    )));
+    let replicas = [writer(&first, &rings), instance(&second, &rings)];
+
+    let now = permguard_core::time::unix_now();
+    let access_key = access_keys::draw_access_key().expect("an access key");
+    let secret = access_keys::draw_secret_key().expect("a secret");
+    let mut account = Account::new(Tenant::Application, "billing", "", now);
+    account.keys = vec![AccessKey {
+        access_key: access_key.clone(),
+        secret_hash: access_keys::hash(&secret).expect("hashed"),
+        created_at: now,
+        expires_at: None,
+    }];
+    replicas[0]
+        .accounts()
+        .create(None, account, "test", now)
+        .expect("the account is written");
+    replicas[0]
+        .rights()
+        .seed(
+            crate::rights::Entry {
+                identifier: crate::key::Key::parse(BILLING).expect("a key"),
+                grants: vec![crate::rights::Grant {
+                    resource: crate::key::Key::parse(
+                        "permguard://acme.com/global/eu-west-1/data-plane/",
+                    )
+                    .expect("a destination"),
+                    scopes: vec![crate::rights::Written(
+                        permguard_core::authz::Scope::parse(
+                            "evaluator@plane/data/tenant/application/profile/native/*",
+                        )
+                        .expect("a scope"),
+                    )],
+                }],
+            },
+            "test",
+            now,
+        )
+        .expect("seeded");
+    let asked = |secret: &Zeroizing<String>| TokenRequest {
+        grant_type: CLIENT_CREDENTIALS.to_owned(),
+        client_id: access_key.clone(),
+        client_secret: secret.clone(),
+        resource: Some("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned()),
+        ..TokenRequest::default()
+    };
+    let request = asked(&secret);
+    let registry = PostgresTokens::new(first.clone(), crate::state::postgres::space(&first));
+    let of_billing = || -> Vec<crate::tokens::IssuedToken> {
+        registry
+            .live_tokens(0)
+            .expect("the tokens read")
+            .into_iter()
+            .filter(|token| token.subject == BILLING)
+            .collect()
+    };
+
+    // Many issues at once, on both replicas: each its own entry of an open list.
+    std::thread::scope(|scope| {
+        let issues: Vec<_> = (0..12)
+            .map(|at| {
+                let (replica, request) = (&replicas[at % 2], &request);
+                scope.spawn(move || replica.issue_token(request, "192.0.2.1"))
+            })
+            .collect();
+        for issue in issues {
+            issue.join().expect("an issue ends").expect("issued");
+        }
+    });
+    let issued = of_billing();
+    assert_eq!(issued.len(), 12);
+    let mut entries: Vec<_> = issued
+        .iter()
+        .map(|token| (token.list_id, token.index))
+        .collect();
+    entries.sort_unstable();
+    entries.dedup();
+    assert_eq!(entries.len(), 12, "no list entry drawn twice");
+
+    // An issue under way, as a third replica's: the row held in share mode until it ends.
+    let held = first.begin().expect("a unit of work");
+    held.execute(
+        "SELECT revision FROM permguard_authority_revisions
+         WHERE plane_id = $1 AND store = 'issuing' FOR SHARE",
+        &[&crate::state::postgres::space(&first).as_bytes().as_slice()],
+    )
+    .expect("the row held in share mode");
+    std::thread::scope(|scope| {
+        // Both replicas issue beside it: no issue waits for another.
+        let (beside, issued_beside) = mpsc::channel();
+        for replica in &replicas {
+            let (beside, request) = (beside.clone(), &request);
+            scope.spawn(move || {
+                let _ = beside.send(replica.issue_token(request, "192.0.2.1"));
+            });
+        }
+        for _ in &replicas {
+            issued_beside
+                .recv_timeout(Duration::from_secs(30))
+                .expect("an issue beside the one under way does not wait for it")
+                .expect("issued");
+        }
+
+        // A suspension, on one replica, waits for the issue under way.
+        let (ended, suspension) = mpsc::channel();
+        let replica = &replicas[0];
+        scope.spawn(move || {
+            let admin = crate::bench::bearer(
+                "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/admin",
+                &[(&[operations::ACCOUNTS_WRITE], "plane/authority")],
+            );
+            let _ = ended.send(replica.set_account_status(
+                &admin,
+                Tenant::Application,
+                "billing",
+                true,
+                Change {
+                    idempotency: permguard_core::idempotency::Idempotency::keyed(
+                        "pg-side-by-side-suspend".to_owned(),
+                    ),
+                    expected_revision: None,
+                },
+            ));
+        });
+        assert!(
+            suspension.recv_timeout(Duration::from_secs(2)).is_err(),
+            "the change waits for the issue under way"
+        );
+        drop(held);
+        suspension
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the change runs once the issue under way ends")
+            .expect("suspended");
+    });
+
+    let held = replicas[1]
+        .accounts()
+        .get(Tenant::Application, "billing")
+        .expect("read")
+        .expect("held");
+    assert_eq!(held.status, Status::Suspended);
+    let after = of_billing();
+    assert_eq!(after.len(), 14, "every token either replica issued");
+    assert!(
+        after.iter().all(|token| token.status != status::VALID),
+        "no token issued before the change or beside it is left valid"
+    );
+    for replica in &replicas {
+        assert!(matches!(
+            replica.issue_token(&request, "192.0.2.1"),
+            Err(TokenRefusal::InvalidClient)
+        ));
+    }
 }

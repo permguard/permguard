@@ -96,7 +96,7 @@ fn permissive() -> Arc<permguard_host::composition::Authorization> {
     Arc::new(permguard_host::composition::Authorization::permissive())
 }
 mod recorder;
-use permguard_decisions::spool::Bounds;
+use permguard_data_plane::decisions::host::Bounds;
 use permguard_languages::registry;
 use permguard_objects::manifest::{
     InputContract, Manifest, Partition, Profile, Requirement, Runtime,
@@ -245,10 +245,7 @@ fn provision(
     manifest: &Manifest,
     contents: &[(&str, Vec<&Policy>, Option<&str>)],
 ) -> Mirror {
-    let path = root
-        .join(MIRROR_AUTHORITY)
-        .join(uuid_of(zone))
-        .join(uuid_of(ledger));
+    let path = mirror_at(root, &uuid_of(zone), &uuid_of(ledger));
     std::fs::create_dir_all(&path).expect("the mirror directory is created");
     let store = FsStore::new(&path);
 
@@ -337,6 +334,7 @@ fn provision(
     .expect("the checkpoint is written");
 
     let identity = Identity {
+        tenant: permguard_core::identifier::Tenant::Application,
         task: Some(MIRROR_TASK.to_owned()),
         authority: Some(MIRROR_AUTHORITY.to_owned()),
         zone_id: uuid_of(zone),
@@ -346,6 +344,7 @@ fn provision(
         server: "http://127.0.0.1:6443".to_owned(),
     };
     permguard_data_plane::authz::store::record(&path, &identity).expect("the identity is recorded");
+    confirm_fences(&path, MIRROR_AUTHORITY);
 
     Mirror { path, identity }
 }
@@ -354,6 +353,17 @@ fn provision(
 /// it again: zone keys are keyed by ids of 16 bytes (WP-3.3).
 /// The Host whose head statement every provisioned ledger carries.
 const AUTHORITY: &str = "01937000-0000-7000-8000-00000000a0a0";
+
+/// Where the mirror of `zone_id`/`ledger_id` of the tenant `application` lives under `root`, the
+/// Data Plane's data in its space.
+fn mirror_at(root: &Path, zone_id: &str, ledger_id: &str) -> std::path::PathBuf {
+    permguard_mirror::layout::Mirror {
+        tenant: permguard_core::identifier::Tenant::Application,
+        zone_id: zone_id.to_owned(),
+        ledger_id: ledger_id.to_owned(),
+    }
+    .path(root)
+}
 
 fn uuid_of(name: &str) -> String {
     use std::hash::{Hash as _, Hasher as _};
@@ -378,7 +388,7 @@ fn uuid_of(name: &str) -> String {
 
 /// The zone's shared pseudonyms, as the Host's coordinator holds them (WP-3.3).
 fn subjects() -> Option<Arc<permguard_host::secrets::ZoneHandle>> {
-    let coordinator = permguard_host::secrets::Coordinator::new(
+    let coordinator = permguard_host::secrets::Coordinator::of_root(
         permguard_host::secrets::Root::from_material(
             &[0x5a; 32],
             permguard_host::secrets::KeyVersion::new(1).expect("v1"),
@@ -1121,9 +1131,8 @@ async fn a_plane_that_may_not_decide_unrecorded_refuses_instead_of_answering() {
         scratch("unrecordable-spool"),
         WhenFull::Closed,
         Bounds {
-            bytes: 1,
-            age: std::time::Duration::from_secs(3600),
-            segment_bytes: 512,
+            max_bytes: 1,
+            max_age_secs: 3600,
         },
     )
     .expect("the journal opens");
@@ -1160,9 +1169,8 @@ async fn a_decision_addressed_by_identity_is_recorded_under_the_public_names() {
         &spool,
         WhenFull::Closed,
         Bounds {
-            bytes: 64 * 1024 * 1024,
-            age: std::time::Duration::from_secs(3600),
-            segment_bytes: 1024 * 1024,
+            max_bytes: 64 * 1024 * 1024,
+            max_age_secs: 3600,
         },
     )
     .expect("the journal opens");
@@ -1202,7 +1210,12 @@ async fn a_decision_addressed_by_identity_is_recorded_under_the_public_names() {
     let zone = permguard_host::secrets::parse_uuid(&uuid_of("acme")).expect("a UUID");
     let expected = subjects()
         .expect("a handle")
-        .pseudonym(&zone, "subject", "alice")
+        .pseudonym(
+            permguard_core::identifier::Tenant::Application,
+            &zone,
+            "subject",
+            "alice",
+        )
         .expect("a pseudonym");
     assert_eq!(decisions[0]["subject"]["id"], json!(expected));
     assert!(expected.starts_with("v1:"), "{expected}");
@@ -1225,9 +1238,8 @@ async fn a_subject_without_its_zone_key_is_never_recorded_raw() {
         &spool,
         WhenFull::Closed,
         Bounds {
-            bytes: 64 * 1024 * 1024,
-            age: std::time::Duration::from_secs(3600),
-            segment_bytes: 1024 * 1024,
+            max_bytes: 64 * 1024 * 1024,
+            max_age_secs: 3600,
         },
     )
     .expect("the journal opens");
@@ -1330,14 +1342,12 @@ async fn a_ledger_this_plane_does_not_mirror_is_not_found() {
 #[tokio::test]
 async fn a_ledger_with_no_history_is_unavailable_not_a_deny() {
     let root = scratch("empty").join("mirrors");
-    let path = root
-        .join(MIRROR_AUTHORITY)
-        .join(uuid_of("acme"))
-        .join(uuid_of("main-ledger"));
+    let path = mirror_at(&root, &uuid_of("acme"), &uuid_of("main-ledger"));
     std::fs::create_dir_all(&path).expect("the directory exists");
     permguard_data_plane::authz::store::record(
         &path,
         &Identity {
+            tenant: permguard_core::identifier::Tenant::Application,
             task: Some(MIRROR_TASK.to_owned()),
             authority: Some(MIRROR_AUTHORITY.to_owned()),
             zone_id: uuid_of("acme"),
@@ -1348,6 +1358,7 @@ async fn a_ledger_with_no_history_is_unavailable_not_a_deny() {
         },
     )
     .expect("the identity is recorded");
+    confirm_fences(&path, MIRROR_AUTHORITY);
     let decider = decider(&root);
 
     let refused = decider
@@ -1358,7 +1369,7 @@ async fn a_ledger_with_no_history_is_unavailable_not_a_deny() {
     assert_eq!(refused.class(), permguard_core::ErrorClass::Unavailable);
 
     // A round's coordinator answered that the ledger has no history.
-    permguard_data_plane::authz::store::touch_synced(&path);
+    permguard_data_plane::authz::store::touch_synced(&path, std::time::SystemTime::now());
     let refused = decider
         .decide(&ask("acme", "main-ledger", "alice", "read"), None)
         .await
@@ -1635,6 +1646,53 @@ mod surface {
         assert_eq!(body["code"], json!("ledger_not_served"));
     }
 
+    /// CL CLI (`check`: `--tenant` beside `--zone`): a request names the tenant of its zone,
+    /// `application` when it names none, and is decided only from that tenant's mirrors: the
+    /// same names under another tenant are a ledger this plane does not serve, and a tenant that
+    /// is none is refused before anything is looked up.
+    #[tokio::test]
+    async fn a_request_is_decided_from_the_mirrors_of_the_tenant_it_names() {
+        let root = scratch("http-tenant").join("mirrors");
+        let manifest = manifest(&[("app", "cedar", false)], ">=0.0.0");
+        provision(
+            &root,
+            "acme",
+            "main-ledger",
+            &manifest,
+            &[("app", vec![&CEDAR_READ], None)],
+        );
+        let asked = |tenant: Option<&str>| {
+            let mut payload = json!({
+                "zone": "acme", "ledger": "main-ledger",
+                "subject": {"type": "user", "id": "alice"},
+                "resource": {"type": "document", "id": "budget"},
+                "action": {"name": "read"}
+            });
+            if let Some(tenant) = tenant {
+                payload["tenant"] = json!(tenant);
+            }
+            payload
+        };
+
+        for tenant in [None, Some("application")] {
+            let (status, body, _) = post(&root, "/access/v1/evaluation", asked(tenant)).await;
+            assert_eq!(status, StatusCode::OK, "{tenant:?}");
+            assert_eq!(body["decision"], json!(true));
+        }
+        let (status, body, _) = post(
+            &root,
+            "/access/v1/evaluation",
+            asked(Some("0198f2aa-0000-7000-8000-000000000077")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["code"], json!("ledger_not_served"));
+        let (status, body, _) =
+            post(&root, "/access/v1/evaluation", asked(Some("Application"))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], json!("invalid_argument"));
+    }
+
     #[tokio::test]
     async fn an_unserveable_ledger_is_a_503_which_is_not_a_deny() {
         let root = scratch("http-503").join("mirrors");
@@ -1787,8 +1845,11 @@ mod surface {
     }
 }
 
+/// SEC-012: no decision is made on a mirror older than its `expire_after`: past it a decision is
+/// refused `ledger_expired`, never decided from the old state (`req1-iam-community.md`
+/// Revocation). Every other call on the zone past the bound is WP-39's.
 #[tokio::test]
-async fn an_expired_mirror_is_refused_and_a_fresh_one_is_served() {
+async fn sec_012_no_decision_is_made_on_a_mirror_older_than_its_expire_after() {
     let root = scratch("expiry").join("mirrors");
     let manifest = manifest(&[("app", "cedar", false)], ">=0.0.0");
     let mirror = provision(
@@ -1810,7 +1871,7 @@ async fn an_expired_mirror_is_refused_and_a_fresh_one_is_served() {
     );
 
     // Freshly confirmed: served.
-    permguard_data_plane::authz::store::touch_synced(&mirror.path);
+    permguard_data_plane::authz::store::touch_synced(&mirror.path, std::time::SystemTime::now());
     let answer = decider
         .decide(&ask("acme", "main-ledger", "alice", "read"), None)
         .await
@@ -1848,7 +1909,7 @@ async fn a_mirror_past_its_tasks_offline_grace_is_refused_until_leased_again() {
         None,
         256,
     ));
-    permguard_data_plane::authz::store::touch_synced(&mirror.path);
+    permguard_data_plane::authz::store::touch_synced(&mirror.path, std::time::SystemTime::now());
     permguard_data_plane::authz::store::mark_lapsed(
         &mirror.path,
         "its coordinator has not leased its task `policy-mirror` since the offline grace ended",
@@ -1887,7 +1948,7 @@ async fn a_diverged_mirror_is_refused_until_it_verifies_again() {
         None,
         256,
     ));
-    permguard_data_plane::authz::store::touch_synced(&mirror.path);
+    permguard_data_plane::authz::store::touch_synced(&mirror.path, std::time::SystemTime::now());
     let answer = decider
         .decide(&ask("acme", "main-ledger", "alice", "read"), None)
         .await
@@ -1915,9 +1976,10 @@ async fn a_diverged_mirror_is_refused_until_it_verifies_again() {
 }
 
 #[tokio::test]
-async fn a_mirror_nobody_synchronizes_is_not_bounded_by_expiry() {
-    // No SYNCED marker: a volume fed by other means. Its freshness belongs to
-    // whoever feeds it, so the bound does not apply.
+async fn sec_012_a_mirror_whose_freshness_cannot_be_dated_is_past_its_expiry() {
+    // No SYNCED marker: nothing dates the mirror's confirmation. Where the deployment set a bound
+    // it decides nothing on it, `ledger_expired`, never unbounded (Revocation bounds, SEC-012);
+    // without a bound it answers.
     let root = scratch("expiry-unsynced").join("mirrors");
     let manifest = manifest(&[("app", "cedar", false)], ">=0.0.0");
     provision(
@@ -1927,18 +1989,28 @@ async fn a_mirror_nobody_synchronizes_is_not_bounded_by_expiry() {
         &manifest,
         &[("app", vec![&CEDAR_READ], None)],
     );
-    let decider = Arc::new(
-        Decider::new(
-            root.to_path_buf(),
-            Arc::new(Cache::new(64, 8 * 1024 * 1024)),
-            Metrics::none(),
-            None,
-            256,
+    let decider = |expiry| {
+        Arc::new(
+            Decider::new(
+                root.to_path_buf(),
+                Arc::new(Cache::new(64, 8 * 1024 * 1024)),
+                Metrics::none(),
+                None,
+                256,
+            )
+            .with_expiry(expiry),
         )
-        .with_expiry(Some(std::time::Duration::from_millis(1))),
-    );
+    };
 
-    let answer = decider
+    let refused = decider(Some(std::time::Duration::from_secs(86_400)))
+        .decide(&ask("acme", "main-ledger", "alice", "read"), None)
+        .await
+        .expect_err("undated: past the bound");
+    assert_eq!(
+        refused.code(),
+        permguard_core::codes::pdp_native::LEDGER_EXPIRED
+    );
+    let answer = decider(None)
         .decide(&ask("acme", "main-ledger", "alice", "read"), None)
         .await
         .expect("answered");
@@ -2866,6 +2938,7 @@ mod adversarial_ids {
         permguard_data_plane::authz::store::record(
             &mirror.path,
             &Identity {
+                tenant: permguard_core::identifier::Tenant::Application,
                 task: Some(MIRROR_TASK.to_owned()),
                 authority: Some(MIRROR_AUTHORITY.to_owned()),
                 zone_id: uuid_of("acme"),
@@ -2876,6 +2949,7 @@ mod adversarial_ids {
             },
         )
         .expect("the identity is recorded");
+        confirm_fences(&mirror.path, MIRROR_AUTHORITY);
 
         let registry = Arc::new(permguard_std::metrics::Registry::new());
         // With a journal, so the line that leads from a log to the audit record is exercised too.
@@ -2884,9 +2958,8 @@ mod adversarial_ids {
             &spool,
             WhenFull::Open,
             Bounds {
-                bytes: 64 * 1024 * 1024,
-                age: std::time::Duration::from_secs(3600),
-                segment_bytes: 1024 * 1024,
+                max_bytes: 64 * 1024 * 1024,
+                max_age_secs: 3600,
             },
         )
         .expect("the journal opens");
@@ -3240,9 +3313,8 @@ mod indeterminate {
             spool,
             WhenFull::Open,
             Bounds {
-                bytes: 64 * 1024 * 1024,
-                age: std::time::Duration::from_secs(3600),
-                segment_bytes: 1024 * 1024,
+                max_bytes: 64 * 1024 * 1024,
+                max_age_secs: 3600,
             },
         )
         .expect("the journal opens")
@@ -3534,7 +3606,8 @@ mod host_log {
     use permguard_host::composition::{Declaration, Host, Subscribed};
     use permguard_host::identity::{Identity, Suite, directories};
     use permguard_host::keys::FileKeyProvider;
-    use permguard_host::keys::ring::{DATA_ATTEST, HOST_OPERATIONS, Policy, Ring};
+    use permguard_host::keys::ring::testing::DATA_ATTEST;
+    use permguard_host::keys::ring::{HOST_OPERATIONS, Policy, Ring};
     use permguard_host::membership::record::TaskType;
     use permguard_host::storage::volume::Volume;
     use permguard_host::time::TimeGuard;
@@ -3607,7 +3680,11 @@ mod host_log {
                     Arc::clone(&self.time),
                 )
                 .expect("the engine opens")
-                .register_producer(permguard_decisions::stream::descriptor(), Codec)
+                .register_producer(
+                    permguard_host::spaces::PlaneId::from_bytes([0x5a; 16]),
+                    permguard_decisions::stream::descriptor(),
+                    Codec,
+                )
                 .expect("registered")
                 .with_signer(Arc::clone(&self.attest))
                 .expect("the descriptor's ring"),
@@ -3692,7 +3769,8 @@ mod host_log {
                 },
                 permguard_data_plane::decisions::HostKeys {
                     held: Box::new(move |purpose| held.zone_key(purpose).ok().flatten()),
-                    witness: Box::new(|_| Ok(())),
+                    witness: Box::new(|_, _| Ok(())),
+                    tenants: Box::new(Vec::new),
                 },
                 LOOSE,
                 Metrics::none(),
@@ -3724,7 +3802,12 @@ mod host_log {
     }
 
     pub(super) fn ledger(zone_id: &str, ledger_id: &str) -> Resource {
-        Resource::ledger("data", zone_id, ledger_id)
+        Resource::ledger(
+            "data",
+            permguard_core::identifier::Tenant::Application,
+            zone_id,
+            ledger_id,
+        )
     }
 
     /// Every record of `resource`'s stream, in order, from sequence 1 of the current run.
@@ -3750,6 +3833,7 @@ mod host_log {
 
     fn decided(id: &str, permit: bool) -> Decided<'_> {
         Decided {
+            tenant: permguard_core::identifier::Tenant::Application,
             id,
             at: "2026-10-18T10:00:00Z".to_owned(),
             zone: "acme",
@@ -4520,7 +4604,7 @@ async fn a_decision_is_pseudonymised_and_marked_under_the_keys_the_host_holds_no
     assert!(records().is_empty(), "and nothing recorded");
 
     let keyed = |material: u8| {
-        let coordinator = Coordinator::new(
+        let coordinator = Coordinator::of_root(
             Root::from_material(&[material; 32], KeyVersion::new(1).expect("v1")).expect("a root"),
             [5; 16],
         );
@@ -4532,9 +4616,20 @@ async fn a_decision_is_pseudonymised_and_marked_under_the_keys_the_host_holds_no
         let subjects = ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator);
         (
             subjects
-                .pseudonym(&zone, "subject", "alice")
+                .pseudonym(
+                    permguard_core::identifier::Tenant::Application,
+                    &zone,
+                    "subject",
+                    "alice",
+                )
                 .expect("a pseudonym"),
-            subjects.fingerprint(&zone, &zone).expect("a fingerprint"),
+            subjects
+                .fingerprint(
+                    permguard_core::identifier::Tenant::Application,
+                    &zone,
+                    &zone,
+                )
+                .expect("a fingerprint"),
         )
     };
     let (first, first_key) = keyed(0x5a);
@@ -4635,23 +4730,23 @@ async fn a_record_binds_its_interface_its_actor_apart_from_the_asserted_principa
         ..Asker::default()
     };
     for (request, asker) in [
-        (asserting("mallory"), acting("spiffe://acme/pep")),
+        (asserting("mallory"), acting("sa:pep")),
         (asserting("mallory"), acting("spiffe://acme/other-pep")),
-        (asserting("trent"), acting("spiffe://acme/pep")),
+        (asserting("trent"), acting("sa:pep")),
         (asserting("mallory"), Asker::default()),
         // BUG-0174: the transport's reserved anonymous principal, a request with no credential.
         (
             asserting("mallory"),
-            acting(permguard_core::authz::Principal::anonymous().as_str()),
+            acting(&permguard_core::authz::Principal::Anonymous.to_string()),
         ),
-        (about("carol", "mallory"), acting("spiffe://acme/pep")),
+        (about("carol", "mallory"), acting("sa:pep")),
         (
             {
                 let mut narrow = asserting("mallory");
                 narrow.profile = Some("narrow".to_owned());
                 narrow
             },
-            acting("spiffe://acme/pep"),
+            acting("sa:pep"),
         ),
         // WP-12.5: a caller that acted by an access token.
         (
@@ -4803,18 +4898,27 @@ fn the_transport_hands_on_the_authorized_principal_as_the_actor_and_never_the_as
     asked["request_nonce"] = json!("AAECAwQFBgcICQoLDA0ODw");
     let nonced: wire::CheckRequest = serde_json::from_value(asked).expect("a request");
     let authenticated = Actor::Authenticated(ActorContext::new(
-        Principal::new("spiffe://acme/pep").expect("a principal"),
+        Principal::of_subject(
+            "https://authority.test",
+            "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/pep",
+        )
+        .expect("a principal"),
         Credential::Certificate,
         Some("the PEP".to_owned()),
     ));
 
     for request in [&plain, &nonced] {
         let handed = asker(&authenticated, request, None).expect("handed on");
-        assert_eq!(handed.actor.as_deref(), Some("spiffe://acme/pep"));
+        assert_eq!(
+            handed.actor.as_deref(),
+            Some(
+                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/pep"
+            )
+        );
         let handed = asker(&Actor::Anonymous, request, None).expect("handed on");
         assert_eq!(
             handed.actor.as_deref(),
-            Some(Principal::anonymous().as_str())
+            Some(Principal::Anonymous.to_string().as_str())
         );
         let handed = asker(
             &Actor::Unmapped {
@@ -4829,9 +4933,18 @@ fn the_transport_hands_on_the_authorized_principal_as_the_actor_and_never_the_as
         // WP-12.5: an access token's bearer is handed on with the list version it was checked
         // against; any other caller with none.
         let tokened = Actor::Authenticated(ActorContext::of_token(
-            Principal::new("sa:billing").expect("a principal"),
+            Principal::of_subject(
+                "https://authority.test",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing",
+            )
+            .expect("a principal"),
             permguard_core::authz::TokenGrant {
-                scopes: Vec::new(),
+                tenant: None,
+                expires_at: u64::MAX,
+                degraded: false,
+                audience: "permguard".to_owned(),
+                confirmation: permguard_core::authz::Confirmation::Bearer,
+                details: Vec::new(),
                 jti: "j".to_owned(),
                 list_uri: "https://authority.example/authority/v1/status-lists/l".to_owned(),
                 list_iat: 7,
@@ -4840,7 +4953,12 @@ fn the_transport_hands_on_the_authorized_principal_as_the_actor_and_never_the_as
             },
         ));
         let handed = asker(&tokened, request, None).expect("handed on");
-        assert_eq!(handed.actor.as_deref(), Some("sa:billing"));
+        assert_eq!(
+            handed.actor.as_deref(),
+            Some(
+                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing"
+            )
+        );
         let status = handed.token_status.expect("the list version");
         assert_eq!(
             (status.uri.as_str(), status.iat, status.digest.as_str()),
@@ -4966,18 +5084,26 @@ async fn a_ledger_two_mirrors_answer_to_is_refused_as_contested() {
         .await
         .expect("one mirror answers");
 
-    // The same ledger under a second authority: two mirrors answer to one name.
+    // A ledger of the same names from a second authority, a zone of its own: two mirrors answer
+    // to one name.
     let authority = "22222222222222222222222222222222";
+    let elsewhere = mirror_at(&root, &uuid_of("acme-elsewhere"), &uuid_of("main-ledger"));
     copy(
-        &root
-            .join(MIRROR_AUTHORITY)
-            .join(uuid_of("acme"))
-            .join(uuid_of("main-ledger")),
-        &root
-            .join(authority)
-            .join(uuid_of("acme"))
-            .join(uuid_of("main-ledger")),
+        &mirror_at(&root, &uuid_of("acme"), &uuid_of("main-ledger")),
+        &elsewhere,
     );
+    let identity = permguard_data_plane::authz::store::identity_of(&elsewhere).expect("copied");
+    permguard_data_plane::authz::store::record(
+        &elsewhere,
+        &Identity {
+            authority: Some(authority.to_owned()),
+            server: format!("host:{authority}"),
+            zone_id: uuid_of("acme-elsewhere"),
+            ..identity
+        },
+    )
+    .expect("the identity");
+    confirm_fences(&elsewhere, authority);
     let refused = decider(&root)
         .decide(&ask("acme", "main-ledger", "alice", "read"), None)
         .await
@@ -5002,7 +5128,7 @@ async fn every_request_from_a_stale_mirror_is_answered_and_counted() {
         &manifest(&[("app", "cedar", false)], ">=0.0.0"),
         &[("app", vec![&CEDAR_READ], None)],
     );
-    permguard_data_plane::authz::store::touch_synced(&mirror.path);
+    permguard_data_plane::authz::store::touch_synced(&mirror.path, std::time::SystemTime::now());
     let registry = Arc::new(permguard_std::metrics::Registry::new());
     let decider = Decider::new(
         root.clone(),
@@ -5056,8 +5182,8 @@ async fn every_request_from_a_stale_mirror_is_answered_and_counted() {
     }
 }
 
-/// F-17 (WP-7.2d): two coordinators serve a ledger under one name; both are mirrored, each under
-/// its authority, and the name is refused until an alias says which authority it means — then
+/// F-17 (WP-7.2d): two coordinators serve a ledger under one name; both are mirrored, each zone its
+/// own, and the name is refused until an alias says which authority it means — then
 /// only that authority's policy decides, never the other's and never by order; an alias to an
 /// authority that holds nothing under the names serves nothing.
 #[tokio::test]
@@ -5078,15 +5204,15 @@ async fn two_coordinators_with_one_name_are_refused_until_an_alias_names_one() {
             &manifest(&[("app", "cedar", false)], ">=0.0.0"),
             &[("app", policies, None)],
         );
-        let target = root
-            .join(authority)
-            .join(uuid_of("acme"))
-            .join(uuid_of("main-ledger"));
+        // Each coordinator's zone has its own id, whatever its name.
+        let zone_id = uuid_of(&format!("acme-{authority}"));
+        let target = mirror_at(&root, &zone_id, &uuid_of("main-ledger"));
         std::fs::create_dir_all(target.parent().expect("a zone")).expect("the zone");
-        std::fs::rename(&held.path, &target).expect("moved under its authority");
+        std::fs::rename(&held.path, &target).expect("moved into the mirrors' root");
         store::record(
             &target,
             &Identity {
+                zone_id,
                 authority: Some(authority.to_owned()),
                 task: Some(format!("membership/{authority}")),
                 server: format!("host:{authority}"),
@@ -5094,6 +5220,7 @@ async fn two_coordinators_with_one_name_are_refused_until_an_alias_names_one() {
             },
         )
         .expect("the identity");
+        confirm_fences(&target, authority);
     }
     let alice = ask("acme", "main-ledger", "alice", "read");
 
@@ -5350,7 +5477,7 @@ mod signed_response {
     use permguard_data_plane::authz::signing::{ResponseSigner, ResponseSigning};
     use permguard_languages::attestation::{Attestation, Payload};
 
-    pub(super) const AUDIENCE: &str = "spiffe://acme/pep";
+    pub(super) const AUDIENCE: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/pep";
     pub(super) const NONCE: &str = "AAECAwQFBgcICQoLDA0ODw";
     pub(super) const NOW: i64 = 1_790_000_000;
 
@@ -5731,7 +5858,8 @@ mod signed_response {
     fn authenticated() -> Arc<permguard_core::authz::Actor> {
         Arc::new(permguard_core::authz::Actor::Authenticated(
             permguard_core::authz::ActorContext::new(
-                permguard_core::authz::Principal::new(AUDIENCE).expect("a principal"),
+                permguard_core::authz::Principal::of_subject("https://authority.test", AUDIENCE)
+                    .expect("a principal"),
                 permguard_core::authz::Credential::AccessToken,
                 None,
             ),
@@ -6214,9 +6342,8 @@ async fn records_wait_for_their_flush_on_slots_of_their_own() {
         &spool,
         WhenFull::Closed,
         Bounds {
-            bytes: 64 * 1024 * 1024,
-            age: std::time::Duration::from_secs(3600),
-            segment_bytes: 1024 * 1024,
+            max_bytes: 64 * 1024 * 1024,
+            max_age_secs: 3600,
         },
     )
     .expect("the journal opens");
@@ -6662,7 +6789,9 @@ async fn a_decision_records_its_evidence_on_the_decision_path() {
 /// scopes' operations and selectors, over the real decision route; nothing is public.
 #[tokio::test]
 async fn a_token_caller_evaluates_within_its_scope_and_targets_alone() {
-    use permguard_core::authz::{Actor, ActorContext, Principal, Selector, TokenGrant, TokenScope};
+    use permguard_core::authz::{
+        Actor, ActorContext, AuthorizationDetail, Principal, Selector, TokenGrant,
+    };
 
     let root = scratch("token-caller").join("mirrors");
     provision(
@@ -6675,10 +6804,19 @@ async fn a_token_caller_evaluates_within_its_scope_and_targets_alone() {
     let decider = decider(&root);
     let actor = |scope: &str, target: &str| {
         Arc::new(Actor::Authenticated(ActorContext::of_token(
-            Principal::new("sa:billing").expect("a principal"),
+            Principal::of_subject(
+                "https://authority.test",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing",
+            )
+            .expect("a principal"),
             TokenGrant {
-                scopes: vec![TokenScope {
-                    operations: std::iter::once(scope.to_owned()).collect(),
+                tenant: None,
+                expires_at: u64::MAX,
+                degraded: false,
+                audience: "permguard".to_owned(),
+                confirmation: permguard_core::authz::Confirmation::Bearer,
+                details: vec![AuthorizationDetail {
+                    actions: std::iter::once(scope.to_owned()).collect(),
                     selector: Selector::parse(target).expect("a selector"),
                 }],
                 jti: "j".to_owned(),
@@ -6724,7 +6862,7 @@ async fn a_token_caller_evaluates_within_its_scope_and_targets_alone() {
     assert_eq!(
         ask(actor(
             "decision.evaluate",
-            &format!("plane/data/zone/{zone}/*")
+            &format!("plane/data/tenant/application/profile/native/zone/{zone}/*")
         ))
         .await,
         StatusCode::OK,
@@ -6738,7 +6876,10 @@ async fn a_token_caller_evaluates_within_its_scope_and_targets_alone() {
     assert_eq!(
         ask(actor(
             "decision.evaluate",
-            &format!("plane/data/zone/{}/*", uuid_of("other"))
+            &format!(
+                "plane/data/tenant/application/profile/native/zone/{}/*",
+                uuid_of("other")
+            )
         ))
         .await,
         StatusCode::FORBIDDEN,
@@ -6815,4 +6956,19 @@ async fn an_empty_profile_over_grpc_is_refused_naming_the_ledgers_profiles() {
         .expect("an absent profile is `default`")
         .into_inner();
     assert!(answered.decision, "and `default` permits reading");
+}
+
+/// What the mirror at `path`'s coordinator `authority` confirmed of its fences in a round of this
+/// boot just now, as a synchronization round keeps it: this test feeds the volume itself.
+fn confirm_fences(path: &std::path::Path, authority: &str) {
+    let root = path
+        .ancestors()
+        .nth(6)
+        .expect("a mirror lives at <root>/tenants/<tenant>/zones/<zone>/ledgers/<ledger>");
+    permguard_mirror::fences::write(
+        root,
+        authority,
+        &permguard_mirror::fences::Held::confirmed(Vec::new(), permguard_core::time::unix_now()),
+    )
+    .expect("the fences are kept");
 }

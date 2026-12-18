@@ -11,7 +11,7 @@
 //! | Label | Receipt field        | What it binds                                                 |
 //! | ----- | -------------------- | ------------------------------------------------------------- |
 //! | 1     | `plan_id`            | 16 bytes, the plan                                            |
-//! | 2     | `operation`          | `grant.revoke`, `keys.revoke`, `membership.revoke`, `identity.reset`, `restore` |
+//! | 2     | `operation`          | `grant.revoke`, `keys.revoke`, `membership.revoke`, `identity.reset`, `restore`, `authority.trust` |
 //! | 3     | `target`             | the exact resource                                            |
 //! | 4     | `revision`           | the target's revision or epoch the plan was made at           |
 //! | 5     | `principal`          | the planner, who alone runs it                                |
@@ -21,11 +21,13 @@
 //! | 9     | `approvals_required` | how many principals other than the planner must approve        |
 //! | 10    | `host_id`            | 16 bytes, the Host                                            |
 //! | 11    | `created_at`         | seconds                                                       |
+//! | 12    | `issuer`             | the planner's Authority Plane, when a token names it           |
 //!
-//! With `operations.dual_control` in force (required by `regulated`), an identity reset and a key
-//! revocation require one approval: a principal other than the planner, holding the operation's
+//! With `operations.dual_control` in force (required by `regulated`), an identity reset, a key
+//! revocation and a confirmation of the Authority Plane's Host identity require one approval: a principal other than the planner, holding the operation's
 //! grant. Each approval is attested by the Host as a COSE_Sign1 `permguard.operation.approval.v1`
-//! under `host.operations` over {1 `plan_digest`, 2 `principal`, 3 `approved_at`, 4 `host_id`};
+//! under `host.operations` over {1 `plan_digest`, 2 `principal`, 3 `approved_at`, 4 `host_id`, 5
+//! `issuer` when a token names it}: a principal is the pair (`iss`, `sub`);
 //! operators authenticate by mTLS and hold no signing key.
 
 use permguard_core::encoding::hex;
@@ -53,8 +55,14 @@ pub const IDENTITY_RESET: &str = "identity.reset";
 pub const RESTORE: &str = "restore";
 /// An operator's run of the Control Plane's object sweep (WP-7.11b).
 pub const GC_OBJECTS: &str = "gc.objects";
+/// An operator's deletion of a tenant's data on a Control Plane (`req1-iam-community.md`, Tenants
+/// on the volume: `gc tenant run`).
+pub const GC_TENANT: &str = "gc.tenant";
 /// A subsystem's layout migration of a stopped server's volume, offline (TC-3).
 pub const MIGRATE: &str = "migrate";
+/// An operator's confirmation of the Authority Plane's Host identity this Host trusts
+/// (`req1-iam-community.md` Who the server is: `permguard host authority trust`).
+pub const AUTHORITY_TRUST: &str = "authority.trust";
 /// Every operation a receipt may name.
 pub const OPERATIONS: &[&str] = &[
     KEYS_REVOKE,
@@ -62,13 +70,16 @@ pub const OPERATIONS: &[&str] = &[
     IDENTITY_RESET,
     RESTORE,
     GC_OBJECTS,
+    GC_TENANT,
     MIGRATE,
+    AUTHORITY_TRUST,
 ];
 
-/// The planner an offline plan names (BUG-0100, DEC-0012): an offline command authenticates
-/// nobody, so the name stands for whoever holds the volume, and under dual control such a plan
-/// requires one approval more than its operation does, each by a distinct principal, so no one
-/// holder of the operation's grant completes it alone.
+/// The name an offline command acts under in the records it writes, as its plans name their
+/// planner, `Principal::Offline` (BUG-0100, DEC-0012): an offline command authenticates nobody,
+/// so the name stands for whoever holds the volume, and under dual control such a plan requires
+/// one approval more than its operation does, each by a distinct principal, so no one holder of
+/// the operation's grant completes it alone.
 pub const OFFLINE_PLANNER: &str = "cli";
 
 /// How long a plan that requires no approval may be run after it was made.
@@ -81,9 +92,16 @@ pub const MAX_ENVELOPE_BYTES: usize = 16 * 1024;
 type Result<T> = std::result::Result<T, RecordError>;
 
 /// How many approvals `operation` requires, with dual control in force or not (owner decision
-/// of 2026-10-11): one for an identity reset and a key revocation under it, none otherwise.
+/// of 2026-10-11): one for an identity reset, a key revocation, a restore and a confirmation of
+/// the Authority Plane's Host identity under it, none otherwise.
 pub fn approvals_required(operation: &str, dual_control: bool) -> u64 {
-    u64::from(dual_control && matches!(operation, IDENTITY_RESET | KEYS_REVOKE | RESTORE))
+    u64::from(
+        dual_control
+            && matches!(
+                operation,
+                IDENTITY_RESET | KEYS_REVOKE | RESTORE | AUTHORITY_TRUST
+            ),
+    )
 }
 
 /// How long a plan requiring `approvals` lives.
@@ -143,7 +161,8 @@ pub fn plan_digest(
     Digest::parse(&format!("sha256:{}", hex(&raw))).expect("a SHA-256 renders as a digest")
 }
 
-/// One plan receipt's payload (labels 1 to 11, owner decision of 2026-10-11).
+/// One plan receipt's payload (labels 1 to 11, owner decision of 2026-10-11; label 12, the
+/// planner's issuer, `req1-iam-community.md` Every caller has an identifier).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanReceipt {
     pub plan_id: [u8; 16],
@@ -157,12 +176,15 @@ pub struct PlanReceipt {
     pub approvals_required: u64,
     pub host_id: [u8; 16],
     pub created_at: u64,
+    /// The Authority Plane that vouched for the planner: a principal is the pair (`iss`, `sub`);
+    /// `None` for a planner no token names, the recovery principal or an offline command.
+    pub issuer: Option<String>,
 }
 
 impl PlanReceipt {
     /// The canonical bytes.
     pub fn encode(&self) -> Result<Vec<u8>> {
-        cbor::encode(&Value::Map(vec![
+        let mut pairs = vec![
             (Value::Int(1), Value::Bytes(self.plan_id.to_vec())),
             (Value::Int(2), Value::Text(self.operation.clone())),
             (Value::Int(3), Value::Text(self.target.clone())),
@@ -174,8 +196,11 @@ impl PlanReceipt {
             (Value::Int(9), uint(self.approvals_required)?),
             (Value::Int(10), Value::Bytes(self.host_id.to_vec())),
             (Value::Int(11), uint(self.created_at)?),
-        ]))
-        .map_err(|error| RecordError::Cbor(error.to_string()))
+        ];
+        if let Some(issuer) = &self.issuer {
+            pairs.push((Value::Int(12), Value::Text(issuer.clone())));
+        }
+        cbor::encode(&Value::Map(pairs)).map_err(|error| RecordError::Cbor(error.to_string()))
     }
 
     /// Reads the canonical bytes, refusing an unknown label, a missing one, a value of another
@@ -186,7 +211,7 @@ impl PlanReceipt {
         }
         let value =
             cbor::decode_canonical(bytes).map_err(|error| RecordError::Cbor(error.to_string()))?;
-        let mut map = Labelled::new(value, 11)?;
+        let mut map = Labelled::new(value, 12)?;
         let receipt = Self {
             plan_id: id16(map.bytes(1)?)?,
             operation: map.text(2)?,
@@ -199,6 +224,7 @@ impl PlanReceipt {
             approvals_required: map.uint(9)?,
             host_id: id16(map.bytes(10)?)?,
             created_at: map.uint(11)?,
+            issuer: map.optional_text(12)?,
         };
         map.finish()?;
         if !OPERATIONS.contains(&receipt.operation.as_str()) {
@@ -210,25 +236,31 @@ impl PlanReceipt {
     }
 }
 
-/// One approval's payload (labels 1 to 4, owner decision of 2026-10-11).
+/// One approval's payload (labels 1 to 4, owner decision of 2026-10-11; label 5, the approver's
+/// issuer).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Approval {
     pub plan_digest: Digest,
     pub principal: String,
     pub approved_at: u64,
     pub host_id: [u8; 16],
+    /// The Authority Plane that vouched for the approver; `None` for a principal no token names.
+    pub issuer: Option<String>,
 }
 
 impl Approval {
     /// The canonical bytes.
     pub fn encode(&self) -> Result<Vec<u8>> {
-        cbor::encode(&Value::Map(vec![
+        let mut pairs = vec![
             (Value::Int(1), Value::Text(self.plan_digest.to_string())),
             (Value::Int(2), Value::Text(self.principal.clone())),
             (Value::Int(3), uint(self.approved_at)?),
             (Value::Int(4), Value::Bytes(self.host_id.to_vec())),
-        ]))
-        .map_err(|error| RecordError::Cbor(error.to_string()))
+        ];
+        if let Some(issuer) = &self.issuer {
+            pairs.push((Value::Int(5), Value::Text(issuer.clone())));
+        }
+        cbor::encode(&Value::Map(pairs)).map_err(|error| RecordError::Cbor(error.to_string()))
     }
 
     /// Reads the canonical bytes.
@@ -238,12 +270,13 @@ impl Approval {
         }
         let value =
             cbor::decode_canonical(bytes).map_err(|error| RecordError::Cbor(error.to_string()))?;
-        let mut map = Labelled::new(value, 4)?;
+        let mut map = Labelled::new(value, 5)?;
         let approval = Self {
             plan_digest: map.digest(1)?,
             principal: map.text(2)?,
             approved_at: map.uint(3)?,
             host_id: id16(map.bytes(4)?)?,
+            issuer: map.optional_text(5)?,
         };
         map.finish()?;
         Ok(approval)

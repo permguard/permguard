@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! prepare   authorize ─▶ barrier: new mutations refused, those in flight end
-//!           ─▶ intent (`host.backup.prepared`) ─▶ inventory of host/, data/, operations/, planes/
+//!           ─▶ intent (`host.backup.prepared`) ─▶ inventory of host/, operations/, spaces/
 //!           ─▶ MANIFEST.cose signed under `host.operations` ─▶ roots flushed ─▶ token, once
 //! (the storage driver snapshots the volume, bound to the token)
 //! finalize  token + snapshot id ─▶ `host.backup.finalized` ─▶ barrier lowered
@@ -45,7 +45,7 @@
 //! | 3     | `volume_id`          | 16 bytes, `host/VOLUME_ID`                                     |
 //! | 4     | `host_id`            | 16 bytes, the Host                                             |
 //! | 5     | `revisions`          | `{text: uint}`: `mutations`, the transaction's next intent     |
-//! | 6     | `roots`              | `[{1 name, 2 files, 3 bytes, 4 digest}]`, `host`, `data`, `operations`, `planes` |
+//! | 6     | `roots`              | `[{1 name, 2 files, 3 bytes, 4 digest}]`, `host`, `operations`, `spaces` |
 //! | 7     | `at`                 | seconds                                                        |
 //! | 8     | `inventory_digest`   | 32 bytes, the whole inventory                                  |
 //! | 9     | `recovery_key_id`    | optional, the recovery key's fingerprint or provider key id    |
@@ -90,21 +90,46 @@ pub const INVENTORY: &str = "INVENTORY.cborseq";
 pub const MANIFEST: &str = "MANIFEST.cose";
 /// The backup's state view.
 pub const STATE: &str = "STATE";
-/// The roots the inventory covers, below the volume: `planes` holds the Authority Plane's accounts,
-/// keys and tokens (BUG-0335). A manifest names the roots it bound, and is verified on those.
-pub const ROOTS: [&str; 4] = ["host", "data", "operations", "planes"];
+/// The roots the inventory covers, below the volume (`req1-iam-community.md` Files on the volume:
+/// backup roots become `host`, `spaces` and `operations`): `host` the Host's own space, `spaces`
+/// every Plane's space, each tenant's directories with it, and `operations` the Host's operational
+/// state. A manifest names the roots it bound, and is verified on those; one that names another,
+/// `data` of an earlier layout among them, is refused.
+pub const ROOTS: [&str; 3] = ["host", "operations", "spaces"];
 
 /// The stores the barrier holds: their journals never grow outside the mutation transaction, so a
 /// snapshot must hold them exactly as inventoried, never a prefix with frames past it (BUG-0184).
-const HELD_BY_THE_BARRIER: [&str; 7] = [
-    "host/authz/",
-    "host/keys/",
-    "host/identity/",
-    "host/holds/",
-    "host/members/journal.cborseq",
-    "data/zones/",
-    "planes/authority/accounts/",
-];
+const HELD_BY_THE_BARRIER: [&str; 4] =
+    ["host/authz/", "host/keys/", "host/identity/", "host/holds/"];
+/// The same, below `spaces/<plane_id>/`: each space's key sets, whose maintenance waits for the
+/// barrier as the Host's rings' does, and the journal of its side of its memberships.
+const HELD_BY_THE_BARRIER_IN_A_SPACE: [&str; 2] = ["keys/", "members/journal.cborseq"];
+
+/// The stores of a tenant the barrier does not hold, below
+/// `spaces/<plane_id>/data/tenants/<tenant>/`: the Authority Plane's tokens, issued outside the
+/// mutation transaction. Every other store of a tenant, a Control Plane's catalog, ledgers and
+/// archives and the Authority Plane's accounts, is written only inside it, so the barrier holds it.
+const ISSUED_OUTSIDE_THE_BARRIER_IN_A_TENANT: [&str; 1] = ["tokens/"];
+
+/// The path below its space of a file at `path` below the volume, `spaces/<plane_id>/<rest>`.
+fn in_a_space(path: &str) -> Option<&str> {
+    path.strip_prefix(crate::spaces::DIRECTORY)?
+        .strip_prefix('/')?
+        .split_once('/')
+        .map(|(_, rest)| rest)
+}
+
+/// The path below its tenant of a file at `path` below the volume,
+/// `spaces/<plane_id>/data/tenants/<tenant>/<rest>`.
+fn in_a_tenant(path: &str) -> Option<&str> {
+    in_a_space(path)?
+        .strip_prefix(crate::spaces::DATA)?
+        .strip_prefix('/')?
+        .strip_prefix(crate::spaces::tenants::TENANTS)?
+        .strip_prefix('/')?
+        .split_once('/')
+        .map(|(_, rest)| rest)
+}
 
 /// Views a writer outside the barrier replaces with a later value, never another state: the
 /// clock's high-water mark, and the Authority Plane's status lists and their signing marks, which
@@ -112,20 +137,28 @@ const HELD_BY_THE_BARRIER: [&str; 7] = [
 /// information, never a difference.
 fn refreshes(path: &str) -> bool {
     path == "host/state/CLOCK"
-        || path == "planes/authority/lists-signed.json"
+        || in_a_space(path) == Some("data/lists/signed.json")
         || (path.starts_with("host/authority/lists/") && path.ends_with(".jwt"))
 }
 
 /// The stores of a writer the barrier does not pause that may start a file past the prepare: the
-/// audit, whose writer opens a trail, its index entry and its day on a resource's first record.
+/// audit, the Host's and each space's, whose writer opens a trail, its index entry and its day on
+/// a resource's first record.
 const STARTED_OUTSIDE_THE_BARRIER: [&str; 1] = ["host/audit/"];
+/// The same, below `spaces/<plane_id>/`.
+const STARTED_OUTSIDE_THE_BARRIER_IN_A_SPACE: [&str; 1] = ["audit/"];
 
 /// Whether the file at `path` below the volume may grow past its inventory in a snapshot: an
 /// append-only file of a writer the barrier does not pause.
 fn grows_outside_the_barrier(path: &str) -> bool {
-    !HELD_BY_THE_BARRIER
-        .iter()
-        .any(|held| path == *held || (held.ends_with('/') && path.starts_with(held)))
+    let held_in = |path: &str, held: &[&str]| {
+        held.iter()
+            .any(|held| path == *held || (held.ends_with('/') && path.starts_with(held)))
+    };
+    !held_in(path, &HELD_BY_THE_BARRIER)
+        && in_a_space(path).is_none_or(|rest| !held_in(rest, &HELD_BY_THE_BARRIER_IN_A_SPACE))
+        && in_a_tenant(path)
+            .is_none_or(|rest| held_in(rest, &ISSUED_OUTSIDE_THE_BARRIER_IN_A_TENANT))
 }
 /// How long a barrier holds at most before it aborts and mutations resume.
 pub const LIFETIME: Duration = Duration::from_secs(10 * 60);
@@ -134,7 +167,7 @@ pub const DRAIN: Duration = Duration::from_secs(30);
 /// The record version this build writes and reads.
 const VERSION: i64 = 1;
 /// The largest inventory item: a path and a few numbers.
-const MAX_ITEM: usize = 64 * 1024;
+pub const MAX_ITEM: usize = 64 * 1024;
 /// The largest manifest envelope.
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 
@@ -403,7 +436,8 @@ impl Entry {
         .map_err(|error| error.to_string())
     }
 
-    fn read(value: Value) -> Result<Self, String> {
+    /// One inventory item, closed, its path below one of `roots`.
+    fn read(value: Value, roots: &[&str]) -> Result<Self, String> {
         let Value::Map(pairs) = value else {
             return Err("an inventory item is a map".to_owned());
         };
@@ -418,7 +452,7 @@ impl Entry {
         }
         let entry = Self {
             path: take_text(&mut held, 1, "a file's path").and_then(|path| {
-                below_a_root(&path)
+                below_a_root(&path, roots)
                     .then_some(path)
                     .ok_or_else(|| "a file's path is not below a root".to_owned())
             })?,
@@ -432,6 +466,23 @@ impl Entry {
         finish(held, "an inventory item")?;
         Ok(entry)
     }
+}
+
+// conformance: boundary
+/// The inventory `bytes` hold, as a backend keeps it beside its manifest: the items' canonical
+/// bytes one after the other, each at most [`MAX_ITEM`] bytes, read before it is parsed, and closed,
+/// its path below one of `roots`.
+pub fn decode_inventory(bytes: &[u8], roots: &[&str]) -> Result<Vec<Entry>, String> {
+    let mut entries = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let window = &bytes[at..bytes.len().min(at + MAX_ITEM)];
+        let (item, taken) = cbor::decode_canonical_prefix(window)
+            .map_err(|error| format!("an inventory item: {error}"))?;
+        entries.push(Entry::read(item, roots)?);
+        at += taken;
+    }
+    Ok(entries)
 }
 
 /// SHA-256 of the inventory domain and `items`' canonical bytes, in order.
@@ -490,9 +541,14 @@ fn appends(below: &str, path: &Path, name: &str) -> bool {
 fn started(below: &str, path: &Path, name: &str) -> bool {
     appends(below, path, name)
         || (grows_outside_the_barrier(below)
-            && STARTED_OUTSIDE_THE_BARRIER
+            && (STARTED_OUTSIDE_THE_BARRIER
                 .iter()
-                .any(|store| below.starts_with(store)))
+                .any(|store| below.starts_with(store))
+                || in_a_space(below).is_some_and(|rest| {
+                    STARTED_OUTSIDE_THE_BARRIER_IN_A_SPACE
+                        .iter()
+                        .any(|store| rest.starts_with(store))
+                })))
 }
 
 /// Every regular file below the roots of the volume at `root`, as `(path below the volume, where
@@ -570,11 +626,11 @@ pub fn inventory(root: &Path) -> Result<Vec<Entry>, String> {
         .collect()
 }
 
-/// Whether `path` names a file below a root: its root first, then non-empty segments, none of
-/// them `.` or `..`.
-fn below_a_root(path: &str) -> bool {
+/// Whether `path` names a file below one of `roots`: its root first, then non-empty segments,
+/// none of them `.` or `..`.
+fn below_a_root(path: &str, roots: &[&str]) -> bool {
     let mut segments = path.split('/');
-    segments.next().is_some_and(|root| ROOTS.contains(&root))
+    segments.next().is_some_and(|root| roots.contains(&root))
         && path.contains('/')
         && segments.all(|segment| !segment.is_empty() && segment != "." && segment != "..")
 }
@@ -585,7 +641,7 @@ pub fn roots_of(entries: &[Entry]) -> Result<Vec<Root>, String> {
 }
 
 /// The roots `names` bind, from `entries` in path order.
-fn roots_named(entries: &[Entry], names: &[&str]) -> Result<Vec<Root>, String> {
+pub fn roots_named(entries: &[Entry], names: &[&str]) -> Result<Vec<Root>, String> {
     names
         .iter()
         .map(|name| {
@@ -902,9 +958,7 @@ impl Backups {
         if held.is_some() {
             return Err(Refused::Busy);
         }
-        let mut token = [0u8; 32];
-        random(&mut token)?;
-        let token_digest: [u8; 32] = Sha256::digest(token).into();
+        let (token, token_digest) = mint_token()?;
         let until = Instant::now() + self.lifetime;
         mutations
             .quiesce(until, DRAIN)
@@ -984,7 +1038,7 @@ impl Backups {
             manifest: B64
                 .decode(manifest)
                 .map_err(|error| Refused::Unavailable(error.to_string()))?,
-            token: B64.encode(token),
+            token,
             expires_at,
         })
     }
@@ -1155,8 +1209,7 @@ impl Backups {
         let current = held.clone().ok_or(Refused::Unknown)?;
         match ending {
             Ending::Token(token) => {
-                let presented: [u8; 32] =
-                    Sha256::digest(B64.decode(token.trim()).map_err(|_| Refused::Unknown)?).into();
+                let presented = token_digest(token).ok_or(Refused::Unknown)?;
                 if !same(&presented, &current.token_digest) {
                     return Err(Refused::Unknown);
                 }
@@ -1309,6 +1362,95 @@ impl Backups {
     }
 }
 
+/// The Host's backups on whichever backend keeps its state (`req1-iam-community.md` One semantics
+/// on both backends; Storage backends: backup as on a volume): a volume's, [`OnVolume`], or the
+/// shared backend's, with one prepare, finalize, abort, expiry and listing, so the Host API serves
+/// both the same way.
+pub trait BackupStore: Send + Sync {
+    /// Raises the barrier, binds what the snapshot must hold in a manifest signed as `signing`
+    /// says, and answers the token once.
+    fn prepare(
+        &self,
+        initiator: Initiator,
+        signing: &Signing<'_>,
+        now: u64,
+    ) -> Result<Prepared, Refused>;
+
+    /// Binds the storage driver's `snapshot_id` to the backup `token` names and lowers its
+    /// barrier.
+    fn finalize(
+        &self,
+        initiator: Initiator,
+        token: &str,
+        snapshot_id: &str,
+        now: u64,
+    ) -> Result<Ended, Refused>;
+
+    /// Ends the backup `token` names and lowers its barrier.
+    fn abort(&self, initiator: Initiator, token: &str, now: u64) -> Result<Ended, Refused>;
+
+    /// Aborts a backup whose barrier has expired, if one has: what every call does first.
+    fn expire(&self, now: u64) -> Option<Ended>;
+
+    /// Starts what aborts a barrier once it expired, for a backup nobody calls about.
+    fn watch(&self, now: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>) -> std::io::Result<()>;
+
+    /// Every backup this Host knows, newest first.
+    fn list(&self) -> Result<Vec<Listed>, String>;
+}
+
+/// The backups of a volume, [`Backups`], with the file engine whose barrier they raise.
+pub struct OnVolume {
+    backups: std::sync::Arc<Backups>,
+    mutations: std::sync::Arc<Mutations>,
+}
+
+impl OnVolume {
+    pub fn new(backups: std::sync::Arc<Backups>, mutations: std::sync::Arc<Mutations>) -> Self {
+        Self { backups, mutations }
+    }
+}
+
+impl BackupStore for OnVolume {
+    fn prepare(
+        &self,
+        initiator: Initiator,
+        signing: &Signing<'_>,
+        now: u64,
+    ) -> Result<Prepared, Refused> {
+        self.backups
+            .prepare(&self.mutations, initiator, signing, now)
+    }
+
+    fn finalize(
+        &self,
+        initiator: Initiator,
+        token: &str,
+        snapshot_id: &str,
+        now: u64,
+    ) -> Result<Ended, Refused> {
+        self.backups
+            .finalize(&self.mutations, initiator, token, snapshot_id, now)
+    }
+
+    fn abort(&self, initiator: Initiator, token: &str, now: u64) -> Result<Ended, Refused> {
+        self.backups.abort(&self.mutations, initiator, token, now)
+    }
+
+    fn expire(&self, now: u64) -> Option<Ended> {
+        self.backups.expire(&self.mutations, now)
+    }
+
+    fn watch(&self, now: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>) -> std::io::Result<()> {
+        self.backups
+            .watch(std::sync::Arc::clone(&self.mutations), now)
+    }
+
+    fn list(&self) -> Result<Vec<Listed>, String> {
+        self.backups.list()
+    }
+}
+
 /// The backups as the transaction's recovery meets them: an operation shows when its backup's
 /// directory holds a state.
 impl Domain for Backups {
@@ -1345,7 +1487,8 @@ impl Domain for Backups {
     }
 }
 
-fn parse_operation(text: &str) -> Option<OperationId> {
+/// The operation id `text`, as its 32 hexadecimal digits print it.
+pub fn parse_operation(text: &str) -> Option<OperationId> {
     if text.len() != 32 {
         return None;
     }
@@ -1356,15 +1499,26 @@ fn parse_operation(text: &str) -> Option<OperationId> {
     Some(OperationId::from_bytes(bytes))
 }
 
-fn random(bytes: &mut [u8]) -> Result<(), Refused> {
+/// A new snapshot token, as a prepare answers it once, base64url, and the digest the Host keeps
+/// of it instead: 32 random bytes, so a token is never guessed and never told by its digest.
+pub fn mint_token() -> Result<(String, [u8; 32]), Refused> {
     use ring::rand::SecureRandom as _;
+    let mut token = [0u8; 32];
     ring::rand::SystemRandom::new()
-        .fill(bytes)
-        .map_err(|_| Refused::Unavailable("the OS random source refused a token".to_owned()))
+        .fill(&mut token)
+        .map_err(|_| Refused::Unavailable("the OS random source refused a token".to_owned()))?;
+    Ok((B64.encode(token), Sha256::digest(token).into()))
+}
+
+/// The digest the Host keeps of the snapshot token `token`; `None` for a text that is no token.
+pub fn token_digest(token: &str) -> Option<[u8; 32]> {
+    B64.decode(token.trim())
+        .ok()
+        .map(|bytes| Sha256::digest(bytes).into())
 }
 
 /// A storage driver's snapshot id: 1 to 512 printable ASCII characters.
-fn check_snapshot_id(snapshot_id: &str) -> Result<(), Refused> {
+pub fn check_snapshot_id(snapshot_id: &str) -> Result<(), Refused> {
     if snapshot_id.is_empty()
         || snapshot_id.len() > 512
         || !snapshot_id.chars().all(|held| held.is_ascii_graphic())
@@ -1636,6 +1790,65 @@ pub fn operations_payload(
         .map_err(|error| format!("the manifest's signature: {error}"))
 }
 
+/// The manifest `envelope`, verified as the snapshot's (WP-7.8): the keys bundle the operator
+/// kept, verified from the identity `pin` for resource `host`; the manifest under that bundle's
+/// `host.operations` key it names, for that bundle's Host, a revoked key refused. What every
+/// backend's verification starts with.
+pub fn verified_manifest(
+    envelope: &[u8],
+    bundle_manifest: &[u8],
+    bundle_items: &[Vec<u8>],
+    pin: &str,
+) -> Result<SnapshotManifest, String> {
+    use crate::keys::bundle;
+
+    if envelope.len() > MAX_MANIFEST_BYTES {
+        return Err(format!(
+            "a snapshot manifest takes at most {MAX_MANIFEST_BYTES} bytes"
+        ));
+    }
+    let verified = bundle::verify(bundle_manifest, bundle_items, pin, "host")
+        .map_err(|error| format!("the verification bundle: {error}"))?;
+    let payload = operations_payload(
+        &verified,
+        envelope,
+        protected::SNAPSHOT_MANIFEST,
+        "export it after the prepare",
+    )?;
+    let manifest = SnapshotManifest::decode(&payload)?;
+    if manifest.host_id != verified.identity.host_id {
+        return Err("the manifest names another Host than the bundle".to_owned());
+    }
+    Ok(manifest)
+}
+
+/// Whether `entries` are the inventory `manifest` binds, whole and root by root, over roots of
+/// `known` alone; answers the roots it bound. A manifest made before a root joined them is
+/// verified on the roots it named (BUG-0335).
+pub fn bound<'a>(
+    manifest: &'a SnapshotManifest,
+    entries: &[Entry],
+    known: &[&str],
+) -> Result<Vec<&'a str>, String> {
+    if !same(&inventory_digest(entries)?, &manifest.inventory_digest) {
+        return Err("the inventory is not the one the manifest binds".to_owned());
+    }
+    let names: Vec<&str> = manifest
+        .roots
+        .iter()
+        .map(|root| root.name.as_str())
+        .collect();
+    if let Some(unknown) = names.iter().find(|name| !known.contains(name)) {
+        return Err(format!(
+            "the manifest binds a root `{unknown}` this build does not know"
+        ));
+    }
+    if roots_named(entries, &names)? != manifest.roots {
+        return Err("the inventory's roots are not the manifest's".to_owned());
+    }
+    Ok(names)
+}
+
 /// Verifies the snapshot at `volume` offline (WP-7.8), from nothing in the snapshot but its files:
 ///
 /// 1. the keys bundle the operator kept, verified from the identity `pin` for resource `host`;
@@ -1654,26 +1867,7 @@ pub fn verify(
     bundle_items: &[Vec<u8>],
     pin: &str,
 ) -> Result<Verdict, String> {
-    use crate::keys::bundle;
-
-    if manifest.len() > MAX_MANIFEST_BYTES {
-        return Err(format!(
-            "a snapshot manifest takes at most {MAX_MANIFEST_BYTES} bytes"
-        ));
-    }
-    let verified = bundle::verify(bundle_manifest, bundle_items, pin, "host")
-        .map_err(|error| format!("the verification bundle: {error}"))?;
-    let payload = operations_payload(
-        &verified,
-        manifest,
-        protected::SNAPSHOT_MANIFEST,
-        "export it after the prepare",
-    )?;
-    let manifest = SnapshotManifest::decode(&payload)?;
-    if manifest.host_id != verified.identity.host_id {
-        return Err("the manifest names another Host than the bundle".to_owned());
-    }
-
+    let manifest = verified_manifest(manifest, bundle_manifest, bundle_items, pin)?;
     let held_id = std::fs::read(volume.join("host").join("VOLUME_ID"))
         .ok()
         .and_then(|bytes| {
@@ -1698,26 +1892,9 @@ pub fn verify(
         .map_err(|error| format!("the snapshot's inventory: {error}"))?
         .items
         .into_iter()
-        .map(Entry::read)
+        .map(|item| Entry::read(item, &ROOTS))
         .collect::<Result<_, _>>()?;
-    if !same(&inventory_digest(&entries)?, &manifest.inventory_digest) {
-        return Err("the inventory is not the one the manifest binds".to_owned());
-    }
-    // Verified on the roots the manifest bound: one made before a root joined them is verified
-    // as it was made (BUG-0335).
-    let names: Vec<&str> = manifest
-        .roots
-        .iter()
-        .map(|root| root.name.as_str())
-        .collect();
-    if let Some(unknown) = names.iter().find(|name| !ROOTS.contains(name)) {
-        return Err(format!(
-            "the manifest binds a root `{unknown}` this build does not know"
-        ));
-    }
-    if roots_named(&entries, &names)? != manifest.roots {
-        return Err("the inventory's roots are not the manifest's".to_owned());
-    }
+    let names = bound(&manifest, &entries, &ROOTS)?;
 
     let mut differences = Vec::new();
     let mut grown = Vec::new();
@@ -1802,8 +1979,14 @@ mod tests {
         for (path, bytes) in [
             ("host/LOCK", ""),
             ("host/VOLUME_ID", "id"),
-            ("data/events/LOCK", ""),
-            ("data/events/journal", "records"),
+            (
+                "spaces/0198f2aa-0000-7000-8000-000000000001/events/LOCK",
+                "",
+            ),
+            (
+                "spaces/0198f2aa-0000-7000-8000-000000000001/events/journal",
+                "records",
+            ),
         ] {
             let file = root.join(path);
             std::fs::create_dir_all(file.parent().expect("a parent")).expect("a folder");
@@ -1814,7 +1997,13 @@ mod tests {
             .into_iter()
             .map(|(path, _, _)| path)
             .collect();
-        assert_eq!(bound, ["data/events/journal", "host/VOLUME_ID"]);
+        assert_eq!(
+            bound,
+            [
+                "host/VOLUME_ID",
+                "spaces/0198f2aa-0000-7000-8000-000000000001/events/journal"
+            ]
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1898,7 +2087,10 @@ mod tests {
             ("host/VOLUME_ID", b"id".as_slice()),
             ("host/backups/x/STATE", b"left out"),
             ("host/.tmp-0123", b"left out"),
-            ("data/zones/z/journal.cborseq", b"\xa0"),
+            (
+                "spaces/0198f2aa-0000-7000-8000-000000000001/data/tenants/application/zones/z/journal.cborseq",
+                b"\xa0",
+            ),
             ("operations/audit/seg-1.pgj", b"PGJRNSEG-and-frames"),
             ("operations/keys/key", b"wrapped"),
         ] {
@@ -1914,27 +2106,25 @@ mod tests {
         assert_eq!(
             paths,
             vec![
-                // The catalog is a store the barrier holds: bound exactly (BUG-0184).
-                ("data/zones/z/journal.cborseq", false),
                 ("host/VOLUME_ID", false),
                 ("operations/audit/seg-1.pgj", true),
                 ("operations/keys/key", false),
+                // A tenant's catalog is a store the barrier holds: bound exactly (BUG-0184).
+                (
+                    "spaces/0198f2aa-0000-7000-8000-000000000001/data/tenants/application/zones/z/journal.cborseq",
+                    false
+                ),
             ]
         );
-        assert_eq!(entries[1].length, 2);
-        assert_eq!(entries[1].digest, <[u8; 32]>::from(Sha256::digest(b"id")));
+        assert_eq!(entries[0].length, 2);
+        assert_eq!(entries[0].digest, <[u8; 32]>::from(Sha256::digest(b"id")));
         let roots = roots_of(&entries).expect("roots");
         assert_eq!(
             roots
                 .iter()
                 .map(|root| (root.name.as_str(), root.files, root.bytes))
                 .collect::<Vec<_>>(),
-            vec![
-                ("host", 1, 2),
-                ("data", 1, 1),
-                ("operations", 2, 26),
-                ("planes", 0, 0)
-            ]
+            vec![("host", 1, 2), ("operations", 2, 26), ("spaces", 1, 1)]
         );
         let mut expected = Sha256::new();
         expected.update(b"permguard.snapshot.inventory.v1\n");
@@ -1946,6 +2136,67 @@ mod tests {
             <[u8; 32]>::from(expected.finalize())
         );
         assert_ne!(roots[0].digest, roots[1].digest);
+    }
+
+    /// D-617 (`req1-iam-community.md` Restore and clone: the backup manifest and the scan cover
+    /// every space and its tenants): the zone root a Control Plane's space minted for a tenant and
+    /// the zone key a member space was delivered are files of `spaces`, bound exactly by the
+    /// inventory, never as growing, and the restore's scan finds their tenants' directories sound.
+    #[test]
+    fn the_inventory_binds_each_spaces_zone_roots_and_delivered_keys() {
+        use crate::secrets::{Coordinator, KeyVersion, ZoneKeys, ZonePurpose, files};
+        use crate::spaces::PlaneId;
+        let root = scratch("zone-secrets");
+        let volume = crate::storage::volume::Volume::claim(
+            &root,
+            permguard_core::assurance::AssuranceProfile::Development,
+        )
+        .expect("claimed");
+        let (control, data) = (
+            PlaneId::from_bytes([0x01; 16]),
+            PlaneId::from_bytes([0x02; 16]),
+        );
+        let tenant = permguard_core::identifier::Tenant::Application;
+        let coordinator = Coordinator::new(
+            std::sync::Arc::new(files::FileSpaceSecrets::open(&volume, control).expect("opens")),
+            [9; 16],
+            KeyVersion::new(1).expect("v1"),
+        );
+        let keys = ZoneKeys::open(&volume, data).expect("opens");
+        coordinator
+            .deliver(
+                &keys,
+                tenant,
+                ZonePurpose::AuditPseudonym,
+                &[3; 16],
+                &[3; 16],
+            )
+            .expect("delivered");
+        let entries = inventory(&root).expect("the inventory");
+        let bound = |prefix: String| {
+            entries
+                .iter()
+                .filter(|entry| entry.path.starts_with(&prefix))
+                .map(|entry| (entry.length, entry.append))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            bound(format!(
+                "spaces/{control}/secrets/tenants/{tenant}/zone-root/v1"
+            )),
+            vec![(32, false)],
+            "the tenant's zone root, bound exactly"
+        );
+        assert_eq!(
+            bound(format!("spaces/{data}/secrets/tenants/{tenant}/zone-use/")),
+            vec![(32, false)],
+            "the key delivered to the member space, bound exactly"
+        );
+        assert!(
+            crate::restore::layout_findings(&root).is_empty(),
+            "{:?}",
+            crate::restore::layout_findings(&root)
+        );
     }
 
     /// WP-7.8: a backup a restart cut short while prepared is recorded aborted at the next open,
@@ -2052,15 +2303,19 @@ mod tests {
             append: false,
         };
         let read = |entry: &Entry| {
-            Entry::read(cbor::decode_canonical(&entry.encode().expect("encodes")).expect("cbor"))
+            Entry::read(
+                cbor::decode_canonical(&entry.encode().expect("encodes")).expect("cbor"),
+                &ROOTS,
+            )
         };
         assert_eq!(
-            read(&item("data/a/b")).expect("below a root"),
-            item("data/a/b")
+            read(&item("spaces/a/b")).expect("below a root"),
+            item("spaces/a/b")
         );
         for path in [
             "host",
             "other/x",
+            "data/x",
             "host/../x",
             "host//x",
             "host/./x",
@@ -2075,7 +2330,7 @@ mod tests {
             panic!("a map");
         };
         pairs.push((Value::Int(5), Value::Int(0)));
-        assert!(Entry::read(Value::Map(pairs)).is_err(), "closed");
+        assert!(Entry::read(Value::Map(pairs), &ROOTS).is_err(), "closed");
     }
 
     /// WP-7.8: an expiry ends only the backup it saw expire, and only past its deadline; a

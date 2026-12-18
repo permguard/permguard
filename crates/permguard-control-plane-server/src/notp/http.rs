@@ -140,18 +140,38 @@ async fn get_ref(
 /// presentation and the statement of `control.attest`, each the canonical CBOR `GetRingStatement`
 /// carries, base64url without padding in a JSON document. Never cached: a rotation is followed
 /// on the next read.
-async fn ring_statement(State(facade): State<NotpFacade>) -> Response {
+///
+/// With `?challenge=`, a workspace's first contact (`req1-iam-community.md` Workspace remotes): the
+/// same document and `proof`, which binds it to this Control Plane's identifier for that challenge.
+async fn ring_statement(
+    State(facade): State<NotpFacade>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> Response {
     use base64::Engine as _;
     let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
-    match facade.ring_statement() {
-        Ok(presented) => (
-            [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
-            axum::Json(serde_json::json!({
+    let answered = crate::query::parse(query.as_deref(), &["challenge"], &[]).and_then(|query| {
+        match query.value("challenge") {
+            Some(challenge) => facade
+                .first_contact(&challenge)
+                .map(|(presented, proof)| (presented, Some(proof))),
+            None => facade.ring_statement().map(|presented| (presented, None)),
+        }
+    });
+    match answered {
+        Ok((presented, proof)) => {
+            let mut document = serde_json::json!({
                 "presentation": encode(&presented.presentation),
                 "statement": encode(&presented.statement),
-            })),
-        )
-            .into_response(),
+            });
+            if let Some(proof) = proof {
+                document["proof"] = proof.into();
+            }
+            (
+                [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+                axum::Json(document),
+            )
+                .into_response()
+        }
         Err(error) => wire::http_error(&error, facade.disclosure),
     }
 }
@@ -267,7 +287,6 @@ mod tests {
     use http::Request as HttpRequest;
     use permguard_core::Disclosure;
     use permguard_core::catalog::Catalog;
-    use permguard_core::keys::KeyManager as _;
     use permguard_notp::{
         CommitPushResponse, NegotiatePullResponse, NegotiatePushResponse, ObjectClaim,
         UploadObjectsResponse,
@@ -280,7 +299,7 @@ mod tests {
     use permguard_objects::policy_id::derive_policy_id;
     use permguard_objects::semver::Constraint;
     use permguard_std::catalog::FileCatalog;
-    use permguard_std::keys::{DirectoryKeyManager, KeyPolicy};
+    use permguard_std::keys::testing::TestRing;
     use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::time::Duration;
@@ -311,30 +330,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
 
         let catalog = Arc::new(FileCatalog::new(root.join("zones")));
-        let zone = catalog.create_zone("delivery").expect("a zone");
+        let zone = catalog
+            .create_zone("delivery", permguard_core::identifier::Tenant::Application)
+            .expect("a zone");
         let ledger = catalog
             .create_ledger(
+                permguard_core::identifier::Tenant::Application,
                 &permguard_core::catalog::Selector::Id(zone.id.clone()),
                 "main-ledger",
             )
             .expect("a ledger");
 
         // A signing ring whose key activates on the first maintenance pass.
-        let keys = Arc::new(DirectoryKeyManager::new(
-            root.join("keys"),
-            KeyPolicy {
-                publish_ahead: Duration::ZERO,
-                rotate_every: Duration::from_secs(3600),
-                retain: Duration::from_secs(3600),
-                verify_retain: Duration::from_secs(3600),
-            },
-        ));
-        keys.maintain().expect("the ring publishes");
-        keys.maintain().expect("the ring activates");
+        let keys = Arc::new(TestRing::new("control.attest"));
         let keys = crate::testing::head_signer_for_tests(keys);
 
         let facade = NotpFacade::new(
             catalog,
+            permguard_control_plane::fences::Fences::open_for_tests(),
             Arc::new(permguard_control_plane::store::FileLedgers::new(
                 root.join("zones"),
             )),
@@ -492,16 +505,29 @@ mod tests {
         let (facade, _, _) = testing_facade_with(None, None);
         let catalog = &facade.catalog;
         let crowded = catalog
-            .create_zone(&format!("z{}", "0".repeat(62)))
+            .create_zone(
+                &format!("z{}", "0".repeat(62)),
+                permguard_core::identifier::Tenant::Application,
+            )
             .expect("a zone");
         for at in 0..300 {
             catalog
-                .create_ledger(&Selector::Id(crowded.id.clone()), &format!("l{at:062}"))
+                .create_ledger(
+                    permguard_core::identifier::Tenant::Application,
+                    &Selector::Id(crowded.id.clone()),
+                    &format!("l{at:062}"),
+                )
                 .expect("a ledger");
         }
-        let later = catalog.create_zone("bbb").expect("a later zone");
+        let later = catalog
+            .create_zone("bbb", permguard_core::identifier::Tenant::Application)
+            .expect("a later zone");
         let later_ledger = catalog
-            .create_ledger(&Selector::Id(later.id.clone()), "main")
+            .create_ledger(
+                permguard_core::identifier::Tenant::Application,
+                &Selector::Id(later.id.clone()),
+                "main",
+            )
             .expect("its ledger");
         let mirror = crate::notp::mirror::Mirror {
             facade: Arc::new(facade.clone()),
@@ -517,6 +543,7 @@ mod tests {
             epoch: 1,
             resource: "plane/control".to_owned(),
             member: [0x43; 16],
+            member_plane_id: [0x5a; 16],
             request_id: "r".to_owned(),
             limits: permguard_host::membership::record::Limits {
                 max_body_bytes: BOUND as u64,
@@ -533,6 +560,7 @@ mod tests {
         let mut pages = 0;
         loop {
             let body = ListLedgersRequest {
+                round: None,
                 held: Vec::new(),
                 after: after.clone(),
             }
@@ -596,7 +624,13 @@ mod tests {
         let base = format!("/notp/v1/zones/{zone}/ledgers/{ledger}");
         let (objects, head) = build_commit();
         rest_push(&routes, &base, &objects, &head).await;
-        let (zone_id, ledger_id) = facade.ledger_ids(&zone, &ledger).expect("the ledger");
+        let (zone_id, ledger_id) = facade
+            .ledger_ids(
+                permguard_core::identifier::Tenant::Application,
+                &zone,
+                &ledger,
+            )
+            .expect("the ledger");
         let mirror = crate::notp::mirror::Mirror {
             facade: Arc::new(facade.clone()),
         };
@@ -611,8 +645,9 @@ mod tests {
             task_type: permguard_host::membership::record::TaskType::PolicyMirror,
             version: 1,
             epoch: 1,
-            resource: format!("plane/control/zone/{zone_id}"),
+            resource: format!("plane/control/tenant/application/profile/native/zone/{zone_id}"),
             member: [0x43; 16],
+            member_plane_id: [0x5a; 16],
             request_id: "r".to_owned(),
             limits: permguard_host::membership::record::Limits {
                 max_body_bytes: max_body_bytes as u64,
@@ -738,7 +773,13 @@ mod tests {
         let (objects, head) = build_commit();
         rest_push(&routes, &base, &objects, &head).await;
 
-        let (zone_id, ledger_id) = facade.ledger_ids(&zone, &ledger).expect("the ledger");
+        let (zone_id, ledger_id) = facade
+            .ledger_ids(
+                permguard_core::identifier::Tenant::Application,
+                &zone,
+                &ledger,
+            )
+            .expect("the ledger");
         let mirror = crate::notp::mirror::Mirror {
             facade: Arc::new(facade.clone()),
         };
@@ -753,6 +794,7 @@ mod tests {
             epoch: 1,
             resource,
             member: [0x43; 16],
+            member_plane_id: [0x5a; 16],
             request_id: "r".to_owned(),
             limits: permguard_host::membership::record::Limits {
                 max_body_bytes: 1 << 24,
@@ -773,7 +815,9 @@ mod tests {
             .encode()
             .expect("it encodes")
         };
-        let session = context(format!("plane/control/zone/{zone_id}"));
+        let session = context(format!(
+            "plane/control/tenant/application/profile/native/zone/{zone_id}"
+        ));
 
         let advertised = permguard_notp::GetRefResponse::decode(
             &mirror
@@ -846,7 +890,9 @@ mod tests {
         assert_eq!(status, 404, "{}", String::from_utf8_lossy(&body));
         assert!(String::from_utf8_lossy(&body).contains("transfer_unknown"));
         // Nor does another membership.
-        let mut stranger = context(format!("plane/control/zone/{zone_id}"));
+        let mut stranger = context(format!(
+            "plane/control/tenant/application/profile/native/zone/{zone_id}"
+        ));
         stranger.membership_id = [0x44; 16];
         assert_eq!(
             mirror
@@ -863,7 +909,8 @@ mod tests {
         );
 
         // A ledger outside the session's resource is refused before it is read.
-        let elsewhere = context("plane/control/zone/another-zone".to_owned());
+        let elsewhere =
+            context("plane/control/tenant/application/profile/native/zone/another-zone".to_owned());
         assert_eq!(
             mirror
                 .handle(&elsewhere, &message(MirrorOperation::KeyRing, Vec::new()))
@@ -905,6 +952,7 @@ mod tests {
         assert_eq!(
             listed.ledgers,
             vec![permguard_notp::ListedLedger {
+                tenant: permguard_core::identifier::Tenant::Application,
                 zone_id: zone_id.clone(),
                 zone_name: zone.clone(),
                 ledger_id: ledger_id.clone(),
@@ -920,7 +968,9 @@ mod tests {
         assert!(none.ledgers.is_empty() && none.complete);
         // A task whose signed selector is exact reads exactly its resource: a zone's session lists
         // none of its ledgers and reads none of them.
-        let mut exact = context(format!("plane/control/zone/{zone_id}"));
+        let mut exact = context(format!(
+            "plane/control/tenant/application/profile/native/zone/{zone_id}"
+        ));
         exact.selector = permguard_core::authz::Selector::exactly(
             permguard_core::authz::Resource::parse(&exact.resource).expect("a resource"),
         );
@@ -953,9 +1003,13 @@ mod tests {
                 operation: MirrorOperation::ListLedgers,
                 zone: String::new(),
                 ledger: String::new(),
-                body: permguard_notp::ListLedgersRequest { held, after: None }
-                    .encode()
-                    .expect("it encodes"),
+                body: permguard_notp::ListLedgersRequest {
+                    held,
+                    after: None,
+                    round: None,
+                }
+                .encode()
+                .expect("it encodes"),
             }
             .encode()
             .expect("it encodes")
@@ -981,6 +1035,7 @@ mod tests {
         facade
             .catalog
             .delete_ledger(
+                permguard_core::identifier::Tenant::Application,
                 &permguard_core::catalog::Selector::Id(zone_id.clone()),
                 &permguard_core::catalog::Selector::Id(ledger_id.clone()),
             )
@@ -1008,7 +1063,7 @@ mod tests {
         serde_json::Value,
     ) {
         use permguard_host::composition::{
-            CONTROL_ATTEST, Declaration, HeadStatementV1, Host, Presenter, RingId,
+            CONTROL_ATTEST, Declaration, HeadStatementV1, Host, Presenter,
         };
 
         struct Golden {
@@ -1019,8 +1074,11 @@ mod tests {
             fn presentation(&self) -> Result<Vec<u8>, String> {
                 Ok(self.presentation.clone())
             }
-            fn ring_statement(&self, ring: RingId) -> Result<Vec<u8>, String> {
-                assert_eq!(ring, CONTROL_ATTEST, "the Plane presents its own ring");
+            fn ring_statement(&self, ring: &str) -> Result<Vec<u8>, String> {
+                assert!(
+                    permguard_host::keys::ring::of_kind(ring, CONTROL_ATTEST.as_str()),
+                    "the Plane presents its own space's set"
+                );
                 Ok(self.statement.clone())
             }
         }
@@ -1036,11 +1094,21 @@ mod tests {
                 .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex"))
                 .collect::<Vec<u8>>()
         };
+        // The Control Plane runs in a space of its own, whose set it presents.
+        let space = permguard_host::spaces::Space::new(
+            permguard_host::spaces::PlaneId::from_bytes([0x11; 16]),
+            permguard_core::identifier::Identifier::parse(
+                "permguard://localhost/global/local/control-plane/local",
+            )
+            .expect("an identifier"),
+        )
+        .expect("a space");
         let presentation = Host::builder()
             .presenter(Arc::new(Golden {
                 presentation: hex("presentation"),
                 statement: hex("statement"),
             }))
+            .space(permguard_control_plane::PLANE, space)
             .build()
             .register(
                 Declaration::new(permguard_control_plane::PLANE)
@@ -1095,7 +1163,9 @@ mod tests {
 
         let answered = GitLikeStore::get_ring_statement(
             &crate::served::Served(facade),
-            tonic::Request::new(crate::v1::GetRingStatementRequest {}),
+            tonic::Request::new(crate::v1::GetRingStatementRequest {
+                challenge: String::new(),
+            }),
         )
         .await
         .expect("the gRPC method answers")
@@ -1125,11 +1195,130 @@ mod tests {
         );
         let refused = GitLikeStore::get_ring_statement(
             &crate::served::Served(facade),
-            tonic::Request::new(crate::v1::GetRingStatementRequest {}),
+            tonic::Request::new(crate::v1::GetRingStatementRequest {
+                challenge: String::new(),
+            }),
         )
         .await
         .expect_err("nothing is presented");
         assert_eq!(refused.code(), tonic::Code::Unavailable);
+    }
+
+    /// `req1-iam-community.md` Workspace remotes, CL Memberships ("Serve the first-contact proof on
+    /// a Control Plane's public listener"): with a challenge, both transports answer the
+    /// presentation, the statement and a proof that verifies under the Control Plane's
+    /// attestation and binds the challenge, its identifier, the Host identity's fingerprint and
+    /// the statement's digest; a malformed challenge is the caller's, and a Control Plane without
+    /// an attestation proves nothing.
+    #[tokio::test]
+    async fn test_both_transports_answer_the_first_contact_proof() {
+        use crate::v1::git_like_store_server::GitLikeStore;
+        use base64::Engine as _;
+        use permguard_host::first_contact;
+
+        const BILLING: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+        let dir = std::env::temp_dir().join(format!("pg-first-contact-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a directory");
+        let ca = permguard_host::x509::testing::Ca::new("acme", None);
+        let (der, key) = ca.attest_server(BILLING, &["localhost"]);
+        let pem = {
+            let body = base64::engine::general_purpose::STANDARD.encode(&der);
+            let lines: Vec<&str> = body
+                .as_bytes()
+                .chunks(64)
+                .map(|line| std::str::from_utf8(line).expect("ASCII"))
+                .collect();
+            format!(
+                "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+                lines.join("\n")
+            )
+        };
+        let (certificate, key_file) = (dir.join("cp.pem"), dir.join("cp.key"));
+        std::fs::write(&certificate, pem).expect("written");
+        std::fs::write(&key_file, key.serialize_pem()).expect("written");
+
+        let (presentation, _) = golden_presentation();
+        let (facade, _, _) = testing_facade_with(None, None);
+        let unattested = facade.clone().with_presentation(Some(presentation.clone()));
+        let facade =
+            unattested
+                .clone()
+                .with_attesting(Some(permguard_host::first_contact::Attesting::at(
+                    certificate,
+                    key_file,
+                )));
+        let challenge = first_contact::challenge().expect("a challenge");
+
+        let answer = routes(facade.clone())
+            .oneshot(
+                HttpRequest::get(format!(
+                    "/control-plane/v1/ring-statement?challenge={challenge}"
+                ))
+                .body(Body::empty())
+                .expect("a request"),
+            )
+            .await
+            .expect("the route answers");
+        assert_eq!(answer.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
+            .await
+            .expect("a body");
+        let rest: serde_json::Value = serde_json::from_slice(&body).expect("JSON");
+        let decode = |text: &serde_json::Value| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(text.as_str().expect("text"))
+                .expect("base64url")
+        };
+        let grpc = GitLikeStore::get_ring_statement(
+            &crate::served::Served(facade.clone()),
+            tonic::Request::new(crate::v1::GetRingStatementRequest {
+                challenge: challenge.clone(),
+            }),
+        )
+        .await
+        .expect("the gRPC method answers")
+        .into_inner();
+        for (statement, presented, proof) in [
+            (
+                decode(&rest["statement"]),
+                decode(&rest["presentation"]),
+                rest["proof"].as_str().expect("a proof").to_owned(),
+            ),
+            (grpc.statement, grpc.presentation, grpc.proof),
+        ] {
+            let (claims, chain) = first_contact::verify(&proof).expect("the proof verifies");
+            assert_eq!(chain[0], der);
+            assert_eq!(claims.challenge, challenge);
+            assert_eq!(claims.identifier, BILLING);
+            assert_eq!(claims.key_ring, first_contact::ring_digest(&statement));
+            let presented = permguard_host::session::record::Presentation::decode(&presented)
+                .expect("a presentation");
+            let identity = permguard_host::identity::verify_published(
+                &presented.document,
+                &presented.successions,
+                &presented.first_public_key,
+            )
+            .expect("the identity");
+            assert_eq!(claims.host_identity, identity.first_fingerprint());
+        }
+
+        let malformed = routes(facade.clone())
+            .oneshot(
+                HttpRequest::get("/control-plane/v1/ring-statement?challenge=short")
+                    .body(Body::empty())
+                    .expect("a request"),
+            )
+            .await
+            .expect("the route answers");
+        assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+        let refused = GitLikeStore::get_ring_statement(
+            &crate::served::Served(unattested),
+            tonic::Request::new(crate::v1::GetRingStatementRequest { challenge }),
+        )
+        .await
+        .expect_err("no attestation proves nothing");
+        assert_eq!(refused.code(), tonic::Code::Unavailable);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// WP-7.12: the other direction: negotiated and uploaded over gRPC, committed over REST.
@@ -1223,7 +1412,13 @@ mod tests {
             .expect("registers")
             .hints();
         let (facade, zone, ledger) = testing_facade_with(None, hints);
-        let (zone_id, ledger_id) = facade.ledger_ids(&zone, &ledger).expect("the ledger");
+        let (zone_id, ledger_id) = facade
+            .ledger_ids(
+                permguard_core::identifier::Tenant::Application,
+                &zone,
+                &ledger,
+            )
+            .expect("the ledger");
         let lease = Lease {
             membership_id: [1; 16],
             task_id: "mirror".to_owned(),
@@ -1232,9 +1427,11 @@ mod tests {
             member: [3; 16],
             coordinator_boot_id: [4; 16],
             member_boot_id: [5; 16],
+            coordinator_plane_id: [7; 16],
+            member_plane_id: [8; 16],
             selector: permguard_core::authz::Selector::parse("plane/control/*")
                 .expect("a selector"),
-            resource: format!("plane/control/zone/{zone_id}"),
+            resource: format!("plane/control/tenant/application/profile/native/zone/{zone_id}"),
             limits: Limits {
                 max_body_bytes: 1024,
                 max_concurrency: 1,
@@ -1442,6 +1639,7 @@ mod tests {
             facade
                 .catalog
                 .set_ledger_state_with(
+                    permguard_core::identifier::Tenant::Application,
                     &Selector::parse(&zone),
                     &Selector::parse(&ledger),
                     state,
@@ -1540,6 +1738,7 @@ mod tests {
         facade
             .catalog
             .create_ledger_with(
+                permguard_core::identifier::Tenant::Application,
                 &Selector::parse(&zone),
                 "rehomed",
                 &Write {
@@ -1593,8 +1792,18 @@ mod tests {
         incomplete(status, &body);
 
         // What the same import run again does: the objects landed, then the head kept.
-        let (zone_id, ledger_id) = facade.ledger_ids(&zone, "rehomed").expect("the ledger");
-        let store = facade.ledgers.ledger(&zone_id, &ledger_id);
+        let (zone_id, ledger_id) = facade
+            .ledger_ids(
+                permguard_core::identifier::Tenant::Application,
+                &zone,
+                "rehomed",
+            )
+            .expect("the ledger");
+        let store = facade.ledgers.ledger(
+            permguard_core::identifier::Tenant::Application,
+            &zone_id,
+            &ledger_id,
+        );
         for bytes in &objects {
             store.publish_object(bytes).expect("landed");
         }
@@ -1628,10 +1837,17 @@ mod tests {
         let base = format!("/notp/v1/zones/{zone}/ledgers/{ledger}");
         let (objects, head) = build_commit();
         rest_push(&routes, &base, &objects, &head).await;
-        let (zone_id, ledger_id) = facade.ledger_ids(&zone, &ledger).expect("the ledger");
+        let (zone_id, ledger_id) = facade
+            .ledger_ids(
+                permguard_core::identifier::Tenant::Application,
+                &zone,
+                &ledger,
+            )
+            .expect("the ledger");
         facade
             .catalog
             .delete_ledger(
+                permguard_core::identifier::Tenant::Application,
                 &Selector::Id(zone_id.clone()),
                 &Selector::Id(ledger_id.clone()),
             )
@@ -1654,7 +1870,11 @@ mod tests {
         assert_eq!(status, 404);
         let kept = facade
             .ledgers
-            .ledger(&zone_id, &ledger_id)
+            .ledger(
+                permguard_core::identifier::Tenant::Application,
+                &zone_id,
+                &ledger_id,
+            )
             .read_ref("main")
             .expect("the store reads");
         assert!(

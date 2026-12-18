@@ -1,9 +1,10 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The administrator (`2-security/8` The administrator): `admin`, made at the Authority Plane's
-//! first start with every scope and a first access key, whose secret is written once to
-//! `planes/authority/admin.key`, owner-only, and never to the log. When every key is lost,
+//! The administrator (`req1-iam-community.md` Configure): `administration`'s service account
+//! `admin`, made at the Authority Plane's first start with a first access key, its rights the
+//! built-in `admin` entry of the rights table; its secret is written once to
+//! `spaces/<plane_id>/data/admin.key`, owner-only, and never to the log. When every key is lost,
 //! [`offline_key`], the server stopped, makes a new one and writes it there; the next start
 //! records it in the audit trail.
 
@@ -12,10 +13,12 @@ use std::path::{Path, PathBuf};
 
 use zeroize::Zeroizing;
 
+use permguard_core::identifier::Tenant;
+
 use crate::access_keys;
 use crate::accounts::{self, AccessKey, Account, AccountStore, AccountsError};
 
-/// The file the administrator's key is written to, below `planes/authority/`.
+/// The file the administrator's key is written to, below `spaces/<plane_id>/data/`.
 pub const KEY_FILE: &str = "admin.key";
 /// The mark an offline key leaves for the next start to record.
 pub const OFFLINE_MARK: &str = "admin-key.offline";
@@ -27,8 +30,9 @@ pub fn key_file_text(access_key: &str, secret_key: &str) -> Zeroizing<String> {
     ))
 }
 
-/// A new file at `path`, readable and writable by its owner alone; refused when the file exists,
-/// so no key is ever overwritten.
+/// A new file at `path`, readable and writable by its owner alone, by its mode on Unix and by a
+/// protected access list on Windows, before anything is written to it (SEC-015); refused when the
+/// file exists, so no key is ever overwritten.
 fn create_owner_only(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -37,7 +41,9 @@ fn create_owner_only(path: &Path) -> std::io::Result<std::fs::File> {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
     }
-    options.open(path)
+    let file = options.open(path)?;
+    permguard_owner_only::restrict_to_owner(path)?;
+    Ok(file)
 }
 
 /// Writes `text` into `file` and makes it durable.
@@ -100,7 +106,7 @@ fn new_key(
         };
         let held = || {
             accounts
-                .get(accounts::ADMIN)
+                .get(Tenant::Administration, accounts::ADMIN)
                 .map(|held| held.is_some())
                 .map_err(|error| Unmade::Failed(error.to_string()))
         };
@@ -108,12 +114,19 @@ fn new_key(
             if first {
                 return Err(Unmade::Held);
             }
-            accounts.update(None, accounts::ADMIN, &with_key, by, now)
+            accounts.update(
+                None,
+                Tenant::Administration,
+                accounts::ADMIN,
+                &with_key,
+                by,
+                now,
+            )
         } else {
             let admin = Account::new(
+                Tenant::Administration,
                 accounts::ADMIN,
                 "The Authority Plane's administrator",
-                accounts::admin_scopes(),
                 now,
             );
             match with_key(&admin).and_then(|admin| accounts.create(None, admin, by, now)) {
@@ -138,7 +151,7 @@ fn new_key(
     Ok(access_key)
 }
 
-/// Makes `admin` when the plane holds none: its scopes, a first key written to the key file.
+/// Makes `admin` when the plane holds none, with a first key written to the key file.
 /// Answers the key made, `None` when `admin` existed. On a shared store the instances starting
 /// together race for it: one makes it and writes its key, the others find it made and write none.
 pub fn ensure(
@@ -147,7 +160,7 @@ pub fn ensure(
     now: u64,
 ) -> Result<Option<String>, String> {
     if accounts
-        .get(accounts::ADMIN)
+        .get(Tenant::Administration, accounts::ADMIN)
         .map_err(|error| error.to_string())?
         .is_some()
     {
@@ -253,7 +266,10 @@ mod tests {
         let text = std::fs::read_to_string(root.join(KEY_FILE)).expect("written");
         assert_eq!(access_key_of(&text).as_deref(), Some(key.as_str()));
         let secret = secret_of(&text).expect("a secret");
-        let admin = accounts.get(accounts::ADMIN).expect("read").expect("admin");
+        let admin = accounts
+            .get(Tenant::Administration, accounts::ADMIN)
+            .expect("read")
+            .expect("admin");
         assert!(access_keys::verify(
             &secret,
             &admin.key(&key).expect("held").secret_hash
@@ -284,7 +300,10 @@ mod tests {
             "never overwrites"
         );
         let third = offline_key(&*accounts, &root, &root.join("third.key"), 30).expect("made");
-        let admin = accounts.get(accounts::ADMIN).expect("read").expect("admin");
+        let admin = accounts
+            .get(Tenant::Administration, accounts::ADMIN)
+            .expect("read")
+            .expect("admin");
         assert_eq!(admin.keys.len(), 2);
         assert!(admin.key(&key).is_none(), "the oldest went");
         assert!(admin.key(&third).is_some());
@@ -303,17 +322,23 @@ mod tests {
         fn revision(&self) -> Result<u64, AccountsError> {
             self.store.revision()
         }
-        fn get(&self, name: &str) -> Result<Option<Account>, AccountsError> {
+        fn get(&self, tenant: Tenant, name: &str) -> Result<Option<Account>, AccountsError> {
             let mut left = self.misses.lock().expect("held");
             if *left > 0 {
                 *left -= 1;
                 return Ok(None);
             }
             drop(left);
-            self.store.get(name)
+            self.store.get(tenant, name)
         }
-        fn list(&self) -> Result<Vec<Account>, AccountsError> {
-            self.store.list()
+        fn tenants(&self) -> Result<Vec<Tenant>, AccountsError> {
+            self.store.tenants()
+        }
+        fn remove_tenant(&self, tenant: Tenant) -> Result<usize, AccountsError> {
+            self.store.remove_tenant(tenant)
+        }
+        fn list(&self, tenant: Tenant) -> Result<Vec<Account>, AccountsError> {
+            self.store.list(tenant)
         }
         fn count(&self) -> Result<usize, AccountsError> {
             self.store.count()
@@ -342,22 +367,24 @@ mod tests {
         fn update(
             &self,
             applying: Option<&permguard_host::operations::mutation::Applying<'_>>,
+            tenant: Tenant,
             name: &str,
             change: &dyn Fn(&Account) -> Result<Account, AccountsError>,
             by: &str,
             now: u64,
         ) -> Result<Account, AccountsError> {
-            self.store.update(applying, name, change, by, now)
+            self.store.update(applying, tenant, name, change, by, now)
         }
         fn delete(
             &self,
             applying: Option<&permguard_host::operations::mutation::Applying<'_>>,
+            tenant: Tenant,
             name: &str,
             allow: &dyn Fn(&Account) -> Result<(), AccountsError>,
             by: &str,
             now: u64,
         ) -> Result<(), AccountsError> {
-            self.store.delete(applying, name, allow, by, now)
+            self.store.delete(applying, tenant, name, allow, by, now)
         }
     }
 
@@ -392,7 +419,10 @@ mod tests {
                 !second.join(KEY_FILE).exists(),
                 "no key file on the late instance"
             );
-            let admin = accounts.get(accounts::ADMIN).expect("read").expect("admin");
+            let admin = accounts
+                .get(Tenant::Administration, accounts::ADMIN)
+                .expect("read")
+                .expect("admin");
             assert_eq!(admin.keys.len(), 1, "the first key alone");
             assert!(admin.key(&key).is_some());
         }

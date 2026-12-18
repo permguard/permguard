@@ -9,11 +9,12 @@
 //
 //   PERMGUARD_GRPC_ADDR=127.0.0.1:6443 BENCH_TLS=true \
 //   BENCH_CA=.volume/control-plane-mtls/tls/ca.pem \
-//   BENCH_CERT=.volume/control-plane-mtls/tls/client.pem \
-//   BENCH_KEY=.volume/control-plane-mtls/tls/client.key
+//   BENCH_CERT=.volume/control-plane-mtls/tls/server.pem \
+//   BENCH_KEY=.volume/control-plane-mtls/tls/server.key
 //
-// The generated client is `cn:local-operator`, which is exactly who the profile's allow list names —
-// so this also exercises the peer-authorisation gate on every connection.
+// The listener is `client_auth: attestation`: any certificate whose key the client holds and within
+// its dates is admitted, with no authority named, so this exercises the proof of a key on every
+// connection; who a caller is and what it may do is in its token.
 
 import grpc from 'k6/net/grpc';
 import { check } from 'k6';

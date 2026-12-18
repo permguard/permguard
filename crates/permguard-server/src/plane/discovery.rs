@@ -297,8 +297,8 @@ pub struct ServerConfiguration {
     /// relaxations[]}`. Discovery describes; it never grants authority, and the profile is enforced
     /// locally, never attested.
     pub assurance: permguard_core::assurance::AssuranceReport,
-    /// Whether the Host listener serves peer Host sessions, and why not (WP-2.3): a deployment
-    /// behind a TLS-terminating proxy states `admin.peer_sessions: disabled`, and this says so.
+    /// Whether the Peer API's own listener, `peer.addr`, serves peer Host sessions, and why not:
+    /// never decided by the Operations API's listener (`req1-iam-community.md` APIs).
     pub peer_sessions: permguard_core::PeerSessionsReport,
     /// Every listener of the process, sorted by name, and what it demands of its clients
     /// (WP-2.11): what no listener widens silently is said here.
@@ -494,75 +494,6 @@ mod document_tests {
         let ids: Vec<&str> = planes.iter().map(|plane| plane.id).collect();
         assert_eq!(ids, vec!["control-plane", "data-plane"]);
         assert_eq!(planes[0].http_base, "http://127.0.0.1:6443");
-    }
-
-    /// BUG-0463: an Authority Plane trusted elsewhere stays dormant with `runtime.planes` left
-    /// out, which selects every other Plane: it is not discovered, over HTTP or gRPC, and binds no
-    /// listener. Trusted here, the same configuration publishes it.
-    #[test]
-    fn an_authority_plane_trusted_elsewhere_is_never_published_or_bound() {
-        use permguard_core::planes::settings::{
-            AUTHORITY_SETTINGS, SETTING_AUTHORITY_EXTERNAL, SETTING_AUTHORITY_GRPC_ADDR,
-            SETTING_AUTHORITY_HTTP_ADDR, SETTING_AUTHORITY_URL,
-        };
-
-        let config = |external: &str| {
-            let mut declared = vec![SETTING_RUNTIME_PLANES, SETTING_RUNTIME_OPTIONAL_PLANES];
-            declared.extend(PlaneSettingKeys::CONTROL.settings());
-            declared.extend(PlaneSettingKeys::AUTHORITY.settings());
-            declared.extend(AUTHORITY_SETTINGS);
-            Config::from_layers(
-                build_settings("0.0.0-test"),
-                declared,
-                permguard_core::config::Layers {
-                    file: [
-                        (SETTING_CONTROL_HTTP_ADDR, "127.0.0.1:6443"),
-                        (SETTING_AUTHORITY_HTTP_ADDR, "127.0.0.1:8443"),
-                        (SETTING_AUTHORITY_GRPC_ADDR, "127.0.0.1:8443"),
-                        (SETTING_AUTHORITY_URL, "https://sts.example"),
-                        (SETTING_AUTHORITY_EXTERNAL, external),
-                    ]
-                    .iter()
-                    .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-                    .collect(),
-                    ..Default::default()
-                },
-            )
-            .expect("the test configuration builds")
-        };
-
-        let elsewhere = config("true");
-        assert!(!plane_enabled(&elsewhere, "authority"));
-        assert!(plane_enabled(&elsewhere, "control"));
-        let ids: Vec<&str> = discovered_planes(&elsewhere)
-            .iter()
-            .map(|plane| plane.id)
-            .collect();
-        assert_eq!(ids, vec!["control-plane"]);
-        assert!(grpc_planes(&elsewhere).is_empty());
-        assert!(
-            crate::plane::listeners::listeners(&elsewhere)
-                .iter()
-                .all(|listener| !listener.name.starts_with("authority")),
-            "{:?}",
-            crate::plane::listeners::listeners(&elsewhere)
-        );
-
-        let here = config("false");
-        assert!(plane_enabled(&here, "authority"));
-        let ids: Vec<&str> = discovered_planes(&here)
-            .iter()
-            .map(|plane| plane.id)
-            .collect();
-        assert_eq!(ids, vec!["authority-plane", "control-plane"]);
-        assert_eq!(grpc_planes(&here).len(), 1);
-        assert!(
-            crate::plane::listeners::listeners(&here)
-                .iter()
-                .any(|listener| listener.name.starts_with("authority")),
-            "{:?}",
-            crate::plane::listeners::listeners(&here)
-        );
     }
 
     #[test]
@@ -772,9 +703,9 @@ mod document_tests {
         assert_eq!(
             document["listeners"],
             serde_json::json!([
-                {"name": "control-http-grpc", "class": "plane_public", "authentication": "none", "client_allow": false},
-                {"name": "data-http", "class": "plane_public", "authentication": "upstream_tls", "client_allow": false},
-                {"name": "telemetry", "class": "telemetry", "authentication": "none", "client_allow": false},
+                {"name": "control-http-grpc", "class": "plane_public", "authentication": "none"},
+                {"name": "data-http", "class": "plane_public", "authentication": "upstream_tls"},
+                {"name": "telemetry", "class": "telemetry", "authentication": "none"},
             ])
         );
         // Beside `custody.plaintext`, which `development` keeps its keys under.
@@ -785,62 +716,42 @@ mod document_tests {
     }
 
     #[test]
-    fn the_registry_says_whether_peer_sessions_are_served_and_why_not() {
-        // WP-2.3: without a Host listener none are; a deployment behind a TLS-terminating proxy
-        // says `disabled`; a listener without a client CA cannot; a TLS 1.2 floor is a limit.
+    fn the_registry_says_peer_sessions_are_the_peer_api_s_whatever_the_operations_api_is() {
+        // APIs: the Peer API has its own listener, `peer`, which serves the sessions; nothing of
+        // the Operations API, `admin`, decides them: none, plain TLS on a development loopback,
+        // or mutual TLS.
         let peer_sessions = |pairs: &[(&str, &str)]| {
             let document: serde_json::Value =
                 serde_json::from_str(&document_of(&config_with(pairs))).expect("JSON");
             document["peer_sessions"].clone()
         };
         use permguard_core::config::{
-            SETTING_ADMIN_ADDR, SETTING_ADMIN_PEER_SESSIONS, SETTING_ADMIN_TLS_CERT,
-            SETTING_ADMIN_TLS_CLIENT_CA, SETTING_ADMIN_TLS_KEY, SETTING_ADMIN_TLS_MIN_VERSION,
+            SETTING_ADMIN_ADDR, SETTING_ADMIN_TLS_CERT, SETTING_ADMIN_TLS_CLIENT_AUTH,
+            SETTING_ADMIN_TLS_KEY, SETTING_PEER_ADDR,
         };
-        let listener = [
+        let plain = [
             (SETTING_ADMIN_ADDR, "127.0.0.1:5444"),
             (SETTING_ADMIN_TLS_CERT, "tls/server.pem"),
             (SETTING_ADMIN_TLS_KEY, "tls/server.key"),
         ];
         let mutual = [
-            listener.as_slice(),
-            &[(SETTING_ADMIN_TLS_CLIENT_CA, "tls/ca.pem")],
+            plain.as_slice(),
+            &[(SETTING_ADMIN_TLS_CLIENT_AUTH, "attestation")],
         ]
         .concat();
-        assert_eq!(
-            peer_sessions(&[]),
-            serde_json::json!({"served": false, "reason": "no_listener"})
-        );
-        assert_eq!(
-            peer_sessions(&listener),
-            serde_json::json!({"served": false, "reason": "disabled"}),
-            "without a client CA the default is `disabled`"
-        );
-        assert_eq!(
-            peer_sessions(
-                &[
-                    listener.as_slice(),
-                    &[(SETTING_ADMIN_PEER_SESSIONS, "end_to_end")]
-                ]
-                .concat()
-            ),
-            serde_json::json!({"served": false, "reason": "no_client_certificate"})
-        );
-        assert_eq!(peer_sessions(&mutual), serde_json::json!({"served": true}));
-        assert_eq!(
-            peer_sessions(
-                &[
-                    mutual.as_slice(),
-                    &[(SETTING_ADMIN_PEER_SESSIONS, "disabled")]
-                ]
-                .concat()
-            ),
-            serde_json::json!({"served": false, "reason": "disabled"})
-        );
-        assert_eq!(
-            peer_sessions(&[mutual.as_slice(), &[(SETTING_ADMIN_TLS_MIN_VERSION, "1.2")]].concat()),
-            serde_json::json!({"served": true, "reason": "tls_1_2_refused"})
-        );
+        let peer = (SETTING_PEER_ADDR, "0.0.0.0:5445");
+        for admin in [&[][..], &plain[..], &mutual[..]] {
+            assert_eq!(
+                peer_sessions(admin),
+                serde_json::json!({"served": false, "reason": "no_listener"}),
+                "no Peer API, whatever `admin` is: {admin:?}"
+            );
+            assert_eq!(
+                peer_sessions(&[admin, &[peer]].concat()),
+                serde_json::json!({"served": true}),
+                "the Peer API serves them, whatever `admin` is: {admin:?}"
+            );
+        }
     }
 
     #[test]
@@ -881,11 +792,11 @@ mod document_tests {
         let without = config_with(&[(permguard_core::config::SETTING_KEYS_ENABLED, "true")]);
         assert_eq!(host_keys_location(&without), None);
 
-        // Bound on every interface, the advertised URL is what the registry names.
+        // Bound on every interface, the public URL is what the registry names.
         let advertised = config_with(&[
             (permguard_core::config::SETTING_ADMIN_ADDR, "0.0.0.0:5444"),
             (
-                permguard_core::config::SETTING_ADMIN_ADVERTISED_URL,
+                permguard_core::config::SETTING_ADMIN_PUBLIC_URL,
                 "https://ops.example.com:5444/",
             ),
             (
@@ -925,8 +836,8 @@ mod document_tests {
                 "tls/server.key",
             ),
             (
-                permguard_core::config::SETTING_ADMIN_TLS_CLIENT_CA,
-                "tls/ca.pem",
+                permguard_core::config::SETTING_ADMIN_TLS_CLIENT_AUTH,
+                "attestation",
             ),
             (permguard_core::config::SETTING_KEYS_ENABLED, "true"),
         ]);
@@ -939,14 +850,14 @@ mod document_tests {
     }
 
     #[test]
-    fn the_host_advertised_url_wins_over_the_bound_address() {
+    fn the_host_public_url_wins_over_the_bound_address() {
         let config = config_with(&[
             (
                 permguard_core::config::SETTING_TELEMETRY_ADDR,
                 "0.0.0.0:5443",
             ),
             (
-                permguard_core::config::SETTING_TELEMETRY_ADVERTISED_URL,
+                permguard_core::config::SETTING_TELEMETRY_PUBLIC_URL,
                 "https://ops.example.com/",
             ),
         ]);
@@ -1053,8 +964,8 @@ mod advertisement_tests {
 
     use super::*;
     use crate::plane::{
-        SETTING_CONTROL_HTTP_ADDR, SETTING_DATA_GRPC_ADDR, SETTING_DATA_GRPC_ADVERTISED_URL,
-        SETTING_DATA_HTTP_ADDR, SETTING_DATA_HTTP_ADVERTISED_URL,
+        SETTING_CONTROL_HTTP_ADDR, SETTING_DATA_GRPC_ADDR, SETTING_DATA_GRPC_PUBLIC_URL,
+        SETTING_DATA_HTTP_ADDR, SETTING_DATA_HTTP_PUBLIC_URL,
     };
 
     #[test]
@@ -1073,11 +984,11 @@ mod advertisement_tests {
 
     /// What a plane publishes is what it was told to publish, not where it binds.
     #[test]
-    fn an_advertised_url_replaces_the_bind_address_everywhere() {
+    fn a_public_url_replaces_the_bind_address_everywhere() {
         let config = document_tests::config_with(&[
             (SETTING_CONTROL_HTTP_ADDR, "0.0.0.0:6443"),
             (SETTING_DATA_HTTP_ADDR, "0.0.0.0:7443"),
-            (SETTING_DATA_HTTP_ADVERTISED_URL, "https://pdp.example.com/"),
+            (SETTING_DATA_HTTP_PUBLIC_URL, "https://pdp.example.com/"),
         ]);
 
         assert_eq!(
@@ -1097,12 +1008,12 @@ mod advertisement_tests {
     /// listener advertises; and a wildcard bind told nothing is reported.
     #[test]
     fn a_grpc_endpoint_is_advertised_as_its_http_is() {
-        // Shared with HTTP: the HTTP listener's advertised URL, the same port behind the same name.
+        // Shared with HTTP: the HTTP listener's public URL, the same port behind the same name.
         let shared = document_tests::config_with(&[
             (SETTING_DATA_HTTP_ADDR, "0.0.0.0:7443"),
             (SETTING_DATA_GRPC_ADDR, "0.0.0.0:7443"),
             (
-                SETTING_DATA_HTTP_ADVERTISED_URL,
+                SETTING_DATA_HTTP_PUBLIC_URL,
                 "https://pdp.example.com:7443/",
             ),
         ]);
@@ -1114,12 +1025,9 @@ mod advertisement_tests {
         let own = document_tests::config_with(&[
             (SETTING_DATA_HTTP_ADDR, "0.0.0.0:7443"),
             (SETTING_DATA_GRPC_ADDR, "0.0.0.0:7444"),
+            (SETTING_DATA_HTTP_PUBLIC_URL, "https://pdp.example.com:7443"),
             (
-                SETTING_DATA_HTTP_ADVERTISED_URL,
-                "https://pdp.example.com:7443",
-            ),
-            (
-                SETTING_DATA_GRPC_ADVERTISED_URL,
+                SETTING_DATA_GRPC_PUBLIC_URL,
                 "https://grpc.pdp.example.com:443",
             ),
         ]);
@@ -1141,11 +1049,11 @@ mod advertisement_tests {
 
     /// The one that was not told is the one an operator has to hear about.
     #[test]
-    fn a_wildcard_bind_without_an_advertised_url_is_reported() {
+    fn a_wildcard_bind_without_a_public_url_is_reported() {
         let config = document_tests::config_with(&[
             (SETTING_CONTROL_HTTP_ADDR, "0.0.0.0:6443"),
             (SETTING_DATA_HTTP_ADDR, "0.0.0.0:7443"),
-            (SETTING_DATA_HTTP_ADVERTISED_URL, "https://pdp.example.com"),
+            (SETTING_DATA_HTTP_PUBLIC_URL, "https://pdp.example.com"),
         ]);
 
         assert_eq!(
@@ -1158,7 +1066,7 @@ mod advertisement_tests {
         let told = document_tests::config_with(&[
             (SETTING_CONTROL_HTTP_ADDR, "127.0.0.1:6443"),
             (SETTING_DATA_HTTP_ADDR, "0.0.0.0:7443"),
-            (SETTING_DATA_HTTP_ADVERTISED_URL, "https://pdp.example.com"),
+            (SETTING_DATA_HTTP_PUBLIC_URL, "https://pdp.example.com"),
         ]);
         assert!(unroutable_planes(&told).is_empty());
     }

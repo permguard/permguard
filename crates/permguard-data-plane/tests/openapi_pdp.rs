@@ -85,6 +85,7 @@ fn test_pdp_native_v1_document_describes_what_the_wire_types_serialise() {
         request_id: Some("entry-1".to_owned()),
     };
     let mut request = CheckRequest {
+        tenant: Some("application".to_owned()),
         zone: Some("zone".to_owned()),
         ledger: Some("ledger".to_owned()),
         profile: Some("default".to_owned()),
@@ -305,6 +306,7 @@ fn test_pdp_temporal_v1alpha1_document_describes_what_the_wire_types_serialise()
 
     let request = SubmitRequest {
         store: Some(StoreBody {
+            tenant: Some("application".to_owned()),
             zone: Some("zone".to_owned()),
             ledger: Some("ledger".to_owned()),
             profile: Some("sessions".to_owned()),
@@ -451,46 +453,6 @@ fn test_pdp_temporal_v1alpha1_document_describes_what_the_wire_types_serialise()
             ),
         ),
     );
-
-    // GET /events/v1alpha1/signers: the body is built with `json!` in the handler
-    // (crates/permguard-data-plane-server/src/temporal/http.rs, `signers`), from the same types.
-    let mut signers = permguard_stream::Signers::empty();
-    let jwk = serde_json::to_value(permguard_core::keys::Jwk::okp(
-        "k1", "Ed25519", "EdDSA", "AAAA",
-    ))
-    .expect("a public key serialises");
-    signers
-        .observe(0, "k1", &jwk)
-        .expect("the first key is recorded");
-    signers
-        .observe(
-            100,
-            "k2",
-            &serde_json::to_value(permguard_core::keys::Jwk::ec(
-                "k2", "P-256", "ES256", "BBBB", "CCCC",
-            ))
-            .expect("a public key serialises"),
-        )
-        .expect("a rotation");
-    let body = json!({
-        "producer": permguard_events::Producer::data_plane("plane-1", "instance-1"),
-        "durable_through": 120_u64,
-        "signed_through": 110_u64,
-        "acked_through": 100_u64,
-        "spans": signers.covering(0, u64::MAX),
-    });
-    doc.check_json("SignersResponse", &body);
-    doc.check_json(
-        "SignersResponse",
-        &json!({
-            "producer": permguard_events::Producer::data_plane("plane-1", "instance-1"),
-            "durable_through": 0,
-            "signed_through": 0,
-            "acked_through": 0,
-            "spans": [],
-        }),
-    );
-    assert!(!doc.accepts_json("SignersResponse", &json!({ "producer": {} })));
 
     doc.assert_covered();
 }

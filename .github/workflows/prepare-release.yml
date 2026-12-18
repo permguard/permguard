@@ -112,8 +112,11 @@ jobs:
             --package permguard-all-in-one \
             --package permguard-control-plane-server \
             --package permguard-data-plane-server \
-            --package permguard-authority-plane-server
-          for binary in permguard permguard-all-in-one permguard-control-plane permguard-data-plane permguard-authority-plane; do
+            --package permguard-authority-plane-server \
+            --package permguard-platform-plane-server \
+            --package permguard-audit-plane-server \
+            --package permguard-inventory-plane-server
+          for binary in permguard permguard-all-in-one permguard-control-plane permguard-data-plane permguard-authority-plane permguard-platform-plane permguard-audit-plane permguard-inventory-plane; do
             output="$("target/debug/${binary}" version 2>&1)"
             if ! grep -Fq "${expected}" <<<"${output}"; then
               echo "${binary} does not report ${expected}:" >&2

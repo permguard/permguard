@@ -17,6 +17,11 @@ publish = false
 anyhow.workspace = true
 permguard-core.workspace = true
 rustls.workspace = true
-# `verify`: a revocation list's signature is checked against the authority it is configured with;
-# it uses `ring`, the provider rustls already links here.
-x509-parser = { workspace = true, features = ["verify"] }
+# A certificate's dates and extended key usage, read where no authority verifies it.
+x509-parser.workspace = true
+
+[dev-dependencies]
+# Certificates made for the tests.
+rcgen.workspace = true
+# The keys a stand-in custody holds in the tests.
+ring.workspace = true

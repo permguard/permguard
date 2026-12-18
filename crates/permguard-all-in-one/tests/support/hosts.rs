@@ -1,0 +1,540 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! Several Hosts of one partition, each a process of the runtime on a volume of its own, under
+//! the one local authority the first Host provisioned (`req1-iam-community.md` Memberships,
+//! Instances: replicas on volumes of their own are distinct Hosts).
+//!
+//! The first Host runs the Platform and Authority Planes and a Control Plane; every other Host
+//! takes the first one's local authority before its first start, so its own attestation, and
+//! every space's, chain to the authority the Authority Plane trusts, as an operator gives every
+//! Host a certificate of the domain's CA. Each Host is driven through the CLI as the development
+//! administrator, its certificate the first Host's.
+
+#![allow(dead_code)]
+
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+pub const PREFIX: &str = "permguard://localhost/global/local";
+pub const AUTHORITY: &str = "permguard://localhost/global/local/authority-plane";
+pub const ADMINISTRATOR: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator";
+
+pub fn binary() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("PERMGUARD_") {
+            command.env_remove(name);
+        }
+    }
+    command
+}
+
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("a free port")
+        .local_addr()
+        .expect("its address")
+        .port()
+}
+
+/// A scratch directory, removed at the end.
+pub struct Scratch(pub PathBuf);
+
+impl Scratch {
+    pub fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("permguard-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the scratch directory is created");
+        Self(dir)
+    }
+
+    /// A Host's volume below it.
+    pub fn volume(&self, name: &str) -> PathBuf {
+        let dir = self.0.join(name);
+        std::fs::create_dir_all(dir.join("tls")).expect("the volume is created");
+        dir
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // Kept for a look at what failed when the run asks it.
+        if std::env::var_os("PERMGUARD_TEST_KEEP_SCRATCH").is_none() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+/// The runtime running on a volume, stopped when dropped.
+pub struct Running(Child);
+
+impl Running {
+    /// Asked to stop as an orchestrator asks, SIGTERM, then waited for: the volume is released.
+    #[cfg(unix)]
+    pub fn stop(mut self) {
+        let _ = Command::new("kill")
+            .args(["-TERM", &self.0.id().to_string()])
+            .status();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = self.0.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Starts the runtime on `dir`, configured already, and waits until it serves; `env` sets
+/// variables of the process.
+pub fn start(dir: &Path) -> Running {
+    let mut child = binary()
+        .arg(dir.join("config.yml"))
+        .env("PERMGUARD_WORKING_DIR", dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::fs::File::create(dir.join("stderr.log")).expect("a log"))
+        .spawn()
+        .expect("the runtime starts");
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let mut seen = String::new();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut buffer = [0u8; 4096];
+    while Instant::now() < deadline && !seen.contains("server.started") {
+        match stdout.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => seen.push_str(&String::from_utf8_lossy(&buffer[..read])),
+        }
+    }
+    let running = Running(child);
+    assert!(
+        seen.contains("server.started"),
+        "{}: {seen}\n{}",
+        dir.display(),
+        logged(dir)
+    );
+    let log = dir.join("stdout.log");
+    std::thread::spawn(move || {
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .expect("the log opens");
+        let _ = file.write_all(seen.as_bytes());
+        let _ = std::io::copy(&mut stdout, &mut file);
+    });
+    running
+}
+
+/// What the runtime on `dir` logged.
+pub fn logged(dir: &Path) -> String {
+    let mut log = std::fs::read_to_string(dir.join("stdout.log")).unwrap_or_default();
+    log.push_str(&std::fs::read_to_string(dir.join("stderr.log")).unwrap_or_default());
+    log
+}
+
+/// Gives the volume `to` the local authority of the volume `from`, before its first start: its
+/// provisioning then signs every attestation it makes under it.
+pub fn share_authority(from: &Path, to: &Path) {
+    for file in ["ca.pem", "ca.key", "ca.crl", "server.pem", "server.key"] {
+        let source = from.join("tls").join(file);
+        if source.is_file() {
+            std::fs::copy(&source, to.join("tls").join(file)).expect("copied");
+        }
+    }
+}
+
+/// Issues the attestation of `identifier` under the local authority of the volume `authority`,
+/// to `<into>/tls/<stem>.pem` and `.key`, with its own DNS name for the Peer API.
+pub fn attest(authority: &Path, into: &Path, stem: &str, identifier: &str) {
+    let tls = authority.join("tls");
+    let authority_key = rcgen::KeyPair::from_pem(
+        &std::fs::read_to_string(tls.join("ca.key")).expect("the local authority's key"),
+    )
+    .expect("parses");
+    let mut params = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params.distinguished_name.push(
+        rcgen::DnType::CommonName,
+        "permguard local development authority",
+    );
+    let issuer = rcgen::Issuer::new(params, authority_key);
+    let mut params =
+        rcgen::CertificateParams::new(vec![format!("{stem}.localhost"), "localhost".to_owned()])
+            .expect("parameters");
+    params.subject_alt_names.push(rcgen::SanType::URI(
+        rcgen::string::Ia5String::try_from(identifier).expect("a URI"),
+    ));
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, stem);
+    params.extended_key_usages = vec![
+        rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+        rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+    ];
+    let key = rcgen::KeyPair::generate().expect("a key");
+    let certificate = params.signed_by(&key, &issuer).expect("signed");
+    let out = into.join("tls");
+    std::fs::write(out.join(format!("{stem}.pem")), certificate.pem()).expect("written");
+    let key_path = out.join(format!("{stem}.key"));
+    std::fs::write(&key_path, key.serialize_pem()).expect("written");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))
+            .expect("owner-only");
+    }
+}
+
+/// The SHA-256 of the certificate in the PEM file `pem`, in DER, as lower-case hex.
+pub fn fingerprint(pem: &Path) -> String {
+    use base64::Engine as _;
+    let text = std::fs::read_to_string(pem).expect("the certificate reads");
+    let body: String = text
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect();
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(body)
+        .expect("PEM is base64");
+    ring::digest::digest(&ring::digest::SHA256, &der)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// A listener over HTTP and gRPC on `port`, serving `cert`.
+pub fn public(port: u16, cert: &str, client_auth: &str, indent: &str) -> String {
+    let tls =
+        format!("tls: {{ cert: tls/{cert}.pem, key: tls/{cert}.key, client_auth: {client_auth} }}");
+    format!(
+        "http: {{ enabled: true, addr: 127.0.0.1:{port}, \
+         public_url: \"https://localhost:{port}\", {tls} }}\n{indent}\
+         grpc: {{ enabled: true, addr: 127.0.0.1:{port}, {tls} }}"
+    )
+}
+
+/// What every Host's configuration holds: development, its Host and Operations API listeners,
+/// its keys and secrets, the Platform Plane it reads, and the Planes it runs.
+pub fn host_config(operations: u16, peer: Option<u16>, planes: &str, platform: &str) -> String {
+    format!(
+        "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n\
+         log:\n  level: info\n  format: json\n\
+         host:\n  addr: 127.0.0.1:{host}\n\
+         admin:\n  addr: 127.0.0.1:{operations}\n  \
+         tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: attestation }}\n\
+         {peer}\
+         public:\n  tls: {{ cert: tls/server.pem, key: tls/server.key }}\n\
+         runtime:\n  planes: {planes}\n\
+         audit:\n  ship_interval: 5s\n\
+         revocation:\n  refresh: 2s\n\
+         operations:\n\
+         \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
+         \x20 secrets: {{ provider: directory }}\n\
+         \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
+         {platform}",
+        host = free_port(),
+        peer = peer.map_or_else(String::new, |port| format!(
+            "peer:\n  addr: 127.0.0.1:{port}\n"
+        )),
+    )
+}
+
+/// The `platform` section of a Host that runs no Platform Plane, reading the one at `port`.
+pub fn platform_reader(port: u16) -> String {
+    format!(
+        "platform:\n  url: https://localhost:{port}\n  identifier: {}\n  anchor: tls/ca.pem\n",
+        super::PLATFORM_PLANE
+    )
+}
+
+/// One Control Plane of a Host's `controlPlane` list.
+pub fn control_plane(stem: &str, port: u16) -> String {
+    format!(
+        "\x20 - attestation: {{ cert: tls/{stem}.pem, key: tls/{stem}.key }}\n\
+         \x20   public:\n      {}\n",
+        public(port, stem, "attestation", "      "),
+    )
+}
+
+/// One Data Plane of a Host's `dataPlane` list, following the Control Plane `control` at the Peer
+/// API `peer`, its mirrors read every second.
+pub fn data_plane(stem: &str, port: u16, peer: u16, control: &str) -> String {
+    format!(
+        "\x20 - attestation: {{ cert: tls/{stem}.pem, key: tls/{stem}.key }}\n\
+         \x20   public:\n      {}\n\
+         \x20   control: {{ url: \"https://localhost:{peer}\", identifier: \"{control}\" }}\n\
+         \x20   mirrors: {{ enabled: \"true\", interval: 1s }}\n\
+         \x20   decisions: {{ log: {{ enabled: \"true\" }} }}\n",
+        public(port, stem, "attestation", "      "),
+    )
+}
+
+/// What one command line answered: its status, its report on stdout as JSON when it is one, and
+/// its refusal's code on stderr.
+pub struct Answered {
+    pub status: u8,
+    pub report: serde_json::Value,
+    pub code: String,
+    pub said: String,
+}
+
+/// The CLI as the development administrator of the first Host `first`, finding the Authority
+/// Plane through the Platform Plane at `platform`.
+#[derive(Clone)]
+pub struct Cli {
+    pub first: PathBuf,
+    pub platform: u16,
+}
+
+impl Cli {
+    /// Runs `args` under `-o json`; the first call after a change of rights may meet the token it
+    /// revoked, dropped, and the next asks a new one.
+    pub fn run(&self, args: &[&str]) -> Answered {
+        let first = self.once(args);
+        if first.status != 0 && first.code == "unauthenticated" {
+            return self.once(args);
+        }
+        first
+    }
+
+    fn once(&self, args: &[&str]) -> Answered {
+        self.as_identity("administrator", args)
+    }
+
+    /// Runs `args` under `-o json` with the attestation `tls/<stem>.pem` of the first Host's
+    /// volume as the credential, its tokens kept beside the administrator's.
+    pub fn as_identity(&self, stem: &str, args: &[&str]) -> Answered {
+        let tls = self.first.join("tls");
+        let path = |name: &str| tls.join(name).display().to_string();
+        let platform = format!("https://localhost:{}", self.platform);
+        let config = self.first.join("cli/config.yml").display().to_string();
+        let mut line: Vec<String> = [
+            "permguard",
+            "--config",
+            &config,
+            "-o",
+            "json",
+            "--tls-ca-file",
+            &path("ca.pem"),
+            "--tls-cert-file",
+            &path(&format!("{stem}.pem")),
+            "--tls-key-file",
+            &path(&format!("{stem}.key")),
+            "--platform-endpoint",
+            &platform,
+            "--platform-anchor",
+            &path("ca.pem"),
+            "--platform",
+            super::PLATFORM_PLANE,
+        ]
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect();
+        line.extend(args.iter().map(|arg| (*arg).to_owned()));
+        let captured = permguard_cli::shell::run_captured(line, false);
+        let said = String::from_utf8_lossy(&captured.stderr).into_owned();
+        Answered {
+            status: captured.status,
+            report: serde_json::from_slice(&captured.stdout).unwrap_or(serde_json::Value::Null),
+            code: serde_json::from_str::<serde_json::Value>(&said)
+                .ok()
+                .and_then(|refusal| refusal["code"].as_str().map(str::to_owned))
+                .unwrap_or_default(),
+            said,
+        }
+    }
+
+    /// A command line that succeeds, and its report.
+    pub fn ok(&self, args: &[&str]) -> serde_json::Value {
+        let answered = self.run(args);
+        assert_eq!(answered.status, 0, "{args:?}: {}", answered.said);
+        answered.report
+    }
+
+    /// A command line toward the Control Plane `identifier` listening on `port`.
+    pub fn toward(&self, identifier: &str, port: u16, args: &[&str]) -> Answered {
+        let endpoint = format!("https://localhost:{port}");
+        let mut line = vec![
+            "--control-plane",
+            identifier,
+            "--control-endpoint",
+            &endpoint,
+        ];
+        line.extend(args);
+        self.run(&line)
+    }
+
+    /// A command line toward the Operations API listening on `port`.
+    pub fn host(&self, port: u16, args: &[&str]) -> Answered {
+        let endpoint = format!("https://localhost:{port}");
+        let mut line = vec!["--host-endpoint", endpoint.as_str()];
+        line.extend(args);
+        self.run(&line)
+    }
+
+    /// `rights set`, the destination `resource` of the entry `identifier` given `scopes`.
+    pub fn rights(&self, identifier: &str, resource: &str, scopes: &[&str]) {
+        let mut line = vec![
+            "authority",
+            "rights",
+            "set",
+            identifier,
+            "--resource",
+            resource,
+        ];
+        for scope in scopes {
+            line.extend(["--scope", scope]);
+        }
+        self.ok(&line);
+    }
+}
+
+/// Waits until `done` holds, at most two minutes, failing with `what` and the logs of `dirs`.
+pub fn wait_until(dirs: &[&Path], what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !done() {
+        if Instant::now() >= deadline {
+            let logs: Vec<String> = dirs
+                .iter()
+                .map(|dir| {
+                    let log = logged(dir);
+                    let tail: Vec<&str> = log.lines().rev().take(40).collect();
+                    format!(
+                        "== {}\n{}",
+                        dir.display(),
+                        tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+                    )
+                })
+                .collect();
+            panic!("{what}, never seen:\n{}", logs.join("\n"));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// The test an offline command line runs in, when the test binary is started for it.
+pub const OFFLINE_LINE: &str = "PERMGUARD_HOSTS_OFFLINE_LINE";
+
+/// Runs the command line [`OFFLINE_LINE`] names, and exits with its status; nothing when it names
+/// none. Called from a test of its own in each binary.
+pub fn offline_entry() {
+    let Ok(line) = std::env::var(OFFLINE_LINE) else {
+        return;
+    };
+    let line: Vec<String> = serde_json::from_str(&line).expect("a JSON array");
+    let captured = permguard_cli::shell::run_captured(line, false);
+    eprint!("{}", String::from_utf8_lossy(&captured.stderr));
+    std::process::exit(i32::from(captured.status));
+}
+
+/// Commits the recovery principal of the stopped Host on `dir`, the administrator's certificate,
+/// in a process of its own, `test` being the binary's test that calls [`offline_entry`]: an
+/// offline command claims the volume, and its claim ends with its process.
+pub fn bootstrap(test: &str, dir: &Path, administrator: &Path) {
+    let line = serde_json::json!([
+        "permguard",
+        "host",
+        "grants",
+        "bootstrap",
+        "--volume",
+        dir.display().to_string(),
+        "--fingerprint",
+        fingerprint(administrator)
+    ]);
+    let output = Command::new(std::env::current_exe().expect("this test binary"))
+        .args([test, "--exact", "--nocapture"])
+        .env(OFFLINE_LINE, line.to_string())
+        .output()
+        .expect("the offline command runs");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The membership task file of `task` on `selector`, written to `path`: `policy.mirror` served by
+/// the coordinator, as the specification's `mirror.json`.
+pub fn mirror_tasks(path: &Path, selector: &str) {
+    std::fs::write(
+        path,
+        serde_json::json!([{
+            "version": 1,
+            "task_id": "policy-mirror",
+            "type": "policy.mirror",
+            "provider_role": "coordinator",
+            "consumer_role": "member",
+            "selector": selector,
+            "resource_types": ["policy"],
+            "required": true,
+            "limits": {
+                "max_body_bytes": 1_048_576,
+                "max_concurrency": 4,
+                "max_rate_per_minute": 600,
+                "max_batch_records": 1000,
+                "retention_seconds": 86_400
+            },
+            "assurance_requirements": []
+        }])
+        .to_string(),
+    )
+    .expect("the task file");
+}
+
+/// A membership task file of `tasks`, each `(task_id, type, selector, resource type)`, its sides
+/// the ones its type fixes, written to `path`.
+pub fn tasks(path: &Path, tasks: &[(&str, &str, &str, &str)]) {
+    let tasks: Vec<serde_json::Value> = tasks
+        .iter()
+        .map(|(task_id, kind, selector, resource_type)| {
+            serde_json::json!({
+                "version": 1,
+                "task_id": task_id,
+                "type": kind,
+                "selector": selector,
+                "resource_types": [resource_type],
+                "required": true,
+                "limits": {
+                    "max_body_bytes": 1_048_576,
+                    "max_concurrency": 4,
+                    "max_rate_per_minute": 600,
+                    "max_batch_records": 1000,
+                    "retention_seconds": 86_400
+                },
+                "assurance_requirements": []
+            })
+        })
+        .collect();
+    std::fs::write(path, serde_json::Value::Array(tasks).to_string()).expect("the task file");
+}
+
+/// The fingerprint of the Host identity the runtime on `dir` opened, as its log says it.
+pub fn identity_of(dir: &Path) -> String {
+    logged(dir)
+        .lines()
+        .rev()
+        .filter(|line| line.contains("\"host.identity_opened\""))
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find_map(|line| line["fingerprint"].as_str().map(str::to_owned))
+        .expect("the Host identity opened")
+}
+
+/// The Host identifier the volume `dir` attests, `…/host/<host_id>`, and its `host_id`.
+pub fn host_of(dir: &Path) -> (String, String) {
+    let host = permguard_host::attestation::identifier_of(&dir.join("tls/host.pem"))
+        .expect("the Host's attestation");
+    let host_id = host.name().expect("a Host's name").as_str().to_owned();
+    (host.to_string(), host_id)
+}

@@ -12,7 +12,7 @@
 //! | the payload is not a submission, or a schema refuses it | `400` |
 //! | the ledger is not served here | `404` |
 //! | the event id is already recorded | `409` |
-//! | the ledger cannot be served, or the journal cannot accept | `503` |
+//! | the ledger cannot be served, or its stream cannot accept | `503` |
 //! | this process failed | `500` |
 //!
 //! A deny is `200`: it is an answer. And a `409` is not a failure either — it is this interface
@@ -21,15 +21,11 @@
 //!
 //! # Why there is no `GET` for records
 //!
-//! A plane's journal is a shipping buffer, not an archive: it holds what the loaded policies still
-//! read and what the control plane has not yet acknowledged, and nothing more. Reading events is
-//! the control plane's surface, where the history is whole. A read here would answer differently
-//! depending on which plane it reached.
-//!
-//! What this plane *does* answer about its own journal is `GET /events/v1alpha1/signers`: its
-//! watermarks and which key signed which stretch, public keys included. Those are statements
-//! about this plane — a verifier checking what this plane shipped needs them from here, and they
-//! are the same wherever the records themselves are read.
+//! A plane's event stream is a shipping buffer, not an archive: it holds what the loaded policies
+//! still read and what the control plane has not yet acknowledged, and nothing more. Reading events
+//! is the control plane's surface, where the history is whole. A read here would answer differently
+//! depending on which plane it reached. Which key signed which stretch of what this plane shipped
+//! is its Host's, `GET /host/v1/streams/{plane}/{stream_type}/signers`.
 
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
@@ -37,7 +33,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 
-use permguard_core::{ApiError, Disclosure, ErrorClass};
+use permguard_core::{ApiError, Disclosure};
 use permguard_languages::temporal::{SUBMISSION_PATH, SubmitRequest};
 
 use super::configuration;
@@ -69,7 +65,6 @@ pub fn routes(surface: Surface) -> Router {
     // advertises — so the document cannot name a path this plane does not answer.
     Router::new()
         .route(SUBMISSION_PATH, post(submit))
-        .route(SIGNERS_PATH, get(signers))
         .route(configuration::CONFIGURATION_PATH, get(document))
         .with_state(surface)
 }
@@ -149,170 +144,6 @@ async fn document(State(surface): State<Surface>) -> Response {
     }
 }
 
-/// The signers refusal for a ledger this plane keeps no journal for, the same on both bindings.
-pub(crate) fn not_held(zone: &str, ledger: &str) -> ApiError {
-    ApiError::new(
-        ErrorClass::NotFound,
-        permguard_core::codes::stream::STORE_UNKNOWN,
-        format!("this plane keeps no journal for `{zone}/{ledger}`"),
-    )
-}
-
-/// The signers refusal for a held ledger whose journal cannot be read now, the same on both
-/// bindings: the store exists, so this is `unavailable`, never `not_found`.
-pub(crate) fn unreadable(refused: &dyn std::fmt::Display) -> ApiError {
-    ApiError::new(
-        ErrorClass::Unavailable,
-        permguard_core::codes::stream::STORE_UNAVAILABLE,
-        refused.to_string(),
-    )
-}
-
-/// Which key signed which stretch of one ledger's event journal on this plane (iteration 02,
-/// D13: `/<interface>/<version>/<resource>`).
-pub const SIGNERS_PATH: &str = "/temporal/v1alpha1/zones/{zone}/ledgers/{ledger}/signers";
-
-/// This plane's own journal watermarks and signer history for one ledger.
-///
-/// The path names the journal by zone and ledger; `from_seq`/`until_seq` bound the spans, both
-/// optional.
-/// Local statements only: what this plane has made durable, signed and had acknowledged, and
-/// which key signed which stretch — public keys included, so a verifier holding shipped records
-/// needs nothing else from here.
-async fn signers(
-    State(surface): State<Surface>,
-    axum::extract::Path((zone, ledger)): axum::extract::Path<(String, String)>,
-    axum::extract::RawQuery(query): axum::extract::RawQuery,
-) -> Response {
-    let asked = match signers_query(query.as_deref()) {
-        Ok(asked) => asked,
-        Err(refused) => {
-            return error(
-                &ApiError::new(
-                    ErrorClass::Validation,
-                    permguard_core::codes::common::INVALID_ARGUMENT,
-                    refused,
-                ),
-                surface.disclosure,
-            );
-        }
-    };
-    let (zone, ledger) = (&zone, &ledger);
-    let bound = |name: &str| -> Result<u64, String> {
-        match asked.get(name) {
-            None => Ok(0),
-            Some(held) => held.parse().map_err(|_| name.to_owned()),
-        }
-    };
-    let (from_seq, until_seq) = match (bound("from_seq"), bound("until_seq")) {
-        (Ok(from_seq), Ok(until_seq)) => (from_seq, until_seq),
-        (Err(name), _) | (_, Err(name)) => {
-            return error(
-                &ApiError::new(
-                    ErrorClass::Validation,
-                    permguard_core::codes::stream::BOUND_MALFORMED,
-                    format!("`{name}` is a sequence number"),
-                ),
-                surface.disclosure,
-            );
-        }
-    };
-    let until = if until_seq == 0 { u64::MAX } else { until_seq };
-
-    let streams = surface.submitter.streams();
-    // Only a journal that already exists answers: opening one on a read would let a `GET` with an
-    // invented name create directories, and a plane must never grow state because it was asked a
-    // question. Checked against what is on disk, which is what "exists" means for a journal.
-    if !streams
-        .ledgers()
-        .iter()
-        .any(|(held_zone, held_ledger)| held_zone == zone && held_ledger == ledger)
-    {
-        return error(&not_held(zone, ledger), surface.disclosure);
-    }
-    let state = match streams.state(zone, ledger) {
-        Ok(state) => state,
-        Err(refused) => return error(&unreadable(&refused), surface.disclosure),
-    };
-    let held = match streams.signers(zone, ledger) {
-        Ok(held) => held,
-        Err(refused) => return error(&unreadable(&refused), surface.disclosure),
-    };
-
-    // The producer identity carries the *journal's* incarnation: the stream-level identity knows
-    // who this plane is, and only the journal knows which continuous run of it this is.
-    let mut producer = streams.producer().clone();
-    if let Ok(instance) = streams.instance(zone, ledger) {
-        producer.instance = instance;
-    }
-
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({
-            "producer": producer,
-            "durable_through": state.durable_through,
-            "signed_through": state.signed_through,
-            "acked_through": state.acked_through,
-            "spans": held.covering(from_seq, until),
-        })),
-    )
-        .into_response()
-}
-
-/// The parameters the signers read takes.
-const SIGNERS_PARAMETERS: &[&str] = &["from_seq", "until_seq"];
-
-/// The signers read's query, or why it is refused: a parameter it does not take, one given
-/// twice, one without a value or with an empty one (BUG-0168, DEC-0019).
-fn signers_query(
-    query: Option<&str>,
-) -> Result<std::collections::BTreeMap<String, String>, String> {
-    let mut asked = std::collections::BTreeMap::new();
-    for pair in query.unwrap_or_default().split('&') {
-        if pair.is_empty() {
-            continue;
-        }
-        let Some((name, value)) = pair.split_once('=') else {
-            return Err(format!("`{}` has no value", percent_decode(pair)));
-        };
-        let name = percent_decode(name);
-        if !SIGNERS_PARAMETERS.contains(&name.as_str()) {
-            return Err(format!(
-                "`{name}` is not a parameter of this request: it takes {}",
-                SIGNERS_PARAMETERS.join(", ")
-            ));
-        }
-        if value.is_empty() {
-            return Err(format!("`{name}` is empty: leave it out to mean none"));
-        }
-        if asked.insert(name.clone(), percent_decode(value)).is_some() {
-            return Err(format!("`{name}` is given more than once"));
-        }
-    }
-    Ok(asked)
-}
-
-/// Undoes the percent-encoding a caller's client applied to a query value.
-fn percent_decode(value: &str) -> String {
-    let bytes = value.replace('+', " ").into_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            let pair = std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap_or_default();
-            if let Ok(byte) = u8::from_str_radix(pair, 16) {
-                out.push(byte);
-                index += 3;
-                continue;
-            }
-        }
-        out.push(bytes[index]);
-        index += 1;
-    }
-
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 /// Turns a refusal into the answer the contract names.
 fn error(failed: &ApiError, disclosure: Disclosure) -> Response {
     // An event the stream can never take is `413` over HTTP, whatever its class: a client tells
@@ -341,29 +172,7 @@ fn with_request_id(mut response: Response, request_id: Option<&str>) -> Response
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A ledger nobody holds is `not_found`; a held ledger whose journal fails is `unavailable`, on
-    /// REST and gRPC alike, because both bindings answer through these two functions.
-    /// BUG-0168: a repeated, an unknown, an empty or a valueless parameter is refused by name;
-    /// the bounds a caller gives are read as given.
-    #[test]
-    fn test_the_signers_query_refuses_what_it_does_not_take() {
-        let asked = super::signers_query(Some("from_seq=3&until_seq=9")).expect("well formed");
-        assert_eq!(asked.get("from_seq").map(String::as_str), Some("3"));
-        assert!(super::signers_query(None).expect("absent").is_empty());
-        for (query, said) in [
-            (
-                "from_seq=1&from_seq=2",
-                "`from_seq` is given more than once",
-            ),
-            ("zone=z", "`zone` is not a parameter"),
-            ("from_seq=", "`from_seq` is empty"),
-            ("until_seq", "`until_seq` has no value"),
-        ] {
-            let refused = super::signers_query(Some(query)).expect_err(query);
-            assert!(refused.contains(said), "{query}: {refused}");
-        }
-    }
+    use permguard_core::ErrorClass;
 
     /// BUG-0160: an event the stream can never take is `413` over HTTP with the JSON error body,
     /// never the `503` a client retries; another refusal of its class keeps its class's status.
@@ -390,26 +199,6 @@ mod tests {
         assert_eq!(
             error(&late, Disclosure::default()).status(),
             StatusCode::BAD_REQUEST
-        );
-    }
-
-    #[test]
-    fn test_the_signers_refusals_tell_an_unheld_ledger_from_an_unreadable_journal() {
-        let unheld = not_held("z", "l");
-        assert_eq!(
-            (unheld.class(), unheld.code()),
-            (
-                ErrorClass::NotFound,
-                permguard_core::codes::stream::STORE_UNKNOWN
-            )
-        );
-        let broken = unreadable(&"the journal is poisoned");
-        assert_eq!(
-            (broken.class(), broken.code()),
-            (
-                ErrorClass::Unavailable,
-                permguard_core::codes::stream::STORE_UNAVAILABLE
-            )
         );
     }
 }

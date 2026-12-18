@@ -14,8 +14,10 @@ use permguard_core::{
 use permguard_host::identity::Suite;
 use permguard_host::keys::registry::Opener;
 use permguard_host::keys::ring::{
-    AUTHORITY_TOKENS, CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS, Policy, Ring,
+    AUTHORITY_TOKENS, AUTHORITY_TRUST, CONTROL_ATTEST, DATA_ATTEST, HOST_OPERATIONS, Policy, Ring,
+    in_space,
 };
+use permguard_host::spaces::PlaneId;
 use permguard_std::catalog::FileCatalog;
 use permguard_std::secrets::{DirectorySecretStore, EnvironmentSecretStore};
 
@@ -39,22 +41,29 @@ pub fn audit_sink_for(
     // adds nothing. Trails the JSON sink wrote stay readable by `audit verify`.
     let _ = binary_name;
     match config.audit_destination() {
-        AuditDestination::Tracing | AuditDestination::File => Ok(None),
+        AuditDestination::Tracing => Ok(None),
     }
 }
 
-/// The catalog of zones and ledgers, kept on the volume beside everything else the server owns.
-///
-/// `data/zones` under the working directory: the control plane's durable state, in the same volume
-/// the audit trail and the key ring already live in — one directory to mount, one to back up.
-pub fn catalog_for(config: &Config) -> anyhow::Result<Option<Arc<dyn permguard_core::Catalog>>> {
-    Ok(Some(Arc::new(FileCatalog::new(config.zones_directory()))))
+/// The catalog of zones and ledgers, kept in `data`, the Control Plane's data in its space,
+/// `spaces/<plane_id>/data/`, each tenant's zones under `tenants/<tenant>/`.
+pub fn catalog_for(
+    _config: &Config,
+    data: &std::path::Path,
+) -> anyhow::Result<Option<Arc<dyn permguard_core::Catalog>>> {
+    Ok(Some(Arc::new(FileCatalog::new(data))))
 }
 
 /// The catalog of the stopped server whose volume is `volume`, for an offline command to read:
-/// the same `data/zones` [`catalog_for`] names, the volume being the server's working directory.
-pub fn catalog_on(volume: &std::path::Path) -> Arc<dyn permguard_core::Catalog> {
-    Arc::new(FileCatalog::new(volume.join("data").join("zones")))
+/// the Control Plane's, in the space the Host's registry holds for it; `None` when the Host never
+/// ran a Control Plane.
+pub fn catalog_on(
+    volume: &std::path::Path,
+) -> anyhow::Result<Option<Arc<dyn permguard_core::Catalog>>> {
+    let data =
+        permguard_host::spaces::state_at(volume, permguard_core::identifier::Kind::ControlPlane)
+            .map_err(|error| anyhow::anyhow!("the Host's space registry: {error}"))?;
+    Ok(data.map(|data| Arc::new(FileCatalog::new(data)) as Arc<dyn permguard_core::Catalog>))
 }
 
 /// The lifecycle every Host ring follows: one discipline for every ring this deployment
@@ -89,12 +98,13 @@ fn attestation_custody(config: &Config, ring: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The Control Plane's ring, `control.attest`, under `host/keys`: it signs what the Control
-/// Plane serves, NOTP head statements today. Its legacy directory (`keys/control` on the
-/// volume, or the configured one) is migrated once.
+/// The `attest` set of the Control Plane's space `space`, `spaces/<plane_id>/keys/attest`: it signs
+/// what that Control Plane serves, NOTP head statements today, and no other Plane's artifact
+/// (`req1-iam-community.md` Keys).
 pub fn control_signing_keys_for(
     config: &Config,
     rings: &Opener<'_>,
+    space: PlaneId,
 ) -> anyhow::Result<Option<Arc<Ring>>> {
     if !config.control_signing_keys_enabled() {
         return Ok(None);
@@ -102,18 +112,18 @@ pub fn control_signing_keys_for(
     attestation_custody(config, CONTROL_ATTEST)?;
 
     Ok(Some(rings.open(
-        CONTROL_ATTEST,
+        in_space(space, CONTROL_ATTEST),
         Suite::Ed25519Sha256V1,
         ring_policy(config),
-        Some(&config.control_signing_keys_directory()),
     )?))
 }
 
-/// The Data Plane's ring, `data.attest`, under `host/keys`: it signs decision and event batches
-/// and, when asked, decision responses. Its legacy directory is migrated once.
+/// The `attest` set of the Data Plane's space `space`, `spaces/<plane_id>/keys/attest`: it signs
+/// that Data Plane's decision and event batches and, when asked, its decision responses.
 pub fn data_signing_keys_for(
     config: &Config,
     rings: &Opener<'_>,
+    space: PlaneId,
 ) -> anyhow::Result<Option<Arc<Ring>>> {
     if !config.data_signing_keys_enabled() {
         return Ok(None);
@@ -121,18 +131,44 @@ pub fn data_signing_keys_for(
     attestation_custody(config, DATA_ATTEST)?;
 
     Ok(Some(rings.open(
-        DATA_ATTEST,
+        in_space(space, DATA_ATTEST),
         Suite::Ed25519Sha256V1,
         ring_policy(config),
-        Some(&config.data_signing_keys_directory()),
     )?))
 }
 
-/// The Authority Plane's ring, `authority.tokens`, under `host/keys`: it signs access tokens and
-/// status list tokens at the token endpoint, never on a decision path, so any custody may hold it;
-/// `regulated` keeps it in a PKCS#11 token or a KMS, and no profile but `development` keeps it in
-/// plaintext. Opened only by the Host of a Server running the Authority Plane.
-pub fn authority_tokens_keys_for(config: &Config, rings: &Opener<'_>) -> anyhow::Result<Arc<Ring>> {
+/// The `tokens` set of the Authority Plane's space `space`, `spaces/<plane_id>/keys/tokens`: it
+/// signs access tokens and status list tokens at the token endpoint, never on a decision path, so
+/// any custody may hold it; `regulated` keeps it in a PKCS#11 token or a KMS, and no profile but
+/// `development` keeps it in plaintext. Opened only by the Host of a Server running the Authority
+/// Plane.
+pub fn authority_tokens_keys_for(
+    config: &Config,
+    rings: &Opener<'_>,
+    space: PlaneId,
+) -> anyhow::Result<Arc<Ring>> {
+    authority_keys_for(config, rings, in_space(space, AUTHORITY_TOKENS))
+}
+
+/// The `trust` set of the Authority Plane's space `space`, `spaces/<plane_id>/keys/trust`: it signs
+/// the authorities the Authority Plane publishes, and nothing else, so every Plane trusts a server
+/// by it (`req1-iam-community.md` Who the server is). It is kept under the custody of
+/// `authority.tokens`, by the same rules: no setting of its own. Opened only by the Host of a
+/// Server running the Authority Plane.
+pub fn authority_trust_keys_for(
+    config: &Config,
+    rings: &Opener<'_>,
+    space: PlaneId,
+) -> anyhow::Result<Arc<Ring>> {
+    authority_keys_for(config, rings, in_space(space, AUTHORITY_TRUST))
+}
+
+/// One of the Authority Plane's rings, `ring`, under the custody of `authority.tokens`.
+fn authority_keys_for(
+    config: &Config,
+    rings: &Opener<'_>,
+    ring: &'static str,
+) -> anyhow::Result<Arc<Ring>> {
     use permguard_core::assurance::AssuranceProfile;
     use permguard_core::config::KeyCustody;
 
@@ -142,7 +178,7 @@ pub fn authority_tokens_keys_for(config: &Config, rings: &Opener<'_>) -> anyhow:
         && !matches!(custody, KeyCustody::Pkcs11 | KeyCustody::Kms)
     {
         anyhow::bail!(
-            "the `regulated` profile keeps `{AUTHORITY_TOKENS}` in a PKCS#11 token or a KMS, and its \
+            "the `regulated` profile keeps `{ring}` in a PKCS#11 token or a KMS, and its \
              custody is `{}`: set {} (operations.keys.rings.\"authority.tokens\".custody)",
             custody.as_str(),
             permguard_core::config::SETTING_KEYS_TOKENS_CUSTODY
@@ -150,17 +186,12 @@ pub fn authority_tokens_keys_for(config: &Config, rings: &Opener<'_>) -> anyhow:
     }
     if profile != AssuranceProfile::Development && custody == KeyCustody::Development {
         anyhow::bail!(
-            "`{AUTHORITY_TOKENS}` is under the `development` custody, plaintext files, which the `{}` \
+            "`{ring}` is under the `development` custody, plaintext files, which the `{}` \
              profile refuses",
             profile.as_str()
         );
     }
-    Ok(rings.open(
-        AUTHORITY_TOKENS,
-        Suite::Ed25519Sha256V1,
-        ring_policy(config),
-        None,
-    )?)
+    Ok(rings.open(ring, Suite::Ed25519Sha256V1, ring_policy(config))?)
 }
 
 /// The capability a Host reports degraded while `authority.tokens` is kept in files on its volume.
@@ -192,7 +223,6 @@ pub fn key_manager_for(config: &Config, rings: &Opener<'_>) -> anyhow::Result<Op
         HOST_OPERATIONS,
         Suite::Ed25519Sha256V1,
         ring_policy(config),
-        Some(&config.operations_keys_directory()),
     )?))
 }
 
@@ -261,9 +291,8 @@ mod tests {
             std::time::Duration::from_secs(30),
         ));
         let opener = Opener {
-            home: Box::new(permguard_host::keys::migration::VolumeHome {
+            home: Box::new(permguard_host::keys::home::VolumeHome {
                 volume: &volume,
-                profile: AssuranceProfile::Development,
                 time: Arc::clone(&time),
             }),
             host_id: [7; 16],
@@ -272,7 +301,11 @@ mod tests {
             binder: None,
             recorder: None,
         };
-        authority_tokens_keys_for(config, &opener)
+        authority_tokens_keys_for(
+            config,
+            &opener,
+            permguard_host::authz::testing::AUTHORITY_SPACE,
+        )
     }
 
     /// `production` admits `authority.tokens` in `file` custody and says so; no other custody or
@@ -301,7 +334,13 @@ mod tests {
             &config(&[(SETTING_ASSURANCE_PROFILE, "development")]),
         )
         .expect("the ring opens");
-        assert_eq!(ring.id(), AUTHORITY_TOKENS);
+        assert_eq!(
+            ring.id(),
+            in_space(
+                permguard_host::authz::testing::AUTHORITY_SPACE,
+                AUTHORITY_TOKENS
+            )
+        );
     }
 
     /// Iteration 06, D11: under `regulated` the attestation rings, which take the Host's custody,

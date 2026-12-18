@@ -13,7 +13,6 @@ use std::sync::Arc;
 
 use permguard_core::config::{
     SETTING_AUDIT_PSEUDONYM_ENABLED, SETTING_AUDIT_PSEUDONYM_KEY_REF, SETTING_LOG_ENABLED,
-    SETTING_SECRETS_COORDINATOR_ROOT_REF,
 };
 use permguard_core::keys::{Jwk, PublicSet, Sign, Signature};
 use permguard_core::{BuildSettings, Config, KeyId, KeyManager, Layers, Maintenance};
@@ -103,6 +102,30 @@ impl permguard_host::composition::StreamEngine for Engine {
     }
 }
 
+/// The Data Plane's space on the volume at `working`, claimed: where its decision log witnesses its
+/// zone keys, by tenant.
+fn on_volume(
+    working: &std::path::Path,
+) -> (
+    permguard_host::storage::volume::Volume,
+    permguard_host::spaces::Space,
+) {
+    let volume = permguard_host::storage::volume::Volume::claim(
+        working,
+        permguard_core::assurance::AssuranceProfile::Development,
+    )
+    .expect("the volume is claimed");
+    let space = permguard_host::spaces::Space::new(
+        permguard_host::spaces::PlaneId::from_bytes([0xd0; 16]),
+        permguard_core::identifier::Identifier::parse(
+            "permguard://localhost/global/local/data-plane/dp",
+        )
+        .expect("an identifier"),
+    )
+    .expect("a space");
+    (volume, space)
+}
+
 /// WP-6.1, after the review: a plane keeping a decision log refuses to start without its
 /// `data.attest` ring, which seals what the Host's stream ships; with it, the log starts.
 #[tokio::test]
@@ -117,7 +140,6 @@ async fn the_decision_log_refuses_to_start_without_its_signing_ring() {
     std::fs::create_dir_all(&working).expect("a working directory");
     let logging = config(&[
         (SETTING_LOG_ENABLED, "true"),
-        (SETTING_SECRETS_COORDINATOR_ROOT_REF, "coordinator-root"),
         (SETTING_AUDIT_PSEUDONYM_ENABLED, "true"),
         (SETTING_AUDIT_PSEUDONYM_KEY_REF, "audit-pseudonym"),
         (
@@ -125,12 +147,15 @@ async fn the_decision_log_refuses_to_start_without_its_signing_ring() {
             working.to_str().expect("a path"),
         ),
     ]);
-    let coordinator = Coordinator::new(
+    let coordinator = Coordinator::of_root(
         Root::from_material(&[9u8; 32], KeyVersion::new(1).expect("v1")).expect("a root"),
         [1; 16],
     );
+    let (volume, space) = on_volume(&working);
     let composed = |ring: bool| {
         let builder = Host::builder()
+            .volume(&volume)
+            .space("data", space.clone())
             .streams(Arc::new(Engine))
             .host_id([1; 16])
             .zone_key(ZoneHandle::coordinated(
@@ -142,7 +167,7 @@ async fn the_decision_log_refuses_to_start_without_its_signing_ring() {
                 coordinator.clone(),
             ));
         let builder = if ring {
-            builder.ring(DATA_ATTEST, Arc::new(Ring("data")))
+            builder.space_ring(space.plane_id(), DATA_ATTEST, Arc::new(Ring("data")))
         } else {
             builder
         };

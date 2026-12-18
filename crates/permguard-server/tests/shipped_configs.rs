@@ -21,7 +21,9 @@ use permguard_server::plane::settings::{
     plane_settings, producer_keys,
 };
 
-/// Every `config.*.yml` beside the four server crates.
+/// Every `config.*.yml` beside the server crates of the Authority, Control and Data Planes and the
+/// all-in-one, and the template of the partition's Platform, Audit and Inventory Planes, whose
+/// local files run beside the others on one machine, on ports of their own.
 fn shipped() -> Vec<PathBuf> {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -47,10 +49,17 @@ fn shipped() -> Vec<PathBuf> {
             }
         }
     }
+    for crate_name in [
+        "permguard-platform-plane",
+        "permguard-audit-plane",
+        "permguard-inventory-plane",
+    ] {
+        files.push(crates.join(crate_name).join("config.template.yml"));
+    }
     files.sort();
     assert!(
         files.len() >= 30,
-        "the four crates ship every environment, plus the Dogwood variant: {files:?}"
+        "the crates ship every environment, plus the Dogwood variant: {files:?}"
     );
 
     files
@@ -90,6 +99,89 @@ fn every_shipped_configuration_uses_the_canonical_role_ports() {
             );
         }
     }
+}
+
+/// The all-in-one image says, by `EXPOSE`, every port its Docker templates bind: the Host's, the
+/// Operations and Peer APIs', and each Plane's public listener, the Platform, Audit and Inventory
+/// Planes' included (WP-73).
+#[test]
+fn the_all_in_one_image_exposes_every_port_its_docker_templates_bind() {
+    use permguard_core::config::{SETTING_ADMIN_ADDR, SETTING_PEER_ADDR, SETTING_TELEMETRY_ADDR};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dockerfile = std::fs::read_to_string(root.join("docker/release/all-in-one.Dockerfile"))
+        .expect("the image's Dockerfile is readable");
+    let exposed: Vec<&str> = dockerfile
+        .lines()
+        .filter_map(|line| line.strip_prefix("EXPOSE "))
+        .flat_map(str::split_whitespace)
+        .collect();
+    for port in [
+        "5443", "5444", "5445", "11443", "8443", "9443", "10443", "6443", "7443",
+    ] {
+        assert!(
+            exposed.contains(&port),
+            "the image exposes {port}: {exposed:?}"
+        );
+    }
+    let mut templates = 0;
+    for path in shipped() {
+        let name = path.to_string_lossy().into_owned();
+        if !(name.contains("permguard-all-in-one") && name.contains("config.docker")) {
+            continue;
+        }
+        templates += 1;
+        let file = ConfigFile::load(&path).expect("the file parses");
+        let mut addresses: Vec<String> = file
+            .settings()
+            .into_iter()
+            .filter(|(key, _)| {
+                [
+                    SETTING_TELEMETRY_ADDR,
+                    SETTING_ADMIN_ADDR,
+                    SETTING_PEER_ADDR,
+                ]
+                .contains(&key.as_str())
+            })
+            .map(|(_, value)| value)
+            .collect();
+        // Each Plane's public listeners, `public.http.addr` and `public.grpc.addr`.
+        for section in [
+            "platformPlane",
+            "authorityPlane",
+            "auditPlane",
+            "inventoryPlane",
+            "controlPlane",
+            "dataPlane",
+        ] {
+            let public = file
+                .section(section)
+                .and_then(|value| value.get("public"))
+                .unwrap_or_else(|| panic!("{} configures {section}", path.display()));
+            addresses.extend(
+                ["http", "grpc"]
+                    .into_iter()
+                    .filter_map(|transport| public.get(transport)?.get("addr")?.as_str())
+                    .map(str::to_owned),
+            );
+        }
+        assert!(addresses.len() >= 7, "{}: {addresses:?}", path.display());
+        for address in addresses {
+            let port = address
+                .rsplit_once(':')
+                .map(|(_, port)| port)
+                .unwrap_or_default();
+            assert!(
+                exposed.contains(&port),
+                "{} binds {address}, which the image does not expose: {exposed:?}",
+                path.display()
+            );
+        }
+    }
+    assert_eq!(
+        templates, 3,
+        "the plain, TLS and mutual-TLS Docker templates"
+    );
 }
 
 #[test]
@@ -389,7 +481,8 @@ fn setting(path: &Path, name: &str) -> Option<String> {
     found
 }
 
-/// A configuration named `-dogwood` turns the interfaces on, and every other one leaves them off.
+/// A configuration named `-experimental` turns the interfaces on, and every other one leaves them
+/// off.
 ///
 /// # What this is actually about
 ///
@@ -412,7 +505,9 @@ fn the_dogwood_variants_are_the_only_shipped_configurations_that_turn_it_on() {
     for path in shipped() {
         let name = path.to_string_lossy().into_owned();
         let dogwood = setting(&path, SETTING_EXPERIMENTAL_DOGWOOD);
-        let is_variant = name.ends_with("config.local-experimental.yml");
+        // The Control and Data Planes' own, and the all-in-one's over TLS (D-1076).
+        let is_variant = name.ends_with("config.local-experimental.yml")
+            || name.ends_with("permguard-all-in-one/config.local-experimental-tls.yml");
 
         assert_eq!(
             dogwood.as_deref(),
@@ -462,6 +557,81 @@ fn the_dogwood_variants_are_the_only_shipped_configurations_that_turn_it_on() {
         }
     }
     assert_eq!(variants, 3, "one variant per server crate");
+}
+
+/// D-1076: the experimental flow runs on TLS. The all-in-one's experimental template serves the
+/// Control and Data Planes with their attestations, as `config.local-tls.yml` does, so the CLI proves
+/// each one and acts with a certificate; and what it grants a caller without a credential is no
+/// wider than the TLS template's but for the temporal submissions, never a zone or any other
+/// change: `host.authz.public` is not widened.
+#[test]
+fn the_experimental_all_in_one_serves_its_planes_over_tls_and_grants_nobody_a_zone() {
+    use permguard_core::authz::Selector;
+
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let experimental = crates.join("permguard-all-in-one/config.local-experimental-tls.yml");
+    let tls = crates.join("permguard-all-in-one/config.local-tls.yml");
+    assert!(
+        !crates
+            .join("permguard-all-in-one/config.local-experimental.yml")
+            .exists(),
+        "the clear experimental template is gone"
+    );
+    for (section, keys, attestation) in [
+        (
+            "controlPlane",
+            PlaneSettingKeys::CONTROL,
+            "tls/control-plane.pem",
+        ),
+        ("dataPlane", PlaneSettingKeys::DATA, "tls/data-plane.pem"),
+    ] {
+        let file = ConfigFile::load(&experimental).expect("it parses");
+        let settings = plane_settings(file.section(section).expect("the section is there"), keys)
+            .expect("the section is what a plane reads");
+        for endpoint in [keys.http(), keys.grpc()] {
+            assert!(
+                settings
+                    .iter()
+                    .any(|(key, value)| key == endpoint.tls.cert && value == attestation),
+                "{section} serves {attestation}: {settings:?}"
+            );
+        }
+    }
+    let granted = |path: &Path, operation: &str, selector: &str| {
+        let selector = Selector::parse(selector).expect("a selector");
+        ConfigFile::load(path)
+            .expect("it parses")
+            .host_auth()
+            .expect("the auth section reads")
+            .public
+            .iter()
+            .any(|grant| {
+                grant.operations.iter().any(|held| held == operation)
+                    && grant.selector.covers(&selector)
+            })
+    };
+    let control = "plane/control/tenant/application/profile/native/zone/acme";
+    for operation in ["zones.write", "tenants.fence"] {
+        assert!(
+            !granted(&experimental, operation, control),
+            "nobody is granted {operation}"
+        );
+    }
+    let ledger = "plane/data/tenant/application/profile/native/zone/acme/ledger/agent-governance";
+    for (operation, selector) in [
+        ("catalog.read", control),
+        ("catalog.write", control),
+        ("policy.push", control),
+        ("evidence.read", control),
+        ("decision.evaluate", ledger),
+    ] {
+        assert_eq!(
+            granted(&experimental, operation, selector),
+            granted(&tls, operation, selector),
+            "{operation}: as the TLS template"
+        );
+    }
+    assert!(granted(&experimental, "event.submit", ledger));
 }
 
 /// Every shipped configuration builds through the server's own layers: a key the server retired or
@@ -616,7 +786,10 @@ fn every_shipped_configuration_builds_the_configuration_a_server_starts_with() {
 fn a_configuration_that_opens_the_catalog_also_opens_the_evidence_reads() {
     use permguard_core::authz::Selector;
 
-    let ledger = Selector::parse("plane/control/zone/acme/ledger/main-ledger").expect("a selector");
+    let ledger = Selector::parse(
+        "plane/control/tenant/application/profile/native/zone/acme/ledger/main-ledger",
+    )
+    .expect("a selector");
     let mut opened = 0;
     let mut missing = Vec::new();
     for path in shipped() {
@@ -650,8 +823,10 @@ fn a_configuration_that_opens_the_catalog_also_opens_the_evidence_reads() {
 fn a_configuration_that_serves_dogwood_openly_also_takes_its_submissions() {
     use permguard_core::authz::Selector;
 
-    let ledger =
-        Selector::parse("plane/data/zone/acme/ledger/agent-governance").expect("a selector");
+    let ledger = Selector::parse(
+        "plane/data/tenant/application/profile/native/zone/acme/ledger/agent-governance",
+    )
+    .expect("a selector");
     let mut opened = 0;
     let mut missing = Vec::new();
     for path in shipped() {

@@ -41,6 +41,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use permguard_core::identifier::Tenant;
 use permguard_core::{ApiError, ErrorClass, Metrics, Subject};
 use permguard_languages::attestation::Evidence;
 #[cfg(feature = "decision-evidence")]
@@ -89,13 +90,16 @@ impl Loading {
     /// The blocking half of [`Decider::loaded`].
     fn load(
         &self,
-        root: &std::path::Path,
+        root: Option<&std::path::Path>,
+        tenant: Option<Tenant>,
         zone: &str,
         ledger: &str,
         profile: &str,
     ) -> Result<Loaded, ApiError> {
-        let contested = store::contested(root, zone, ledger);
-        if !contested.is_empty() {
+        let contested = root.map(|root| (root, store::contested_in(root, tenant, zone, ledger)));
+        if let Some((root, contested)) = contested
+            && !contested.is_empty()
+        {
             self.metrics.count(
                 &super::measure::REFUSALS,
                 &[(permguard_core::metrics::labels::REASON, "ledger_contested")],
@@ -108,26 +112,28 @@ impl Loading {
             );
             return Err(contested_ledger(root, zone, ledger));
         }
-        let mirror = store::find(root, zone, ledger).ok_or_else(|| {
-            self.metrics.count(
-                &super::measure::REFUSALS,
-                &[(
-                    permguard_core::metrics::labels::REASON,
-                    permguard_core::codes::pdp_native::LEDGER_NOT_SERVED,
-                )],
-            );
-            debug!(
-                event.name = "authz.ledger_not_served",
-                component = COMPONENT,
-                "a request named a ledger this plane does not mirror"
-            );
+        let mirror = root
+            .and_then(|root| store::find_in(root, tenant, zone, ledger))
+            .ok_or_else(|| {
+                self.metrics.count(
+                    &super::measure::REFUSALS,
+                    &[(
+                        permguard_core::metrics::labels::REASON,
+                        permguard_core::codes::pdp_native::LEDGER_NOT_SERVED,
+                    )],
+                );
+                debug!(
+                    event.name = "authz.ledger_not_served",
+                    component = COMPONENT,
+                    "a request named a ledger this plane does not mirror"
+                );
 
-            ApiError::new(
-                ErrorClass::NotFound,
-                permguard_core::codes::pdp_native::LEDGER_NOT_SERVED,
-                format!("this plane does not serve `{}/{}`", zone, ledger),
-            )
-        })?;
+                ApiError::new(
+                    ErrorClass::NotFound,
+                    permguard_core::codes::pdp_native::LEDGER_NOT_SERVED,
+                    format!("this plane does not serve `{}/{}`", zone, ledger),
+                )
+            })?;
 
         // A coordinator whose history this mirror no longer continues stands behind none of what
         // it holds: refused, never decided on, until a synchronization verifies again
@@ -190,11 +196,10 @@ impl Loading {
 
         // Freshness, before anything is read: a deployment that set a bound
         // gets a refusal, not an answer from a state that may have revoked
-        // somebody since. A mirror with no marker — a volume fed by other
-        // means — is not bounded here: its freshness is whoever feeds it.
+        // somebody since. A mirror whose confirmation cannot be dated is past
+        // the bound too: freshness that cannot be dated bounds nothing.
         if let Some(bound) = self.expire_after
-            && let Some(age) = store::synced_age(&mirror.path)
-            && age >= bound
+            && let Some(why) = super::gate::expiry(&mirror, bound)
         {
             self.metrics.count(
                 &super::measure::REFUSALS,
@@ -207,22 +212,16 @@ impl Loading {
                 event.name = "authz.ledger_expired",
                 component = COMPONENT,
                 ledger = mirror.log_id().as_str(),
-                age.seconds = age.as_secs(),
+                age.seconds = store::synced_age(&mirror.path).map(|age| age.as_secs()),
                 bound.seconds = bound.as_secs(),
-                "this mirror is older than the deployment's expiry bound: refusing rather than \
-                 deciding on it"
+                "this mirror is older than the deployment's expiry bound, or its confirmation \
+                 cannot be dated: refusing rather than deciding on it"
             );
 
             return Err(ApiError::new(
                 ErrorClass::Unavailable,
                 permguard_core::codes::pdp_native::LEDGER_EXPIRED,
-                format!(
-                    "`{}` was last confirmed {}s ago, which is past this deployment's expiry \
-                     bound of {}s: refusing to decide on a state this old",
-                    mirror.display_name(),
-                    age.as_secs(),
-                    bound.as_secs()
-                ),
+                format!("{why}: refusing to decide on a state this old"),
             ));
         }
 
@@ -547,8 +546,9 @@ pub struct Loaded {
 }
 
 pub struct Decider {
-    /// `<volume>/data/mirrors` — where the synchronization loop puts ledgers.
-    root: PathBuf,
+    /// The Data Plane's data in its space, where the synchronization loop puts ledgers by tenant:
+    /// `None` when the Host gives it no space, and then it serves no ledger.
+    root: Option<PathBuf>,
     cache: Arc<Cache>,
     metrics: Metrics,
     audit: Option<AuditTarget>,
@@ -568,6 +568,9 @@ pub struct Decider {
     /// How old a mirror's last verified synchronization may grow before this
     /// plane refuses to answer from it. `None`: no bound.
     expire_after: Option<std::time::Duration>,
+    /// `tenants.fence.ack_timeout`: how long a round's confirmation of its coordinator's fences
+    /// keeps a mirror served (Tenants).
+    fence_timeout: std::time::Duration,
     /// How old it may grow before an answer from it is counted as stale (WP-7.2d). `None`: no
     /// bound.
     stale_after: Option<std::time::Duration>,
@@ -603,6 +606,9 @@ pub struct Decider {
     /// Profiles whose evaluation keeps overrunning its deadline — see
     /// [`crate::authz::quarantine`].
     quarantine: Arc<super::quarantine::Quarantine>,
+    /// Where each decision is counted for the Host's Inventory report, by its space and the
+    /// zone's tenant (`req1-iam-community.md` Inventory Plane, Usage).
+    usage: Option<(Arc<permguard_host::inventory::Counted>, [u8; 16])>,
 }
 
 enum AuditTarget {
@@ -618,7 +624,7 @@ impl Decider {
 
     /// Builds the decider from the plane's configuration.
     pub fn new(
-        root: PathBuf,
+        root: impl Into<Option<PathBuf>>,
         cache: Arc<Cache>,
         metrics: Metrics,
         recorder: Option<crate::handles::Audit>,
@@ -627,7 +633,7 @@ impl Decider {
         let metrics_for_pool = metrics.clone();
 
         Self {
-            root,
+            root: root.into(),
             cache,
             metrics,
             audit: recorder.map(AuditTarget::Direct),
@@ -640,6 +646,7 @@ impl Decider {
             #[cfg(feature = "decision-evidence")]
             subjects: None,
             expire_after: None,
+            fence_timeout: permguard_core::config::DEFAULT_TENANTS_FENCE_ACK_TIMEOUT,
             stale_after: None,
             budget: None,
             // Everything this build carries, unless a deployment says otherwise. A decider built
@@ -670,12 +677,30 @@ impl Decider {
                 metrics_for_pool,
             ),
             quarantine: Arc::new(super::quarantine::Quarantine::new()),
+            usage: None,
         }
     }
 
     /// The operator's assurance profile: the floor every partition must meet to be loaded, a
     /// schema for Cedar from `production` upward among it. The composition passes the configured
     /// one (`assurance.profile`, WP-2.8).
+    /// Counts each decision into `counted` as the space `plane_id`'s, by the zone's tenant.
+    #[must_use]
+    pub fn with_usage(
+        mut self,
+        usage: Option<(Arc<permguard_host::inventory::Counted>, [u8; 16])>,
+    ) -> Self {
+        self.usage = usage;
+        self
+    }
+
+    /// Counts one event submitted on a zone of `tenant`, as [`Decider::with_usage`] counts.
+    pub fn count_event(&self, tenant: permguard_core::identifier::Tenant) {
+        if let Some((counted, plane_id)) = &self.usage {
+            counted.event(*plane_id, &tenant.to_string());
+        }
+    }
+
     pub fn with_profile(mut self, profile: permguard_core::assurance::AssuranceProfile) -> Self {
         self.profile = profile;
         self
@@ -808,6 +833,24 @@ impl Decider {
         self
     }
 
+    /// How long a round's confirmation of a coordinator's fences keeps its mirrors served,
+    /// `tenants.fence.ack_timeout` (Tenants).
+    pub fn with_fence_timeout(mut self, fence_timeout: std::time::Duration) -> Self {
+        self.fence_timeout = fence_timeout;
+
+        self
+    }
+
+    /// The bound past which a mirror is refused: every call on its zone, not only a decision.
+    pub fn expire_after(&self) -> Option<std::time::Duration> {
+        self.expire_after
+    }
+
+    /// `tenants.fence.ack_timeout`, as this decider serves under it.
+    pub fn fence_timeout(&self) -> std::time::Duration {
+        self.fence_timeout
+    }
+
     /// The staleness bound every request checks (WP-7.2d, F-14): an answer from a mirror past it
     /// is still given, and counted, the alarm being the round's.
     pub fn with_staleness(mut self, stale_after: Option<std::time::Duration>) -> Self {
@@ -852,9 +895,10 @@ impl Decider {
         self.response_signing.as_ref()
     }
 
-    /// The mirrors root, for the surfaces that report on what is held.
-    pub fn root(&self) -> &std::path::Path {
-        &self.root
+    /// The mirrors root, for the surfaces that report on what is held: `None` when the Host gives
+    /// this Plane no space.
+    pub fn root(&self) -> Option<&std::path::Path> {
+        self.root.as_deref()
     }
 
     /// The cache, for the gauges.
@@ -1050,6 +1094,9 @@ impl Decider {
         // Shared, never copied. The plan below runs on a blocking thread and needs the request to
         // outlive this frame; cloning it copied every evaluation's subject, resource and context
         // a second time, on top of the entity stores the contract already shares.
+        // The tenant the request names, `application` when it names none: its mirrors alone
+        // answer to the zone and the ledger it names.
+        let tenant = Tenant::named(request.tenant.as_deref())?;
         let resolved = Arc::new(request.resolve(self.max_evaluations).map_err(|malformed| {
             self.metrics.count(
                 &super::measure::REFUSALS,
@@ -1122,7 +1169,12 @@ impl Decider {
             head,
             partitions,
         } = self
-            .loaded(&resolved.zone, &resolved.ledger, &resolved.profile)
+            .loaded(
+                Some(tenant),
+                &resolved.zone,
+                &resolved.ledger,
+                &resolved.profile,
+            )
             .await?;
         if let Some((zone_id, ledger_id)) = authorized
             && (&mirror.identity.zone_id, &mirror.identity.ledger_id) != (zone_id, ledger_id)
@@ -1352,6 +1404,9 @@ impl Decider {
             &super::measure::DECISIONS,
             &[(permguard_core::metrics::labels::OUTCOME, result)],
         );
+        if let Some((counted, plane_id)) = &self.usage {
+            counted.decision(*plane_id, &mirror.identity.tenant.to_string());
+        }
 
         // Before the answer leaves: a plane told to refuse rather than decide
         // unrecorded must refuse *here*, where the answer has not gone out yet.
@@ -1578,8 +1633,12 @@ impl Decider {
     /// once for the stateless path and once for the temporal one — the second copy would be the
     /// one that forgets the expiry bound, or the block list, and a plane would answer from a state
     /// the other half of itself refuses.
+    ///
+    /// `tenant` is the one the call names, whose mirrors alone are looked in; `None` for a call
+    /// whose route names none, the temporal interface's, which looks in every tenant's.
     pub async fn loaded(
         &self,
+        tenant: Option<Tenant>,
         zone: &str,
         ledger: &str,
         profile: &str,
@@ -1603,7 +1662,9 @@ impl Decider {
         // ledger from disk — the same kind of waiting, on the same request path — and leaving it
         // unbounded meant the ceiling could be reached by work the pool was not counting.
         self.blocking
-            .run(&[], move || held.load(&root, &zone, &ledger, &profile))
+            .run(&[], move || {
+                held.load(root.as_deref(), tenant, &zone, &ledger, &profile)
+            })
             .await
             .unwrap_or_else(|refused| {
                 let (code, why) = match refused {
@@ -1799,10 +1860,12 @@ struct Signed {
 }
 
 #[cfg(feature = "decision-evidence")]
-/// The zone and the ledger of `mirror` as their 16 UUID bytes: the scope its records' tags and
-/// pseudonyms are keyed by (WP-3.3); `None` for ids that are not UUIDs.
+/// The tenant of `mirror`, and its zone and ledger as their 16 UUID bytes: the scope its records'
+/// tags and pseudonyms are keyed by, under the tenant's zone root (WP-3.3); `None` for ids that
+/// are not UUIDs.
 fn scope_of(mirror: &store::Mirror) -> Option<permguard_decisions::commitment::Scope> {
     Some((
+        mirror.identity.tenant,
         permguard_host::secrets::parse_uuid(&mirror.identity.zone_id)?,
         permguard_host::secrets::parse_uuid(&mirror.identity.ledger_id)?,
     ))
@@ -1828,6 +1891,7 @@ struct OwnedDecided {
     ledger: String,
     zone_id: String,
     ledger_id: String,
+    tenant: permguard_core::identifier::Tenant,
     scope: Option<permguard_decisions::commitment::Scope>,
     commit: String,
     counter: u64,
@@ -2072,6 +2136,7 @@ impl OwnedDecided {
             ledger: self.ledger.as_str(),
             zone_id: self.zone_id.as_str(),
             ledger_id: self.ledger_id.as_str(),
+            tenant: self.tenant,
             scope: self.scope,
             commit: self.commit.as_str(),
             counter: self.counter,
@@ -2144,7 +2209,9 @@ impl Decider {
             subjects
                 .as_ref()
                 .and_then(|subjects| {
-                    scope.and_then(|(zone, _)| subjects.pseudonym(&zone, identifier_type, value))
+                    scope.and_then(|(tenant, zone, _)| {
+                        subjects.pseudonym(tenant, &zone, identifier_type, value)
+                    })
                 })
                 .ok_or_else(unpseudonymizable)
         };
@@ -2154,7 +2221,9 @@ impl Decider {
         let actor = match actor {
             // The reserved anonymous principal is nobody: a request no transport authenticated
             // records no actor, as the record's contract says (BUG-0174).
-            Some(principal) if principal != permguard_core::authz::ANONYMOUS => {
+            Some(principal)
+                if principal != permguard_core::authz::Principal::Anonymous.to_string() =>
+            {
                 Some(("Actor".to_owned(), token("actor", principal)?))
             }
             _ => None,
@@ -2192,6 +2261,7 @@ impl Decider {
                 // The ids name the Host stream the record lands on (WP-6.1).
                 zone_id: mirror.identity.zone_id.clone(),
                 ledger_id: mirror.identity.ledger_id.clone(),
+                tenant: mirror.identity.tenant,
                 scope,
                 commit: head.commit.clone(),
                 counter: head.counter,
@@ -2286,7 +2356,9 @@ impl Decider {
             subjects
                 .as_ref()
                 .and_then(|subjects| {
-                    scope.and_then(|(zone, _)| subjects.pseudonym(&zone, identifier_type, value))
+                    scope.and_then(|(tenant, zone, _)| {
+                        subjects.pseudonym(tenant, &zone, identifier_type, value)
+                    })
                 })
                 .ok_or_else(unpseudonymizable)
         };
@@ -2297,6 +2369,7 @@ impl Decider {
             ledger: at.mirror.identity.ledger_name.clone(),
             zone_id: at.mirror.identity.zone_id.clone(),
             ledger_id: at.mirror.identity.ledger_id.clone(),
+            tenant: at.mirror.identity.tenant,
             scope,
             commit: at.head.commit.clone(),
             counter: at.head.counter,
@@ -2327,7 +2400,9 @@ impl Decider {
             actor: match at.actor {
                 // The reserved anonymous principal is nobody: a request no transport authenticated
                 // records no actor, as the record's contract says (BUG-0174).
-                Some(principal) if principal != permguard_core::authz::ANONYMOUS => {
+                Some(principal)
+                    if principal != permguard_core::authz::Principal::Anonymous.to_string() =>
+                {
                     Some(("Actor".to_owned(), token("actor", principal)?))
                 }
                 _ => None,

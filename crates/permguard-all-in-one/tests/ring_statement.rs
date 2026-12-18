@@ -7,6 +7,8 @@
 
 #![allow(clippy::expect_used)]
 
+mod support;
+
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -87,7 +89,8 @@ fn a_server_without_a_host_api_listener_still_presents_its_host() {
                 "  authz:\n",
                 "    public:\n",
                 "      - {{ operations: [catalog.read], selector: \"plane/control/*\" }}\n",
-                "runtime: {{ planes: [control, data] }}\n",
+                "runtime: {{ planes: [platform, control, data] }}\n",
+                "{platform}",
                 "controlPlane:\n",
                 "  public:\n",
                 "    http: {{ enabled: true, addr: 127.0.0.1:{control} }}\n",
@@ -96,11 +99,12 @@ fn a_server_without_a_host_api_listener_still_presents_its_host() {
                 "    http: {{ enabled: true, addr: 127.0.0.1:{data} }}\n",
                 "operations:\n",
                 "  keys: {{ enabled: true, publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n",
-                "  secrets: {{ provider: directory, coordinator_root_ref: zone-root }}\n",
+                "  secrets: {{ provider: directory }}\n",
             ),
             host = host,
             control = control,
             data = data,
+            platform = support::platform(free_port(), "https://localhost:8443", &support::SHARED),
         ),
     )
     .expect("the configuration is written");

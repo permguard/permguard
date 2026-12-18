@@ -96,9 +96,14 @@ pub struct Exported {
     pub resource_views: Vec<(String, String, Vec<u8>)>,
 }
 
-/// The runs of the consumer of one descriptor, made by a backend that is not a volume.
-pub type MakeRuns =
-    Box<dyn Fn(&super::super::Descriptor) -> std::sync::Arc<dyn Runs> + Send + Sync>;
+/// The runs of the consumer of one descriptor in the space it lives in, made by a backend that is
+/// not a volume: every run is kept under that space's plane id, as a volume keeps it under
+/// `spaces/<plane_id>/streams/` (`req1-iam-community.md`, Files on the volume).
+pub type MakeRuns = Box<
+    dyn Fn(permguard_host::spaces::PlaneId, &super::super::Descriptor) -> std::sync::Arc<dyn Runs>
+        + Send
+        + Sync,
+>;
 
 /// What makes the runs of each consumer on a backend that is not a volume (iteration 03,
 /// WP-28.1): a composition root finds it among the backend's handles and composes every
@@ -163,6 +168,11 @@ pub trait Runs: Send + Sync {
     /// The components runs are held under.
     fn components(&self) -> Result<Vec<String>, StreamError>;
 
+    /// The components runs of `tenant` are held under, `tenants/<tenant>/…`, listed from that
+    /// tenant's directory or rows alone, never another's (Tenants on the volume, At rest, by
+    /// directory).
+    fn components_of(&self, tenant: &str) -> Result<Vec<String>, StreamError>;
+
     /// The producers runs are held of under `component`.
     fn producers(&self, component: &str) -> Result<Vec<String>, StreamError>;
 
@@ -175,9 +185,17 @@ pub trait Runs: Send + Sync {
 
     /// Keeps that room again, after the deletion; nothing where none is kept.
     fn keep_reserve(&self, component: &str, producer: &str);
+
+    /// Removes every run, view and reserve filed under `tenant`, `tenants/<tenant>/` whole
+    /// (Tenants on the volume, deleting a tenant); answers whether anything was there.
+    fn remove_tenant(&self, tenant: &str) -> Result<bool, StreamError>;
 }
 
 /// The file a producer's reserve is kept in.
+/// The directory a consumer files each tenant's runs under (Tenants on the volume): a component
+/// is `tenants/<tenant>/<sha256(resource)>`.
+pub const TENANTS: &str = "tenants";
+
 pub(crate) const RESERVE_FILE: &str = "RESERVE";
 /// How much room the reserve keeps.
 pub(crate) const RESERVE_BYTES: u64 = 64 * 1024;
@@ -211,13 +229,28 @@ impl FileRuns {
         }
     }
 
+    /// The directory of `component`, a path of one or more names below the consumer's.
+    fn component(&self, component: &str, create: bool) -> Result<Option<Dir>, StreamError> {
+        let mut names = component.split('/');
+        let Some(mut dir) = child(&self.dir, names.next().unwrap_or_default(), create)? else {
+            return Ok(None);
+        };
+        for name in names {
+            let Some(next) = child(&dir, name, create)? else {
+                return Ok(None);
+            };
+            dir = next;
+        }
+        Ok(Some(dir))
+    }
+
     fn producer(
         &self,
         component: &str,
         producer: &str,
         create: bool,
     ) -> Result<Option<Dir>, StreamError> {
-        let Some(resource) = child(&self.dir, component, create)? else {
+        let Some(resource) = self.component(component, create)? else {
             return Ok(None);
         };
         child(&resource, producer, create)
@@ -297,7 +330,7 @@ impl Runs for FileRuns {
     }
 
     fn resource_view(&self, component: &str, name: &str) -> Result<Option<Vec<u8>>, StreamError> {
-        match child(&self.dir, component, false)? {
+        match self.component(component, false)? {
             Some(dir) => Ok(read_view(&dir, name, format::VIEW)?),
             None => Ok(None),
         }
@@ -309,17 +342,39 @@ impl Runs for FileRuns {
         name: &str,
         bytes: &[u8],
     ) -> Result<(), StreamError> {
-        let dir = child(&self.dir, component, true)?
+        let dir = self
+            .component(component, true)?
             .ok_or_else(|| StreamError::Corruption("a resource directory is absent".to_owned()))?;
         Ok(replace_view(&dir, name, format::VIEW, bytes)?)
     }
 
     fn components(&self) -> Result<Vec<String>, StreamError> {
-        Ok(self.dir.subdirs()?)
+        let Some(tenants) = child(&self.dir, TENANTS, false)? else {
+            return Ok(Vec::new());
+        };
+        let mut found = Vec::new();
+        for tenant in tenants.subdirs()? {
+            found.extend(self.components_of(&tenant)?);
+        }
+        Ok(found)
+    }
+
+    fn components_of(&self, tenant: &str) -> Result<Vec<String>, StreamError> {
+        let Some(tenants) = child(&self.dir, TENANTS, false)? else {
+            return Ok(Vec::new());
+        };
+        let Some(held) = child(&tenants, tenant, false)? else {
+            return Ok(Vec::new());
+        };
+        Ok(held
+            .subdirs()?
+            .into_iter()
+            .map(|resource| format!("{TENANTS}/{tenant}/{resource}"))
+            .collect())
     }
 
     fn producers(&self, component: &str) -> Result<Vec<String>, StreamError> {
-        match child(&self.dir, component, false)? {
+        match self.component(component, false)? {
             Some(dir) => Ok(dir.subdirs()?),
             None => Ok(Vec::new()),
         }
@@ -343,6 +398,13 @@ impl Runs for FileRuns {
         if let Ok(Some(dir)) = self.producer(component, producer, false) {
             let _ = permguard_host::storage::write::allocate(&dir, RESERVE_FILE, RESERVE_BYTES);
         }
+    }
+
+    fn remove_tenant(&self, tenant: &str) -> Result<bool, StreamError> {
+        let Some(tenants) = child(&self.dir, TENANTS, false)? else {
+            return Ok(false);
+        };
+        Ok(tenants.remove_tree(tenant)?)
     }
 }
 

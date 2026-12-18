@@ -16,14 +16,7 @@ use crate::config_section::{AnyConfigSection, ConfigSection};
 use crate::keys::KEY_SET_MAX_AGE;
 use crate::limits::{Limits, PeerBlock};
 use crate::logging::{LogFormat, LogLevel};
-use crate::peer::{
-    AllowedPeer, CoordinatorEndpoints, PeerSessions, PeerSessionsReport, PinnedPeer,
-};
-use crate::realm::{
-    EXCHANGE_ON_UNMATCHED_SCOPE_REJECT, EXCHANGE_SOURCE_FORMAT_JWT,
-    EXCHANGE_SOURCE_OAUTH_ACCESS_TOKEN, ExchangeProfileConfig, RealmConfig, RealmInput,
-    TokenInitialExpiryPolicy, TrustedAttesterConfig,
-};
+use crate::peer::{CoordinatorEndpoints, PeerSessionsReport};
 use crate::secrets::{SecretProvider, SecretRef};
 use crate::tls::TlsSettings;
 
@@ -97,7 +90,7 @@ pub const SETTING_TELEMETRY_ADDR: &str = "PERMGUARD_TELEMETRY_ADDR";
 /// A listener binds an address; a document publishes one. Behind a Kubernetes Service, an Ingress
 /// or a load balancer they are not the same string, so a deployment may say what to publish. The
 /// process-level well-known document and the Host `jwks_uri` are built from this when it is set.
-pub const SETTING_TELEMETRY_ADVERTISED_URL: &str = "PERMGUARD_TELEMETRY_ADVERTISED_URL";
+pub const SETTING_TELEMETRY_PUBLIC_URL: &str = "PERMGUARD_TELEMETRY_PUBLIC_URL";
 
 /// Runtime setting key for the Host identity key's suite, used when the identity is provisioned
 /// (WP-2.2): `pg-ed25519-sha256-v1` (the default) or `pg-p256-sha256-v1`.
@@ -110,10 +103,6 @@ pub const SETTING_HOST_IDENTITY_WITNESS: &str = "PERMGUARD_HOST_IDENTITY_WITNESS
 /// Runtime setting key for a file holding that witness, read at start: what a replica that reads
 /// its own witness names, its orchestrator mounting one per replica (TS-10).
 pub const SETTING_HOST_IDENTITY_WITNESS_FILE: &str = "PERMGUARD_HOST_IDENTITY_WITNESS_FILE";
-
-/// Runtime setting key for the peer Hosts this one opens sessions with (WP-2.3): one
-/// `<host_id> sha256:<first fingerprint>` per line, each pinned out of band.
-pub const SETTING_HOST_PEERS: &str = "PERMGUARD_HOST_PEERS";
 
 /// Runtime setting key for where a member reaches each of its coordinators besides the address
 /// its memberships name (iteration 03, WP-28.7): one `<host_id> <endpoint> [<endpoint> ...]` per
@@ -151,20 +140,7 @@ pub const SETTING_OTEL_SAMPLE_RATE: &str = "PERMGUARD_OTEL_SAMPLE_RATE";
 pub const SETTING_ADMIN_ADDR: &str = "PERMGUARD_ADMIN_ADDR";
 /// Where the Host listener is reached from outside, when that is not where it binds: what the
 /// registry's `jwks_uri` and the telemetry listener's redirect name (WP-2.5).
-pub const SETTING_ADMIN_ADVERTISED_URL: &str = "PERMGUARD_ADMIN_ADVERTISED_URL";
-
-/// The invitation handoffs a Data Plane Host joins its coordinator with by itself, at start
-/// (iteration 02, TD-5): files mounted from a secret, comma or line separated, one per
-/// membership of the replica (its Control Plane tree's and its own).
-pub const SETTING_HOST_JOIN_INVITATION_FILE: &str = "PERMGUARD_HOST_JOIN_INVITATION_FILE";
-/// The coordinator's fingerprint, stated apart from the invitation: the handoff must name it.
-pub const SETTING_HOST_JOIN_PIN_FINGERPRINT: &str = "PERMGUARD_HOST_JOIN_PIN_FINGERPRINT";
-/// The member name a join asks for, when the invitation leaves it open.
-pub const SETTING_HOST_JOIN_NAME: &str = "PERMGUARD_HOST_JOIN_NAME";
-/// The groups a join asks for, comma or line separated, when the invitation leaves them open.
-pub const SETTING_HOST_JOIN_GROUPS: &str = "PERMGUARD_HOST_JOIN_GROUPS";
-/// The most groups a member belongs to, as a membership records them.
-pub const HOST_JOIN_MAX_GROUPS: usize = 16;
+pub const SETTING_ADMIN_PUBLIC_URL: &str = "PERMGUARD_ADMIN_PUBLIC_URL";
 
 /// Runtime setting keys for the TLS material of each surface.
 ///
@@ -175,22 +151,11 @@ pub const HOST_JOIN_MAX_GROUPS: usize = 16;
 pub const SETTING_PUBLIC_TLS_CERT: &str = "PERMGUARD_PUBLIC_TLS_CERT";
 /// Private key of [`SETTING_PUBLIC_TLS_CERT`].
 pub const SETTING_PUBLIC_TLS_KEY: &str = "PERMGUARD_PUBLIC_TLS_KEY";
-/// Authority client certificates on the public surface must be signed by.
-pub const SETTING_PUBLIC_TLS_CLIENT_CA: &str = "PERMGUARD_PUBLIC_TLS_CLIENT_CA";
-/// `required` (the default) or `optional`: whether the public surface admits a connection without
-/// a client certificate, its requests then authenticated by a bearer token (WP-8.1).
+/// `none` (TLS, the default) or `attestation` (mTLS): whether the public surface demands a client
+/// certificate, its key proved with no authority (`req1-iam-community.md` Configure a listener).
 pub const SETTING_PUBLIC_TLS_CLIENT_AUTH: &str = "PERMGUARD_PUBLIC_TLS_CLIENT_AUTH";
-/// Revocation list client certificates on the public surface are checked against.
-pub const SETTING_PUBLIC_TLS_CRL: &str = "PERMGUARD_PUBLIC_TLS_CRL";
 /// Lowest protocol version the public surface accepts.
 pub const SETTING_PUBLIC_TLS_MIN_VERSION: &str = "PERMGUARD_PUBLIC_TLS_MIN_VERSION";
-/// Which peers the public surface answers, of everybody the client authority signed.
-///
-/// Entries as `cn:name`, `dn:subject` or `sha256:<hex>`, one per line — a `dn:` contains commas,
-/// so a comma cannot separate entries. Setting it
-/// requires [`SETTING_PUBLIC_TLS_CLIENT_CA`]: without a demanded certificate there is no identity to
-/// check, and a list nothing can satisfy is a misconfiguration, not a policy.
-pub const SETTING_PUBLIC_TLS_ALLOW: &str = "PERMGUARD_PUBLIC_TLS_ALLOW";
 /// Whether an ingress or a mesh sidecar terminates TLS in front of the public surface, which then
 /// serves in the clear (WP-2.11, owner decision of 2026-10-10). Without it, from `production` up a
 /// Plane public listener in the clear on a bind that is not loopback is refused at Bootstrap. It
@@ -219,25 +184,15 @@ pub const SETTING_PUBLIC_ERROR_DETAIL: &str = "PERMGUARD_PUBLIC_ERROR_DETAIL";
 pub const SETTING_ADMIN_TLS_CERT: &str = "PERMGUARD_ADMIN_TLS_CERT";
 /// Private key of [`SETTING_ADMIN_TLS_CERT`].
 pub const SETTING_ADMIN_TLS_KEY: &str = "PERMGUARD_ADMIN_TLS_KEY";
-/// Authority client certificates on the administrative surface must be signed by.
-pub const SETTING_ADMIN_TLS_CLIENT_CA: &str = "PERMGUARD_ADMIN_TLS_CLIENT_CA";
-/// `required` (the default) or `optional`, for the Host listener (WP-8.1).
+/// `none` (TLS, the default) or `attestation` (mTLS), for the Host listener.
 pub const SETTING_ADMIN_TLS_CLIENT_AUTH: &str = "PERMGUARD_ADMIN_TLS_CLIENT_AUTH";
-/// Revocation list client certificates on the administrative surface are checked against.
-pub const SETTING_ADMIN_TLS_CRL: &str = "PERMGUARD_ADMIN_TLS_CRL";
 /// Lowest protocol version the administrative surface accepts.
 pub const SETTING_ADMIN_TLS_MIN_VERSION: &str = "PERMGUARD_ADMIN_TLS_MIN_VERSION";
 
-/// Runtime setting key for the peers the administrative surface answers.
-///
-/// One entry per line — see [`AllowedPeer`] for the forms. A newline
-/// rather than a comma because a distinguished name contains commas, and a separator that appears
-/// inside the values it separates is a parser waiting to split somebody's identity in half.
-pub const SETTING_ADMIN_ALLOW: &str = "PERMGUARD_ADMIN_ALLOW";
-
-/// Runtime setting key for whether the Host listener serves peer Host sessions (WP-2.3):
-/// `end_to_end`, the default on a mutual-TLS listener, or `disabled`, the default otherwise and
-/// what a deployment behind a TLS-terminating proxy or sidecar states.
+/// Removed: whether the Operations API listener served peer sessions (WP-2.3), from when one Host
+/// listener served both APIs. Peer sessions are the Peer API's, on its own listener, `peer.addr`
+/// (`req1-iam-community.md` APIs); recognised only so a configuration that still names it is
+/// refused at start, naming what replaces it.
 pub const SETTING_ADMIN_PEER_SESSIONS: &str = "PERMGUARD_ADMIN_PEER_SESSIONS";
 
 /// Certificate chain the telemetry surface presents.
@@ -321,6 +276,92 @@ pub const SETTING_SHUTDOWN_RECOVER_DRAIN: &str = "PERMGUARD_SHUTDOWN_RECOVER_DRA
 /// passes the highest one observed (WP-2.12, owner decisions of 2026-10-07).
 pub const SETTING_TIME_MAX_CLOCK_SKEW: &str = "PERMGUARD_TIME_MAX_CLOCK_SKEW";
 
+/// Where the Host reaches the partition's Platform Plane, `https` (target): `platform.url`. The
+/// Platform Plane names the Authority, Audit and Inventory Plane of every space of the Host.
+pub const SETTING_PLATFORM_URL: &str = "PERMGUARD_PLATFORM_URL";
+/// Who must answer at `platform.url`: the Platform Plane's identifier, a `platform-plane` of the
+/// Host's own org and partition (target).
+pub const SETTING_PLATFORM_IDENTIFIER: &str = "PERMGUARD_PLATFORM_IDENTIFIER";
+/// The certificate of the authority that attests the Platform Plane and the Authority Plane, a
+/// file (target): every Host roots its trust in the platform there.
+pub const SETTING_PLATFORM_ANCHOR: &str = "PERMGUARD_PLATFORM_ANCHOR";
+/// How often the Host reads the Platform Plane's document again: 5 minutes unless stated (target).
+pub const SETTING_PLATFORM_REFRESH: &str = "PERMGUARD_PLATFORM_REFRESH";
+
+/// The Host's own attestation (target): its certificate, whose URI SAN is `…/host/<host_id>`.
+pub const SETTING_ATTESTATION_CERT: &str = "PERMGUARD_ATTESTATION_CERT";
+/// The private key of the Host's attestation certificate.
+pub const SETTING_ATTESTATION_KEY: &str = "PERMGUARD_ATTESTATION_KEY";
+/// The chain sent with the Host's attestation certificate.
+pub const SETTING_ATTESTATION_CHAIN: &str = "PERMGUARD_ATTESTATION_CHAIN";
+/// The SPIFFE Workload API the Host reads its X.509-SVID from, in place of files.
+pub const SETTING_ATTESTATION_SPIFFE_SOCKET: &str = "PERMGUARD_ATTESTATION_SPIFFE_SOCKET";
+/// The SPIFFE ID of the one SVID the Host takes from the Workload API.
+pub const SETTING_ATTESTATION_SPIFFE_ID: &str = "PERMGUARD_ATTESTATION_SPIFFE_ID";
+
+/// The settings of the Host's own `attestation`.
+pub const HOST_ATTESTATION: crate::attestation::AttestationKeys =
+    crate::attestation::AttestationKeys {
+        cert: SETTING_ATTESTATION_CERT,
+        key: SETTING_ATTESTATION_KEY,
+        chain: SETTING_ATTESTATION_CHAIN,
+        spiffe_socket: SETTING_ATTESTATION_SPIFFE_SOCKET,
+        spiffe_id: SETTING_ATTESTATION_SPIFFE_ID,
+    };
+
+/// Where the Host's Peer API binds (target): one listener for every space, other Hosts and their
+/// Planes its callers, possibly over the internet; on [`DEFAULT_PEER_PORT`] unless the address
+/// names another port, beside the Operations API's `admin` on `5444`. No listener unless stated: a
+/// Host whose spaces open every connection themselves needs none.
+pub const SETTING_PEER_ADDR: &str = "PERMGUARD_PEER_ADDR";
+/// Where the Peer API is reached from outside, when that is not where it binds: `https`.
+pub const SETTING_PEER_PUBLIC_URL: &str = "PERMGUARD_PEER_PUBLIC_URL";
+/// The Peer API's port when `peer.addr` names a host alone (`req1-iam-community.md` CL
+/// Configuration, defaults: the Peer API listener, `peer`, port `5445`).
+pub const DEFAULT_PEER_PORT: u16 = 5445;
+
+/// How often a Plane reads the Authority Plane's status lists and keys: 30 seconds unless stated
+/// (target).
+pub const SETTING_REVOCATION_REFRESH: &str = "PERMGUARD_REVOCATION_REFRESH";
+/// How old the status lists a Plane holds may grow before it runs in degraded mode: 5 minutes
+/// unless stated (target).
+pub const SETTING_REVOCATION_MAX_STALENESS: &str = "PERMGUARD_REVOCATION_MAX_STALENESS";
+
+/// How long a replica's `DPoP-Nonce` lives: 5 minutes unless stated, and a new one at every start
+/// (target).
+pub const SETTING_DPOP_NONCE_LIFETIME: &str = "PERMGUARD_DPOP_NONCE_LIFETIME";
+/// The DPoP proofs' `jti` a replica remembers at most: 100 000 unless stated (target).
+pub const SETTING_DPOP_JTI_CACHE: &str = "PERMGUARD_DPOP_JTI_CACHE";
+/// The share of the `jti` cache one principal may hold: 1 000 unless stated (target).
+pub const SETTING_DPOP_JTI_PER_PRINCIPAL: &str = "PERMGUARD_DPOP_JTI_PER_PRINCIPAL";
+
+/// How long a Control Plane waits for a participant replica to acknowledge a tenant's fence before
+/// listing it, counting it and recording it: 5 minutes unless stated (target).
+pub const SETTING_TENANTS_FENCE_ACK_TIMEOUT: &str = "PERMGUARD_TENANTS_FENCE_ACK_TIMEOUT";
+
+/// How often a Host ships what its Audit Plane has not acknowledged, or else a heartbeat: 60
+/// seconds unless stated (target).
+pub const SETTING_AUDIT_SHIP_INTERVAL: &str = "PERMGUARD_AUDIT_SHIP_INTERVAL";
+/// How often a Host seals a checkpoint of each trail, even with nothing to record: 1 hour unless
+/// stated (target).
+pub const SETTING_AUDIT_CHECKPOINT_INTERVAL: &str = "PERMGUARD_AUDIT_CHECKPOINT_INTERVAL";
+/// How long an Audit Plane hears nothing from a Host before it holds it `dead`: 15 minutes unless
+/// stated (target). It is `stale` after three ship intervals.
+pub const SETTING_AUDIT_HOST_DEAD_AFTER: &str = "PERMGUARD_AUDIT_HOST_DEAD_AFTER";
+/// How long an Audit Plane keeps a quarantined batch whole: 30 days unless stated (target).
+pub const SETTING_AUDIT_QUARANTINE_RETENTION: &str = "PERMGUARD_AUDIT_QUARANTINE_RETENTION";
+/// The quarantine one Host may fill at an Audit Plane: 1 GiB unless stated (target).
+pub const SETTING_AUDIT_QUARANTINE_HOST_QUOTA: &str = "PERMGUARD_AUDIT_QUARANTINE_HOST_QUOTA";
+/// The quarantine of an Audit Plane in all: 20 GiB unless stated (target).
+pub const SETTING_AUDIT_QUARANTINE_QUOTA: &str = "PERMGUARD_AUDIT_QUARANTINE_QUOTA";
+
+/// How often a Host sends its Inventory Plane what changed, or else a heartbeat: 60 seconds unless
+/// stated (target).
+pub const SETTING_INVENTORY_REPORT_INTERVAL: &str = "PERMGUARD_INVENTORY_REPORT_INTERVAL";
+/// How long an Inventory Plane hears nothing from a Host before it holds it `dead`: 15 minutes
+/// unless stated (target). It is `stale` after three report intervals.
+pub const SETTING_INVENTORY_HOST_DEAD_AFTER: &str = "PERMGUARD_INVENTORY_HOST_DEAD_AFTER";
+
 /// Runtime setting key for the coordinator's appraisal policy: for each assurance control a task
 /// may require, the least evidence class that satisfies it, as `control=class` pairs, comma- or
 /// line-separated (WP-4.2, owner decisions of 2026-10-10). A control it does not name makes a task
@@ -341,9 +382,10 @@ pub const SETTING_SECRETS_DIRECTORY: &str = "PERMGUARD_SECRETS_DIRECTORY";
 /// Runtime setting key for the variable prefix the `environment` provider reads.
 pub const SETTING_SECRETS_ENV_PREFIX: &str = "PERMGUARD_SECRETS_ENV_PREFIX";
 
-/// Runtime setting key for the coordinator root (WP-3.3): the secret zone roots, and the keys
-/// distributed per zone, purpose and scope, are derived from. Optional: a Host without one
-/// coordinates no zone.
+/// Removed: the one configured coordinator root the zone keys were derived from. Each Control
+/// Plane's space mints a zone root per tenant in its own secrets (`req1-iam-community.md` Files
+/// on the volume, Secrets), which no setting names; a configuration that still sets this is
+/// refused at start, naming what replaces it.
 pub const SETTING_SECRETS_COORDINATOR_ROOT_REF: &str = "PERMGUARD_SECRETS_COORDINATOR_ROOT_REF";
 
 /// Runtime setting key for the version of the zone keys this Host derives or uses, `vN`
@@ -368,19 +410,20 @@ pub const SETTING_AUDIT_PSEUDONYM_KEY_VERSION: &str = "PERMGUARD_AUDIT_PSEUDONYM
 /// Runtime setting key for where the audit trail is written.
 pub const SETTING_AUDIT_SINK: &str = "PERMGUARD_AUDIT_SINK";
 
-/// Runtime setting key for the directory the file sink writes to.
-pub const SETTING_AUDIT_DIRECTORY: &str = "PERMGUARD_AUDIT_DIRECTORY";
-
 /// Runtime setting key for how long a sealed day of `access` and `operations` audit records is
 /// kept (WP-3.5, WP-3.7).
 pub const SETTING_AUDIT_RETENTION: &str = "PERMGUARD_AUDIT_RETENTION";
 /// Runtime setting key for how long a sealed day of `security` audit records is kept; unset, for
 /// ever (WP-3.7, owner decision of 2026-10-11).
 pub const SETTING_AUDIT_RETENTION_SECURITY: &str = "PERMGUARD_AUDIT_RETENTION_SECURITY";
-/// Runtime setting key for how long a checkpoint may wait for a coordinator's acknowledgement
-/// before the Host is `degraded: audit_egress` from `production` up (WP-5.9, owner decision of
-/// 2026-10-16).
+/// Removed with the task `audit.checkpoints`: recognised only so a configuration that still names
+/// it is refused at start, naming [`SETTING_AUDIT_SHIP_MAX_LAG`] that replaces it.
 pub const SETTING_AUDIT_CHECKPOINTS_MAX_LAG: &str = "PERMGUARD_AUDIT_CHECKPOINTS_MAX_LAG";
+/// Runtime setting key for how far the Host's trails may stand behind its Audit Plane before the
+/// Host is `degraded: audit_shipping` from `production` up: the oldest record or seal no Audit
+/// Plane acknowledged, and the silence since the last acknowledgement of a batch or a heartbeat
+/// (`req1-iam-community.md` Audit Plane; CL Memberships).
+pub const SETTING_AUDIT_SHIP_MAX_LAG: &str = "PERMGUARD_AUDIT_SHIP_MAX_LAG";
 /// Runtime setting key for how long a read cursor is valid after it is issued (WP-5.5, owner
 /// decision of 2026-10-16).
 pub const SETTING_STREAM_CURSOR_TTL: &str = "PERMGUARD_STREAM_CURSOR_TTL";
@@ -495,7 +538,8 @@ pub const SETTING_MIRRORS_STALE_AFTER: &str = "PERMGUARD_MIRRORS_STALE_AFTER";
 /// from it (`503`), rather than keep deciding on a state that may have revoked somebody since.
 ///
 /// The right number is a risk decision nobody can make centrally — a revocation that matters makes
-/// "indefinitely" wrong, and a flaky link makes "minutes" wrong. Unset (or `0s`) means no bound.
+/// "indefinitely" wrong, and a flaky link makes "minutes" wrong. Unset (or `0s`) means no bound,
+/// which a Data Plane under `regulated` is refused at start (`check_plane_settings`).
 pub const SETTING_MIRRORS_EXPIRE_AFTER: &str = "PERMGUARD_MIRRORS_EXPIRE_AFTER";
 
 /// Whether a plane that mirrors is ready while it holds no mirror it can answer from: none yet
@@ -706,15 +750,6 @@ impl DecisionLogMode {
     }
 }
 
-/// Where the durable local record lives, under the working directory.
-///
-/// Distinct from where a control plane *keeps* what it receives
-/// (`SETTING_DECISION_STORE_DIRECTORY`), and that is not a style choice: in the
-/// all-in-one both planes share one volume, and a spool writing its segments
-/// into the store's directory would put a producer's private working state
-/// among the records an auditor reads.
-pub const SETTING_LOG_SPOOL_DIRECTORY: &str = "PERMGUARD_DECISIONS_LOG_SPOOL_DIRECTORY";
-
 /// How many bytes of **decision records** the spool may hold. Accepts `k`/`M`/`G`.
 ///
 /// The terminal record that ends a stream is reserved outside this bound, because a producer that
@@ -741,14 +776,8 @@ pub const SETTING_EVENTS_ENABLED: &str = "PERMGUARD_EVENTS_ENABLED";
 /// configuration that still names the plane is refused.
 pub const SETTING_EVENTS_PRODUCER_ID: &str = "PERMGUARD_EVENTS_PRODUCER_ID";
 
-/// Where the journals live, under the volume.
-pub const SETTING_EVENTS_DIRECTORY: &str = "PERMGUARD_EVENTS_DIRECTORY";
-
 /// The bound on one ledger's event records, excluding the reserve.
 pub const SETTING_EVENTS_MAX_BYTES: &str = "PERMGUARD_EVENTS_MAX_BYTES";
-
-/// When a segment is closed and a new one started.
-pub const SETTING_EVENTS_SEGMENT_BYTES: &str = "PERMGUARD_EVENTS_SEGMENT_BYTES";
 
 /// The largest single event record a journal accepts.
 pub const SETTING_EVENTS_MAX_RECORD_BYTES: &str = "PERMGUARD_EVENTS_MAX_RECORD_BYTES";
@@ -886,8 +915,8 @@ pub const SETTING_RESPONSE_SIGNING_VALIDITY: &str = "PERMGUARD_DECISIONS_RESPONS
 pub const SETTING_RESPONSE_SIGNING_CLOCK_SKEW: &str =
     "PERMGUARD_DECISIONS_RESPONSE_SIGNING_CLOCK_SKEW";
 
-/// Retired (WP-3.3): input tags are keyed by the per-ledger zone key derived from
-/// [`SETTING_SECRETS_COORDINATOR_ROOT_REF`]; a configuration that still sets this is refused.
+/// Retired (WP-3.3): input tags are keyed by the per-ledger zone key derived from the zone root
+/// of the ledger's tenant; a configuration that still sets this is refused.
 pub const SETTING_LOG_COMMITMENT_KEY_REF: &str = "PERMGUARD_DECISIONS_LOG_COMMITMENT_KEY_REF";
 
 /// Retired with [`SETTING_LOG_COMMITMENT_KEY_REF`]: the version is
@@ -895,38 +924,15 @@ pub const SETTING_LOG_COMMITMENT_KEY_REF: &str = "PERMGUARD_DECISIONS_LOG_COMMIT
 pub const SETTING_LOG_COMMITMENT_KEY_VERSION: &str =
     "PERMGUARD_DECISIONS_LOG_COMMITMENT_KEY_VERSION";
 
-/// Runtime setting keys for the decision-log store: where a control plane keeps what data planes
-/// ship it.
+/// Whether a control plane receives and serves the decision log of what data planes ship it.
 ///
-/// Off by default, like the producer half: a plane that receives nothing should not create a
-/// store, and a deployment that has not decided its retention should not be given one by accident.
+/// Off by default, like the producer half: a plane that receives nothing serves nothing.
 pub const SETTING_DECISION_STORE_ENABLED: &str = "PERMGUARD_DECISIONS_STORE_ENABLED";
-
-/// Where the segments live, under the working directory.
-pub const SETTING_DECISION_STORE_DIRECTORY: &str = "PERMGUARD_DECISIONS_STORE_DIRECTORY";
 
 /// Whether this control plane receives and serves an event store.
 ///
-/// Off by default, like the decision store: a plane that receives nothing should not create one,
-/// and a deployment that has not decided its retention should not be given one by accident.
+/// Off by default, like the decision log: a plane that receives nothing serves nothing.
 pub const SETTING_EVENT_STORE_ENABLED: &str = "PERMGUARD_EVENTS_STORE_ENABLED";
-
-/// Where the event store's segments live, under the working directory.
-pub const SETTING_EVENT_STORE_DIRECTORY: &str = "PERMGUARD_EVENTS_STORE_DIRECTORY";
-
-/// How long a tenant's events are kept before sealed segments are dropped.
-///
-/// A ceiling on the store rather than on any one policy: the *plane that decides* keeps what its
-/// own `max_window` requires, and this is how long the whole history stays available to read,
-/// export and verify.
-pub const SETTING_EVENT_STORE_RETENTION: &str = "PERMGUARD_EVENTS_STORE_RETENTION";
-
-/// How long records are kept before their segments leave.
-///
-/// This is the bound on how far behind a reader may fall, and it is stated rather than defaulted
-/// to forever: a decision log that never forgets is a data-protection liability, and one that
-/// forgets without saying so makes a consumer report a clean run it did not have.
-pub const SETTING_DECISION_STORE_RETENTION: &str = "PERMGUARD_DECISIONS_STORE_RETENTION";
 
 /// Runtime setting key for NOTP batch compression: `deflate` (default) or `none`.
 ///
@@ -940,7 +946,8 @@ pub const SETTING_NOTP_COMPRESSION: &str = "PERMGUARD_NOTP_COMPRESSION";
 /// `keys.enabled`. Deliberately not the operations ring that seals the audit trail.
 pub const SETTING_CONTROL_KEYS_ENABLED: &str = "PERMGUARD_CONTROL_KEYS_ENABLED";
 
-/// Runtime setting key for where the control plane's signing ring lives.
+/// Runtime setting key that named where the control plane's signing ring lived: refused, a Plane's
+/// key sets being kept in its space.
 pub const SETTING_CONTROL_KEYS_DIRECTORY: &str = "PERMGUARD_CONTROL_KEYS_DIRECTORY";
 
 /// Runtime setting key for whether the data plane composes its signing ring — the ring that will
@@ -948,7 +955,8 @@ pub const SETTING_CONTROL_KEYS_DIRECTORY: &str = "PERMGUARD_CONTROL_KEYS_DIRECTO
 /// are part of the model on every plane, not an option bolted onto one.
 pub const SETTING_DATA_KEYS_ENABLED: &str = "PERMGUARD_DATA_KEYS_ENABLED";
 
-/// Runtime setting key for where the data plane's signing ring lives.
+/// Runtime setting key that named where the data plane's signing ring lived: refused, a Plane's key
+/// sets being kept in its space.
 pub const SETTING_DATA_KEYS_DIRECTORY: &str = "PERMGUARD_DATA_KEYS_DIRECTORY";
 
 /// Runtime setting key for the comma-separated list of planes to host in this process; absent,
@@ -967,9 +975,6 @@ pub const SETTING_DATA_GRPC_ADDR: &str = "PERMGUARD_DATA_GRPC_ADDR";
 
 /// Runtime setting key for whether this deployment publishes signing keys at all.
 pub const SETTING_KEYS_ENABLED: &str = "PERMGUARD_KEYS_ENABLED";
-
-/// Runtime setting key for the directory the key ring lives in.
-pub const SETTING_KEYS_DIRECTORY: &str = "PERMGUARD_KEYS_DIRECTORY";
 
 /// Runtime setting key for how long a new key is published before it starts signing.
 ///
@@ -990,9 +995,8 @@ pub const SETTING_KEYS_RETAIN: &str = "PERMGUARD_KEYS_RETAIN";
 
 /// Runtime setting key for how often the key lifecycle is advanced.
 ///
-/// One loop maintains every ring — the server's and each realm's — so this is one server-wide cadence,
-/// not something a realm sets. A realm's `rotate_every` cannot take effect faster than this: the loop
-/// only acts when it runs. A minute in production; development lowers it to watch a rotation happen.
+/// One loop maintains every ring, so this is one server-wide cadence: a ring's `rotate_every` cannot
+/// take effect faster than this, since the loop only acts when it runs. A minute in production; development lowers it to watch a rotation happen.
 pub const SETTING_KEYS_MAINTENANCE_INTERVAL: &str = "PERMGUARD_KEYS_MAINTENANCE_INTERVAL";
 
 /// Runtime setting key for where the Host keeps its rings' private keys (WP-3.2):
@@ -1128,8 +1132,8 @@ const DEFAULT_KEYS_RETAIN: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 /// How long a day of audit records is kept when nothing says otherwise.
 const DEFAULT_AUDIT_RETENTION: Duration = Duration::from_secs(90 * 24 * 60 * 60);
-/// How long a checkpoint may wait for its acknowledgement: two sweeps (WP-5.9).
-const DEFAULT_AUDIT_CHECKPOINTS_MAX_LAG: Duration = Duration::from_secs(2 * 60 * 60);
+/// How far the trails may stand behind the Audit Plane: two `audit.checkpoint_interval` sweeps.
+const DEFAULT_AUDIT_SHIP_MAX_LAG: Duration = Duration::from_secs(2 * 60 * 60);
 /// How long a read cursor is valid after it is issued (WP-5.5).
 const DEFAULT_STREAM_CURSOR_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// The longest a read cursor may be valid: a year, so its expiry stays an interoperable JSON
@@ -1207,33 +1211,8 @@ pub fn default_max_blocking() -> usize {
     DEFAULT_MAX_BLOCKING
 }
 
-/// Decision-log defaults. Off, because a decision log is a security control and a
-/// data-protection surface at once, and neither is switched on for a deployment that did not ask.
-/// The rest are the shape a deployment that *does* ask almost always wants: half a gigabyte of
-/// spool and a day of it, a batch every second or every quarter megabyte, every permit recorded,
-/// and a full spool that keeps answering rather than refusing.
-const DEFAULT_LOG_SPOOL_DIRECTORY: &str = "data/decisions/spool";
-
-/// Where the temporal event journals live, under the volume.
-pub const DEFAULT_EVENTS_DIRECTORY: &str = "data/events";
-/// Where the control plane's event store lives, under the volume: beside the legacy event history,
-/// never inside it, so neither its archive nor `migrate finalize` takes it for the history's
-/// (BUG-0122, BUG-0124).
-pub const DEFAULT_EVENT_STORE_DIRECTORY: &str = "data/event-store";
-/// Where releases before kept the control plane's event store by default, inside
-/// [`DEFAULT_EVENTS_DIRECTORY`]: a store found there is moved to [`DEFAULT_EVENT_STORE_DIRECTORY`]
-/// at start when the configuration names the default.
-pub const LEGACY_EVENT_STORE_DIRECTORY: &str = "data/events/store";
-/// How long a control plane keeps a tenant's events before dropping sealed segments.
-///
-/// Thirty days: long enough that an investigation into something noticed a week later still has
-/// the evidence, and short enough that a deployment which never thought about it does not
-/// accumulate history for ever.
-pub const DEFAULT_EVENT_STORE_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// The bound on one ledger's event records, excluding the reserve.
 pub const DEFAULT_EVENTS_MAX_BYTES: u64 = 10 * 1024 * 1024 * 1024;
-/// When a journal segment is closed and a new one started.
-pub const DEFAULT_EVENTS_SEGMENT_BYTES: u64 = 32 * 1024 * 1024;
 /// The largest event record the Host's event stream carries, its descriptor's bound: what a
 /// Data Plane ships and a coordinator verifies, the same on both sides of every membership.
 pub const EVENTS_STREAM_MAX_RECORD_BYTES: u64 = 256 * 1024;
@@ -1338,11 +1317,6 @@ const MAX_RESPONSE_SIGNING_VALIDITY: Duration = Duration::from_secs(3600);
 const DEFAULT_RESPONSE_SIGNING_CLOCK_SKEW: Duration = Duration::from_secs(30);
 const MAX_RESPONSE_SIGNING_CLOCK_SKEW: Duration = Duration::from_secs(300);
 
-/// Ninety days: long enough for the investigation that starts a quarter late, short enough that
-/// nobody keeps personal data indefinitely by not choosing.
-const DEFAULT_DECISION_STORE_DIRECTORY: &str = "data/decisions/store";
-const DEFAULT_DECISION_STORE_RETENTION: Duration = Duration::from_secs(90 * 24 * 60 * 60);
-
 /// The conventional local OTLP/gRPC collector endpoint.
 const DEFAULT_OTEL_ENDPOINT: &str = "http://127.0.0.1:4317";
 /// Everything, until somebody says otherwise: sampling is a scale decision.
@@ -1355,17 +1329,6 @@ const DEFAULT_NOTP_LEDGER_QUOTA_BYTES: u64 = 1024 * 1024 * 1024;
 const DEFAULT_NOTP_TRANSFER_TTL: Duration = Duration::from_secs(15 * 60);
 /// A session's expiry is bounded: one hour at most.
 const MAXIMUM_NOTP_TRANSFER_TTL: Duration = Duration::from_secs(60 * 60);
-
-/// Where the key ring lives inside the volume when nothing says otherwise.
-///
-/// Under `operations/`: this is the ring that signs the system trail's seals, an internal duty whose
-/// public keys are never served over HTTP. It sits beside the trail it protects and the secret that
-/// pseudonymises it, so the whole record-keeping subsystem backs up as one unit. A realm issuing
-/// tokens keeps those keys separately, at `realms/<name>/keys` — see [`Config::realm_token_keys_directory`].
-const DEFAULT_KEYS_SUBDIRECTORY: &str = "operations/keys";
-
-/// Where the audit trail is written inside the volume when nothing says otherwise.
-const DEFAULT_AUDIT_SUBDIRECTORY: &str = "operations/audit";
 
 /// How long shutdown gets before the process exits regardless.
 ///
@@ -1384,6 +1347,37 @@ const DEFAULT_SHUTDOWN_DEREGISTER_DELAY: Duration = Duration::ZERO;
 /// Thirty seconds, as the event journal's own skew allowance: an NTP step stays inside it, a clock
 /// set back by hand does not.
 pub const DEFAULT_TIME_MAX_CLOCK_SKEW: Duration = Duration::from_secs(30);
+
+/// The status lists and keys read every 30 seconds.
+pub const DEFAULT_REVOCATION_REFRESH: Duration = Duration::from_secs(30);
+/// Degraded mode past 5 minutes without fresh status lists.
+pub const DEFAULT_REVOCATION_MAX_STALENESS: Duration = Duration::from_secs(5 * 60);
+/// A replica's DPoP nonce, renewed every 5 minutes.
+pub const DEFAULT_DPOP_NONCE_LIFETIME: Duration = Duration::from_secs(5 * 60);
+/// 100 000 `jti` a replica.
+pub const DEFAULT_DPOP_JTI_CACHE: u32 = 100_000;
+/// 1 000 `jti` a principal.
+pub const DEFAULT_DPOP_JTI_PER_PRINCIPAL: u32 = 1_000;
+/// A fence not acknowledged within 5 minutes is listed.
+pub const DEFAULT_TENANTS_FENCE_ACK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// A batch or a heartbeat every 60 seconds.
+pub const DEFAULT_AUDIT_SHIP_INTERVAL: Duration = Duration::from_secs(60);
+/// A checkpoint every hour, as today's sweep.
+pub const DEFAULT_AUDIT_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(60 * 60);
+/// A Host silent for 15 minutes is dead, at the Audit Plane and at the Inventory Plane alike.
+pub const DEFAULT_HOST_DEAD_AFTER: Duration = Duration::from_secs(15 * 60);
+/// A quarantined batch kept whole for 30 days.
+pub const DEFAULT_AUDIT_QUARANTINE_RETENTION: Duration = Duration::from_secs(30 * 86_400);
+/// 1 GiB of quarantine a Host.
+pub const DEFAULT_AUDIT_QUARANTINE_HOST_QUOTA: u64 = 1024 * 1024 * 1024;
+/// 20 GiB of quarantine in all.
+pub const DEFAULT_AUDIT_QUARANTINE_QUOTA: u64 = 20 * 1024 * 1024 * 1024;
+/// A report or a heartbeat every 60 seconds.
+pub const DEFAULT_INVENTORY_REPORT_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How many intervals without a contact make a Host `stale`, at the Audit and Inventory Plane: a
+/// Host is held `dead` only after it is stale.
+const STALE_AFTER_INTERVALS: u32 = 3;
 
 /// Thirty days: the longest an assurance binding lasts when the configuration says nothing (owner
 /// decision of 2026-10-10).
@@ -1547,20 +1541,15 @@ pub struct Config {
     public_grpc_enabled: bool,
     public_grpc_addr: Option<String>,
     telemetry_addr: Option<String>,
-    telemetry_advertised_url: Option<String>,
-    admin_advertised_url: Option<String>,
-    host_join: Option<HostJoin>,
-    host_join_parts: HostJoinParts,
+    telemetry_public_url: Option<String>,
+    admin_public_url: Option<String>,
     host_identity_suite: Option<String>,
     host_identity_witness: Option<String>,
     host_identity_witness_file: Option<PathBuf>,
-    host_peers: Vec<PinnedPeer>,
     host_coordinator_endpoints: Vec<CoordinatorEndpoints>,
-    admin_peer_sessions: Option<PeerSessions>,
     /// Relaxations the Host's own state imposes, added at start (WP-2.2).
     host_relaxations: Vec<crate::assurance::Relaxation>,
     admin_addr: Option<String>,
-    admin_allow: Vec<AllowedPeer>,
     disclose_build: bool,
     public_tls_terminated_upstream: bool,
     public_trusted_proxies: crate::proxies::TrustedProxies,
@@ -1579,6 +1568,25 @@ pub struct Config {
     shutdown_recover_drain: bool,
     ship_linger: Duration,
     time_max_clock_skew: Duration,
+    platform: Option<crate::platform::Platform>,
+    platform_refresh: Duration,
+    attestation: Option<crate::attestation::Attestation>,
+    peer_addr: Option<String>,
+    peer_public_url: Option<String>,
+    revocation_refresh: Duration,
+    revocation_max_staleness: Duration,
+    dpop_nonce_lifetime: Duration,
+    dpop_jti_cache: u32,
+    dpop_jti_per_principal: u32,
+    tenants_fence_ack_timeout: Duration,
+    audit_ship_interval: Duration,
+    audit_checkpoint_interval: Duration,
+    audit_host_dead_after: Duration,
+    audit_quarantine_retention: Duration,
+    audit_quarantine_host_quota: u64,
+    audit_quarantine_quota: u64,
+    inventory_report_interval: Duration,
+    inventory_host_dead_after: Duration,
     assurance_profile: crate::assurance::AssuranceProfile,
     assurance_added: Vec<crate::assurance::Control>,
     membership_appraisal_controls:
@@ -1587,7 +1595,6 @@ pub struct Config {
     secrets_provider: SecretProvider,
     secrets_directory: Option<String>,
     secrets_env_prefix: String,
-    secrets_coordinator_root_ref: Option<SecretRef>,
     secrets_zone_key_version: String,
     audit_destination: AuditDestination,
     audit_refusals: bool,
@@ -1614,12 +1621,9 @@ pub struct Config {
     /// layers is refused like one within a layer (WP-6.1).
     log_enabled_stated: Option<bool>,
     log_mode_stated: Option<bool>,
-    log_spool_directory: String,
     log_spool_bytes: u64,
     events_enabled: bool,
-    events_directory: String,
     events_max_bytes: u64,
-    events_segment_bytes: u64,
     events_max_record_bytes: u64,
     events_retention_minimum: Duration,
     events_allowed_lateness: Duration,
@@ -1652,11 +1656,7 @@ pub struct Config {
     events_destination: Option<crate::decisions::EventDestination>,
     log_include: crate::decisions::IncludeSection,
     decision_store_enabled: bool,
-    decision_store_directory: String,
     event_store_enabled: bool,
-    event_store_directory: String,
-    event_store_retention: Duration,
-    decision_store_retention: Duration,
     decision_producer_keys: Vec<crate::decisions::DecisionProducerSource>,
     decision_accept: Option<crate::decisions::IncludeSection>,
     /// The published key sets of the producers this plane accepts *event* records from.
@@ -1691,10 +1691,9 @@ pub struct Config {
     notp_max_push_bytes: u64,
     notp_ledger_quota_bytes: u64,
     notp_transfer_ttl: Duration,
-    audit_directory: Option<String>,
     audit_retention: Duration,
     audit_retention_security: Option<Duration>,
-    audit_checkpoints_max_lag: Duration,
+    audit_ship_max_lag: Duration,
     stream_cursor_ttl: Duration,
     stream_acknowledged_retention: Duration,
     dual_control_approval_ttl: Duration,
@@ -1707,11 +1706,8 @@ pub struct Config {
     audit_pseudonym_key_ref: Option<SecretRef>,
     audit_pseudonym_key_version: String,
     keys_enabled: bool,
-    keys_directory: Option<String>,
     control_keys_enabled: Option<bool>,
-    control_keys_directory: Option<String>,
     data_keys_enabled: Option<bool>,
-    data_keys_directory: Option<String>,
     keys_publish_ahead: Duration,
     keys_rotate_every: Duration,
     keys_retain: Duration,
@@ -1736,7 +1732,6 @@ pub struct Config {
     // Signing policy is security: `validate` refuses an enabled ring whose lifecycle was only defaulted,
     // and the typed `keys_*` fields alone cannot tell a stated value apart from the default it matches.
     keys_lifecycle_declared: BTreeSet<&'static str>,
-    realms: Vec<RealmConfig>,
     declared: BTreeSet<String>,
     declared_values: BTreeMap<String, String>,
     // Which layer each effective setting came from, for the effective-configuration document the
@@ -1747,6 +1742,10 @@ pub struct Config {
     /// The planes this process registered, sorted by id: what discovery publishes and what a plane
     /// id is looked up in (HX-1).
     planes: Vec<crate::planes::discovery::PlaneDescriptor>,
+    /// The Planes of one kind this process runs side by side, by the kind's Plane id, when its
+    /// section is a list: each its own space's configuration, the process's with its kind's section
+    /// that entry alone (`req1-iam-community.md` Host, several Planes of one kind).
+    plane_instances: BTreeMap<&'static str, Vec<Config>>,
 }
 
 /// The layer an effective setting came from.
@@ -1788,19 +1787,14 @@ impl Default for Config {
             public_grpc_enabled: true,
             public_grpc_addr: None,
             telemetry_addr: None,
-            telemetry_advertised_url: None,
-            admin_advertised_url: None,
-            host_join: None,
-            host_join_parts: HostJoinParts::default(),
+            telemetry_public_url: None,
+            admin_public_url: None,
             host_identity_suite: None,
             host_identity_witness: None,
             host_identity_witness_file: None,
-            host_peers: Vec::new(),
             host_coordinator_endpoints: Vec::new(),
-            admin_peer_sessions: None,
             host_relaxations: Vec::new(),
             admin_addr: None,
-            admin_allow: Vec::new(),
             disclose_build: true,
             public_tls_terminated_upstream: false,
             public_trusted_proxies: crate::proxies::TrustedProxies::default(),
@@ -1819,6 +1813,25 @@ impl Default for Config {
             shutdown_recover_drain: false,
             ship_linger: DEFAULT_SHIP_LINGER,
             time_max_clock_skew: DEFAULT_TIME_MAX_CLOCK_SKEW,
+            platform: None,
+            platform_refresh: crate::platform::DEFAULT_PLATFORM_REFRESH,
+            attestation: None,
+            peer_addr: None,
+            peer_public_url: None,
+            revocation_refresh: DEFAULT_REVOCATION_REFRESH,
+            revocation_max_staleness: DEFAULT_REVOCATION_MAX_STALENESS,
+            dpop_nonce_lifetime: DEFAULT_DPOP_NONCE_LIFETIME,
+            dpop_jti_cache: DEFAULT_DPOP_JTI_CACHE,
+            dpop_jti_per_principal: DEFAULT_DPOP_JTI_PER_PRINCIPAL,
+            tenants_fence_ack_timeout: DEFAULT_TENANTS_FENCE_ACK_TIMEOUT,
+            audit_ship_interval: DEFAULT_AUDIT_SHIP_INTERVAL,
+            audit_checkpoint_interval: DEFAULT_AUDIT_CHECKPOINT_INTERVAL,
+            audit_host_dead_after: DEFAULT_HOST_DEAD_AFTER,
+            audit_quarantine_retention: DEFAULT_AUDIT_QUARANTINE_RETENTION,
+            audit_quarantine_host_quota: DEFAULT_AUDIT_QUARANTINE_HOST_QUOTA,
+            audit_quarantine_quota: DEFAULT_AUDIT_QUARANTINE_QUOTA,
+            inventory_report_interval: DEFAULT_INVENTORY_REPORT_INTERVAL,
+            inventory_host_dead_after: DEFAULT_HOST_DEAD_AFTER,
             assurance_profile: crate::assurance::AssuranceProfile::Production,
             assurance_added: Vec::new(),
             membership_appraisal_controls: BTreeMap::new(),
@@ -1826,7 +1839,6 @@ impl Default for Config {
             secrets_provider: SecretProvider::None,
             secrets_directory: None,
             secrets_env_prefix: "PERMGUARD_SECRET".to_owned(),
-            secrets_coordinator_root_ref: None,
             secrets_zone_key_version: DEFAULT_KEY_VERSION.to_owned(),
             audit_destination: AuditDestination::default(),
             audit_refusals: false,
@@ -1853,12 +1865,9 @@ impl Default for Config {
             log_enabled: false,
             log_enabled_stated: None,
             log_mode_stated: None,
-            log_spool_directory: DEFAULT_LOG_SPOOL_DIRECTORY.to_owned(),
             log_spool_bytes: DEFAULT_LOG_SPOOL_BYTES,
             events_enabled: false,
-            events_directory: DEFAULT_EVENTS_DIRECTORY.to_owned(),
             events_max_bytes: DEFAULT_EVENTS_MAX_BYTES,
-            events_segment_bytes: DEFAULT_EVENTS_SEGMENT_BYTES,
             events_max_record_bytes: DEFAULT_EVENTS_MAX_RECORD_BYTES,
             events_retention_minimum: DEFAULT_EVENTS_RETENTION_MINIMUM,
             events_allowed_lateness: DEFAULT_EVENTS_ALLOWED_LATENESS,
@@ -1886,11 +1895,7 @@ impl Default for Config {
             events_destination: None,
             log_include: crate::decisions::IncludeSection::default(),
             decision_store_enabled: false,
-            decision_store_directory: DEFAULT_DECISION_STORE_DIRECTORY.to_owned(),
             event_store_enabled: false,
-            event_store_directory: DEFAULT_EVENT_STORE_DIRECTORY.to_owned(),
-            event_store_retention: DEFAULT_EVENT_STORE_RETENTION,
-            decision_store_retention: DEFAULT_DECISION_STORE_RETENTION,
             decision_producer_keys: Vec::new(),
             decision_accept: None,
             event_producer_keys: Vec::new(),
@@ -1916,10 +1921,9 @@ impl Default for Config {
             notp_max_push_bytes: DEFAULT_NOTP_MAX_PUSH_BYTES,
             notp_ledger_quota_bytes: DEFAULT_NOTP_LEDGER_QUOTA_BYTES,
             notp_transfer_ttl: DEFAULT_NOTP_TRANSFER_TTL,
-            audit_directory: None,
             audit_retention: DEFAULT_AUDIT_RETENTION,
             audit_retention_security: None,
-            audit_checkpoints_max_lag: DEFAULT_AUDIT_CHECKPOINTS_MAX_LAG,
+            audit_ship_max_lag: DEFAULT_AUDIT_SHIP_MAX_LAG,
             stream_cursor_ttl: DEFAULT_STREAM_CURSOR_TTL,
             dual_control_approval_ttl: DEFAULT_DUAL_CONTROL_APPROVAL_TTL,
             stream_acknowledged_retention: Duration::ZERO,
@@ -1932,11 +1936,8 @@ impl Default for Config {
             audit_pseudonym_key_ref: None,
             audit_pseudonym_key_version: DEFAULT_KEY_VERSION.to_owned(),
             keys_enabled: false,
-            keys_directory: None,
             control_keys_enabled: None,
-            control_keys_directory: None,
             data_keys_enabled: None,
-            data_keys_directory: None,
             keys_publish_ahead: DEFAULT_KEYS_PUBLISH_AHEAD,
             keys_rotate_every: DEFAULT_KEYS_ROTATE_EVERY,
             keys_retain: DEFAULT_KEYS_RETAIN,
@@ -1958,12 +1959,12 @@ impl Default for Config {
             keys_pkcs11_token_label: None,
             keys_pkcs11_pin_ref: None,
             keys_lifecycle_declared: BTreeSet::new(),
-            realms: Vec::new(),
             declared: BTreeSet::new(),
             declared_values: BTreeMap::new(),
             origins: BTreeMap::new(),
             sections: BTreeMap::new(),
             planes: crate::planes::discovery::PlaneDescriptor::first_party(),
+            plane_instances: BTreeMap::new(),
         }
     }
 }
@@ -2036,9 +2037,107 @@ impl Config {
         }
         config.apply_pairs(merged)?;
         config.check_cache_bounds()?;
-        config.check_host_join()?;
+        config.check_target_bounds()?;
 
         Ok(config)
+    }
+
+    /// The Host's `platform` block and its own `attestation` (target): `url`, `identifier` and
+    /// `anchor` name the Platform Plane together, or not at all.
+    fn apply_platform(&mut self, settings: &BTreeMap<String, String>) -> Result<()> {
+        let value = |key: &str| {
+            settings
+                .get(key)
+                .map(|value| value.trim())
+                .filter(|value| !value.is_empty())
+        };
+        let named = [
+            SETTING_PLATFORM_URL,
+            SETTING_PLATFORM_IDENTIFIER,
+            SETTING_PLATFORM_ANCHOR,
+        ]
+        .map(|key| (key, value(key)));
+        match named {
+            [(_, Some(url)), (_, Some(identifier)), (_, Some(anchor))] => {
+                self.platform = Some(crate::platform::Platform::new(url, identifier, anchor)?);
+            }
+            [(_, None), (_, None), (_, None)] => {}
+            _ => {
+                let missing: Vec<&str> = named
+                    .iter()
+                    .filter(|(_, value)| value.is_none())
+                    .map(|(key, _)| *key)
+                    .collect();
+                bail!(
+                    "`platform` names the Platform Plane by its url, its identifier and the anchor \
+                     its attestation chains to, together: missing {}",
+                    missing.join(" and ")
+                );
+            }
+        }
+        if let Some(value) = settings.get(SETTING_PLATFORM_REFRESH) {
+            self.platform_refresh = parse_duration(value)
+                .with_context(|| format!("reading {SETTING_PLATFORM_REFRESH}"))?;
+        }
+        self.attestation = crate::attestation::Attestation::stated(HOST_ATTESTATION, |key| {
+            settings.get(key).map(String::as_str)
+        })?;
+        Ok(())
+    }
+
+    /// The bounds of revocation, DPoP, the quarantine and liveness against each other, once every
+    /// layer has applied.
+    fn check_target_bounds(&self) -> Result<()> {
+        if self.revocation_refresh >= self.revocation_max_staleness {
+            bail!(
+                "{SETTING_REVOCATION_REFRESH} ({:?}) is not shorter than \
+                 {SETTING_REVOCATION_MAX_STALENESS} ({:?}): a Plane would run degraded between \
+                 two reads of the status lists",
+                self.revocation_refresh,
+                self.revocation_max_staleness
+            );
+        }
+        if self.dpop_jti_per_principal > self.dpop_jti_cache {
+            bail!(
+                "{SETTING_DPOP_JTI_PER_PRINCIPAL} ({}) is larger than {SETTING_DPOP_JTI_CACHE} \
+                 ({}): one principal's share could never be reached, and the setting would bound \
+                 nothing",
+                self.dpop_jti_per_principal,
+                self.dpop_jti_cache
+            );
+        }
+        if self.audit_quarantine_host_quota > self.audit_quarantine_quota {
+            bail!(
+                "{SETTING_AUDIT_QUARANTINE_HOST_QUOTA} ({}) is larger than \
+                 {SETTING_AUDIT_QUARANTINE_QUOTA} ({}): one Host's quota could never be reached, \
+                 and the setting would bound nothing",
+                self.audit_quarantine_host_quota,
+                self.audit_quarantine_quota
+            );
+        }
+        for (dead_key, dead_after, interval_key, interval) in [
+            (
+                SETTING_AUDIT_HOST_DEAD_AFTER,
+                self.audit_host_dead_after,
+                SETTING_AUDIT_SHIP_INTERVAL,
+                self.audit_ship_interval,
+            ),
+            (
+                SETTING_INVENTORY_HOST_DEAD_AFTER,
+                self.inventory_host_dead_after,
+                SETTING_INVENTORY_REPORT_INTERVAL,
+                self.inventory_report_interval,
+            ),
+        ] {
+            if dead_after <= interval.saturating_mul(STALE_AFTER_INTERVALS) {
+                bail!(
+                    "{dead_key} ({dead_after:?}) is not longer than three {interval_key} \
+                     ({interval:?}): a Host is stale after three intervals without a contact, and \
+                     dead only after that"
+                );
+            }
+        }
+        Ok(())
     }
 
     /// The zone's cache bounds against the whole cache's, once every layer has applied: a file may
@@ -2172,212 +2271,6 @@ impl Config {
         Ok(self)
     }
 
-    /// Attaches the realms this deployment hosts, resolved from the configuration file.
-    ///
-    /// Separate from the layered settings above on purpose: a realm is a structured record, not a
-    /// flat key, and it comes only from the file (and, later, a database). There is no sensible way to
-    /// set an array of realms from a single environment variable, so it does not ride that pipeline.
-    pub fn with_realms(mut self, realms: impl IntoIterator<Item = RealmInput>) -> Result<Self> {
-        self.realms = realms
-            .into_iter()
-            .map(|input| self.resolve_realm(input))
-            .collect::<Result<Vec<_>>>()?;
-
-        Ok(self)
-    }
-
-    /// Resolves one realm's declared overrides against the server's values.
-    ///
-    /// This is the one place base ⊕ override happens: every field the realm did not state takes the
-    /// server's, parsed with the very same rules the server settings use — so `90d` means the same
-    /// thing in a realm as it does at the top level, and an unreadable value is refused here rather
-    /// than surprising something downstream. Every field it *did* state is parsed and takes over.
-    fn resolve_realm(&self, input: RealmInput) -> Result<RealmConfig> {
-        let name = input.name;
-        let mount_path = format!("/realms/{name}");
-
-        let listed = match input.listed {
-            Some(value) => parse_bool(&value)
-                .with_context(|| format!("reading `listed` for the realm `{name}`"))?,
-            None => false,
-        };
-
-        let inherit_bool = |value: Option<String>, server: bool, field: &str| -> Result<bool> {
-            match value {
-                Some(value) => parse_bool(&value)
-                    .with_context(|| format!("reading `{field}` for the realm `{name}`")),
-                None => Ok(server),
-            }
-        };
-        let inherit_duration =
-            |value: Option<String>, server: Duration, field: &str| -> Result<Duration> {
-                match value {
-                    Some(value) => parse_duration(&value)
-                        .with_context(|| format!("reading `{field}` for the realm `{name}`")),
-                    None => Ok(server),
-                }
-            };
-
-        let secrets_provider = match input.secrets_provider {
-            Some(value) => value
-                .parse()
-                .with_context(|| format!("reading the secrets provider for the realm `{name}`"))?,
-            None => self.secrets_provider,
-        };
-        let audit_destination = match input.audit_sink {
-            Some(value) => value
-                .parse()
-                .with_context(|| format!("reading the audit sink for the realm `{name}`"))?,
-            None => self.audit_destination,
-        };
-
-        // A realm's issuer defaults to the deployment's public base plus its path; an explicit issuer
-        // on the realm overrides. With no base configured it stays `None`, and URLs fall back to the
-        // realm's mount path.
-        let issuer = input.issuer.or_else(|| {
-            self.issuer()
-                .map(|base| format!("{}/realms/{name}", base.trim_end_matches('/')))
-        });
-
-        // The token ring is on by default — a realm is an issuer — but its lifecycle is **not**
-        // inherited from anything: signing-key policy is security, so a realm that signs tokens must
-        // state its own `keys` block explicitly. It does not borrow the operations cadence, which
-        // rotates a *different* key for a *different* purpose.
-        let token_keys_enabled = match input.token_keys_enabled {
-            Some(value) => parse_bool(&value)
-                .with_context(|| format!("reading `keys.enabled` for the realm `{name}`"))?,
-            None => true,
-        };
-        let require_token = |value: Option<String>, field: &str| -> Result<Duration> {
-            match value {
-                Some(value) => parse_duration(&value)
-                    .with_context(|| format!("reading `keys.{field}` for the realm `{name}`")),
-                None if !token_keys_enabled => Ok(Duration::ZERO),
-                None => bail!(
-                    "the realm `{name}` signs tokens but declares no `keys.{field}`: a signing-key \
-                     lifecycle has to be stated, this build does not default one. Set the realm's \
-                     `keys.publish_ahead`, `keys.rotate_every` and `keys.retain`, or `keys.enabled: \
-                     false` if it issues nothing"
-                ),
-            }
-        };
-        let token_keys_publish_ahead =
-            require_token(input.token_keys_publish_ahead, "publish_ahead")?;
-        let token_keys_rotate_every = require_token(input.token_keys_rotate_every, "rotate_every")?;
-        let token_keys_retain = require_token(input.token_keys_retain, "retain")?;
-        // The lifetime of the authority a realm hands out is not something to default quietly: a
-        // realm that issues tokens states it, or the deployment does not start.
-        let token_lifetime = match input.token_lifetime {
-            Some(value) => parse_duration(&value)
-                .with_context(|| format!("the realm `{name}` has an invalid `token_lifetime`"))?,
-            None if !token_keys_enabled => Duration::ZERO,
-            None => bail!(
-                "the realm `{name}` issues tokens but declares no `token_lifetime`: how long issued authority stays valid is a deployment decision, and this build does not default one. Set the realm's `token_lifetime`, or `keys.enabled: false` if it issues nothing"
-            ),
-        };
-        let token_initial_expiry_policy = match input.token_initial_expiry_policy {
-            Some(value) => parse_token_initial_expiry_policy(&value).with_context(|| {
-                format!("the realm `{name}` has an invalid `token_initial_expiry_policy`")
-            })?,
-            None => TokenInitialExpiryPolicy::Later,
-        };
-        let key_cache_stale_for = match input.key_cache_stale_for {
-            Some(value) => parse_duration_allow_zero(&value).with_context(|| {
-                format!("the realm `{name}` has an invalid `key_cache_stale_for`")
-            })?,
-            None => Duration::from_secs(3_600),
-        };
-
-        // Only the algorithms this build can actually sign with are accepted, and the check happens
-        // at startup: a realm that names one it cannot produce would otherwise fail at the first
-        // token it is asked for.
-        let token_signing_algorithm = match input.token_signing_algorithm.as_deref() {
-            None => "EdDSA".to_owned(),
-            Some("EdDSA") => "EdDSA".to_owned(),
-            Some("ES256") => "ES256".to_owned(),
-            Some(other) => bail!(
-                "the realm `{name}` names the signing algorithm `{other}`, which this build cannot \
-produce: use `EdDSA` or `ES256`"
-            ),
-        };
-
-        Ok(RealmConfig {
-            token_signing_algorithm,
-            mount_path,
-            issuer,
-            listed,
-            token_keys_enabled,
-            token_keys_publish_ahead,
-            token_keys_rotate_every,
-            token_keys_retain,
-            token_lifetime,
-            token_initial_expiry_policy,
-            key_cache_stale_for,
-            // The operations ring inherits the shared `operations` block unless the realm overrides it.
-            operations_keys_enabled: inherit_bool(
-                input.operations_keys_enabled,
-                self.keys_enabled,
-                "operations.keys.enabled",
-            )?,
-            operations_keys_publish_ahead: inherit_duration(
-                input.operations_keys_publish_ahead,
-                self.keys_publish_ahead,
-                "operations.keys.publish_ahead",
-            )?,
-            operations_keys_rotate_every: inherit_duration(
-                input.operations_keys_rotate_every,
-                self.keys_rotate_every,
-                "operations.keys.rotate_every",
-            )?,
-            operations_keys_retain: inherit_duration(
-                input.operations_keys_retain,
-                self.keys_retain,
-                "operations.keys.retain",
-            )?,
-            audit_destination,
-            audit_retention: inherit_duration(
-                input.audit_retention,
-                self.audit_retention,
-                "audit.retention",
-            )?,
-            audit_pseudonym_enabled: inherit_bool(
-                input.audit_pseudonym_enabled,
-                self.audit_pseudonym_enabled,
-                "audit.pseudonym.enabled",
-            )?,
-            audit_pseudonym_key_ref: input
-                .audit_pseudonym_key_ref
-                .map(SecretRef::new)
-                .or_else(|| self.audit_pseudonym_key_ref.clone()),
-            audit_pseudonym_key_version: {
-                let version = input
-                    .audit_pseudonym_key_version
-                    .unwrap_or_else(|| self.audit_pseudonym_key_version.clone());
-                // The same `vN` every key version is (WP-3.3).
-                if !is_key_version(&version) {
-                    bail!(
-                        "the realm `{name}` names the pseudonym key version `{version}`: a key \
-                         version is `v` and an integer of at least 1, as `v1`"
-                    );
-                }
-                version
-            },
-            secrets_provider,
-            secrets_env_prefix: input.secrets_env_prefix.unwrap_or_else(|| {
-                // A per-realm environment prefix defaults to the server's, suffixed with the realm, so
-                // two realms resolving from the environment cannot collide on the same variable.
-                format!(
-                    "{}_{}",
-                    self.secrets_env_prefix,
-                    name.to_uppercase().replace('-', "_")
-                )
-            }),
-            exchange_profiles: input.exchange_profiles,
-            trusted_attesters: input.trusted_attesters,
-            name,
-        })
-    }
-
     /// Checks that the assembled config can actually start a server.
     ///
     /// Validation runs after every layer has been applied, so a command-line override can satisfy a
@@ -2398,21 +2291,8 @@ produce: use `EdDSA` or `ES256`"
         // under a profile that promises it is drawn (BUG-0488).
         self.validate_development_profile()?;
 
-        // Before anything that touches the filesystem: this is a mistake in the configuration's
-        // shape, and the message should name it rather than whichever file check fires first.
-        if let Some(tls) = self.public_tls.as_ref()
-            && !tls.allow().is_empty()
-            && tls.client_ca().is_none()
-        {
-            bail!(
-                "the public surface names peers it answers but demands no client certificate: an \
-                 allow list with no identity to check is a list nothing can satisfy — set \
-                 `public.tls.client_ca`, or remove `public.tls.allow`"
-            );
-        }
-
-        // The same kind of mistake: two statements about the public surface that contradict each
-        // other (WP-2.11).
+        // Before anything that touches the filesystem: two statements about the public surface
+        // that contradict each other (WP-2.11).
         if self.public_tls_terminated_upstream && self.public_tls.is_some() {
             bail!(
                 "`public.tls.terminated_upstream` says an ingress or a sidecar terminates TLS in \
@@ -2476,14 +2356,13 @@ produce: use `EdDSA` or `ES256`"
         self.validate_development()?;
         self.validate_shutdown()?;
         self.validate_pools()?;
-        self.validate_admin_advertised_url()?;
+        self.validate_admin_public_url()?;
         self.validate_host_identity()?;
         self.validate_admin_access()?;
         self.validate_listener_classes()?;
         self.validate_key_lifecycle()?;
         self.validate_custody()?;
         self.validate_storage_connection()?;
-        self.validate_realms()?;
         // Last of the rules: a configuration a specific rule refuses says that rule's reason first,
         // and the profile then judges what the remaining values amount to (WP-2.8).
         self.validate_assurance()?;
@@ -2698,7 +2577,6 @@ produce: use `EdDSA` or `ES256`"
                 ListenerClass::Host,
                 self.admin_tls.as_ref(),
                 false,
-                !self.admin_allow.is_empty(),
             ));
         }
         if self.telemetry_addr().is_some() {
@@ -2706,7 +2584,6 @@ produce: use `EdDSA` or `ES256`"
                 TELEMETRY_LISTENER,
                 ListenerClass::Telemetry,
                 self.telemetry_tls.as_ref(),
-                false,
                 false,
             ));
         }
@@ -2721,8 +2598,9 @@ produce: use `EdDSA` or `ES256`"
     /// also issues ordinary service certificates, is usually all of them.
     ///
     /// The surface is the Host listener (WP-2.5, owner decision of 2026-10-06): TLS is required,
-    /// and a client CA with it, unless the deployment is in development *and* the bind is a
-    /// loopback address — both, because either alone is a laptop convention that a cluster copies.
+    /// and mutual TLS with it, `client_auth: attestation`, unless the deployment is in development
+    /// *and* the bind is a loopback address — both, because either alone is a laptop convention
+    /// that a cluster copies.
     fn validate_admin_access(&self) -> Result<()> {
         let Some(address) = self.admin_addr() else {
             return Ok(());
@@ -2743,8 +2621,8 @@ produce: use `EdDSA` or `ES256`"
 
             bail!(
                 "the Host listener is bound to {address} and demands no client certificate: set \
-                 `admin.tls.client_ca`; only a loopback bind under `development_mode: true` may \
-                 serve it over plain TLS"
+                 `admin.tls.client_auth: attestation`; only a loopback bind under \
+                 `development_mode: true` may serve it over plain TLS"
             );
         }
 
@@ -2781,12 +2659,6 @@ produce: use `EdDSA` or `ES256`"
                 );
             }
         }
-        let mut pinned = BTreeSet::new();
-        for peer in &self.host_peers {
-            if !pinned.insert(peer.host_id()) {
-                bail!("`host.peers` pins the Host `{peer}` twice: one pin per Host");
-            }
-        }
         let mut named = BTreeSet::new();
         for coordinator in &self.host_coordinator_endpoints {
             if !named.insert(coordinator.host_id()) {
@@ -2796,14 +2668,6 @@ produce: use `EdDSA` or `ES256`"
                 );
             }
         }
-        if self.admin_peer_sessions == Some(PeerSessions::EndToEnd)
-            && !self.admin_tls.as_ref().is_some_and(TlsSettings::is_mutual)
-        {
-            bail!(
-                "`admin.peer_sessions` is `end_to_end` and the Host listener demands no client \
-                 certificate: peer sessions need `admin.tls.client_ca`"
-            );
-        }
         Ok(())
     }
 
@@ -2812,12 +2676,12 @@ produce: use `EdDSA` or `ES256`"
     /// what the Host's documents will name once it has an identity (WP-2.2). Reached over TLS,
     /// so `https`. Not required: behind mutual TLS nothing names the listener to a stranger yet,
     /// and a bind on every interface is advertised by whatever fronts it.
-    fn validate_admin_advertised_url(&self) -> Result<()> {
-        if let Some(url) = self.admin_advertised_url()
+    fn validate_admin_public_url(&self) -> Result<()> {
+        if let Some(url) = self.admin_public_url()
             && !url.starts_with("https://")
         {
             bail!(
-                "`admin.advertised_url` is `{url}`: the Host listener is reached over TLS, so it \
+                "`admin.public_url` is `{url}`: the Host listener is reached over TLS, so it \
                  is an https URL"
             );
         }
@@ -2827,7 +2691,7 @@ produce: use `EdDSA` or `ES256`"
 
     /// Refuses a client-facing URL that is not https, outside development.
     ///
-    /// An issuer — the server's, and each realm's — is a public identity: it is what a relying party
+    /// An issuer is a public identity: it is what a relying party
     /// is told to trust and fetches keys from, and RFC 8414 requires it to use `https`. A plaintext
     /// one is refused rather than warned about, because a downgraded issuer is invisible right up to
     /// the moment a token travels over it in the clear. `development_mode` is the single switch that
@@ -3149,10 +3013,8 @@ produce: use `EdDSA` or `ES256`"
         Ok(())
     }
 
-    /// The overlap rules a key lifecycle has to satisfy, for whoever owns it — the server or a realm.
-    ///
-    /// One place, so a realm's rotation is held to exactly the same arithmetic as the server's; both
-    /// mistakes here are silent for weeks and then break everything at once.
+    /// The overlap rules a key lifecycle has to satisfy: both mistakes here are silent for weeks and
+    /// then break everything at once.
     fn check_key_lifecycle(
         &self,
         publish_ahead: Duration,
@@ -3190,309 +3052,6 @@ produce: use `EdDSA` or `ES256`"
                  between. Publish it at least {horizon:?} ahead",
                 self.time_max_clock_skew
             );
-        }
-
-        Ok(())
-    }
-
-    /// Refuses a set of realms that cannot be told apart or safely mounted.
-    ///
-    /// A realm's name becomes a URL path segment and a directory on disk, so it is checked against
-    /// both roles at once: lowercase letters, digits and internal hyphens, nothing that could climb
-    /// out of the volume (`..`, a slash) or produce a surprising URL. And two realms with the same
-    /// name are refused rather than silently collapsed into one — which key would sign, which trail
-    /// would record, is not a question to answer by insertion order.
-    fn validate_realms(&self) -> Result<()> {
-        let mut seen = BTreeSet::new();
-
-        for realm in &self.realms {
-            let name = realm.name();
-
-            if !seen.insert(name.to_owned()) {
-                bail!(
-                    "two realms are named `{name}`: a realm name has to be unique, because it is what \
-                     decides whose keys sign and whose trail records"
-                );
-            }
-
-            let shaped = !name.is_empty()
-                && name.len() <= 40
-                && name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-                && !name.starts_with('-')
-                && !name.ends_with('-');
-
-            if !shaped {
-                bail!(
-                    "the realm name `{name}` is not usable: a name becomes a URL path and a directory, \
-                     so it must be 1 to 40 characters of lowercase letters, digits and internal \
-                     hyphens — nothing else"
-                );
-            }
-
-            // A realm's issuer is a public identity too — an explicit one it set for its own host,
-            // or one derived from the deployment's public URL — so it is held to the same https rule.
-            if let Some(issuer) = realm.issuer() {
-                self.require_public_https(issuer, &format!("issuer of the realm `{name}`"))?;
-            }
-
-            // Both of a realm's rings are held to the same overlap rules as the server's — an override
-            // does not buy an exemption from arithmetic that would strand its own signatures.
-            if realm.operations_keys_enabled {
-                self.check_key_lifecycle(
-                    realm.operations_keys_publish_ahead,
-                    realm.operations_keys_rotate_every,
-                    realm.operations_keys_retain,
-                    &format!("the operations ring of the realm `{name}`"),
-                )?;
-            }
-            if realm.token_keys_enabled {
-                self.check_key_lifecycle(
-                    realm.token_keys_publish_ahead,
-                    realm.token_keys_rotate_every,
-                    realm.token_keys_retain,
-                    &format!("the token ring of the realm `{name}`"),
-                )?;
-            }
-
-            // Pseudonymisation a realm turned on has to have somewhere to resolve its key from and a
-            // name to resolve — the same requirement the server has, checked per realm because a
-            // realm can enable it when the server did not.
-            if realm.audit_pseudonym_enabled {
-                if realm.secrets_provider == SecretProvider::None {
-                    bail!(
-                        "the realm `{name}` enables audit pseudonymisation but resolves secrets from \
-                         nowhere: give it a `secrets.provider`, or turn its pseudonymisation off"
-                    );
-                }
-
-                if realm.audit_pseudonym_key_ref.is_none() {
-                    bail!(
-                        "the realm `{name}` enables audit pseudonymisation but names no secret: set \
-                         `audit.pseudonym.key_ref`"
-                    );
-                }
-            }
-
-            self.validate_exchange_profiles(realm.exchange_profiles(), name)?;
-            self.validate_trusted_attesters(realm.trusted_attesters(), name)?;
-        }
-
-        Ok(())
-    }
-
-    /// Refuses attestation issuer metadata that cannot be published or used safely later.
-    fn validate_trusted_attesters(
-        &self,
-        attesters: &[TrustedAttesterConfig],
-        realm: &str,
-    ) -> Result<()> {
-        let mut seen = BTreeSet::new();
-
-        for attester in attesters {
-            let id = attester.id.trim();
-            if id.is_empty() {
-                bail!("the realm `{realm}` declares an attester with an empty id");
-            }
-            if !seen.insert(id.to_owned()) {
-                bail!("the realm `{realm}` declares the attester `{id}` twice");
-            }
-            if attester.issuer.trim().is_empty() {
-                bail!("the attester `{id}` in realm `{realm}` has an empty issuer");
-            }
-            if attester.jwks_uri.trim().is_empty() {
-                bail!("the attester `{id}` in realm `{realm}` has an empty jwks_uri");
-            }
-            self.require_public_https(
-                &attester.issuer,
-                &format!("issuer of attester `{id}` in realm `{realm}`"),
-            )?;
-            self.require_public_https(
-                &attester.jwks_uri,
-                &format!("jwks_uri of attester `{id}` in realm `{realm}`"),
-            )?;
-            if attester.proof_types.is_empty() {
-                bail!("the attester `{id}` in realm `{realm}` declares no proof types");
-            }
-            if !attester.proof_types.iter().any(|value| value == "sd-jwt") {
-                bail!(
-                    "the attester `{id}` in realm `{realm}` does not support Profile 0.2 proof type `sd-jwt`"
-                );
-            }
-            if attester.formats.is_empty() {
-                bail!("the attester `{id}` in realm `{realm}` declares no formats");
-            }
-            if !attester.formats.iter().any(|value| value == "sd-jwt") {
-                bail!(
-                    "the attester `{id}` in realm `{realm}` does not publish Profile 0.2 format `sd-jwt`"
-                );
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Refuses Exchange Profiles whose stated validation or mapping cannot be applied safely.
-    fn validate_exchange_profiles(
-        &self,
-        profiles: &[ExchangeProfileConfig],
-        realm: &str,
-    ) -> Result<()> {
-        let mut seen = BTreeSet::new();
-
-        for profile in profiles {
-            let id = profile.id.trim();
-            if id.is_empty() {
-                bail!("the realm `{realm}` declares an exchange profile with an empty id");
-            }
-            if !seen.insert(id.to_owned()) {
-                bail!("the realm `{realm}` declares the exchange profile `{id}` twice");
-            }
-
-            if profile.source.token_type != EXCHANGE_SOURCE_OAUTH_ACCESS_TOKEN {
-                bail!(
-                    "the exchange profile `{id}` in realm `{realm}` has unsupported source token \
-                     type `{}`; this build supports `{EXCHANGE_SOURCE_OAUTH_ACCESS_TOKEN}` for \
-                     initialization",
-                    profile.source.token_type
-                );
-            }
-            if profile.source.format != EXCHANGE_SOURCE_FORMAT_JWT {
-                bail!(
-                    "the exchange profile `{id}` in realm `{realm}` has unsupported source format \
-                     `{}`; this build supports `{EXCHANGE_SOURCE_FORMAT_JWT}`",
-                    profile.source.format
-                );
-            }
-            if profile.source.issuer.trim().is_empty() {
-                bail!("the exchange profile `{id}` in realm `{realm}` has an empty source issuer");
-            }
-            if profile.source.audience.trim().is_empty() {
-                bail!(
-                    "the exchange profile `{id}` in realm `{realm}` has an empty source audience"
-                );
-            }
-            if profile.source.validation.allowed_algorithms.is_empty() {
-                bail!(
-                    "the exchange profile `{id}` in realm `{realm}` declares no allowed source JWT \
-                     algorithms"
-                );
-            }
-            if !profile.source.validation.require_expiration {
-                bail!(
-                    "the exchange profile `{id}` in realm `{realm}` must require expiration on \
-                     incoming access tokens"
-                );
-            }
-            if profile
-                .source
-                .validation
-                .require_token_type
-                .as_deref()
-                .is_none_or(|value| value.trim().is_empty())
-            {
-                bail!(
-                    "the exchange profile `{id}` in realm `{realm}` must require an explicit source \
-                     JWT `typ`"
-                );
-            }
-
-            for (claim, mapping) in &profile.claims.identity_context {
-                let has_from = mapping
-                    .from
-                    .as_ref()
-                    .is_some_and(|value| !value.trim().is_empty());
-                let has_value = mapping
-                    .value
-                    .as_ref()
-                    .is_some_and(|value| !value.trim().is_empty());
-                if has_from == has_value {
-                    bail!(
-                        "the identity-context mapping `{claim}` in exchange profile `{id}` of realm \
-                         `{realm}` must declare exactly one of `from` or `value`"
-                    );
-                }
-            }
-
-            if profile
-                .claims
-                .scopes
-                .from
-                .as_deref()
-                .is_none_or(|value| value.is_empty())
-            {
-                bail!(
-                    "the exchange profile `{id}` in realm `{realm}` must map `claims.scopes.from`"
-                );
-            }
-            if profile.claims.scopes.value_type.as_deref() != Some("set") {
-                bail!(
-                    "the exchange profile `{id}` in realm `{realm}` must map `claims.scopes.type: set`"
-                );
-            }
-            if profile.privileges.source != "scopes" {
-                bail!(
-                    "the exchange profile `{id}` in realm `{realm}` has unsupported privileges source \
-                     `{}`; use `scopes`",
-                    profile.privileges.source
-                );
-            }
-            if profile.privileges.rules.is_empty() {
-                bail!("the exchange profile `{id}` in realm `{realm}` declares no privilege rules");
-            }
-
-            let mut priorities = BTreeSet::new();
-            let mut names = BTreeSet::new();
-            for rule in &profile.privileges.rules {
-                if rule.name.trim().is_empty() {
-                    bail!(
-                        "an exchange profile rule in `{id}` of realm `{realm}` has an empty name"
-                    );
-                }
-                if !names.insert(rule.name.as_str()) {
-                    bail!(
-                        "the exchange profile `{id}` in realm `{realm}` declares rule `{}` twice",
-                        rule.name
-                    );
-                }
-                if !priorities.insert(rule.priority) {
-                    bail!(
-                        "the exchange profile `{id}` in realm `{realm}` reuses priority {}; rules \
-                         with equal priority have unspecified order",
-                        rule.priority
-                    );
-                }
-                if rule.pattern.trim().is_empty() {
-                    bail!(
-                        "the exchange profile `{id}` in realm `{realm}` has an empty pattern for \
-                         rule `{}`",
-                        rule.name
-                    );
-                }
-                for (field, template) in [
-                    ("scope", &rule.emit.scope),
-                    ("operation", &rule.emit.operation),
-                    ("resource_type", &rule.emit.resource_type),
-                    ("resource_id", &rule.emit.resource_id),
-                ] {
-                    if template.trim().is_empty() {
-                        bail!(
-                            "the exchange profile `{id}` in realm `{realm}` emits an empty `{field}` \
-                             from rule `{}`",
-                            rule.name
-                        );
-                    }
-                }
-            }
-
-            if profile.on_unmatched_scope != EXCHANGE_ON_UNMATCHED_SCOPE_REJECT {
-                bail!(
-                    "the exchange profile `{id}` in realm `{realm}` has unsupported \
-                     on_unmatched_scope `{}`; use `{EXCHANGE_ON_UNMATCHED_SCOPE_REJECT}`",
-                    profile.on_unmatched_scope
-                );
-            }
         }
 
         Ok(())
@@ -3554,15 +3113,6 @@ produce: use `EdDSA` or `ES256`"
     /// can tell which of the two they are running.
     pub fn development_mode(&self) -> bool {
         self.development_mode
-    }
-
-    /// Returns the peers the administrative surface answers, in the order they were listed.
-    ///
-    /// Empty is a real answer and not a missing one: it means nobody is on the list, which
-    /// [`Config::validate`] refuses outside development because mutual TLS on its own authorises
-    /// every client the authority ever signed.
-    pub fn admin_allow(&self) -> &[AllowedPeer] {
-        &self.admin_allow
     }
 
     /// Returns whether the public surface says which build it is.
@@ -3658,8 +3208,8 @@ produce: use `EdDSA` or `ES256`"
     ///
     /// A trailing slash is trimmed: every caller appends a path, and `…//metrics` is not the
     /// address anybody meant.
-    pub fn telemetry_advertised_url(&self) -> Option<&str> {
-        self.telemetry_advertised_url
+    pub fn telemetry_public_url(&self) -> Option<&str> {
+        self.telemetry_public_url
             .as_deref()
             .map(str::trim)
             .filter(|url| !url.is_empty())
@@ -3697,67 +3247,41 @@ produce: use `EdDSA` or `ES256`"
         self.host_identity_witness_file.as_deref()
     }
 
-    /// The peer Hosts this one opens sessions with, pinned by their first fingerprint (WP-2.3).
-    pub fn host_peers(&self) -> &[PinnedPeer] {
-        &self.host_peers
-    }
-
     /// Where this Host reaches each of its coordinators besides the address its memberships
     /// name (WP-28.7).
     pub fn host_coordinator_endpoints(&self) -> &[CoordinatorEndpoints] {
         &self.host_coordinator_endpoints
     }
 
-    /// Whether the Host listener serves peer sessions, as stated or by default: `end_to_end` on
-    /// a mutual-TLS listener, `disabled` otherwise (WP-2.3).
-    pub fn admin_peer_sessions(&self) -> PeerSessions {
-        self.admin_peer_sessions.unwrap_or_else(|| {
-            if self.admin_tls.as_ref().is_some_and(TlsSettings::is_mutual) {
-                PeerSessions::EndToEnd
-            } else {
-                PeerSessions::Disabled
-            }
-        })
-    }
-
-    /// What discovery says about peer sessions: served only on a Host listener with mutual TLS
-    /// whose deployment states its connections end to end, and then on TLS 1.3 only (WP-2.3).
+    /// What discovery says about peer sessions: served by the Peer API's own listener, `peer.addr`,
+    /// whenever one is configured, whatever the Operations API is (`req1-iam-community.md` APIs).
+    /// That listener runs mutual TLS 1.3 with the caller's attestation by construction, and the
+    /// PeerChannel still requires a client certificate and a TLS 1.3 channel binding on each
+    /// connection.
     pub fn peer_sessions(&self) -> PeerSessionsReport {
-        let refused = |reason| PeerSessionsReport {
-            served: false,
-            reason: Some(reason),
-        };
-        let Some(tls) = self.admin_addr().and(self.admin_tls.as_ref()) else {
-            return refused(PeerSessionsReport::NO_LISTENER);
-        };
-        if self.admin_peer_sessions() == PeerSessions::Disabled {
-            return refused(PeerSessionsReport::DISABLED);
+        match self.peer_addr() {
+            Some(_) => PeerSessionsReport {
+                served: true,
+                reason: None,
+            },
+            None => PeerSessionsReport {
+                served: false,
+                reason: Some(PeerSessionsReport::NO_LISTENER),
+            },
         }
-        if !tls.is_mutual() {
-            return refused(PeerSessionsReport::NO_CLIENT_CERTIFICATE);
-        }
-        PeerSessionsReport {
-            served: true,
-            reason: (tls.min_version() < crate::tls::TlsVersion::V1_3)
-                .then_some(PeerSessionsReport::TLS_1_2_REFUSED),
-        }
-    }
-
-    /// The join a Data Plane Host makes by itself at start, when configured (TD-5).
-    pub fn host_join(&self) -> Option<&HostJoin> {
-        self.host_join.as_ref()
     }
 
     /// Where the Host listener is reached from outside, trimmed of a trailing slash, when stated.
-    pub fn admin_advertised_url(&self) -> Option<&str> {
-        self.admin_advertised_url
+    pub fn admin_public_url(&self) -> Option<&str> {
+        self.admin_public_url
             .as_deref()
             .map(str::trim)
             .filter(|url| !url.is_empty())
             .map(|url| url.trim_end_matches('/'))
     }
 
-    /// Whether the Host listener may serve plain TLS, without a client CA: only a loopback bind
+    /// Whether the Host listener may serve plain TLS, demanding no client certificate: only a
+    /// loopback bind
     /// under `development_mode` (owner decision, 2026-10-06). The listener re-checks this where
     /// it binds, so a composition that skipped validation decides the same.
     pub fn admin_plain_tls_allowed(&self) -> bool {
@@ -3867,19 +3391,13 @@ produce: use `EdDSA` or `ES256`"
         if self.terminated_upstream_declared() {
             in_force.push(Relaxation::TlsTerminatedUpstream);
         }
-        // Every ring this build can configure: the operations ring, the two Plane signing rings,
-        // and each realm's token and operations rings (a realm's token ring is on by default).
-        let realm_rings = self
-            .realms
-            .iter()
-            .any(|realm| realm.token_keys_enabled || realm.operations_keys_enabled);
-        // A Host ring under the `development` custody, or a realm's ring, which keeps its keys
-        // in plaintext files (WP-3.2).
+        // A Host ring under the `development` custody, which keeps its keys in plaintext files
+        // (WP-3.2).
         let plaintext_ring = self
             .keys_custodies()
             .iter()
             .any(|(_, custody)| *custody == KeyCustody::Development);
-        if plaintext_ring || realm_rings {
+        if plaintext_ring {
             in_force.push(Relaxation::CustodyPlaintext);
         }
         // The Data Plane's evaluation interfaces over gRPC (WP-7.5b, IFACE-06): served with the
@@ -3962,6 +3480,108 @@ produce: use `EdDSA` or `ES256`"
         self.time_max_clock_skew
     }
 
+    /// The Platform Plane every space of this Host reads, when `platform` names one (target).
+    pub fn platform(&self) -> Option<&crate::platform::Platform> {
+        self.platform.as_ref()
+    }
+
+    /// How often the Host reads the Platform Plane's document again. Never zero.
+    pub fn platform_refresh(&self) -> Duration {
+        self.platform_refresh
+    }
+
+    /// The Host's own attestation, when `attestation` states one (target).
+    pub fn attestation(&self) -> Option<&crate::attestation::Attestation> {
+        self.attestation.as_ref()
+    }
+
+    /// Where the Host's Peer API binds, when stated (target).
+    pub fn peer_addr(&self) -> Option<&str> {
+        self.peer_addr.as_deref()
+    }
+
+    /// Where the Peer API is reached from outside: the public URL, else `https://` and the
+    /// bound address; `None` without a Peer API.
+    pub fn peer_public_url(&self) -> Option<String> {
+        let addr = self.peer_addr()?;
+        Some(
+            self.peer_public_url
+                .as_deref()
+                .map(|url| url.trim_end_matches('/').to_owned())
+                .unwrap_or_else(|| format!("https://{addr}")),
+        )
+    }
+
+    /// How often a Plane reads the status lists and the keys. Never zero.
+    pub fn revocation_refresh(&self) -> Duration {
+        self.revocation_refresh
+    }
+
+    /// How old the status lists may grow before the Plane runs degraded. Above the refresh.
+    pub fn revocation_max_staleness(&self) -> Duration {
+        self.revocation_max_staleness
+    }
+
+    /// How long a replica's DPoP nonce lives. Never zero.
+    pub fn dpop_nonce_lifetime(&self) -> Duration {
+        self.dpop_nonce_lifetime
+    }
+
+    /// How many DPoP `jti` a replica remembers at most. Never zero.
+    pub fn dpop_jti_cache(&self) -> u32 {
+        self.dpop_jti_cache
+    }
+
+    /// How many of those one principal may hold. At most the cache.
+    pub fn dpop_jti_per_principal(&self) -> u32 {
+        self.dpop_jti_per_principal
+    }
+
+    /// How long a fence waits for a replica's acknowledgement before the replica is listed.
+    pub fn tenants_fence_ack_timeout(&self) -> Duration {
+        self.tenants_fence_ack_timeout
+    }
+
+    /// How often a Host ships to its Audit Plane, a batch or a heartbeat.
+    pub fn audit_ship_interval(&self) -> Duration {
+        self.audit_ship_interval
+    }
+
+    /// How often a Host seals a checkpoint of each trail.
+    pub fn audit_checkpoint_interval(&self) -> Duration {
+        self.audit_checkpoint_interval
+    }
+
+    /// How long an Audit Plane hears nothing from a Host before it is `dead`.
+    pub fn audit_host_dead_after(&self) -> Duration {
+        self.audit_host_dead_after
+    }
+
+    /// How long an Audit Plane keeps a quarantined batch whole.
+    pub fn audit_quarantine_retention(&self) -> Duration {
+        self.audit_quarantine_retention
+    }
+
+    /// The quarantine one Host may fill, in bytes. At most the whole quarantine.
+    pub fn audit_quarantine_host_quota(&self) -> u64 {
+        self.audit_quarantine_host_quota
+    }
+
+    /// The whole quarantine, in bytes.
+    pub fn audit_quarantine_quota(&self) -> u64 {
+        self.audit_quarantine_quota
+    }
+
+    /// How often a Host reports to its Inventory Plane, a report or a heartbeat.
+    pub fn inventory_report_interval(&self) -> Duration {
+        self.inventory_report_interval
+    }
+
+    /// How long an Inventory Plane hears nothing from a Host before it is `dead`.
+    pub fn inventory_host_dead_after(&self) -> Duration {
+        self.inventory_host_dead_after
+    }
+
     /// Returns the coordinator's appraisal policy: for each control, the least evidence class
     /// that satisfies it (WP-4.2). Empty unless configured: then no task requiring a control is
     /// approvable.
@@ -4022,6 +3642,21 @@ produce: use `EdDSA` or `ES256`"
         &self.planes
     }
 
+    /// This configuration, the Planes of the kind `plane` given each its own configuration, one
+    /// per entry of the kind's section when it is a list.
+    pub fn with_plane_instances(mut self, plane: &'static str, instances: Vec<Config>) -> Self {
+        self.plane_instances.insert(plane, instances);
+
+        self
+    }
+
+    /// The configuration of each Plane of the kind `plane`, one per entry of its section when the
+    /// section is a list; empty when it is a mapping or absent, the process's configuration then
+    /// being the Plane's.
+    pub fn plane_instances(&self, plane: &str) -> &[Config] {
+        self.plane_instances.get(plane).map_or(&[], Vec::as_slice)
+    }
+
     /// The registered plane named `id`, or `None` when this process registered none by that name.
     pub fn plane(&self, id: &str) -> Option<&crate::planes::discovery::PlaneDescriptor> {
         self.planes.iter().find(|plane| plane.id().as_str() == id)
@@ -4049,12 +3684,8 @@ produce: use `EdDSA` or `ES256`"
         &self.secrets_env_prefix
     }
 
-    /// The coordinator root, when this Host coordinates zones (WP-3.3).
-    pub fn secrets_coordinator_root_ref(&self) -> Option<&SecretRef> {
-        self.secrets_coordinator_root_ref.as_ref()
-    }
-
-    /// The version of the zone keys this Host derives or uses, `vN` (WP-3.3).
+    /// The version of the zone keys this Host derives or uses, `vN` (WP-3.3): each Control Plane's
+    /// space mints a zone root per tenant at it, the first time a key of that tenant is asked.
     pub fn secrets_zone_key_version(&self) -> &str {
         &self.secrets_zone_key_version
     }
@@ -4090,15 +3721,6 @@ produce: use `EdDSA` or `ES256`"
         self.audit_destination
     }
 
-    /// Returns the directory the file sink writes to, resolved against the volume.
-    pub fn audit_directory(&self) -> PathBuf {
-        self.resolve(
-            self.audit_directory
-                .as_deref()
-                .unwrap_or(DEFAULT_AUDIT_SUBDIRECTORY),
-        )
-    }
-
     /// Returns how long a sealed day of `access` and `operations` audit records is kept.
     pub fn audit_retention(&self) -> Duration {
         self.audit_retention
@@ -4109,10 +3731,11 @@ produce: use `EdDSA` or `ES256`"
         self.audit_retention_security
     }
 
-    /// Returns how long a checkpoint may wait for a coordinator's acknowledgement before the Host
-    /// is `degraded: audit_egress`, from `production` up (WP-5.9).
-    pub fn audit_checkpoints_max_lag(&self) -> Duration {
-        self.audit_checkpoints_max_lag
+    /// Returns how far the Host's trails may stand behind its Audit Plane, the oldest record or
+    /// seal not acknowledged and the silence since the last acknowledgement, before the Host is
+    /// `degraded: audit_shipping`, from `production` up.
+    pub fn audit_ship_max_lag(&self) -> Duration {
+        self.audit_ship_max_lag
     }
 
     /// Returns how long a read cursor is valid after it is issued (WP-5.5).
@@ -4245,11 +3868,6 @@ produce: use `EdDSA` or `ES256`"
         }
     }
 
-    /// Where the durable local record lives, under the working directory.
-    pub fn log_spool_directory(&self) -> &str {
-        &self.log_spool_directory
-    }
-
     /// How many bytes of decision records the spool may hold.
     pub fn log_spool_bytes(&self) -> u64 {
         self.log_spool_bytes
@@ -4265,35 +3883,9 @@ produce: use `EdDSA` or `ES256`"
         self.event_store_enabled
     }
 
-    /// Where the event store keeps what it receives.
-    pub fn event_store_directory(&self) -> PathBuf {
-        self.working_dir().join(&self.event_store_directory)
-    }
-
-    /// Whether the control plane's event store is where it is by default, not where the
-    /// configuration put it.
-    pub fn event_store_directory_is_default(&self) -> bool {
-        self.event_store_directory == DEFAULT_EVENT_STORE_DIRECTORY
-    }
-
-    /// How long a tenant's events are kept before sealed segments are dropped.
-    pub fn event_store_retention(&self) -> Duration {
-        self.event_store_retention
-    }
-
-    /// Where this plane keeps its event journals: `<volume>/data/events` unless told otherwise.
-    pub fn events_directory(&self) -> PathBuf {
-        self.working_dir().join(&self.events_directory)
-    }
-
     /// The bound on one ledger's event records.
     pub fn events_max_bytes(&self) -> u64 {
         self.events_max_bytes
-    }
-
-    /// When a journal segment is closed and a new one started.
-    pub fn events_segment_bytes(&self) -> u64 {
-        self.events_segment_bytes
     }
 
     /// The largest single event record a journal accepts.
@@ -4548,16 +4140,6 @@ produce: use `EdDSA` or `ES256`"
     /// Whether this plane receives and keeps decision records.
     pub fn decision_store_enabled(&self) -> bool {
         self.decision_store_enabled
-    }
-
-    /// Where it keeps them, under the working directory.
-    pub fn decision_store_directory(&self) -> &str {
-        &self.decision_store_directory
-    }
-
-    /// How long it keeps them.
-    pub fn decision_store_retention(&self) -> Duration {
-        self.decision_store_retention
     }
 
     /// The published key sets of the producers this plane accepts records from, each bound to
@@ -4822,39 +4404,12 @@ produce: use `EdDSA` or `ES256`"
     /// secrets, its state. A volume laid out by *duty* stays readable when a deployment adds a
     /// second plane to it, which is exactly when a flat root stops being readable.
     ///
-    /// ```text
-    /// <volume>/data/zones/<zone>/<ledger>/    the ledgers          (control plane)
-    /// <volume>/data/mirrors/<zone>/<ledger>/  verified copies      (data plane)
-    /// <volume>/data/decisions/store/          the decision log     (control plane)
-    /// <volume>/data/decisions/spool/          records not yet shipped (data plane)
-    /// ```
+    /// No Plane keeps a store here: the Control Plane's catalog, ledgers and the indexes of what it
+    /// received, the Data Plane's mirrors and zone key witnesses, and the runs each Plane's Host
+    /// produces and consumes are in each Plane's space, `spaces/<plane_id>/`, which the Host's
+    /// registry names.
     pub fn data_directory(&self) -> PathBuf {
         self.working_dir().join("data")
-    }
-
-    /// Returns where the catalog of zones — and inside them, the ledgers' git-like stores — lives:
-    /// `<volume>/data/zones`. One expression, used by everything that touches that layout, so the
-    /// catalog and the object store can never disagree about where a ledger is.
-    pub fn zones_directory(&self) -> PathBuf {
-        self.data_directory().join("zones")
-    }
-
-    /// Returns where a data plane keeps its verified copies of ledgers:
-    /// `<volume>/data/mirrors`.
-    ///
-    /// Beside `zones` rather than at the root, and the reason is the same one: a mirror **is** a
-    /// ledger — the same objects, the same refs, verified before the checkpoint moved — so an
-    /// operator who has seen one has seen both. The all-in-one holds the two side by side and the
-    /// symmetry is the point.
-    pub fn mirrors_directory(&self) -> PathBuf {
-        self.data_directory().join("mirrors")
-    }
-
-    /// Returns where the **operations** ring lives — the ring that seals the audit trail:
-    /// `<keys>/operations`. Its own directory beside the plane rings, so the three rings this
-    /// server rotates are three sibling folders and nothing lives ambiguously at the root.
-    pub fn operations_keys_directory(&self) -> PathBuf {
-        self.keys_directory().join("operations")
     }
 
     /// Reports whether the control plane composes its signing ring — the ring that signs what the
@@ -4864,79 +4419,11 @@ produce: use `EdDSA` or `ES256`"
         self.control_keys_enabled.unwrap_or(self.keys_enabled)
     }
 
-    /// Returns where the control plane's signing ring lives: `<volume>/keys/control` unless said
-    /// otherwise. Deliberately not the operations ring that seals the audit trail: different duty,
-    /// different rotation, different blast radius when compromised.
-    pub fn control_signing_keys_directory(&self) -> PathBuf {
-        match &self.control_keys_directory {
-            Some(directory) => self.resolve(directory),
-            None => self.keys_directory().join("control"),
-        }
-    }
-
     /// Reports whether the data plane composes its signing ring — the ring that will sign the
     /// decision responses it returns. Absent an explicit choice it follows `keys.enabled`, like
     /// the control plane's: the signing rings are part of the model on every plane.
     pub fn data_signing_keys_enabled(&self) -> bool {
         self.data_keys_enabled.unwrap_or(self.keys_enabled)
-    }
-
-    /// Returns where the data plane's signing ring lives: `<volume>/keys/data` unless said otherwise.
-    pub fn data_signing_keys_directory(&self) -> PathBuf {
-        match &self.data_keys_directory {
-            Some(directory) => self.resolve(directory),
-            None => self.keys_directory().join("data"),
-        }
-    }
-
-    /// Returns the directory the key ring lives in, resolved against the volume.
-    pub fn keys_directory(&self) -> PathBuf {
-        self.resolve(
-            self.keys_directory
-                .as_deref()
-                .unwrap_or(DEFAULT_KEYS_SUBDIRECTORY),
-        )
-    }
-
-    /// Returns the realms this deployment hosts, in a stable order.
-    ///
-    /// Empty is the ordinary single-issuer deployment: a server that hosts no separate realm and
-    /// serves everything under its own root. Adding realms is additive.
-    pub fn realms(&self) -> &[RealmConfig] {
-        &self.realms
-    }
-
-    /// Returns where `realm`'s operations key ring lives: `<volume>/realms/<name>/operations/keys`.
-    ///
-    /// The ring that signs *this realm's* trail — an internal duty, like the server's own, so it sits
-    /// under `operations/` beside the trail it seals and never appears on the public key set. The keys
-    /// a realm signs *tokens* with are a different ring at [`Config::realm_token_keys_directory`].
-    ///
-    /// The convention is here, in one place, so the service that rotates a realm's keys and the sink
-    /// that seals with them cannot disagree about where they are.
-    pub fn realm_keys_directory(&self, realm: &str) -> PathBuf {
-        self.resolve(format!("realms/{realm}/operations/keys"))
-    }
-
-    /// Returns where `realm`'s token-signing key ring lives: `<volume>/realms/<name>/keys`.
-    ///
-    /// A realm's reason to exist: the keys it signs the tokens it issues with, published at its
-    /// `jwks_uri` for relying parties. Kept at the realm's top level — for a realm, *these* are "its
-    /// keys" — and separate from the operations ring, because a token key and an audit-sealing key
-    /// need opposite lifetimes. Reserved: nothing writes here until token issuance exists.
-    pub fn realm_token_keys_directory(&self, realm: &str) -> PathBuf {
-        self.resolve(format!("realms/{realm}/keys"))
-    }
-
-    /// Returns where `realm`'s audit trail lives: `<volume>/realms/<name>/operations/audit`.
-    pub fn realm_audit_directory(&self, realm: &str) -> PathBuf {
-        self.resolve(format!("realms/{realm}/operations/audit"))
-    }
-
-    /// Returns where `realm`'s secret material is resolved from:
-    /// `<volume>/realms/<name>/operations/secrets`.
-    pub fn realm_secrets_directory(&self, realm: &str) -> PathBuf {
-        self.resolve(format!("realms/{realm}/operations/secrets"))
     }
 
     /// Returns how long a new key is published before it starts signing.
@@ -5101,6 +4588,24 @@ produce: use `EdDSA` or `ES256`"
             .collect()
     }
 
+    /// The value in force of one setting of the Host's `attestation`.
+    fn attestation_setting(&self, key: &str) -> Option<String> {
+        use crate::attestation::Attestation;
+        let path = |path: &Path| Some(path.display().to_string());
+        match (self.attestation.as_ref()?, key) {
+            (Attestation::Files { cert, .. }, SETTING_ATTESTATION_CERT) => path(cert),
+            (Attestation::Files { key, .. }, SETTING_ATTESTATION_KEY) => Some(key.to_string()),
+            (Attestation::Files { chain, .. }, SETTING_ATTESTATION_CHAIN) => {
+                chain.as_deref().and_then(path)
+            }
+            (Attestation::Spiffe { socket, .. }, SETTING_ATTESTATION_SPIFFE_SOCKET) => {
+                Some(socket.clone())
+            }
+            (Attestation::Spiffe { id, .. }, SETTING_ATTESTATION_SPIFFE_ID) => Some(id.clone()),
+            _ => None,
+        }
+    }
+
     /// The value in force of core setting `key`, rendered as a configuration writes it.
     fn setting_in_force(&self, key: &str) -> Option<String> {
         fn b(value: bool) -> Option<String> {
@@ -5142,39 +4647,20 @@ produce: use `EdDSA` or `ES256`"
             SETTING_PUBLIC_GRPC_ENABLED => b(self.public_grpc_enabled),
             SETTING_PUBLIC_GRPC_ADDR => self.public_grpc_addr.clone(),
             SETTING_TELEMETRY_ADDR => self.telemetry_addr.clone(),
-            SETTING_TELEMETRY_ADVERTISED_URL => self.telemetry_advertised_url.clone(),
+            SETTING_TELEMETRY_PUBLIC_URL => self.telemetry_public_url.clone(),
             SETTING_ADMIN_ADDR => self.admin_addr.clone(),
-            SETTING_ADMIN_ADVERTISED_URL => self.admin_advertised_url.clone(),
-            SETTING_HOST_JOIN_INVITATION_FILE => self.host_join.as_ref().and_then(|join| {
-                lines(
-                    join.invitation_files
-                        .iter()
-                        .map(|file| file.display().to_string()),
-                )
-            }),
-            SETTING_HOST_JOIN_PIN_FINGERPRINT => self
-                .host_join
-                .as_ref()
-                .map(|join| join.pin_fingerprint.clone()),
-            SETTING_HOST_JOIN_NAME => self.host_join.as_ref().and_then(|join| join.name.clone()),
-            SETTING_HOST_JOIN_GROUPS => self
-                .host_join
-                .as_ref()
-                .and_then(|join| lines(join.groups.iter().cloned())),
+            SETTING_ADMIN_PUBLIC_URL => self.admin_public_url.clone(),
             SETTING_HOST_IDENTITY_SUITE => self.host_identity_suite.clone(),
             SETTING_HOST_IDENTITY_WITNESS => self.host_identity_witness.clone(),
             SETTING_HOST_IDENTITY_WITNESS_FILE => self
                 .host_identity_witness_file
                 .as_ref()
                 .map(|path| path.display().to_string()),
-            SETTING_HOST_PEERS => lines(self.host_peers.iter().map(ToString::to_string)),
             SETTING_HOST_COORDINATOR_ENDPOINTS => lines(
                 self.host_coordinator_endpoints
                     .iter()
                     .map(ToString::to_string),
             ),
-            SETTING_ADMIN_PEER_SESSIONS => Some(self.admin_peer_sessions().as_str().to_owned()),
-            SETTING_ADMIN_ALLOW => lines(self.admin_allow.iter().map(ToString::to_string)),
             SETTING_PUBLIC_DISCLOSE_BUILD => b(self.disclose_build),
             SETTING_PUBLIC_TLS_TERMINATED_UPSTREAM => b(self.public_tls_terminated_upstream),
             SETTING_PUBLIC_TRUSTED_PROXIES => (!self.public_trusted_proxies.is_empty())
@@ -5190,27 +4676,15 @@ produce: use `EdDSA` or `ES256`"
                 .public_tls
                 .as_ref()
                 .map(|tls| tls.key().display().to_string()),
-            SETTING_PUBLIC_TLS_CLIENT_CA => self
-                .public_tls
-                .as_ref()
-                .and_then(|tls| tls.client_ca().map(|p| p.display().to_string())),
             SETTING_PUBLIC_TLS_CLIENT_AUTH => self
                 .public_tls
                 .as_ref()
                 .filter(|tls| tls.is_mutual())
                 .map(|tls| tls.client_auth().as_str().to_owned()),
-            SETTING_PUBLIC_TLS_CRL => self
-                .public_tls
-                .as_ref()
-                .and_then(|tls| tls.crl().map(|p| p.display().to_string())),
             SETTING_PUBLIC_TLS_MIN_VERSION => self
                 .public_tls
                 .as_ref()
                 .map(|tls| tls.min_version().as_str().to_owned()),
-            SETTING_PUBLIC_TLS_ALLOW => self
-                .public_tls
-                .as_ref()
-                .and_then(|tls| lines(tls.allow().iter().map(ToString::to_string))),
             SETTING_ADMIN_TLS_CERT => self
                 .admin_tls
                 .as_ref()
@@ -5219,19 +4693,11 @@ produce: use `EdDSA` or `ES256`"
                 .admin_tls
                 .as_ref()
                 .map(|tls| tls.key().display().to_string()),
-            SETTING_ADMIN_TLS_CLIENT_CA => self
-                .admin_tls
-                .as_ref()
-                .and_then(|tls| tls.client_ca().map(|p| p.display().to_string())),
             SETTING_ADMIN_TLS_CLIENT_AUTH => self
                 .admin_tls
                 .as_ref()
                 .filter(|tls| tls.is_mutual())
                 .map(|tls| tls.client_auth().as_str().to_owned()),
-            SETTING_ADMIN_TLS_CRL => self
-                .admin_tls
-                .as_ref()
-                .and_then(|tls| tls.crl().map(|p| p.display().to_string())),
             SETTING_ADMIN_TLS_MIN_VERSION => self
                 .admin_tls
                 .as_ref()
@@ -5271,6 +4737,37 @@ produce: use `EdDSA` or `ES256`"
             SETTING_SHUTDOWN_DEREGISTER_DELAY => d(self.shutdown_deregister_delay),
             SETTING_SHUTDOWN_RECOVER_DRAIN => Some(self.shutdown_recover_drain.to_string()),
             SETTING_TIME_MAX_CLOCK_SKEW => d(self.time_max_clock_skew),
+            SETTING_PLATFORM_URL => self.platform.as_ref().map(|held| held.url().to_owned()),
+            SETTING_PLATFORM_IDENTIFIER => self
+                .platform
+                .as_ref()
+                .map(|held| held.identifier().to_string()),
+            SETTING_PLATFORM_ANCHOR => self
+                .platform
+                .as_ref()
+                .map(|held| held.anchor().display().to_string()),
+            SETTING_PLATFORM_REFRESH => d(self.platform_refresh),
+            SETTING_ATTESTATION_CERT
+            | SETTING_ATTESTATION_KEY
+            | SETTING_ATTESTATION_CHAIN
+            | SETTING_ATTESTATION_SPIFFE_SOCKET
+            | SETTING_ATTESTATION_SPIFFE_ID => self.attestation_setting(key),
+            SETTING_PEER_ADDR => self.peer_addr.clone(),
+            SETTING_PEER_PUBLIC_URL => self.peer_public_url.clone(),
+            SETTING_REVOCATION_REFRESH => d(self.revocation_refresh),
+            SETTING_REVOCATION_MAX_STALENESS => d(self.revocation_max_staleness),
+            SETTING_DPOP_NONCE_LIFETIME => d(self.dpop_nonce_lifetime),
+            SETTING_DPOP_JTI_CACHE => n(self.dpop_jti_cache),
+            SETTING_DPOP_JTI_PER_PRINCIPAL => n(self.dpop_jti_per_principal),
+            SETTING_TENANTS_FENCE_ACK_TIMEOUT => d(self.tenants_fence_ack_timeout),
+            SETTING_AUDIT_SHIP_INTERVAL => d(self.audit_ship_interval),
+            SETTING_AUDIT_CHECKPOINT_INTERVAL => d(self.audit_checkpoint_interval),
+            SETTING_AUDIT_HOST_DEAD_AFTER => d(self.audit_host_dead_after),
+            SETTING_AUDIT_QUARANTINE_RETENTION => d(self.audit_quarantine_retention),
+            SETTING_AUDIT_QUARANTINE_HOST_QUOTA => n(self.audit_quarantine_host_quota),
+            SETTING_AUDIT_QUARANTINE_QUOTA => n(self.audit_quarantine_quota),
+            SETTING_INVENTORY_REPORT_INTERVAL => d(self.inventory_report_interval),
+            SETTING_INVENTORY_HOST_DEAD_AFTER => d(self.inventory_host_dead_after),
             SETTING_ASSURANCE_PROFILE => Some(self.assurance_profile.as_str().to_owned()),
             SETTING_ASSURANCE_ADDED_CONTROLS => {
                 list(self.assurance_added.iter().map(ToString::to_string))
@@ -5284,10 +4781,6 @@ produce: use `EdDSA` or `ES256`"
             SETTING_SECRETS_PROVIDER => Some(self.secrets_provider.as_str().to_owned()),
             SETTING_SECRETS_DIRECTORY => Some(self.secrets_directory().display().to_string()),
             SETTING_SECRETS_ENV_PREFIX => Some(self.secrets_env_prefix.clone()),
-            SETTING_SECRETS_COORDINATOR_ROOT_REF => self
-                .secrets_coordinator_root_ref
-                .as_ref()
-                .map(|reference| reference.name().to_owned()),
             SETTING_SECRETS_ZONE_KEY_VERSION => Some(self.secrets_zone_key_version.clone()),
             SETTING_AUDIT_PSEUDONYM_ENABLED => b(self.audit_pseudonym_enabled),
             SETTING_AUDIT_PSEUDONYM_KEY_REF => self
@@ -5296,10 +4789,9 @@ produce: use `EdDSA` or `ES256`"
                 .map(|r| r.name().to_owned()),
             SETTING_AUDIT_PSEUDONYM_KEY_VERSION => Some(self.audit_pseudonym_key_version.clone()),
             SETTING_AUDIT_SINK => Some(self.audit_destination.as_str().to_owned()),
-            SETTING_AUDIT_DIRECTORY => Some(self.audit_directory().display().to_string()),
             SETTING_AUDIT_RETENTION => d(self.audit_retention),
             SETTING_AUDIT_RETENTION_SECURITY => self.audit_retention_security.and_then(d),
-            SETTING_AUDIT_CHECKPOINTS_MAX_LAG => d(self.audit_checkpoints_max_lag),
+            SETTING_AUDIT_SHIP_MAX_LAG => d(self.audit_ship_max_lag),
             SETTING_STREAM_CURSOR_TTL => d(self.stream_cursor_ttl),
             SETTING_DUAL_CONTROL_APPROVAL_TTL => d(self.dual_control_approval_ttl),
             SETTING_STREAM_ACKNOWLEDGED_RETENTION => d(self.stream_acknowledged_retention),
@@ -5391,7 +4883,6 @@ produce: use `EdDSA` or `ES256`"
             SETTING_EVALUATION_QUEUE => n(self.evaluation_queue),
             SETTING_LOG_ENABLED => b(self.log_enabled),
             SETTING_LOG_MODE => Some(self.log_mode().as_str().to_owned()),
-            SETTING_LOG_SPOOL_DIRECTORY => Some(self.log_spool_directory.clone()),
             SETTING_LOG_SPOOL_BYTES => n(self.log_spool_bytes),
             SETTING_LOG_SPOOL_AGE => d(self.log_spool_age),
             SETTING_LOG_ON_FULL => Some("closed".to_owned()),
@@ -5400,9 +4891,7 @@ produce: use `EdDSA` or `ES256`"
             SETTING_RESPONSE_SIGNING_VALIDITY => d(self.response_signing_validity),
             SETTING_RESPONSE_SIGNING_CLOCK_SKEW => d(self.response_signing_clock_skew),
             SETTING_EVENTS_ENABLED => b(self.events_enabled),
-            SETTING_EVENTS_DIRECTORY => Some(self.events_directory().display().to_string()),
             SETTING_EVENTS_MAX_BYTES => n(self.events_max_bytes),
-            SETTING_EVENTS_SEGMENT_BYTES => n(self.events_segment_bytes),
             SETTING_EVENTS_MAX_RECORD_BYTES => n(self.events_max_record_bytes),
             SETTING_EVENTS_RETENTION_MINIMUM => d(self.events_retention_minimum),
             SETTING_EVENTS_ALLOWED_LATENESS => d(self.events_allowed_lateness),
@@ -5420,23 +4909,10 @@ produce: use `EdDSA` or `ES256`"
             SETTING_EVENTS_PULL_MAX_STALENESS => d(self.events_pull_max_staleness),
             SETTING_EXPERIMENTAL_DOGWOOD => b(self.experimental_dogwood()),
             SETTING_DECISION_STORE_ENABLED => b(self.decision_store_enabled),
-            SETTING_DECISION_STORE_DIRECTORY => Some(self.decision_store_directory.clone()),
-            SETTING_DECISION_STORE_RETENTION => d(self.decision_store_retention),
             SETTING_EVENT_STORE_ENABLED => b(self.event_store_enabled),
-            SETTING_EVENT_STORE_DIRECTORY => {
-                Some(self.event_store_directory().display().to_string())
-            }
-            SETTING_EVENT_STORE_RETENTION => d(self.event_store_retention),
             SETTING_KEYS_ENABLED => b(self.keys_enabled),
-            SETTING_KEYS_DIRECTORY => Some(self.keys_directory().display().to_string()),
             SETTING_CONTROL_KEYS_ENABLED => b(self.control_signing_keys_enabled()),
-            SETTING_CONTROL_KEYS_DIRECTORY => {
-                Some(self.control_signing_keys_directory().display().to_string())
-            }
             SETTING_DATA_KEYS_ENABLED => b(self.data_signing_keys_enabled()),
-            SETTING_DATA_KEYS_DIRECTORY => {
-                Some(self.data_signing_keys_directory().display().to_string())
-            }
             SETTING_KEYS_PUBLISH_AHEAD => d(self.keys_publish_ahead),
             SETTING_KEYS_ROTATE_EVERY => d(self.keys_rotate_every),
             SETTING_KEYS_RETAIN => d(self.keys_retain),
@@ -5482,27 +4958,43 @@ produce: use `EdDSA` or `ES256`"
     /// Refuses an environment variable that looks like a setting and is not one (WP-2.9, owner
     /// decision of 2026-10-07): a typo or a retired name fails startup by name instead of being
     /// ignored. The image's build variables are not settings and pass, and so do the variables the
-    /// `environment` secret provider resolves, under the server's prefix or a realm's, and the
-    /// variables Permguard's own clients read ([`CLIENT_VARIABLES`]): call it once the realms are
-    /// attached.
+    /// `environment` secret provider resolves, under the server's prefix, and the variables
+    /// Permguard's own clients read ([`CLIENT_VARIABLES`]).
     pub fn check_environment<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Result<()> {
-        let secret_prefixes: Vec<String> = std::iter::once(self.secrets_env_prefix())
-            .chain(self.realms.iter().map(RealmConfig::secrets_env_prefix))
-            .map(|prefix| format!("{prefix}_"))
-            .collect();
+        let secret_prefix = format!("{}_", self.secrets_env_prefix());
         for name in names {
             if !name.starts_with("PERMGUARD_")
                 || BUILD_VARIABLES
                     .iter()
                     .any(|prefix| name.starts_with(prefix))
-                || secret_prefixes
-                    .iter()
-                    .any(|prefix| name.starts_with(prefix.as_str()))
+                || name.starts_with(&secret_prefix)
                 || experimental_setting_name(name).is_some()
                 || is_known_setting(name, &self.declared)
                 || CLIENT_VARIABLES.contains(&name)
             {
                 continue;
+            }
+            // A listener's client authority, list of peers and revocation list are gone
+            // (`req1-iam-community.md` Configure a listener): each is refused naming what
+            // replaces it.
+            let retired = [
+                ("_TLS_CLIENT_CA", "client_ca"),
+                ("_TLS_ALLOW", "allow"),
+                ("_TLS_CRL", "crl"),
+            ]
+            .into_iter()
+            .find(|(suffix, _)| name.ends_with(suffix))
+            .map(|(_, member)| member)
+            .or((name == "PERMGUARD_ADMIN_ALLOW").then_some("allow"))
+            .and_then(crate::tls::retired_listener_setting);
+            if let Some(replaced) = retired.or_else(|| retired_member_setting(name)) {
+                bail!("the environment sets `{name}`, which is not a setting: {replaced}");
+            }
+            if let Some(listener) = name.strip_suffix("_ADVERTISED_URL") {
+                bail!(
+                    "the environment sets `{name}`, which is not a setting: where a listener is \
+                     reached from outside is `{listener}_PUBLIC_URL`, its `public_url`"
+                );
             }
             bail!(
                 "the environment sets `{name}`, which is not a setting of this build: a misspelt or \
@@ -5557,108 +5049,6 @@ produce: use `EdDSA` or `ES256`"
         }
 
         Ok(addresses)
-    }
-
-    /// `host.join` (TD-5): what one layer states of it, each part over what an earlier layer said.
-    fn apply_host_join(&mut self, settings: &BTreeMap<String, String>) {
-        let text = |key: &str| {
-            settings
-                .get(key)
-                .map(|value| value.trim().to_owned())
-                .filter(|value| !value.is_empty())
-        };
-        let parts = &mut self.host_join_parts;
-        if let Some(file) = text(SETTING_HOST_JOIN_INVITATION_FILE) {
-            parts.invitation_file = Some(file);
-        }
-        if let Some(pin) = text(SETTING_HOST_JOIN_PIN_FINGERPRINT) {
-            parts.pin_fingerprint = Some(pin);
-        }
-        if let Some(name) = text(SETTING_HOST_JOIN_NAME) {
-            parts.name = Some(name);
-        }
-        if let Some(groups) = text(SETTING_HOST_JOIN_GROUPS) {
-            parts.groups = groups
-                .split([',', '\n'])
-                .map(str::trim)
-                .filter(|group| !group.is_empty())
-                .map(str::to_owned)
-                .collect();
-        }
-    }
-
-    /// `host.join` once every layer applied: the invitation file and the coordinator's pin, both
-    /// or neither, the name and groups only beside them.
-    fn check_host_join(&mut self) -> Result<()> {
-        let parts = self.host_join_parts.clone();
-        match (parts.invitation_file, parts.pin_fingerprint) {
-            (None, None) if parts.name.is_none() && parts.groups.is_empty() => {}
-            (None, None) => bail!(
-                "{SETTING_HOST_JOIN_NAME} and {SETTING_HOST_JOIN_GROUPS} are a join's: name its \
-                 invitation file and its coordinator's pin too"
-            ),
-            (Some(file), Some(pin)) => {
-                let digest = pin.strip_prefix("sha256:").unwrap_or_default();
-                if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                    bail!(
-                        "{SETTING_HOST_JOIN_PIN_FINGERPRINT} is the coordinator's fingerprint, \
-                         `sha256:<64 hex>`"
-                    );
-                }
-                // A member's name and groups as a membership records them: each 1 to 63 of
-                // a-z, 0-9, `-`, `_`, `.`; the groups sorted, each once. Refused at start, never
-                // at the first join.
-                let valid = |name: &str| {
-                    (1..=63).contains(&name.len())
-                        && name.bytes().all(|byte| {
-                            byte.is_ascii_lowercase()
-                                || byte.is_ascii_digit()
-                                || matches!(byte, b'-' | b'_' | b'.')
-                        })
-                };
-                if let Some(name) = parts.name.as_deref().filter(|name| !valid(name)) {
-                    bail!(
-                        "{SETTING_HOST_JOIN_NAME} `{name}` is not a member name: 1 to 63 of a-z, \
-                         0-9, `-`, `_`, `.`"
-                    );
-                }
-                let mut groups = parts.groups;
-                if let Some(group) = groups.iter().find(|group| !valid(group)) {
-                    bail!(
-                        "{SETTING_HOST_JOIN_GROUPS} names `{group}`, not a group name: 1 to 63 of \
-                         a-z, 0-9, `-`, `_`, `.`"
-                    );
-                }
-                groups.sort();
-                groups.dedup();
-                if groups.len() > HOST_JOIN_MAX_GROUPS {
-                    bail!(
-                        "{SETTING_HOST_JOIN_GROUPS} names a member's groups: at most \
-                         {HOST_JOIN_MAX_GROUPS}"
-                    );
-                }
-                self.host_join = Some(HostJoin {
-                    invitation_files: file
-                        .split([',', '\n'])
-                        .map(str::trim)
-                        .filter(|file| !file.is_empty())
-                        .map(PathBuf::from)
-                        .collect(),
-                    pin_fingerprint: pin.to_ascii_lowercase(),
-                    name: parts.name,
-                    groups,
-                });
-            }
-            (Some(_), None) => bail!(
-                "a join from {SETTING_HOST_JOIN_INVITATION_FILE} pins its coordinator: set \
-                 {SETTING_HOST_JOIN_PIN_FINGERPRINT}, stated apart from the invitation"
-            ),
-            (None, Some(_)) => bail!(
-                "{SETTING_HOST_JOIN_PIN_FINGERPRINT} pins a join: name its invitation in \
-                 {SETTING_HOST_JOIN_INVITATION_FILE}"
-            ),
-        }
-        Ok(())
     }
 
     fn apply_build_settings(&mut self, build_settings: BuildSettings) {
@@ -5740,15 +5130,13 @@ produce: use `EdDSA` or `ES256`"
             self.telemetry_addr = Some(value.clone());
         }
 
-        if let Some(value) = settings.get(SETTING_TELEMETRY_ADVERTISED_URL) {
-            self.telemetry_advertised_url = Some(value.clone());
+        if let Some(value) = settings.get(SETTING_TELEMETRY_PUBLIC_URL) {
+            self.telemetry_public_url = Some(value.clone());
         }
 
-        if let Some(value) = settings.get(SETTING_ADMIN_ADVERTISED_URL) {
-            self.admin_advertised_url = Some(value.clone());
+        if let Some(value) = settings.get(SETTING_ADMIN_PUBLIC_URL) {
+            self.admin_public_url = Some(value.clone());
         }
-
-        self.apply_host_join(&settings);
 
         if let Some(value) = settings.get(SETTING_HOST_IDENTITY_SUITE) {
             self.host_identity_suite = Some(value.clone());
@@ -5766,16 +5154,6 @@ produce: use `EdDSA` or `ES256`"
             self.admin_addr = Some(value.clone());
         }
 
-        if let Some(value) = settings.get(SETTING_HOST_PEERS) {
-            self.host_peers = value
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(str::parse)
-                .collect::<Result<_>>()
-                .with_context(|| format!("reading {SETTING_HOST_PEERS}"))?;
-        }
-
         if let Some(value) = settings.get(SETTING_HOST_COORDINATOR_ENDPOINTS) {
             self.host_coordinator_endpoints = value
                 .lines()
@@ -5786,11 +5164,15 @@ produce: use `EdDSA` or `ES256`"
                 .with_context(|| format!("reading {SETTING_HOST_COORDINATOR_ENDPOINTS}"))?;
         }
 
-        if let Some(value) = settings.get(SETTING_ADMIN_PEER_SESSIONS) {
-            self.admin_peer_sessions = Some(
-                value
-                    .parse()
-                    .with_context(|| format!("reading {SETTING_ADMIN_PEER_SESSIONS}"))?,
+        // Peer sessions are the Peer API's, served on its own listener (`req1-iam-community.md`
+        // APIs): nothing of the Operations API decides them, no alias (S-001).
+        if settings.contains_key(SETTING_ADMIN_PEER_SESSIONS) {
+            bail!(
+                "{SETTING_ADMIN_PEER_SESSIONS} (`admin.peer_sessions`) is removed: peer sessions \
+                 are served by the Peer API on its own listener, {SETTING_PEER_ADDR} \
+                 (`peer.addr`, port {DEFAULT_PEER_PORT}), under mutual TLS 1.3 with the caller's \
+                 attestation; the Operations API, `admin`, serves operators only; remove the \
+                 setting"
             );
         }
 
@@ -5814,11 +5196,6 @@ produce: use `EdDSA` or `ES256`"
             self.error_detail = Some(value.parse().map_err(|error: String| anyhow!(error))?);
         }
 
-        if let Some(value) = settings.get(SETTING_ADMIN_ALLOW) {
-            self.admin_allow =
-                parse_allowed(value).with_context(|| format!("reading {SETTING_ADMIN_ALLOW}"))?;
-        }
-
         if let Some(value) = settings.get(SETTING_LOG_LEVEL) {
             self.log_level = value
                 .parse()
@@ -5836,10 +5213,7 @@ produce: use `EdDSA` or `ES256`"
             SETTING_PUBLIC_TLS_CERT,
             SETTING_PUBLIC_TLS_KEY,
             TlsKeys {
-                client_ca: Some(SETTING_PUBLIC_TLS_CLIENT_CA),
                 client_auth: Some(SETTING_PUBLIC_TLS_CLIENT_AUTH),
-                crl: Some(SETTING_PUBLIC_TLS_CRL),
-                allow: Some(SETTING_PUBLIC_TLS_ALLOW),
                 min_version: SETTING_PUBLIC_TLS_MIN_VERSION,
             },
         )?;
@@ -5849,12 +5223,7 @@ produce: use `EdDSA` or `ES256`"
             SETTING_ADMIN_TLS_CERT,
             SETTING_ADMIN_TLS_KEY,
             TlsKeys {
-                client_ca: Some(SETTING_ADMIN_TLS_CLIENT_CA),
                 client_auth: Some(SETTING_ADMIN_TLS_CLIENT_AUTH),
-                crl: Some(SETTING_ADMIN_TLS_CRL),
-                // The administrative surface's peers are `admin.allow`, kept beside its address
-                // rather than inside its TLS block.
-                allow: None,
                 min_version: SETTING_ADMIN_TLS_MIN_VERSION,
             },
         )?;
@@ -5864,12 +5233,8 @@ produce: use `EdDSA` or `ES256`"
             SETTING_TELEMETRY_TLS_CERT,
             SETTING_TELEMETRY_TLS_KEY,
             TlsKeys {
-                // Telemetry never demands a certificate, so there is neither an authority to name
-                // nor a list to check against.
-                client_ca: None,
+                // Telemetry never demands a certificate: a scrape and a probe have none.
                 client_auth: None,
-                crl: None,
-                allow: None,
                 min_version: SETTING_TELEMETRY_TLS_MIN_VERSION,
             },
         )?;
@@ -6101,6 +5466,82 @@ produce: use `EdDSA` or `ES256`"
             self.time_max_clock_skew = skew;
         }
 
+        self.apply_platform(&settings)?;
+
+        if let Some(value) = settings.get(SETTING_PEER_ADDR) {
+            let addr = with_default_port(value.trim(), DEFAULT_PEER_PORT);
+            check_listen_address(&addr).with_context(|| format!("reading {SETTING_PEER_ADDR}"))?;
+            self.peer_addr = Some(addr);
+        }
+        if let Some(value) = settings.get(SETTING_PEER_PUBLIC_URL) {
+            crate::authz::check_service_url(value.trim(), false)
+                .map_err(|why| anyhow!("reading {SETTING_PEER_PUBLIC_URL}: {why}"))?;
+            self.peer_public_url = Some(value.trim().to_owned());
+        }
+
+        for (key, held) in [
+            (SETTING_REVOCATION_REFRESH, &mut self.revocation_refresh),
+            (
+                SETTING_REVOCATION_MAX_STALENESS,
+                &mut self.revocation_max_staleness,
+            ),
+            (SETTING_DPOP_NONCE_LIFETIME, &mut self.dpop_nonce_lifetime),
+            (
+                SETTING_TENANTS_FENCE_ACK_TIMEOUT,
+                &mut self.tenants_fence_ack_timeout,
+            ),
+            (SETTING_AUDIT_SHIP_INTERVAL, &mut self.audit_ship_interval),
+            (
+                SETTING_AUDIT_CHECKPOINT_INTERVAL,
+                &mut self.audit_checkpoint_interval,
+            ),
+            (
+                SETTING_AUDIT_HOST_DEAD_AFTER,
+                &mut self.audit_host_dead_after,
+            ),
+            (
+                SETTING_AUDIT_QUARANTINE_RETENTION,
+                &mut self.audit_quarantine_retention,
+            ),
+            (
+                SETTING_INVENTORY_REPORT_INTERVAL,
+                &mut self.inventory_report_interval,
+            ),
+            (
+                SETTING_INVENTORY_HOST_DEAD_AFTER,
+                &mut self.inventory_host_dead_after,
+            ),
+        ] {
+            if let Some(value) = settings.get(key) {
+                *held = parse_duration(value).with_context(|| format!("reading {key}"))?;
+            }
+        }
+        for (key, held) in [
+            (SETTING_DPOP_JTI_CACHE, &mut self.dpop_jti_cache),
+            (
+                SETTING_DPOP_JTI_PER_PRINCIPAL,
+                &mut self.dpop_jti_per_principal,
+            ),
+        ] {
+            if let Some(value) = settings.get(key) {
+                *held = parse_count(value).with_context(|| format!("reading {key}"))?;
+            }
+        }
+        for (key, held) in [
+            (
+                SETTING_AUDIT_QUARANTINE_HOST_QUOTA,
+                &mut self.audit_quarantine_host_quota,
+            ),
+            (
+                SETTING_AUDIT_QUARANTINE_QUOTA,
+                &mut self.audit_quarantine_quota,
+            ),
+        ] {
+            if let Some(value) = settings.get(key) {
+                *held = parse_bytes(value).with_context(|| format!("reading {key}"))?;
+            }
+        }
+
         if let Some(value) = settings.get(SETTING_SECRETS_PROVIDER) {
             self.secrets_provider = value
                 .parse()
@@ -6115,8 +5556,16 @@ produce: use `EdDSA` or `ES256`"
             self.secrets_env_prefix.clone_from(value);
         }
 
-        if let Some(value) = settings.get(SETTING_SECRETS_COORDINATOR_ROOT_REF) {
-            self.secrets_coordinator_root_ref = Some(SecretRef::new(value.clone()));
+        // A tenant's zone root is minted in its Control Plane's space, never named by a setting
+        // (`req1-iam-community.md` Files on the volume, Secrets): no fallback, no alias (S-001).
+        if settings.contains_key(SETTING_SECRETS_COORDINATOR_ROOT_REF) {
+            bail!(
+                "{SETTING_SECRETS_COORDINATOR_ROOT_REF} (`operations.secrets.coordinator_root_ref`) \
+                 is removed: each Control Plane's space mints the zone root of each tenant in its \
+                 own secrets, spaces/<plane_id>/secrets/tenants/<tenant>/zone-root on a volume and \
+                 sealed in its rows on postgresql-s3, at `operations.secrets.zone_key_version`; \
+                 remove the setting"
+            );
         }
 
         if let Some(value) = settings.get(SETTING_SECRETS_ZONE_KEY_VERSION) {
@@ -6140,10 +5589,6 @@ produce: use `EdDSA` or `ES256`"
             self.audit_destination = value
                 .parse()
                 .with_context(|| format!("reading {SETTING_AUDIT_SINK}"))?;
-        }
-
-        if let Some(value) = settings.get(SETTING_AUDIT_DIRECTORY) {
-            self.audit_directory = Some(value.clone());
         }
 
         if let Some(value) = settings.get(SETTING_AUDIT_REFUSALS) {
@@ -6298,50 +5743,13 @@ produce: use `EdDSA` or `ES256`"
         if let Some(on) = self.log_mode_stated.or(self.log_enabled_stated) {
             self.log_enabled = on;
         }
-        if let Some(value) = settings.get(SETTING_LOG_SPOOL_DIRECTORY) {
-            self.log_spool_directory = value.trim().to_owned();
-            if self.log_spool_directory.is_empty() {
-                anyhow::bail!(
-                    "reading {SETTING_LOG_SPOOL_DIRECTORY}: the spool needs a directory of its own"
-                );
-            }
-        }
         if let Some(value) = settings.get(SETTING_EVENT_STORE_ENABLED) {
             self.event_store_enabled = parse_bool(value)
                 .with_context(|| format!("reading {SETTING_EVENT_STORE_ENABLED}"))?;
         }
-        if let Some(value) = settings.get(SETTING_EVENT_STORE_DIRECTORY) {
-            self.event_store_directory = value.trim().to_owned();
-            if self.event_store_directory.is_empty() {
-                anyhow::bail!(
-                    "reading {SETTING_EVENT_STORE_DIRECTORY}: the event store needs a directory of \
-                     its own"
-                );
-            }
-        }
-        if let Some(value) = settings.get(SETTING_EVENT_STORE_RETENTION) {
-            self.event_store_retention = parse_duration(value)
-                .with_context(|| format!("reading {SETTING_EVENT_STORE_RETENTION}"))?;
-            if self.event_store_retention.is_zero() {
-                anyhow::bail!(
-                    "reading {SETTING_EVENT_STORE_RETENTION}: a store that keeps nothing is not a \
-                     store, and a plane that received events and dropped them immediately would \
-                     acknowledge history it did not keep"
-                );
-            }
-        }
         if let Some(value) = settings.get(SETTING_EVENTS_ENABLED) {
             self.events_enabled =
                 parse_bool(value).with_context(|| format!("reading {SETTING_EVENTS_ENABLED}"))?;
-        }
-        if let Some(value) = settings.get(SETTING_EVENTS_DIRECTORY) {
-            self.events_directory = value.trim().to_owned();
-            if self.events_directory.is_empty() {
-                anyhow::bail!(
-                    "reading {SETTING_EVENTS_DIRECTORY}: the event journals need a directory of \
-                     their own"
-                );
-            }
         }
         if let Some(value) = settings.get(SETTING_EVENTS_MAX_BYTES) {
             self.events_max_bytes = parse_bytes(value)
@@ -6350,15 +5758,6 @@ produce: use `EdDSA` or `ES256`"
                 anyhow::bail!(
                     "reading {SETTING_EVENTS_MAX_BYTES}: a journal of no bytes refuses the first \
                      event, and a refused event is a decision not made"
-                );
-            }
-        }
-        if let Some(value) = settings.get(SETTING_EVENTS_SEGMENT_BYTES) {
-            self.events_segment_bytes = parse_bytes(value)
-                .with_context(|| format!("reading {SETTING_EVENTS_SEGMENT_BYTES}"))?;
-            if self.events_segment_bytes == 0 {
-                anyhow::bail!(
-                    "reading {SETTING_EVENTS_SEGMENT_BYTES}: a segment of no bytes holds no records"
                 );
             }
         }
@@ -6377,13 +5776,6 @@ produce: use `EdDSA` or `ES256`"
                     "reading {SETTING_EVENTS_MAX_RECORD_BYTES}: the Host's event stream carries \
                      records of up to {EVENTS_STREAM_MAX_RECORD_BYTES} bytes (256K), so a larger \
                      bound would accept events it can never record; set it to 256K or less"
-                );
-            }
-            if self.events_max_record_bytes > self.events_segment_bytes {
-                anyhow::bail!(
-                    "reading {SETTING_EVENTS_MAX_RECORD_BYTES}: a record larger than a segment \
-                     ({}) can never be written, so every submission would be refused",
-                    self.events_segment_bytes
                 );
             }
         }
@@ -6608,15 +6000,15 @@ produce: use `EdDSA` or `ES256`"
             if settings.contains_key(retired) {
                 anyhow::bail!(
                     "{retired} (`decisions.log.commitment`) is retired: decision input tags are \
-                     keyed per ledger by the zone keys derived from \
-                     `operations.secrets.coordinator_root_ref`, at \
+                     keyed per ledger by the zone keys derived from the zone root of the ledger's \
+                     tenant, which its Control Plane's space mints, at \
                      `operations.secrets.zone_key_version`"
                 );
             }
         }
         // Input tags and the subjects' pseudonyms are keyed per zone and ledger by the zone keys
-        // the Host holds: derived from `operations.secrets.coordinator_root_ref`, or delivered by
-        // its coordinator over `zone.secrets`, which a member holding no root receives after it
+        // the Host holds: derived from the zone roots of the Control Plane's space it runs, or
+        // delivered by its coordinator over `zone.secrets`, which a member receives after it
         // started (BUG-0344, DEC-0035). Nothing is ever committed under a public key: without the
         // zone's keys the plane records no decision, answers none, and holds its readiness.
 
@@ -6650,25 +6042,6 @@ produce: use `EdDSA` or `ES256`"
         if let Some(value) = settings.get(SETTING_DECISION_STORE_ENABLED) {
             self.decision_store_enabled = parse_bool(value)
                 .with_context(|| format!("reading {SETTING_DECISION_STORE_ENABLED}"))?;
-        }
-        if let Some(value) = settings.get(SETTING_DECISION_STORE_DIRECTORY) {
-            self.decision_store_directory = value.trim().to_owned();
-            if self.decision_store_directory.is_empty() {
-                anyhow::bail!(
-                    "reading {SETTING_DECISION_STORE_DIRECTORY}: the store needs a directory of \
-                     its own"
-                );
-            }
-        }
-        if let Some(value) = settings.get(SETTING_DECISION_STORE_RETENTION) {
-            self.decision_store_retention = parse_duration(value)
-                .with_context(|| format!("reading {SETTING_DECISION_STORE_RETENTION}"))?;
-            if self.decision_store_retention.is_zero() {
-                anyhow::bail!(
-                    "reading {SETTING_DECISION_STORE_RETENTION}: a record that is kept for no time \
-                     is a record that was never worth receiving"
-                );
-            }
         }
 
         if let Some(value) = settings.get(SETTING_AUTHZ_CACHE_PARTITIONS) {
@@ -7014,9 +6387,21 @@ produce: use `EdDSA` or `ES256`"
                 .with_context(|| format!("reading {SETTING_STREAM_ACKNOWLEDGED_RETENTION}"))?;
         }
 
-        if let Some(value) = settings.get(SETTING_AUDIT_CHECKPOINTS_MAX_LAG) {
-            self.audit_checkpoints_max_lag = parse_duration(value)
-                .with_context(|| format!("reading {SETTING_AUDIT_CHECKPOINTS_MAX_LAG}"))?;
+        // The task `audit.checkpoints` is gone, `audit.ship` to the Audit Plane in its place
+        // (`req1-iam-community.md` CL Memberships): no alias, no fallback (S-001).
+        if settings.contains_key(SETTING_AUDIT_CHECKPOINTS_MAX_LAG) {
+            bail!(
+                "{SETTING_AUDIT_CHECKPOINTS_MAX_LAG} (`operations.audit.checkpoints.max_lag`) is \
+                 removed with the task `audit.checkpoints`: the Host ships its trails to its Audit \
+                 Plane (`audit.ship`), and {SETTING_AUDIT_SHIP_MAX_LAG} \
+                 (`operations.audit.ship.max_lag`) bounds how far they may stand behind it; \
+                 replace the setting"
+            );
+        }
+
+        if let Some(value) = settings.get(SETTING_AUDIT_SHIP_MAX_LAG) {
+            self.audit_ship_max_lag = parse_duration(value)
+                .with_context(|| format!("reading {SETTING_AUDIT_SHIP_MAX_LAG}"))?;
         }
 
         if let Some(value) = settings.get(SETTING_CONTROL_KEYS_ENABLED) {
@@ -7026,8 +6411,15 @@ produce: use `EdDSA` or `ES256`"
             );
         }
 
-        if let Some(value) = settings.get(SETTING_CONTROL_KEYS_DIRECTORY) {
-            self.control_keys_directory = Some(value.clone());
+        // A Plane's key sets are kept in its space (`req1-iam-community.md` Keys): no directory
+        // names them.
+        for removed in [SETTING_CONTROL_KEYS_DIRECTORY, SETTING_DATA_KEYS_DIRECTORY] {
+            if settings.contains_key(removed) {
+                bail!(
+                    "{removed} is removed: a Plane's key sets are kept in its space, \
+                     spaces/<plane_id>/keys/<set>, which no setting moves"
+                );
+            }
         }
 
         if let Some(value) = settings.get(SETTING_DATA_KEYS_ENABLED) {
@@ -7037,17 +6429,9 @@ produce: use `EdDSA` or `ES256`"
             );
         }
 
-        if let Some(value) = settings.get(SETTING_DATA_KEYS_DIRECTORY) {
-            self.data_keys_directory = Some(value.clone());
-        }
-
         if let Some(value) = settings.get(SETTING_KEYS_ENABLED) {
             self.keys_enabled =
                 parse_bool(value).with_context(|| format!("reading {SETTING_KEYS_ENABLED}"))?;
-        }
-
-        if let Some(value) = settings.get(SETTING_KEYS_DIRECTORY) {
-            self.keys_directory = Some(value.clone());
         }
 
         if let Some(value) = settings.get(SETTING_KEYS_PUBLISH_AHEAD) {
@@ -7150,10 +6534,7 @@ produce: use `EdDSA` or `ES256`"
 
 /// The setting names one surface's TLS block reads, beyond the certificate and key every one has.
 struct TlsKeys<'a> {
-    client_ca: Option<&'a str>,
     client_auth: Option<&'a str>,
-    crl: Option<&'a str>,
-    allow: Option<&'a str>,
     min_version: &'a str,
 }
 
@@ -7171,40 +6552,28 @@ fn tls_of(
     keys: TlsKeys<'_>,
 ) -> Result<Option<TlsSettings>> {
     let TlsKeys {
-        client_ca: client_ca_key,
         client_auth: client_auth_key,
-        crl: crl_key,
-        allow: allow_key,
         min_version: min_version_key,
     } = keys;
 
     let certificate = settings.get(cert_key);
     let key = settings.get(key_key);
+    let client_auth =
+        client_auth_key.and_then(|name| settings.get(name).map(|value| (name, value)));
 
     let mut tls = match (certificate, key) {
         (Some(certificate), Some(key)) => TlsSettings::new(certificate, key),
-        (None, None) => return Ok(None),
+        // A client authentication with no TLS to carry it is half a configuration: refused, never
+        // served in the clear as though it were not written.
+        (None, None) => match client_auth {
+            Some((name, _)) => {
+                bail!("{name} is set but {cert_key} and {key_key} are not: mTLS is TLS first")
+            }
+            None => return Ok(None),
+        },
         (Some(_), None) => bail!("{cert_key} is set but {key_key} is not"),
         (None, Some(_)) => bail!("{key_key} is set but {cert_key} is not"),
     };
-
-    if let Some(client_ca_key) = client_ca_key
-        && let Some(client_ca) = settings.get(client_ca_key)
-    {
-        tls = tls.with_client_ca(client_ca);
-    }
-
-    if let Some(crl_key) = crl_key
-        && let Some(crl) = settings.get(crl_key)
-    {
-        tls = tls.with_crl(crl);
-    }
-
-    if let Some(allow_key) = allow_key
-        && let Some(value) = settings.get(allow_key)
-    {
-        tls = tls.with_allow(parse_allowed(value).with_context(|| format!("reading {allow_key}"))?);
-    }
 
     if let Some(value) = settings.get(min_version_key) {
         tls = tls.with_min_version(
@@ -7214,37 +6583,11 @@ fn tls_of(
         );
     }
 
-    if let Some(client_auth_key) = client_auth_key
-        && let Some(value) = settings.get(client_auth_key)
-    {
-        tls = tls.with_client_auth(
-            value
-                .parse()
-                .with_context(|| format!("reading {client_auth_key}"))?,
-        );
+    if let Some((name, value)) = client_auth {
+        tls = tls.with_client_auth(value.parse().with_context(|| format!("reading {name}"))?);
     }
-    check_client_auth(&tls, client_auth_key.unwrap_or("client_auth"))?;
 
     Ok(Some(tls))
-}
-
-/// `optional` admits a connection without a certificate, so it needs an authority to verify the
-/// ones presented, and contradicts an allow list, which names a certificate every request shows.
-pub fn check_client_auth(tls: &TlsSettings, key: &str) -> Result<()> {
-    if tls.client_auth() != crate::ClientAuth::Optional {
-        return Ok(());
-    }
-    if !tls.is_mutual() {
-        bail!(
-            "{key} is optional and no client_ca names the authority a presented certificate is verified against"
-        );
-    }
-    if !tls.allow().is_empty() {
-        bail!(
-            "{key} is optional beside an allow list: the list names a certificate every request must show"
-        );
-    }
-    Ok(())
 }
 
 /// Reads a setting written as a duration: a plain number of seconds, or one suffixed `ms`, `s`,
@@ -7333,15 +6676,33 @@ fn parse_duration_allow_zero(value: &str) -> Result<Duration> {
     parse_duration(trimmed)
 }
 
-fn parse_token_initial_expiry_policy(value: &str) -> Result<TokenInitialExpiryPolicy> {
-    match value.trim() {
-        "later" => Ok(TokenInitialExpiryPolicy::Later),
-        "pic" => Ok(TokenInitialExpiryPolicy::Pic),
-        "oauth" => Ok(TokenInitialExpiryPolicy::OAuth),
-        other => {
-            bail!("`{other}` is not an initial token expiry policy: expected later, pic or oauth")
-        }
+/// `addr` with `port` added when it names a host alone: `0.0.0.0`, `peer.acme.internal`, `[::]`.
+fn with_default_port(addr: &str, port: u16) -> String {
+    // A bare number is a port without a host, never a host: refused as it is.
+    let host_alone = if addr.starts_with('[') {
+        addr.ends_with(']')
+    } else {
+        !addr.contains(':') && !addr.chars().all(|c| c.is_ascii_digit())
+    };
+    if host_alone && !addr.is_empty() {
+        format!("{addr}:{port}")
+    } else {
+        addr.to_owned()
     }
+}
+
+/// Refuses a listen address that is not a host and a port: the Peer API's and the Platform Plane's.
+pub(crate) fn check_listen_address(addr: &str) -> Result<()> {
+    let port = addr
+        .trim()
+        .rsplit_once(':')
+        .filter(|(host, _)| !host.is_empty())
+        .and_then(|(_, port)| port.parse::<u16>().ok())
+        .filter(|port| *port != 0);
+    if port.is_none() {
+        bail!("`{addr}` is not a host and a port, such as `0.0.0.0:11443`");
+    }
+    Ok(())
 }
 
 /// Reads a setting written as a count, refusing zero.
@@ -7395,28 +6756,6 @@ pub(crate) fn parse_bytes(value: &str) -> Result<u64> {
         .ok_or_else(|| anyhow!("`{value}` is larger than any machine has"))
 }
 
-/// Reads the list of peers a surface answers, one entry per line.
-///
-/// Blank lines are skipped, because a YAML list rendered into a block of text ends with one and
-/// refusing it would make a correct configuration file an error.
-/// Reads an allow list, one entry per line. A blank line between entries is no entry, but a list
-/// that names no peer at all is refused (BUG-0418): read as no list, it would answer every
-/// certificate the client CA signed.
-pub(crate) fn parse_allowed(value: &str) -> Result<Vec<AllowedPeer>> {
-    let allow: Vec<AllowedPeer> = value
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::parse)
-        .collect::<Result<_>>()?;
-    if allow.is_empty() {
-        bail!(
-            "the list names no peer: an empty allow list would answer every certificate the client CA signed"
-        );
-    }
-    Ok(allow)
-}
-
 /// Reports whether an address can only be reached from this host: `localhost`, or a loopback IP
 /// address written literally (`127.0.0.0/8`, `::1`), a port or brackets aside.
 ///
@@ -7458,26 +6797,32 @@ pub(crate) fn parse_bool(value: &str) -> Result<bool> {
     }
 }
 
-/// The join a Data Plane Host makes by itself at start, from an invitation mounted as a file
-/// (iteration 02, TD-5; `1-architecture/11` Join from an invitation file).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HostJoin {
-    /// The invitation handoffs, version 1, as `host members invite create` prints them: one per
-    /// membership, each joined once.
-    pub invitation_files: Vec<PathBuf>,
-    /// The coordinator's fingerprint, `sha256:<hex>`, stated apart from the invitation.
-    pub pin_fingerprint: String,
-    pub name: Option<String>,
-    pub groups: Vec<String>,
-}
-
-/// What the layers state of `host.join`, before it is checked whole.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct HostJoinParts {
-    invitation_file: Option<String>,
-    pin_fingerprint: Option<String>,
-    name: Option<String>,
-    groups: Vec<String>,
+/// What replaces a Host setting the target removed, the pins (`host.peers`,
+/// `host.join.pin_fingerprint`) and the join from an invitation (`host.join`), by the file's path or
+/// the environment's name (`req1-iam-community.md` What goes away, Host pins; Memberships; CL
+/// Configuration): the configuration file and the environment refuse each at start with these
+/// words, never read it.
+pub fn retired_member_setting(name: &str) -> Option<&'static str> {
+    match name {
+        "host.peers" | "PERMGUARD_HOST_PEERS" => Some(
+            "Hosts no longer pin each other: a session carries the access token of the space it \
+             acts for, and a Control Plane is proved by its attestation and first-contact proof \
+             for the identifier a Data Plane follows, `dataPlane.control.identifier`",
+        ),
+        "host.join.pin_fingerprint" | "PERMGUARD_HOST_JOIN_PIN_FINGERPRINT" => Some(
+            "a join pins no coordinator: it reaches the Control Plane `dataPlane.control` names, \
+             proved by its attestation and first-contact proof for `dataPlane.control.identifier`",
+        ),
+        "host.join"
+        | "PERMGUARD_HOST_JOIN_INVITATION_FILE"
+        | "PERMGUARD_HOST_JOIN_NAME"
+        | "PERMGUARD_HOST_JOIN_GROUPS" => Some(
+            "invitations are gone: a Data Plane's Host joins at start, with its space's token, the \
+             Control Plane `dataPlane.control` names, inside a grant there (`permguard host \
+             members grants create`); the member's name and groups are its approval's",
+        ),
+        _ => None,
+    }
 }
 
 /// Every setting this crate reads: the inventory the effective-configuration document is
@@ -7485,34 +6830,26 @@ struct HostJoinParts {
 /// recorded as a setting (WP-2.5). A build's extra settings are declared beside them.
 const CORE_SETTINGS: &[&str] = &[
     SETTING_HOST_COORDINATOR_ENDPOINTS,
-    SETTING_HOST_JOIN_INVITATION_FILE,
-    SETTING_HOST_JOIN_PIN_FINGERPRINT,
-    SETTING_HOST_JOIN_NAME,
-    SETTING_HOST_JOIN_GROUPS,
     SETTING_STREAM_SHIP_LINGER,
     SETTING_HOST_IDENTITY_SUITE,
     SETTING_HOST_IDENTITY_WITNESS,
     SETTING_HOST_IDENTITY_WITNESS_FILE,
-    SETTING_HOST_PEERS,
     SETTING_ADMIN_PEER_SESSIONS,
     SETTING_ADMIN_ADDR,
-    SETTING_ADMIN_ADVERTISED_URL,
-    SETTING_ADMIN_ALLOW,
+    SETTING_ADMIN_PUBLIC_URL,
     SETTING_ADMIN_TLS_CERT,
     SETTING_ADMIN_TLS_CLIENT_AUTH,
-    SETTING_ADMIN_TLS_CLIENT_CA,
-    SETTING_ADMIN_TLS_CRL,
     SETTING_ADMIN_TLS_KEY,
     SETTING_ADMIN_TLS_MIN_VERSION,
     SETTING_ASSURANCE_ADDED_CONTROLS,
     SETTING_ASSURANCE_PROFILE,
-    SETTING_AUDIT_DIRECTORY,
     SETTING_AUDIT_PSEUDONYM_ENABLED,
     SETTING_AUDIT_PSEUDONYM_KEY_REF,
     SETTING_AUDIT_PSEUDONYM_KEY_VERSION,
     SETTING_AUDIT_REFUSALS,
     SETTING_AUDIT_RETENTION,
     SETTING_AUDIT_RETENTION_SECURITY,
+    SETTING_AUDIT_SHIP_MAX_LAG,
     SETTING_AUDIT_CHECKPOINTS_MAX_LAG,
     SETTING_STREAM_CURSOR_TTL,
     SETTING_STREAM_ACKNOWLEDGED_RETENTION,
@@ -7537,13 +6874,10 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_COPYRIGHT_YEAR,
     SETTING_DATA_KEYS_DIRECTORY,
     SETTING_DATA_KEYS_ENABLED,
-    SETTING_DECISION_STORE_DIRECTORY,
     SETTING_DECISION_STORE_ENABLED,
-    SETTING_DECISION_STORE_RETENTION,
     SETTING_DEVELOPMENT_MODE,
     SETTING_EVENTS_ALLOWED_LATENESS,
     SETTING_EVENTS_CLOCK_SKEW,
-    SETTING_EVENTS_DIRECTORY,
     SETTING_EVENTS_ENABLED,
     SETTING_EVENTS_GROUP_COMMIT_DELAY,
     SETTING_EVENTS_MAX_BYTES,
@@ -7556,13 +6890,10 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_EVENTS_REPLAY_PREWARM,
     SETTING_EVENTS_REPLAY_TIMEOUT,
     SETTING_EVENTS_RETENTION_MINIMUM,
-    SETTING_EVENTS_SEGMENT_BYTES,
     SETTING_EVENTS_WARM_BYTES,
     SETTING_EVENTS_WARM_PARTITION_BYTES,
     SETTING_EVENTS_WARM_ZONE_BYTES,
-    SETTING_EVENT_STORE_DIRECTORY,
     SETTING_EVENT_STORE_ENABLED,
-    SETTING_EVENT_STORE_RETENTION,
     SETTING_EXPERIMENTAL_DOGWOOD,
     SETTING_GC_ENABLED,
     SETTING_GC_GRACE,
@@ -7589,7 +6920,6 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_STORAGE_S3_ENCRYPTION,
     SETTING_ISSUER,
     SETTING_KEYS_CUSTODY,
-    SETTING_KEYS_DIRECTORY,
     SETTING_KEYS_ENABLED,
     SETTING_KEYS_IDENTITY_CUSTODY,
     SETTING_KEYS_TOKENS_CUSTODY,
@@ -7631,7 +6961,6 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_LOG_SAMPLE_PERMITS,
     SETTING_LOG_SPOOL_AGE,
     SETTING_LOG_SPOOL_BYTES,
-    SETTING_LOG_SPOOL_DIRECTORY,
     SETTING_MAX_BLOCKING,
     SETTING_EVALUATION_CONCURRENCY,
     SETTING_EVALUATION_QUEUE,
@@ -7667,11 +6996,8 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_PUBLIC_HTTP_ADDR,
     SETTING_PUBLIC_HTTP_ENABLED,
     SETTING_PUBLIC_PATH_PREFIX,
-    SETTING_PUBLIC_TLS_ALLOW,
     SETTING_PUBLIC_TLS_CERT,
     SETTING_PUBLIC_TLS_CLIENT_AUTH,
-    SETTING_PUBLIC_TLS_CLIENT_CA,
-    SETTING_PUBLIC_TLS_CRL,
     SETTING_PUBLIC_TLS_KEY,
     SETTING_PUBLIC_TLS_MIN_VERSION,
     SETTING_PUBLIC_TLS_TERMINATED_UPSTREAM,
@@ -7686,11 +7012,36 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_SHUTDOWN_RECOVER_DRAIN,
     SETTING_SHUTDOWN_TIMEOUT,
     SETTING_TELEMETRY_ADDR,
-    SETTING_TELEMETRY_ADVERTISED_URL,
+    SETTING_TELEMETRY_PUBLIC_URL,
     SETTING_TELEMETRY_TLS_CERT,
     SETTING_TELEMETRY_TLS_KEY,
     SETTING_TELEMETRY_TLS_MIN_VERSION,
     SETTING_TIME_MAX_CLOCK_SKEW,
+    SETTING_PLATFORM_URL,
+    SETTING_PLATFORM_IDENTIFIER,
+    SETTING_PLATFORM_ANCHOR,
+    SETTING_PLATFORM_REFRESH,
+    SETTING_ATTESTATION_CERT,
+    SETTING_ATTESTATION_KEY,
+    SETTING_ATTESTATION_CHAIN,
+    SETTING_ATTESTATION_SPIFFE_SOCKET,
+    SETTING_ATTESTATION_SPIFFE_ID,
+    SETTING_PEER_ADDR,
+    SETTING_PEER_PUBLIC_URL,
+    SETTING_REVOCATION_REFRESH,
+    SETTING_REVOCATION_MAX_STALENESS,
+    SETTING_DPOP_NONCE_LIFETIME,
+    SETTING_DPOP_JTI_CACHE,
+    SETTING_DPOP_JTI_PER_PRINCIPAL,
+    SETTING_TENANTS_FENCE_ACK_TIMEOUT,
+    SETTING_AUDIT_SHIP_INTERVAL,
+    SETTING_AUDIT_CHECKPOINT_INTERVAL,
+    SETTING_AUDIT_HOST_DEAD_AFTER,
+    SETTING_AUDIT_QUARANTINE_RETENTION,
+    SETTING_AUDIT_QUARANTINE_HOST_QUOTA,
+    SETTING_AUDIT_QUARANTINE_QUOTA,
+    SETTING_INVENTORY_REPORT_INTERVAL,
+    SETTING_INVENTORY_HOST_DEAD_AFTER,
     SETTING_TLS_RELOAD,
     SETTING_TLS_RELOAD_INTERVAL,
     SETTING_VERSION,
@@ -7721,10 +7072,6 @@ impl SettingClass {
 /// The core settings of class [`SettingClass::Startup`].
 const STARTUP_SETTINGS: &[&str] = &[
     SETTING_WORKING_DIR,
-    SETTING_HOST_JOIN_INVITATION_FILE,
-    SETTING_HOST_JOIN_PIN_FINGERPRINT,
-    SETTING_HOST_JOIN_NAME,
-    SETTING_HOST_JOIN_GROUPS,
     SETTING_STREAM_SHIP_LINGER,
     SETTING_HOST_IDENTITY_SUITE,
     SETTING_HOST_IDENTITY_WITNESS,
@@ -7732,16 +7079,10 @@ const STARTUP_SETTINGS: &[&str] = &[
     SETTING_PUBLIC_HTTP_ADDR,
     SETTING_PUBLIC_GRPC_ADDR,
     SETTING_TELEMETRY_ADDR,
-    SETTING_TELEMETRY_ADVERTISED_URL,
+    SETTING_TELEMETRY_PUBLIC_URL,
     SETTING_ADMIN_ADDR,
-    SETTING_ADMIN_ADVERTISED_URL,
-    SETTING_AUDIT_DIRECTORY,
+    SETTING_ADMIN_PUBLIC_URL,
     SETTING_SECRETS_DIRECTORY,
-    SETTING_EVENTS_DIRECTORY,
-    SETTING_EVENT_STORE_DIRECTORY,
-    SETTING_DECISION_STORE_DIRECTORY,
-    SETTING_LOG_SPOOL_DIRECTORY,
-    SETTING_KEYS_DIRECTORY,
     SETTING_CONTROL_KEYS_DIRECTORY,
     SETTING_DATA_KEYS_DIRECTORY,
     SETTING_AUDIT_PSEUDONYM_KEY_REF,
@@ -7754,34 +7095,36 @@ const STARTUP_SETTINGS: &[&str] = &[
     SETTING_KEYS_PKCS11_PIN_REF,
     SETTING_PUBLIC_TLS_CERT,
     SETTING_PUBLIC_TLS_KEY,
-    SETTING_PUBLIC_TLS_CLIENT_CA,
     SETTING_PUBLIC_TLS_CLIENT_AUTH,
-    SETTING_PUBLIC_TLS_CRL,
     SETTING_ADMIN_TLS_CERT,
     SETTING_ADMIN_TLS_KEY,
-    SETTING_ADMIN_TLS_CLIENT_CA,
     SETTING_ADMIN_TLS_CLIENT_AUTH,
-    SETTING_ADMIN_TLS_CRL,
     SETTING_TELEMETRY_TLS_CERT,
     SETTING_TELEMETRY_TLS_KEY,
+    SETTING_PLATFORM_ANCHOR,
+    SETTING_ATTESTATION_CERT,
+    SETTING_ATTESTATION_KEY,
+    SETTING_ATTESTATION_CHAIN,
+    SETTING_ATTESTATION_SPIFFE_SOCKET,
+    SETTING_ATTESTATION_SPIFFE_ID,
+    SETTING_PEER_ADDR,
+    SETTING_PEER_PUBLIC_URL,
 ];
 
-/// The name endings of a startup setting: binds, advertised URLs, paths, key references, TLS
+/// The name endings of a startup setting: binds, public URLs, paths, key references, TLS
 /// material.
 const STARTUP_SHAPES: &[&str] = &[
     "_ADDR",
-    "_ADVERTISED_URL",
+    "_PUBLIC_URL",
     "_DIRECTORY",
     "_KEY_REF",
     "_TLS_CERT",
     "_TLS_KEY",
-    "_TLS_CLIENT_CA",
     "_TLS_CLIENT_AUTH",
-    "_TLS_CRL",
 ];
 
 /// The class of `key`: a core setting by the list above; a setting a build declares by its
-/// shape (`*_ADDR`, `*_ADVERTISED_URL`, `*_DIRECTORY`, `*_KEY_REF` and TLS material are startup).
+/// shape (`*_ADDR`, `*_PUBLIC_URL`, `*_DIRECTORY`, `*_KEY_REF` and TLS material are startup).
 pub fn setting_class(key: &str) -> SettingClass {
     if STARTUP_SETTINGS.contains(&key)
         || (!CORE_SETTINGS.contains(&key)
@@ -7805,15 +7148,21 @@ pub const CLIENT_VARIABLES: &[&str] = &[
     // The CLI.
     "PERMGUARD_ACCESS_KEY",
     "PERMGUARD_AUTHOR",
-    "PERMGUARD_AUTHORITY_ENDPOINT",
     "PERMGUARD_AUTHORITY_TLS_CA_FILE",
     "PERMGUARD_AUTHORITY_TLS_SERVER_NAME",
     "PERMGUARD_CLIENT_SCOPE",
     "PERMGUARD_CONFIG",
+    "PERMGUARD_CONTROL_PLANE",
     "PERMGUARD_CONTROL_PLANE_ENDPOINT",
+    "PERMGUARD_DATA_PLANE",
     "PERMGUARD_DATA_PLANE_ENDPOINT",
     "PERMGUARD_HOST_ENDPOINT",
+    "PERMGUARD_PLATFORM",
+    "PERMGUARD_PLATFORM_ANCHOR",
+    "PERMGUARD_PLATFORM_ENDPOINT",
     "PERMGUARD_SECRET_KEY_FILE",
+    "PERMGUARD_SPIFFE_ID",
+    "PERMGUARD_SPIFFE_SOCKET",
     "PERMGUARD_TLS_CA_FILE",
     "PERMGUARD_TLS_CERT_FILE",
     "PERMGUARD_TLS_KEY_FILE",
@@ -7923,26 +7272,44 @@ mod tests {
         }
     }
 
-    /// WP-8.1: `client_auth: optional` needs an authority for the certificates presented, and
-    /// cannot stand beside an allow list; `required` and a plain TLS listener pass unchecked.
+    /// `req1-iam-community.md` Configure a listener: `client_auth` with no TLS to carry it is
+    /// half a configuration, refused naming both; with TLS it is read, `none` by default.
     #[test]
-    fn an_optional_client_certificate_needs_an_authority_and_no_allow_list() {
-        let optional = TlsSettings::new("c", "k").with_client_auth(crate::ClientAuth::Optional);
-        assert!(check_client_auth(&optional, "x").is_err(), "no authority");
-        assert!(check_client_auth(&optional.clone().with_client_ca("ca"), "x").is_ok());
-        let listed = optional
-            .with_client_ca("ca")
-            .with_allow(vec!["cn:ops".parse().expect("an entry")]);
+    fn client_auth_needs_the_tls_it_is_carried_by() {
+        let keys = TlsKeys {
+            client_auth: Some("A"),
+            min_version: "M",
+        };
+        let only: BTreeMap<String, String> = [("A".to_owned(), "attestation".to_owned())].into();
+        let refused = tls_of(&only, "C", "K", keys)
+            .expect_err("no TLS")
+            .to_string();
+        assert!(refused.contains('A') && refused.contains('C'), "{refused}");
+        let mut with: BTreeMap<String, String> = only.clone();
+        with.insert("C".to_owned(), "c".to_owned());
+        with.insert("K".to_owned(), "k".to_owned());
+        let keys = TlsKeys {
+            client_auth: Some("A"),
+            min_version: "M",
+        };
         assert!(
-            check_client_auth(&listed, "x").is_err(),
-            "beside an allow list"
+            tls_of(&with, "C", "K", keys)
+                .expect("read")
+                .expect("TLS")
+                .is_mutual()
         );
-        assert!(check_client_auth(&TlsSettings::new("c", "k"), "x").is_ok());
+        with.remove("A");
+        let keys = TlsKeys {
+            client_auth: Some("A"),
+            min_version: "M",
+        };
         assert_eq!(
-            "optional".parse::<crate::ClientAuth>().expect("a word"),
-            crate::ClientAuth::Optional
+            tls_of(&with, "C", "K", keys)
+                .expect("read")
+                .expect("TLS")
+                .client_auth(),
+            crate::ClientAuth::None
         );
-        assert!("sometimes".parse::<crate::ClientAuth>().is_err());
     }
 
     /// The startup list is the registry's, and a core setting shaped like a bind, a path, a

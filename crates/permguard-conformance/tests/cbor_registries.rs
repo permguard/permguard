@@ -38,12 +38,13 @@ use serde_json::Value as Json;
 
 /// Every registry file. A new file under `contracts/cbor/` is listed here and given samples below,
 /// or the wiring test fails: a registry nothing checks is a registry that drifts.
-const REGISTRIES: [&str; 22] = [
+const REGISTRIES: [&str; 24] = [
     "audit.json",
     "authority.json",
     "drain-receipt.json",
     "head-statement.json",
     "identity.json",
+    "inventory.json",
     "journal.json",
     "kdf.json",
     "key-set.json",
@@ -57,6 +58,7 @@ const REGISTRIES: [&str; 22] = [
     "notp.json",
     "objects.json",
     "operation-plan.json",
+    "registration.json",
     "restore.json",
     "sealed-key.json",
     "session.json",
@@ -633,19 +635,21 @@ fn head_statement_samples() -> Vec<Sample> {
 fn authority_samples() -> Vec<Sample> {
     use permguard_authority_plane::accounts::files::AccountRecord;
     use permguard_authority_plane::accounts::{AccessKey, Account, Status};
+    use permguard_authority_plane::state::files::Change;
     use permguard_authority_plane::tokens::files::{TokenTransition, kinds};
-    use permguard_core::authz::{Selector, TokenScope};
+    use permguard_core::authz::{AuthorizationDetail, Selector};
+    use permguard_core::identifier::Tenant;
     use permguard_host::operations::journal::OperationId;
 
-    let scope = TokenScope {
-        operations: ["decision.evaluate".to_owned()].into_iter().collect(),
+    let detail = AuthorizationDetail {
+        actions: ["decision.evaluate".to_owned()].into_iter().collect(),
         selector: Selector::parse("plane/data/*").expect("a selector"),
     };
     let account = Account {
+        tenant: Tenant::Application,
         name: "billing".to_owned(),
         description: "the billing service".to_owned(),
         status: Status::Active,
-        scopes: vec![scope.clone()],
         keys: vec![
             AccessKey {
                 access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
@@ -665,6 +669,7 @@ fn authority_samples() -> Vec<Sample> {
         revision: 1,
     };
     let held = AccountRecord {
+        tenant: Tenant::Application,
         name: "billing".to_owned(),
         revision: 1,
         at: 1_800_000_000,
@@ -673,6 +678,7 @@ fn authority_samples() -> Vec<Sample> {
         account: Some(account),
     };
     let deleted = AccountRecord {
+        tenant: Tenant::Application,
         name: "billing".to_owned(),
         revision: 2,
         at: 1_800_000_100,
@@ -697,10 +703,30 @@ fn authority_samples() -> Vec<Sample> {
     issued.list_id = Some(ZONE_ID);
     issued.index = Some(424_242);
     issued.jti = Some(SCOPE_ID);
-    issued.account = Some("billing".to_owned());
+    issued.subject = Some(
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing"
+            .to_owned(),
+    );
     issued.access_key = Some("pgak_AAAAAAAAAAAAAAAAAAAA".to_owned());
-    issued.scopes = Some(vec![scope]);
+    issued.details = Some(vec![detail.clone()]);
     issued.expires_at = Some(1_800_003_600);
+    issued.audience =
+        Some("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned());
+    let mut attested = at(TokenTransition::new(kinds::TOKEN_ISSUE), 3);
+    attested.list_id = Some(ZONE_ID);
+    attested.index = Some(7);
+    attested.jti = Some(HOST_ID);
+    attested.subject = Some("permguard://acme.com/global/eu-west-1/application/orders".to_owned());
+    attested.details = Some(vec![detail]);
+    attested.expires_at = Some(1_800_000_600);
+    attested.audience =
+        Some("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned());
+    attested.authority = Some("platform/acme-ca".to_owned());
+    attested.anchor = Some("4f1c".repeat(16));
+    attested.certificate = Some(THUMBPRINT_A.to_owned());
+    attested.key = Some(THUMBPRINT_B.to_owned());
+    attested.serial = Some("0a1b2c3d".to_owned());
+    attested.spiffe_id = Some("spiffe://acme.com/ns/orders/sa/orders".to_owned());
     let mut revoked = at(TokenTransition::new(kinds::TOKEN_STATUS), 3);
     revoked.jti = Some(SCOPE_ID);
     revoked.status = Some(1);
@@ -714,6 +740,8 @@ fn authority_samples() -> Vec<Sample> {
         }))
     };
     let encoded = |transition: &TokenTransition| transition.encode().expect("encodes");
+    let state_decoder =
+        || -> Option<Decoder> { Some(Box::new(|bytes: &[u8]| verdict(Change::decode(bytes)))) };
     vec![
         sample(
             "account_record",
@@ -721,7 +749,6 @@ fn authority_samples() -> Vec<Sample> {
             &[
                 "account_record.operation_id",
                 "account_record.description",
-                "account_record.scopes",
                 "account_record.keys",
                 "account_record.created_at",
                 "access_key.expires_at",
@@ -747,10 +774,31 @@ fn authority_samples() -> Vec<Sample> {
                 "token_transition.list_id",
                 "token_transition.index",
                 "token_transition.jti",
-                "token_transition.account",
+                "token_transition.subject",
                 "token_transition.access_key",
-                "token_transition.scopes",
+                "token_transition.details",
                 "token_transition.expires_at",
+                "token_transition.audience",
+            ],
+            token_decoder(),
+        ),
+        sample(
+            "token_transition",
+            encoded(&attested),
+            &[
+                "token_transition.list_id",
+                "token_transition.index",
+                "token_transition.jti",
+                "token_transition.subject",
+                "token_transition.details",
+                "token_transition.expires_at",
+                "token_transition.audience",
+                "token_transition.authority",
+                "token_transition.anchor",
+                "token_transition.certificate",
+                "token_transition.key",
+                "token_transition.serial",
+                "token_transition.spiffe_id",
             ],
             token_decoder(),
         ),
@@ -771,6 +819,42 @@ fn authority_samples() -> Vec<Sample> {
             token_decoder(),
         ),
         sample("token_transition", encoded(&bare), &[], token_decoder()),
+        sample(
+            "state_change",
+            Change {
+                revision: 2,
+                at: 1_800_000_000,
+                by: "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario"
+                    .to_owned(),
+                operation_id: Some(OperationId::from_bytes(HOST_ID)),
+                items: vec![
+                    (
+                        "platform/acme-ca".to_owned(),
+                        "platform".to_owned(),
+                        Some(br#"{"id":"acme-ca"}"#.to_vec()),
+                    ),
+                    ("platform/legacy-ca".to_owned(), "platform".to_owned(), None),
+                ],
+            }
+            .encode()
+            .expect("encodes"),
+            &["state_change.operation_id", "state_item.value"],
+            state_decoder(),
+        ),
+        sample(
+            "state_change",
+            Change {
+                revision: 3,
+                at: 1_800_000_100,
+                by: "admin".to_owned(),
+                operation_id: None,
+                items: Vec::new(),
+            }
+            .encode()
+            .expect("encodes"),
+            &[],
+            state_decoder(),
+        ),
     ]
 }
 
@@ -838,7 +922,7 @@ fn drain_receipt_samples() -> Vec<Sample> {
     let stream = |run: &str, last_seq: u64| DrainedStream {
         plane: "data".to_owned(),
         stream_type: "decisions".to_owned(),
-        resource: "plane/data/zone/acme/ledger/main".to_owned(),
+        resource: "plane/data/tenant/application/profile/native/zone/acme/ledger/main".to_owned(),
         run: run.to_owned(),
         last_seq,
         acknowledged: last_seq,
@@ -869,9 +953,101 @@ fn drain_receipt_samples() -> Vec<Sample> {
     .collect()
 }
 
-fn restore_samples() -> Vec<Sample> {
-    use permguard_host::restore::{Marker, Mode};
+fn registration_samples() -> Vec<Sample> {
+    use permguard_core::identifier::Identifier;
+    use permguard_host::membership::registration::record::{
+        Body, EnrollmentBody, Generation, RegisteredKey,
+    };
+    use permguard_objects::crypto::suite::Suite;
+    use permguard_objects::digest::Digest;
 
+    const CHALLENGE: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+    let key = RegisteredKey {
+        set: "attest".to_owned(),
+        purpose: "data.attest".to_owned(),
+        epoch: 3,
+        suite: Suite::Ed25519Sha256V1,
+        public: vec![7; 32],
+    };
+    let body = |generation: Generation, previous: Option<Digest>| Body {
+        identifier: Identifier::parse(
+            "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+        )
+        .expect("an identifier"),
+        host_id: HOST_ID,
+        host_key: Digest::compute(b"identity").to_string(),
+        plane_id: ZONE_ID,
+        boot_id: SCOPE_ID,
+        generation,
+        attestation: "pjWakjxuKS_si4pTXSzDOKRylCtUO0dAgEaNeVe55yw".to_owned(),
+        keys: vec![key.clone()],
+        previous,
+        challenge: CHALLENGE.to_owned(),
+        issued_at: 1_797_096_425,
+        expires_at: 1_797_182_825,
+        earlier: Vec::new(),
+    };
+    vec![
+        sample(
+            "key_registration_body",
+            body(Generation::Claim(4), Some(Digest::compute(b"previous")))
+                .encode()
+                .expect("encodes"),
+            &[
+                "key_registration_body.claim_generation",
+                "key_registration_body.previous",
+            ],
+            Some(Box::new(|bytes: &[u8]| verdict(Body::decode(bytes)))),
+        ),
+        sample(
+            "key_registration_body",
+            body(Generation::Lease(9), None).encode().expect("encodes"),
+            &["key_registration_body.lease_generation"],
+            Some(Box::new(|bytes: &[u8]| verdict(Body::decode(bytes)))),
+        ),
+        sample(
+            "host_enrollment_body",
+            EnrollmentBody {
+                host_id: HOST_ID,
+                document: vec![1, 2, 3],
+                successions: vec![vec![4, 5]],
+                first_public_key: vec![7; 32],
+                challenge: CHALLENGE.to_owned(),
+                issued_at: 1_797_096_425,
+                expires_at: 1_797_182_825,
+            }
+            .encode()
+            .expect("encodes"),
+            &[],
+            Some(Box::new(|bytes: &[u8]| {
+                verdict(EnrollmentBody::decode(bytes))
+            })),
+        ),
+    ]
+}
+
+fn restore_samples() -> Vec<Sample> {
+    use permguard_core::security::SecuritySeq;
+    use permguard_host::restore::{Awaiting, Marker, Mode, Settled, Settlement};
+    use permguard_host::spaces::PlaneId;
+
+    // A `dr` marker names the spaces awaiting reconcile, one after a number and one after none.
+    let awaiting = |mode: Mode| {
+        if mode == Mode::Dr {
+            vec![
+                Awaiting {
+                    plane_id: PlaneId::from_bytes(ZONE_ID),
+                    last: SecuritySeq::new(0, 7),
+                },
+                Awaiting {
+                    plane_id: PlaneId::from_bytes(SCOPE_ID),
+                    last: None,
+                },
+            ]
+        } else {
+            Vec::new()
+        }
+    };
     [Mode::Dr, Mode::Forensic, Mode::Clone]
         .into_iter()
         .map(|mode| {
@@ -883,6 +1059,9 @@ fn restore_samples() -> Vec<Sample> {
                     generation: 3,
                     previous_boot_id: ZONE_ID,
                     plan_id: SCOPE_ID,
+                    awaiting: awaiting(mode),
+                    settled: Vec::new(),
+                    plans: Vec::new(),
                 }
                 .encode()
                 .expect("encodes"),
@@ -890,6 +1069,73 @@ fn restore_samples() -> Vec<Sample> {
                 Some(Box::new(|bytes: &[u8]| verdict(Marker::decode(bytes)))),
             )
         })
+        .chain(std::iter::once({
+            // `restore reconcile` settled both spaces: one reconciled, one risk accepted.
+            let settled = |plane_id: PlaneId, settlement: Settlement| Settled {
+                plane_id,
+                settlement,
+                watermark: SecuritySeq::new(0, 9),
+                at: 1_800_000_100,
+                by: "mario".to_owned(),
+            };
+            let marker = Marker {
+                mode: Mode::Dr,
+                at: 1_800_000_000,
+                generation: 3,
+                previous_boot_id: ZONE_ID,
+                plan_id: SCOPE_ID,
+                awaiting: awaiting(Mode::Dr),
+                settled: Vec::new(),
+                plans: Vec::new(),
+            }
+            .settle(settled(
+                PlaneId::from_bytes(ZONE_ID),
+                Settlement::Reconciled,
+            ))
+            .and_then(|marker| {
+                marker.settle(settled(
+                    PlaneId::from_bytes(SCOPE_ID),
+                    Settlement::RiskAccepted {
+                        reason: "the Audit Plane was lost".to_owned(),
+                    },
+                ))
+            })
+            .expect("settled");
+            sample(
+                "restore_marker",
+                marker.encode().expect("encodes"),
+                &[],
+                Some(Box::new(|bytes: &[u8]| verdict(Marker::decode(bytes)))),
+            )
+        }))
+        .chain(std::iter::once({
+            // Under dual control: a plan to accept a space's risk, awaiting its approval (D-890).
+            let marker = Marker {
+                mode: Mode::Dr,
+                at: 1_800_000_000,
+                generation: 3,
+                previous_boot_id: ZONE_ID,
+                plan_id: SCOPE_ID,
+                awaiting: awaiting(Mode::Dr),
+                settled: Vec::new(),
+                plans: Vec::new(),
+            }
+            .plan(permguard_host::restore::RiskPlan {
+                plan_id: SCOPE_ID,
+                plane_id: PlaneId::from_bytes(ZONE_ID),
+                last: SecuritySeq::new(0, 9),
+                reason: "the Audit Plane was lost".to_owned(),
+                operator: "mario".to_owned(),
+                at: 1_800_000_100,
+            })
+            .expect("planned");
+            sample(
+                "restore_marker",
+                marker.encode().expect("encodes"),
+                &["restore_marker.plans"],
+                Some(Box::new(|bytes: &[u8]| verdict(Marker::decode(bytes)))),
+            )
+        }))
         .collect()
 }
 
@@ -1073,13 +1319,6 @@ fn keys_bundle_samples() -> Vec<Sample> {
             Item::Peer {
                 manifest: vec![0x84],
                 presentation: vec![0xA0],
-                statements: vec![permguard_host::membership::record::RingStatement {
-                    ring: "data.attest".to_owned(),
-                    epoch: 1,
-                    suite: permguard_objects::crypto::suite::Suite::Ed25519Sha256V1,
-                    keys: vec!["{}".to_owned()],
-                    binding: vec![0x84],
-                }],
                 coordinator: vec![permguard_host::membership::record::RingStatement {
                     ring: "host.operations".to_owned(),
                     epoch: 1,
@@ -1148,7 +1387,7 @@ fn progress_sample() -> Vec<u8> {
         report_seq: 7,
         reported_at: 1_800_000_040,
         resources: vec![ProgressResource {
-            resource: "plane/data/zone/z1".to_owned(),
+            resource: "plane/data/tenant/application/profile/native/zone/z1".to_owned(),
             state: "serving".to_owned(),
             frontier: Some("42".to_owned()),
             checkpoint_digest: Some(permguard_objects::digest::Digest::compute(b"checkpoint")),
@@ -1166,17 +1405,22 @@ fn membership_samples() -> Vec<Sample> {
     use permguard_core::authz::Selector;
     use permguard_host::membership::appraisal::Policy;
     use permguard_host::membership::record::{
-        Action, AssuranceBinding, Claim, EnrollAnswer, EnrollRequest, Entry, HostRef, Invitation,
-        Kind, Lease, LeaseAnswer, LeasePolicy, LeaseRequest, Limits, Manifest, MembershipAnswer,
-        MembershipRequest, OperatorApproval, Pending, RingPin, RingStatement, Role, Status, Task,
-        TaskAnswer, TaskMessage, TaskType, Verdict, chain, evidence_bytes, result_bytes,
-        result_digest,
+        Action, Admits, Approval, AssuranceBinding, Claim, EnrollAnswer, EnrollRequest, Entry,
+        Grant, Joined, Kind, Lease, LeaseAnswer, LeasePolicy, LeaseRequest, Limits, Manifest,
+        MembershipAnswer, MembershipRequest, OperatorApproval, Pending, RingStatement, SpaceRef,
+        Status, Task, TaskAnswer, TaskMessage, TaskType, Verdict, chain, evidence_bytes,
+        result_bytes, result_digest,
     };
     use permguard_objects::crypto::suite::Suite;
     use permguard_objects::digest::Digest;
 
-    let host = |id: [u8; 16]| HostRef {
+    let host = |id: [u8; 16]| SpaceRef {
+        identifier: permguard_core::identifier::Identifier::parse(
+            "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+        )
+        .expect("an identifier"),
         host_id: id,
+        plane_id: [0x24; 16],
         epoch: 1,
         fingerprint: format!("sha256:{}", "ab".repeat(32)),
     };
@@ -1252,24 +1496,6 @@ fn membership_samples() -> Vec<Sample> {
         member_assurance: AssuranceProfile::Production,
         min_assurance: (epoch > 1).then_some(AssuranceProfile::Development),
         assurance_binding: (epoch > 1).then(|| binding.clone()),
-        // Past genesis the member re-pinned its ring: the replaced set retiring beside it.
-        ring_pins: std::iter::once(RingPin {
-            retiring: false,
-            owner: Role::Member,
-            ring: "data.attest".to_owned(),
-            epoch: if epoch > 1 { 2 } else { 1 },
-            key_set_digest: [9; 32],
-            binding: vec![0x84],
-        })
-        .chain((epoch > 1).then(|| RingPin {
-            retiring: true,
-            owner: Role::Member,
-            ring: "data.attest".to_owned(),
-            epoch: 1,
-            key_set_digest: [8; 32],
-            binding: vec![0x84],
-        }))
-        .collect(),
         epoch,
         lease_policy: LeasePolicy {
             max_session_seconds: 3600,
@@ -1295,29 +1521,41 @@ fn membership_samples() -> Vec<Sample> {
         epoch: 1,
         coordinator: HOST_ID,
         member: ZONE_ID,
+        coordinator_plane_id: [0xA0; 16],
+        member_plane_id: [0xA1; 16],
         coordinator_boot_id: [0xB0; 16],
         member_boot_id: [0xB1; 16],
         selector: Selector::parse("plane/data/*").expect("a selector"),
-        resource: "plane/data/zone/z1".to_owned(),
+        resource: "plane/data/tenant/application/profile/native/zone/z1".to_owned(),
         limits: task.limits,
         issued_at: 1_800_000_000,
         expires_at: 1_800_003_600,
         channel_binding: [0xC1; 32],
         binding_digest: optional.then(|| Digest::compute(b"binding")),
     };
-    let invitation = |optional: bool| Invitation {
-        invite_id: SCOPE_ID,
-        token_key: [2; 32],
+    let grant = |optional: bool| {
+        Grant {
+        grant_id: SCOPE_ID,
+        parent: optional.then_some(HOST_ID),
+        admits: Admits::parse("permguard://acme.com/global/eu-west-1/data-plane/")
+            .expect("a prefix"),
         selector: Selector::parse("plane/data/*").expect("a selector"),
         tasks: vec![task.clone()],
-        expires: 1_800_086_400,
-        expected_fingerprint: optional.then(|| format!("sha256:{}", "cd".repeat(32))),
+        approval: if optional {
+            Approval::Automatic
+        } else {
+            Approval::Manual
+        },
+        auto_approve_limit: optional.then_some(4),
+        max_instances: optional.then_some(8),
+        max_depth: 1,
+        expires: optional.then_some(1_800_086_400),
         min_assurance: optional.then_some(AssuranceProfile::Production),
-        max_uses: 1,
         created_at: 1_800_000_000,
-        created_by: "spiffe://acme/operators/root".to_owned(),
-        name: optional.then(|| "dp-eu-1".to_owned()),
-        groups: optional.then(|| vec!["eu".to_owned()]),
+        created_by: "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario".to_owned(),
+        issuer: optional
+            .then(|| "permguard://acme.com/global/eu-west-1/authority-plane".to_owned()),
+    }
     };
     let pending = |optional: bool| Pending {
         capabilities: vec![permguard_host::membership::record::Capability {
@@ -1326,23 +1564,19 @@ fn membership_samples() -> Vec<Sample> {
             role: permguard_host::membership::record::ContractRole::Provider,
         }],
         membership_id: SCOPE_ID,
-        invite_id: SCOPE_ID,
+        grant_id: SCOPE_ID,
         coordinator: host(HOST_ID),
         member: host(ZONE_ID),
         selector: Selector::parse("plane/data/*").expect("a selector"),
         tasks: vec![task.clone()],
         member_assurance: AssuranceProfile::Production,
-        ring_statements: vec![statement.clone()],
         requested_at: 1_800_000_000,
         coordinator_address: optional.then(|| "https://coordinator:7443".to_owned()),
         identity: optional.then(|| vec![0xA0]),
         name: optional.then(|| "dp-eu-1".to_owned()),
         groups: optional.then(|| vec!["eu".to_owned()]),
         authority: optional.then(|| {
-            permguard_host::membership::record::Authority::new(
-                Some("https://authority.acme"),
-                "permguard",
-            )
+            permguard_host::membership::record::Authority::new(Some("https://authority.acme"))
         }),
     };
     let entry = |optional: bool| Entry {
@@ -1365,10 +1599,7 @@ fn membership_samples() -> Vec<Sample> {
         membership_id: SCOPE_ID,
         held_epoch: held,
         authority: held.map(|_| {
-            permguard_host::membership::record::Authority::new(
-                Some("https://authority.acme"),
-                "permguard",
-            )
+            permguard_host::membership::record::Authority::new(Some("https://authority.acme"))
         }),
         endpoints: held.map(|_| permguard_host::membership::record::Endpoints {
             admin: Some("https://dp-eu-1.acme:5443".to_owned()),
@@ -1393,7 +1624,6 @@ fn membership_samples() -> Vec<Sample> {
                 "manifest.assurance_binding",
                 "manifest.restore",
                 "claim.record",
-                "ring_pin.retiring",
             ],
             decoder(|bytes| verdict(Manifest::decode(bytes))),
         ),
@@ -1402,49 +1632,6 @@ fn membership_samples() -> Vec<Sample> {
             statement.encode().expect("encodes"),
             &[],
             decoder(|bytes| verdict(RingStatement::decode(bytes))),
-        ),
-        sample(
-            "cutover",
-            permguard_host::membership::record::Cutover {
-                ring: "data.attest".to_owned(),
-                epoch: 2,
-                streams: vec![
-                    ("permguard.decisions".to_owned(), 41),
-                    ("permguard.events".to_owned(), 7),
-                ],
-            }
-            .encode()
-            .expect("encodes"),
-            &[],
-            decoder(|bytes| verdict(permguard_host::membership::record::Cutover::decode(bytes))),
-        ),
-        sample(
-            "acknowledgement",
-            permguard_host::membership::record::Acknowledgement {
-                ring: "data.attest".to_owned(),
-                epoch: 2,
-                stream: "permguard.decisions".to_owned(),
-                through_seq: 40,
-            }
-            .encode()
-            .expect("encodes"),
-            &[],
-            decoder(|bytes| {
-                verdict(permguard_host::membership::record::Acknowledgement::decode(
-                    bytes,
-                ))
-            }),
-        ),
-        sample(
-            "delivered",
-            permguard_host::membership::record::Delivered {
-                epoch: 2,
-                at: 1_800_000_100,
-            }
-            .encode()
-            .expect("encodes"),
-            &[],
-            decoder(|bytes| verdict(permguard_host::membership::record::Delivered::decode(bytes))),
         ),
         sample(
             "zone_request",
@@ -1479,7 +1666,7 @@ fn membership_samples() -> Vec<Sample> {
                 confirmed_at: 1_800_000_100,
                 transcript_digest: [5; 32],
                 tuples: vec![zone_tuple()],
-                resource: "plane/data/zone/01a3185c-5000-7333-b333-333333333333".to_owned(),
+                resource: "plane/data/tenant/application/profile/native/zone/01a3185c-5000-7333-b333-333333333333".to_owned(),
             }
             .encode()
             .expect("encodes"),
@@ -1529,7 +1716,7 @@ fn membership_samples() -> Vec<Sample> {
             "import_checkpoint",
             permguard_host::membership::import::Checkpoint {
                 coordinator: [1; 16],
-                resource: "plane/data/zone/z/ledger/l".to_owned(),
+                resource: "plane/data/tenant/application/profile/native/zone/z/ledger/l".to_owned(),
                 revision: [2; 32],
                 origins: vec![permguard_host::membership::import::CheckpointOrigin {
                     host_id: SCOPE_ID,
@@ -1549,14 +1736,7 @@ fn membership_samples() -> Vec<Sample> {
                             anchor: None,
                         },
                     ],
-                    pins: vec![permguard_host::membership::record::RingPin {
-                        owner: permguard_host::membership::record::Role::Member,
-                        ring: permguard_host::keys::ring::DATA_ATTEST.to_owned(),
-                        epoch: 2,
-                        key_set_digest: [0xA2; 32],
-                        binding: vec![0xA2; 8],
-                        retiring: false,
-                    }],
+                    keys: vec![vec![0xA2; 32]],
                 }],
                 issued_at: 1_800_000_100,
                 channel_binding: [7; 32],
@@ -1623,6 +1803,24 @@ fn membership_samples() -> Vec<Sample> {
                 reason: "ticket 42".to_owned(),
                 expires_at: 1_800_086_400,
                 approved_at: 1_800_000_000,
+                issuer: Some("https://ap.acme.com:8443".to_owned()),
+            }
+            .encode()
+            .expect("encodes"),
+            &["operator_approval.issuer"],
+            None,
+        ),
+        sample(
+            "operator_approval",
+            OperatorApproval {
+                membership_id: SCOPE_ID,
+                control: Control::OperationsDualControl,
+                principal: "spiffe://acme/operators/root".to_owned(),
+                task_ids: task_ids.clone(),
+                reason: "ticket 42".to_owned(),
+                expires_at: 1_800_086_400,
+                approved_at: 1_800_000_000,
+                issuer: None,
             }
             .encode()
             .expect("encodes"),
@@ -1661,7 +1859,7 @@ fn membership_samples() -> Vec<Sample> {
                 membership_id: SCOPE_ID,
                 task_id: "decisions".to_owned(),
                 epoch: 1,
-                resource: "plane/data/zone/z1".to_owned(),
+                resource: "plane/data/tenant/application/profile/native/zone/z1".to_owned(),
                 member_boot_id: [0xB1; 16],
                 evidence: vec![("tpm-quote".to_owned(), vec![0xEE; 8])],
             }
@@ -1676,7 +1874,7 @@ fn membership_samples() -> Vec<Sample> {
                 membership_id: SCOPE_ID,
                 task_id: "decisions".to_owned(),
                 epoch: 1,
-                resource: "plane/data/zone/z1".to_owned(),
+                resource: "plane/data/tenant/application/profile/native/zone/z1".to_owned(),
                 member_boot_id: [0xB1; 16],
                 evidence: Vec::new(),
             }
@@ -1770,7 +1968,7 @@ fn membership_samples() -> Vec<Sample> {
                 report_seq: 8,
                 reported_at: 1_800_000_050,
                 resources: vec![permguard_host::membership::record::ProgressResource {
-                    resource: "plane/data/zone/z2".to_owned(),
+                    resource: "plane/data/tenant/application/profile/native/zone/z2".to_owned(),
                     state: "stale".to_owned(),
                     frontier: None,
                     checkpoint_digest: None,
@@ -1898,21 +2096,23 @@ fn membership_samples() -> Vec<Sample> {
             }),
         ),
         sample(
-            "invitation",
-            invitation(true).encode().expect("encodes"),
+            "grant",
+            grant(true).encode().expect("encodes"),
             &[
-                "invitation.expected_fingerprint",
-                "invitation.min_assurance",
-                "invitation.name",
-                "invitation.groups",
+                "grant.parent",
+                "grant.auto_approve_limit",
+                "grant.max_instances",
+                "grant.expires",
+                "grant.min_assurance",
+                "grant.issuer",
             ],
-            decoder(|bytes| verdict(Invitation::decode(bytes))),
+            decoder(|bytes| verdict(Grant::decode(bytes))),
         ),
         sample(
-            "invitation",
-            invitation(false).encode().expect("encodes"),
+            "grant",
+            grant(false).encode().expect("encodes"),
             &[],
-            decoder(|bytes| verdict(Invitation::decode(bytes))),
+            decoder(|bytes| verdict(Grant::decode(bytes))),
         ),
         sample(
             "enroll_request",
@@ -1922,17 +2122,9 @@ fn membership_samples() -> Vec<Sample> {
                     version: 1,
                     role: permguard_host::membership::record::ContractRole::Provider,
                 }],
-                invite_id: SCOPE_ID,
-                token_proof: [1; 64],
-                selector: Selector::parse("plane/data/*").expect("a selector"),
-                tasks: vec![task.clone()],
                 member: host(ZONE_ID),
-                ring_statements: vec![statement.clone()],
-                name: Some("dp-eu-1".to_owned()),
-                groups: Some(vec!["eu".to_owned()]),
                 authority: Some(permguard_host::membership::record::Authority::new(
-                    Some("https://authority.acme"),
-                    "permguard",
+                    Some("https://authority.acme")
                 )),
                 endpoints: Some(permguard_host::membership::record::Endpoints {
                     admin: Some("https://dp-eu-1.acme:5443".to_owned()),
@@ -1942,8 +2134,6 @@ fn membership_samples() -> Vec<Sample> {
             .encode()
             .expect("encodes"),
             &[
-                "enroll_request.name",
-                "enroll_request.groups",
                 "enroll_request.authority",
                 "authority.issuer",
                 "enroll_request.endpoints",
@@ -1960,14 +2150,7 @@ fn membership_samples() -> Vec<Sample> {
                     version: 1,
                     role: permguard_host::membership::record::ContractRole::Provider,
                 }],
-                invite_id: SCOPE_ID,
-                token_proof: [1; 64],
-                selector: Selector::parse("plane/data/*").expect("a selector"),
-                tasks: vec![task.clone()],
                 member: host(ZONE_ID),
-                ring_statements: vec![statement.clone()],
-                name: None,
-                groups: None,
                 authority: None,
                 // Reported by a member bound on every interface: the map, with neither address.
                 endpoints: Some(permguard_host::membership::record::Endpoints {
@@ -1988,14 +2171,7 @@ fn membership_samples() -> Vec<Sample> {
                     version: 1,
                     role: permguard_host::membership::record::ContractRole::Provider,
                 }],
-                invite_id: SCOPE_ID,
-                token_proof: [1; 64],
-                selector: Selector::parse("plane/data/*").expect("a selector"),
-                tasks: vec![task.clone()],
                 member: host(ZONE_ID),
-                ring_statements: vec![statement.clone()],
-                name: None,
-                groups: None,
                 authority: None,
                 endpoints: None,
             }
@@ -2026,8 +2202,14 @@ fn membership_samples() -> Vec<Sample> {
         sample(
             "enroll_answer",
             EnrollAnswer {
-                membership_id: SCOPE_ID,
-                status: Status::Pending,
+                joined: vec![Joined {
+                    membership_id: SCOPE_ID,
+                    grant_id: HOST_ID,
+                    status: Status::Pending,
+                    selector: Selector::parse("plane/data/*").expect("a selector"),
+                    tasks: vec![task.clone()],
+                }],
+                coordinator: host(HOST_ID),
             }
             .encode()
             .expect("encodes"),
@@ -2074,8 +2256,7 @@ fn membership_samples() -> Vec<Sample> {
                 ring_statements: vec![statement.clone()],
                 // A coordinator trusting no Authority Plane: the issuer left out.
                 authority: Some(permguard_host::membership::record::Authority::new(
-                    None,
-                    "permguard",
+                    None
                 )),
             }
             .encode()
@@ -2233,15 +2414,15 @@ fn keys_samples() -> Vec<Sample> {
 fn stream_samples() -> Vec<Sample> {
     use permguard_stream::engine::ingest::{Answer, Outcome, Ship};
     use permguard_stream::engine::{
-        ConsumerState, Cutover, Fence, ForkMark, RunEnd, RunStatement, Span, Spans, State,
-        StreamKey, Subscription, SubscriptionState,
+        ConsumerState, Fence, ForkMark, RunEnd, RunStatement, Span, Spans, State, StreamKey,
+        Subscription, SubscriptionState,
     };
 
     let key = StreamKey::new(
         "data",
         "decisions",
         1,
-        "plane/data/zone/z/ledger/l",
+        "plane/data/tenant/application/profile/native/zone/z/ledger/l",
         HOST_ID,
     )
     .expect("a key");
@@ -2305,18 +2486,6 @@ fn stream_samples() -> Vec<Sample> {
                 vec![span(1, "data.attest:a"), span(9, "data.attest:b")],
             ),
         ],
-    };
-    let cutover = Cutover {
-        stream: format!(
-            "data/decisions/{}/{}",
-            key.resource_component(),
-            "06".repeat(16)
-        ),
-        membership_id: SCOPE_ID,
-        ring: "data.attest".to_owned(),
-        kid: "data.attest:b".to_owned(),
-        from_seq: 9,
-        confirmed: true,
     };
     let statement_decoder = || -> Option<Decoder> {
         Some(Box::new(|bytes: &[u8]| {
@@ -2390,12 +2559,6 @@ fn stream_samples() -> Vec<Sample> {
             signers.encode().expect("encodes"),
             &[],
             Some(Box::new(|bytes: &[u8]| verdict(Spans::decode(bytes)))),
-        ),
-        sample(
-            "stream_cutover",
-            cutover.encode().expect("encodes"),
-            &[],
-            Some(Box::new(|bytes: &[u8]| verdict(Cutover::decode(bytes)))),
         ),
         // WP-5.3: the ingest's message and answers, a consumer's STATE and fork mark.
         sample(
@@ -2476,24 +2639,6 @@ fn stream_samples() -> Vec<Sample> {
             Subscription {
                 membership_id: SCOPE_ID,
                 task_id: "decisions".to_owned(),
-                required: false,
-                runs: Vec::new(),
-                boots: Vec::new(),
-                points: Vec::new(),
-                state: SubscriptionState::Paused { epoch: 2 },
-            }
-            .encode()
-            .expect("encodes"),
-            &["subscription.paused_epoch"],
-            Some(Box::new(|bytes: &[u8]| {
-                verdict(Subscription::decode(bytes))
-            })),
-        ),
-        sample(
-            "subscription",
-            Subscription {
-                membership_id: SCOPE_ID,
-                task_id: "decisions".to_owned(),
                 required: true,
                 runs: Vec::new(),
                 boots: Vec::new(),
@@ -2553,7 +2698,7 @@ fn stream_samples() -> Vec<Sample> {
         sample(
             "stream_anchor",
             permguard_stream::engine::anchor::Anchor {
-                resource: "plane/data/zone/z/ledger/l".to_owned(),
+                resource: "plane/data/tenant/application/profile/native/zone/z/ledger/l".to_owned(),
                 run: [3; 16],
                 low_watermark: 5,
                 through: 4,
@@ -2591,62 +2736,25 @@ fn stream_samples() -> Vec<Sample> {
 
 fn session_samples() -> Vec<Sample> {
     use permguard_core::assurance::AssuranceProfile;
-    use permguard_host::session::peers::Seen;
-    use permguard_host::session::record::{
-        Challenge, Hello, Operation, Presentation, Role, Transcript, challenge_digest, hello_digest,
-    };
+    use permguard_host::session::record::{Open, Operation, Presentation, Proved, VERSION};
 
-    let hello = Hello {
-        version: 1,
-        host: HOST_ID,
-        epoch: 1,
+    let challenge = permguard_host::first_contact::challenge().expect("a challenge");
+    let open = Open {
+        version: VERSION,
+        operation: Operation::Prove,
+        membership_id: None,
+        task: None,
+        challenge: challenge.clone(),
         declared_assurance: AssuranceProfile::Production,
-        nonce: [1; 16],
-        operation: Operation::Enroll,
-        membership_id: None,
-        task: None,
-        request_digest: Some(permguard_host::membership::record::request_digest(
-            b"request",
-        )),
     };
-    let scoped = Hello {
+    let scoped = Open {
         operation: Operation::Task,
         membership_id: Some("m-1".to_owned()),
         task: Some("replicate".to_owned()),
-        request_digest: None,
-        ..hello.clone()
+        ..open.clone()
     };
-    let transcript = Transcript {
-        initiator_host: HOST_ID,
-        responder_host: ZONE_ID,
-        initiator_epoch: 1,
-        responder_epoch: 2,
-        nonce_a: [1; 16],
-        nonce_b: [2; 16],
-        membership_id: None,
-        task: None,
-        operation: Operation::Enroll,
-        expires_at: 1_800_000_060,
-        tls_exporter: [3; 32],
-        hello_digest: hello_digest(b"hello"),
-        challenge_digest: challenge_digest(b"challenge"),
-        signer: Role::Initiator,
-        request_digest: Some(permguard_host::membership::record::request_digest(
-            b"request",
-        )),
-    };
-    let scoped_transcript = Transcript {
-        membership_id: Some("m-1".to_owned()),
-        task: Some("replicate".to_owned()),
-        operation: Operation::Task,
-        signer: Role::Responder,
-        request_digest: None,
-        ..transcript.clone()
-    };
-    let hellos =
-        || -> Option<Decoder> { Some(Box::new(|bytes: &[u8]| verdict(Hello::decode(bytes)))) };
-    let transcripts =
-        || -> Option<Decoder> { Some(Box::new(|bytes: &[u8]| verdict(Transcript::decode(bytes)))) };
+    let opens =
+        || -> Option<Decoder> { Some(Box::new(|bytes: &[u8]| verdict(Open::decode(bytes)))) };
     vec![
         sample(
             "presentation",
@@ -2662,56 +2770,25 @@ fn session_samples() -> Vec<Sample> {
                 verdict(Presentation::decode(bytes))
             })),
         ),
+        sample("open", open.encode().expect("encodes"), &[], opens()),
         sample(
-            "hello",
-            hello.encode().expect("encodes"),
-            &["hello.request_digest"],
-            hellos(),
-        ),
-        sample(
-            "hello",
+            "open",
             scoped.encode().expect("encodes"),
-            &["hello.membership_id", "hello.task"],
-            hellos(),
+            &["open.membership_id", "open.task"],
+            opens(),
         ),
         sample(
-            "challenge",
-            Challenge {
-                host: ZONE_ID,
-                epoch: 2,
-                declared_assurance: AssuranceProfile::Regulated,
-                nonce: [2; 16],
-                expires: 1_800_000_060,
+            "proved",
+            Proved {
+                proof: "a.b.c".to_owned(),
+                presentation: vec![0x80],
+                statement: vec![0x80],
+                attest: vec![0x80],
             }
             .encode()
             .expect("encodes"),
             &[],
-            Some(Box::new(|bytes: &[u8]| verdict(Challenge::decode(bytes)))),
-        ),
-        sample(
-            "transcript",
-            transcript.encode().expect("encodes"),
-            &["transcript.request_digest"],
-            transcripts(),
-        ),
-        sample(
-            "transcript",
-            scoped_transcript.encode().expect("encodes"),
-            &["transcript.membership_id", "transcript.task"],
-            transcripts(),
-        ),
-        sample(
-            "seen_peer",
-            Seen {
-                host_id: HOST_ID,
-                epoch: 2,
-                fingerprint: format!("sha256:{}", "ab".repeat(32)),
-                at: 1_800_000_000,
-            }
-            .encode()
-            .expect("encodes"),
-            &[],
-            Some(Box::new(|bytes: &[u8]| verdict(Seen::decode(bytes)))),
+            Some(Box::new(|bytes: &[u8]| verdict(Proved::decode(bytes)))),
         ),
     ]
 }
@@ -2728,7 +2805,10 @@ fn mutation_samples() -> Vec<Sample> {
         domain: "grants".to_owned(),
         operation: "grants.revoke.run".to_owned(),
         action: "host.grant.revoked".to_owned(),
-        initiator: Initiator::Principal("spiffe://acme/operators/root".to_owned()),
+        initiator: Initiator::Principal {
+            name: "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario".to_owned(),
+            issuer: Some("permguard://acme.com/global/eu-west-1/authority-plane".to_owned()),
+        },
         request: Some(RequestKey {
             request_id: "r-1".to_owned(),
             digest: "ab".repeat(32),
@@ -2770,6 +2850,18 @@ fn mutation_samples() -> Vec<Sample> {
         operation_id: id,
         at: 1_800_000_004,
     };
+    let number = permguard_core::security::SecuritySeq::new(2, 42).expect("a number");
+    let numbered = Entry::Numbered {
+        operation_id: id,
+        at: 1_800_000_001,
+        space: ZONE_ID,
+        number,
+    };
+    let counter = Entry::Counter {
+        at: 1_800_000_005,
+        space: ZONE_ID,
+        number,
+    };
     let entries =
         || -> Option<Decoder> { Some(Box::new(|bytes: &[u8]| verdict(Entry::decode(bytes)))) };
     vec![
@@ -2780,6 +2872,7 @@ fn mutation_samples() -> Vec<Sample> {
                 "mutation_intent.request_id",
                 "mutation_intent.request_digest",
                 "mutation_intent.target",
+                "mutation_intent.initiator_issuer",
             ],
             entries(),
         ),
@@ -2814,8 +2907,24 @@ fn mutation_samples() -> Vec<Sample> {
             entries(),
         ),
         sample(
+            "mutation_numbered",
+            numbered.encode().expect("encodes"),
+            &[],
+            entries(),
+        ),
+        sample(
+            "mutation_counter",
+            counter.encode().expect("encodes"),
+            &[],
+            entries(),
+        ),
+        sample(
             "mutation_snapshot",
-            encode_snapshot(1_800_000_005, &[intent, commit, projected]).expect("encodes"),
+            encode_snapshot(
+                1_800_000_005,
+                &[counter, intent, numbered, commit, projected],
+            )
+            .expect("encodes"),
             &[],
             Some(Box::new(|bytes: &[u8]| verdict(decode_snapshot(bytes)))),
         ),
@@ -2999,6 +3108,33 @@ fn notp_samples() -> Vec<Sample> {
         sample(
             "list_ledgers_request",
             permguard_notp::ListLedgersRequest {
+                round: Some(permguard_notp::Round {
+                    data_plane: "permguard://localhost/global/local/data-plane/dp-01".into(),
+                    plane_id: String::new(),
+                    expire_after: Some(300),
+                    fences: vec![permguard_notp::Acknowledged {
+                        tenant: permguard_core::identifier::Tenant::Application,
+                        generation: 2,
+                        cleaned: false,
+                    }],
+                }),
+                held: vec![permguard_notp::LedgerIds {
+                    zone_id: "0198f2aa-0000-7000-8000-000000000001".into(),
+                    ledger_id: "0198f3bb-0000-7000-8000-000000000002".into(),
+                }],
+                after: None,
+            }
+            .encode()
+            .expect("it encodes"),
+            &["list_ledgers_request.round", "mirror_round.expire_after"],
+            Some(Box::new(|bytes: &[u8]| {
+                verdict(permguard_notp::ListLedgersRequest::decode(bytes))
+            })),
+        ),
+        sample(
+            "list_ledgers_request",
+            permguard_notp::ListLedgersRequest {
+                round: None,
                 held: vec![permguard_notp::LedgerIds {
                     zone_id: "0198f2aa-0000-7000-8000-000000000001".into(),
                     ledger_id: "0198f3bb-0000-7000-8000-000000000002".into(),
@@ -3013,9 +3149,41 @@ fn notp_samples() -> Vec<Sample> {
             })),
         ),
         sample(
+            "list_ledgers_request",
+            permguard_notp::ListLedgersRequest {
+                round: Some(permguard_notp::Round {
+                    data_plane: "permguard://localhost/global/local/data-plane/dp-01".into(),
+                    plane_id: String::new(),
+                    expire_after: None,
+                    fences: vec![permguard_notp::Acknowledged {
+                        tenant: permguard_core::identifier::Tenant::Application,
+                        generation: 2,
+                        cleaned: false,
+                    }],
+                }),
+                held: vec![permguard_notp::LedgerIds {
+                    zone_id: "0198f2aa-0000-7000-8000-000000000001".into(),
+                    ledger_id: "0198f3bb-0000-7000-8000-000000000002".into(),
+                }],
+                after: None,
+            }
+            .encode()
+            .expect("it encodes"),
+            &["list_ledgers_request.round"],
+            Some(Box::new(|bytes: &[u8]| {
+                verdict(permguard_notp::ListLedgersRequest::decode(bytes))
+            })),
+        ),
+        sample(
             "list_ledgers_answer",
             permguard_notp::ListLedgersAnswer {
+                fences: Some(vec![permguard_notp::MirroredFence {
+                    tenant: permguard_core::identifier::Tenant::Application,
+                    state: permguard_core::fence::FenceState::Suspended,
+                    generation: 2,
+                }]),
                 ledgers: vec![permguard_notp::ListedLedger {
+                    tenant: permguard_core::identifier::Tenant::Application,
                     zone_id: "0198f2aa-0000-7000-8000-000000000001".into(),
                     zone_name: "acme".into(),
                     ledger_id: "0198f3bb-0000-7000-8000-000000000002".into(),
@@ -3029,7 +3197,7 @@ fn notp_samples() -> Vec<Sample> {
             }
             .encode()
             .expect("it encodes"),
-            &["list_ledgers_answer.deleted"],
+            &["list_ledgers_answer.deleted", "list_ledgers_answer.fences"],
             Some(Box::new(|bytes: &[u8]| {
                 verdict(permguard_notp::ListLedgersAnswer::decode(bytes))
             })),
@@ -3037,6 +3205,7 @@ fn notp_samples() -> Vec<Sample> {
         sample(
             "list_ledgers_answer",
             permguard_notp::ListLedgersAnswer {
+                fences: None,
                 ledgers: Vec::new(),
                 complete: false,
                 deleted: None,
@@ -3364,6 +3533,7 @@ fn samples(file: &str) -> Vec<Sample> {
         "mutation.json" => mutation_samples(),
         "identity.json" => identity_samples(),
         "restore.json" => restore_samples(),
+        "registration.json" => registration_samples(),
         "drain-receipt.json" => drain_receipt_samples(),
         "ledger-export.json" => ledger_export_samples(),
         "session.json" => session_samples(),
@@ -3371,6 +3541,7 @@ fn samples(file: &str) -> Vec<Sample> {
         "keys.json" => keys_samples(),
         "keys-bundle.json" => keys_bundle_samples(),
         "membership.json" => membership_samples(),
+        "inventory.json" => inventory_samples(),
         other => panic!("{other} has no samples: wire it into `samples`"),
     }
 }
@@ -3378,7 +3549,7 @@ fn samples(file: &str) -> Vec<Sample> {
 fn audit_samples() -> Vec<Sample> {
     use permguard_host::audit::checkpoint::{Anchor, Checkpoint};
     use permguard_host::audit::record::{AuditRecord, FactValue, TrailMeta, genesis};
-    use permguard_host::membership::egress::{Ack, Acked, Acks, Kept, Ship};
+    use permguard_host::audit::ship;
     use permguard_objects::digest::Digest;
 
     let full = AuditRecord {
@@ -3388,9 +3559,11 @@ fn audit_samples() -> Vec<Sample> {
         phase: Some("applied".to_owned()),
         host_id: HOST_ID,
         boot_id: ZONE_ID,
+        plane_id: Some([0x0A; 16]),
         component: "host".to_owned(),
         action: "host.grant.issued".to_owned(),
         principal: "v1:2dbdd0064034d27f36f3e44f4e8466b2".to_owned(),
+        issuer: Some("https://ap.acme.com:8443".to_owned()),
         resource: "host".to_owned(),
         target: Some("grant/0198f4cc".to_owned()),
         outcome: "ok".to_owned(),
@@ -3404,11 +3577,20 @@ fn audit_samples() -> Vec<Sample> {
         at: 1_800_000_000,
         monotonic_offset: 1_500,
         previous: genesis(),
+        audit_plane: Some("permguard://acme.com/global/eu-west-1/audit-plane".to_owned()),
+        key: Some(permguard_host::audit::record::RecordKey {
+            purpose: "host.operations".to_owned(),
+            epoch: 3,
+        }),
     };
     let simple = AuditRecord {
         operation_id: None,
         phase: None,
+        issuer: None,
         target: None,
+        plane_id: None,
+        audit_plane: None,
+        key: None,
         facts: std::collections::BTreeMap::new(),
         ..full.clone()
     };
@@ -3422,7 +3604,12 @@ fn audit_samples() -> Vec<Sample> {
             &[
                 "audit_record.operation_id",
                 "audit_record.phase",
+                "audit_record.issuer",
                 "audit_record.target",
+                "audit_record.plane_id",
+                "audit_record.audit_plane",
+                "audit_record.key_purpose",
+                "audit_record.key_epoch",
             ],
             records(),
         ),
@@ -3436,7 +3623,7 @@ fn audit_samples() -> Vec<Sample> {
             "trail_meta",
             TrailMeta {
                 class: "security".to_owned(),
-                resource: "plane/control/zone/z1".to_owned(),
+                resource: "plane/control/tenant/application/profile/native/zone/z1".to_owned(),
             }
             .encode()
             .expect("encodes"),
@@ -3474,67 +3661,230 @@ fn audit_samples() -> Vec<Sample> {
             &[],
             Some(Box::new(|bytes: &[u8]| verdict(Anchor::decode(bytes)))),
         ),
-        // WP-5.9: the `audit.checkpoints` task's records.
+        // WP-19: `audit.ship`, the Host's side.
         sample(
-            "checkpoint_ship",
-            Ship {
-                class: "security".to_owned(),
-                checkpoint: vec![0x84, 1],
-                statement: vec![0xa1, 2],
+            "audit_ship",
+            ship::Batch {
+                audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                trail: "security:plane/control/tenant/application/profile/native/zone/z1"
+                    .to_owned(),
+                host_id: HOST_ID,
+                plane_id: Some([0x0A; 16]),
+                tenant: "application".to_owned(),
+                zone: Some("z1".to_owned()),
+                records: vec![full.encode().expect("encodes")],
+                seals: vec![vec![0x84, 1]],
                 anchor: Some(vec![0xa4, 3]),
+                handover: Some(full.encode().expect("encodes")),
             }
             .encode()
             .expect("encodes"),
-            &["checkpoint_ship.anchor"],
-            Some(Box::new(|bytes: &[u8]| verdict(Ship::decode(bytes)))),
+            &[
+                "audit_ship.plane_id",
+                "audit_ship.zone",
+                "audit_ship.anchor",
+                "audit_ship.handover",
+            ],
+            Some(Box::new(|bytes: &[u8]| verdict(ship::Batch::decode(bytes)))),
         ),
         sample(
-            "checkpoint_ship",
-            Ship {
-                class: "operations".to_owned(),
-                checkpoint: vec![0x84, 1],
-                statement: vec![0xa1, 2],
+            "audit_ship",
+            ship::Batch {
+                audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                trail: "operations:host".to_owned(),
+                host_id: HOST_ID,
+                plane_id: None,
+                tenant: "administration".to_owned(),
+                zone: None,
+                records: Vec::new(),
+                seals: Vec::new(),
                 anchor: None,
+                handover: None,
             }
             .encode()
             .expect("encodes"),
             &[],
-            Some(Box::new(|bytes: &[u8]| verdict(Ship::decode(bytes)))),
+            Some(Box::new(|bytes: &[u8]| verdict(ship::Batch::decode(bytes)))),
         ),
         sample(
-            "checkpoint_ack",
-            Ack {
-                trail: "security:host".to_owned(),
-                checkpoint: [4; 32],
+            "audit_ship_ack",
+            ship::Ack {
+                audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                trail: "operations:host".to_owned(),
+                through: Some(4),
+                seal: Some([7; 32]),
+                received_at: 1_800_086_400,
+            }
+            .encode()
+            .expect("encodes"),
+            &["audit_ship_ack.through", "audit_ship_ack.seal"],
+            Some(Box::new(|bytes: &[u8]| verdict(ship::Ack::decode(bytes)))),
+        ),
+        sample(
+            "audit_ship_ack",
+            ship::Ack {
+                audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                trail: "operations:host".to_owned(),
+                through: None,
+                seal: None,
                 received_at: 1_800_086_400,
             }
             .encode()
             .expect("encodes"),
             &[],
-            Some(Box::new(|bytes: &[u8]| verdict(Ack::decode(bytes)))),
+            Some(Box::new(|bytes: &[u8]| verdict(ship::Ack::decode(bytes)))),
         ),
         sample(
-            "egress_acks",
-            Acks(vec![Acked {
-                trail: "security:host".to_owned(),
-                name: "2027-01-15.cose".to_owned(),
-                digest: [5; 32],
-            }])
+            "audit_ship_heartbeat",
+            ship::Heartbeat {
+                audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                host_id: HOST_ID,
+                boot_id: [0xb1; 16],
+                generation: permguard_host::membership::registration::record::Generation::Claim(4),
+                trails: vec![
+                    ship::TrailHead {
+                        trail: "operations:host".to_owned(),
+                        plane_id: None,
+                        last_seq: Some(4),
+                        checkpoint: Some([7; 32]),
+                    },
+                    ship::TrailHead {
+                        trail: "security:plane/data".to_owned(),
+                        plane_id: Some([0x0A; 16]),
+                        last_seq: None,
+                        checkpoint: None,
+                    },
+                ],
+                audit_rollback: vec![
+                    ship::RolledBack {
+                        trail: "operations:host".to_owned(),
+                        plane_id: None,
+                        acknowledged: None,
+                        kept: None,
+                    },
+                    ship::RolledBack {
+                        trail: "security:plane/data".to_owned(),
+                        plane_id: Some([0x0A; 16]),
+                        acknowledged: Some(9),
+                        kept: Some(3),
+                    },
+                ],
+                stopping: true,
+            }
             .encode()
             .expect("encodes"),
-            &[],
-            Some(Box::new(|bytes: &[u8]| verdict(Acks::decode(bytes)))),
+            &[
+                "audit_ship_heartbeat.claim_generation",
+                "audit_ship_heartbeat.audit_rollback",
+                "audit_ship_heartbeat.stopping",
+                "audit_ship_heartbeat_trail.plane_id",
+                "audit_ship_heartbeat_trail.last_seq",
+                "audit_ship_heartbeat_trail.checkpoint",
+                "audit_ship_rollback.plane_id",
+                "audit_ship_rollback.acknowledged",
+                "audit_ship_rollback.kept",
+            ],
+            Some(Box::new(|bytes: &[u8]| {
+                verdict(ship::Heartbeat::decode(bytes))
+            })),
         ),
         sample(
-            "kept_checkpoint",
-            Kept {
-                count: 2,
-                digest: [6; 32],
+            "audit_ship_heartbeat",
+            ship::Heartbeat {
+                audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                host_id: HOST_ID,
+                boot_id: [0xb1; 16],
+                generation: permguard_host::membership::registration::record::Generation::Lease(9),
+                trails: Vec::new(),
+                audit_rollback: Vec::new(),
+                stopping: false,
+            }
+            .encode()
+            .expect("encodes"),
+            &["audit_ship_heartbeat.lease_generation"],
+            Some(Box::new(|bytes: &[u8]| {
+                verdict(ship::Heartbeat::decode(bytes))
+            })),
+        ),
+        sample(
+            "audit_ship_heartbeat_ack",
+            ship::HeartbeatAck {
+                audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                host_id: HOST_ID,
+                received_at: 1_800_086_400,
+                kept: Vec::new(),
             }
             .encode()
             .expect("encodes"),
             &[],
-            Some(Box::new(|bytes: &[u8]| verdict(Kept::decode(bytes)))),
+            Some(Box::new(|bytes: &[u8]| {
+                verdict(ship::HeartbeatAck::decode(bytes))
+            })),
+        ),
+        sample(
+            "audit_ship_heartbeat_ack",
+            ship::HeartbeatAck {
+                audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                host_id: HOST_ID,
+                received_at: 1_800_086_400,
+                kept: vec![
+                    ship::TrailKept {
+                        trail: "operations:host".to_owned(),
+                        plane_id: None,
+                        through: Some(4),
+                    },
+                    ship::TrailKept {
+                        trail: "security:plane/data".to_owned(),
+                        plane_id: Some([0x0A; 16]),
+                        through: None,
+                    },
+                ],
+            }
+            .encode()
+            .expect("encodes"),
+            &[
+                "audit_ship_heartbeat_ack.kept",
+                "audit_ship_heartbeat_kept.plane_id",
+                "audit_ship_heartbeat_kept.through",
+            ],
+            Some(Box::new(|bytes: &[u8]| {
+                verdict(ship::HeartbeatAck::decode(bytes))
+            })),
+        ),
+        sample(
+            "audit_shipped",
+            ship::Shipped(std::collections::BTreeMap::from([
+                (
+                    (ship::Shipper::Host, "operations:host".to_owned()),
+                    ship::Acked {
+                        audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                        through: Some(4),
+                        seal: Some(("2027-01-15.4.cose".to_owned(), [8; 32])),
+                    },
+                ),
+                (
+                    (
+                        ship::Shipper::Space([0x0A; 16]),
+                        "security:plane/control".to_owned(),
+                    ),
+                    ship::Acked {
+                        audit_plane: "permguard://acme.com/global/eu-west-1/audit-plane".to_owned(),
+                        through: None,
+                        seal: None,
+                    },
+                ),
+            ]))
+            .encode()
+            .expect("encodes"),
+            &[
+                "audit_shipped_trail.plane_id",
+                "audit_shipped_trail.through",
+                "audit_shipped_trail.seal",
+                "audit_shipped_trail.seal_digest",
+            ],
+            Some(Box::new(|bytes: &[u8]| {
+                verdict(ship::Shipped::decode(bytes))
+            })),
         ),
     ]
 }
@@ -3561,6 +3911,28 @@ fn operation_plan_samples() -> Vec<Sample> {
                 approvals_required: 1,
                 host_id: HOST_ID,
                 created_at: 1_800_000_000,
+                issuer: Some("https://ap.acme.com:8443".to_owned()),
+            }
+            .encode()
+            .expect("encodes"),
+            &["plan_receipt.issuer"],
+            Some(Box::new(|bytes: &[u8]| verdict(PlanReceipt::decode(bytes)))),
+        ),
+        sample(
+            "plan_receipt",
+            PlanReceipt {
+                plan_id: SCOPE_ID,
+                operation: KEYS_REVOKE.to_owned(),
+                target: "host.operations:kid".to_owned(),
+                revision: 3,
+                principal: "spiffe://acme/operators/root".to_owned(),
+                plan_digest: digest.clone(),
+                expires: 1_800_086_400,
+                nonce: ZONE_ID,
+                approvals_required: 1,
+                host_id: HOST_ID,
+                created_at: 1_800_000_000,
+                issuer: None,
             }
             .encode()
             .expect("encodes"),
@@ -3570,10 +3942,25 @@ fn operation_plan_samples() -> Vec<Sample> {
         sample(
             "plan_approval",
             Approval {
+                plan_digest: digest.clone(),
+                principal: "spiffe://acme/operators/second".to_owned(),
+                approved_at: 1_800_000_100,
+                host_id: HOST_ID,
+                issuer: Some("https://ap.acme.com:8443".to_owned()),
+            }
+            .encode()
+            .expect("encodes"),
+            &["plan_approval.issuer"],
+            Some(Box::new(|bytes: &[u8]| verdict(Approval::decode(bytes)))),
+        ),
+        sample(
+            "plan_approval",
+            Approval {
                 plan_digest: digest,
                 principal: "spiffe://acme/operators/second".to_owned(),
                 approved_at: 1_800_000_100,
                 host_id: HOST_ID,
+                issuer: None,
             }
             .encode()
             .expect("encodes"),
@@ -4228,4 +4615,108 @@ fn member_record() -> permguard_host::membership::record::MemberRecord {
         name: "dp-eu-1".to_owned(),
         groups: vec!["eu".to_owned()],
     }
+}
+
+/// WP-23: the `inventory.report` a Host sends, its heartbeat and the Inventory Plane's answer.
+fn inventory_samples() -> Vec<Sample> {
+    use permguard_host::inventory::{
+        Ack, Generation, Heartbeat, Membership, Report, SpaceReport, TenantServed, Usage,
+    };
+
+    let report = |generation: Generation, full: bool| Report {
+        host: "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+            .to_owned(),
+        host_id: HOST_ID,
+        boot_id: [0xb1; 16],
+        generation,
+        sequence: 118,
+        issued_at: 1_797_096_425,
+        peer: full.then(|| "https://h-01a26437.acme.internal:5445".to_owned()),
+        spaces: vec![SpaceReport {
+            plane_id: [0x02; 16],
+            identifier: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned(),
+            endpoint: full.then(|| "https://dp01.billing.acme.internal:7443".to_owned()),
+            state: "ready".to_owned(),
+            tenants: vec![TenantServed {
+                tenant: "application".to_owned(),
+                zones: if full {
+                    vec!["0198f2aa-0000-7000-8000-000000000010".to_owned()]
+                } else {
+                    Vec::new()
+                },
+                usage: Usage {
+                    bytes: 18_874_368,
+                    decisions: 41_250,
+                    events: 3_120,
+                },
+            }],
+            memberships: vec![Membership {
+                with: "permguard://acme.com/global/eu-west-1/control-plane/billing".to_owned(),
+                state: "active".to_owned(),
+            }],
+        }],
+        platform: permguard_host::inventory::PlatformStanding {
+            digest: "sha256:5b7e".to_owned(),
+            changed: full.then(|| "a new Authority Plane is never followed".to_owned()),
+            unreachable: full.then(|| "connection refused".to_owned()),
+        },
+    };
+    let heartbeat = |generation: Generation| Heartbeat {
+        host_id: HOST_ID,
+        boot_id: [0xb1; 16],
+        generation,
+        sequence: 119,
+        digest: [7; 32],
+    };
+    vec![
+        sample(
+            "inventory_report",
+            report(Generation::Claim(4), true)
+                .encode()
+                .expect("encodes"),
+            &[
+                "inventory_report.claim_generation",
+                "inventory_report.peer",
+                "inventory_space.endpoint",
+                "inventory_tenant.zones",
+                "inventory_platform.changed",
+                "inventory_platform.unreachable",
+            ],
+            Some(Box::new(|bytes: &[u8]| verdict(Report::decode(bytes)))),
+        ),
+        sample(
+            "inventory_report",
+            report(Generation::Lease(9), false)
+                .encode()
+                .expect("encodes"),
+            &["inventory_report.lease_generation"],
+            Some(Box::new(|bytes: &[u8]| verdict(Report::decode(bytes)))),
+        ),
+        sample(
+            "inventory_heartbeat",
+            heartbeat(Generation::Claim(4)).encode().expect("encodes"),
+            &["inventory_heartbeat.claim_generation"],
+            Some(Box::new(|bytes: &[u8]| verdict(Heartbeat::decode(bytes)))),
+        ),
+        sample(
+            "inventory_heartbeat",
+            heartbeat(Generation::Lease(9)).encode().expect("encodes"),
+            &["inventory_heartbeat.lease_generation"],
+            Some(Box::new(|bytes: &[u8]| verdict(Heartbeat::decode(bytes)))),
+        ),
+        sample(
+            "inventory_ack",
+            Ack {
+                inventory_plane: "permguard://acme.com/global/eu-west-1/inventory-plane".to_owned(),
+                host_id: HOST_ID,
+                sequence: 119,
+                digest: [7; 32],
+                received_at: 1_797_096_426,
+            }
+            .encode()
+            .expect("encodes"),
+            &[],
+            Some(Box::new(|bytes: &[u8]| verdict(Ack::decode(bytes)))),
+        ),
+    ]
 }

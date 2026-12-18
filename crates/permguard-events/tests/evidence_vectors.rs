@@ -181,20 +181,24 @@ fn todays_event_batch_is_reproduced_byte_for_byte_and_verifies() {
     assert_eq!(verified, envelope);
 }
 
-/// WP-3.1: today's batch, signed under the bare thumbprint, verifies against the set published
-/// as `<ring>:<thumbprint>`, and not under that kid over other material.
+/// D-1110: a batch selects its key by the kid the key is published under, `<ring>:<thumbprint>`,
+/// alone: the bare thumbprint selects nothing, nor does that kid over other material verify.
 #[test]
-fn todays_event_batch_verifies_against_the_ring_prefixed_set() {
+fn an_event_batch_selects_its_key_by_the_ring_kid_alone() {
     let vectors = vectors();
     let batch = &vectors["event_batch"];
     let key = VectorKey::new(&vectors);
     let read = Signed::from_compact(text(batch, "compact")).expect("the compact form reads");
-    let mut published = key.public_keys().expect("keys");
-    let bare = published[0].kid.clone();
-    published[0].kid = format!("data.attest:{bare}");
-    read.verify(&published)
-        .expect("the legacy kid selects the key it is the thumbprint of");
+    let published = key.public_keys().expect("keys");
+    let (_, thumbprint) = published[0].kid.split_once(':').expect("a ring kid");
+    let mut bare = published.clone();
+    bare[0].kid = thumbprint.to_owned();
+    assert!(
+        read.verify(&bare).is_err(),
+        "a bare thumbprint selects no key"
+    );
 
-    published[0].x = B64.encode([7u8; 32]);
-    assert!(read.verify(&published).is_err());
+    let mut other = published;
+    other[0].x = B64.encode([7u8; 32]);
+    assert!(read.verify(&other).is_err());
 }

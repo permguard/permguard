@@ -3,7 +3,7 @@
 
 //! TS-5: secret material never reaches diagnostics or telemetry.
 //!
-//! An all-in-one runs on a fresh volume whose secrets are canaries: the zone root, the audit
+//! An all-in-one runs on a fresh volume whose secrets are canaries: the audit
 //! pseudonym key, the key-encryption key of the `file` custody and the backups' recovery key, each
 //! a value nothing else would ever print. The server starts, is asked about its state, is asked for
 //! a decision it refuses (no ledger is served) and stops; then it is started again under a
@@ -16,6 +16,8 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+mod support;
+
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -24,11 +26,8 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 
 /// The canaries, by secret reference: hex digits only, so a reader that decodes hex accepts them.
-const CANARIES: [(&str, &str); 4] = [
-    (
-        "zone-root",
-        "c0ffee0decade5ec2e7a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
-    ),
+/// The zone roots are minted by the Control Plane's space, never named, so none is a canary.
+const CANARIES: [(&str, &str); 3] = [
     (
         "audit-pseudonym",
         "c0ffee0decade5ec2e7b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b",
@@ -174,7 +173,8 @@ impl Canaried {
     }
 
     /// The deployment: both Planes, the `file` custody under the canary key-encryption key, the
-    /// pseudonym and the zone root from the store, the recovery key by reference — and, when
+    /// pseudonym from the store, the zone roots minted by the Control Plane, the recovery key by
+    /// reference — and, when
     /// `stated` is given, a recovery-key id that is not the key's.
     fn configure(&self, stated: Option<&str>) {
         let (control, data) = (free_port(), self.data);
@@ -194,8 +194,8 @@ host:
   authz:
     public:
       - {{ operations: [decision.evaluate], selector: \"plane/data/*\" }}
-runtime: {{ planes: [control, data] }}
-controlPlane:
+runtime: {{ planes: [platform, control, data] }}
+{platform}controlPlane:
   public:
     http: {{ enabled: true, addr: 127.0.0.1:{control} }}
     grpc: {{ enabled: true, addr: 127.0.0.1:{control} }}
@@ -208,7 +208,7 @@ dataPlane:
     interval: 1s
 operations:
   keys: {{ enabled: true, publish_ahead: 5m, rotate_every: 1h, retain: 1d, custody: file, kek_ref: host-kek }}
-  secrets: {{ provider: directory, coordinator_root_ref: zone-root, zone_key_version: \"v1\" }}
+  secrets: {{ provider: directory, zone_key_version: \"v1\" }}
   audit:
     pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }}
   backup:
@@ -219,6 +219,7 @@ operations:
 ",
                 volume = self.volume.display(),
                 host = self.host,
+                platform = support::platform(free_port(), "https://localhost:8443", &support::SHARED),
             ),
         )
         .expect("the configuration writes");
@@ -389,7 +390,7 @@ fn no_secret_reaches_a_log_an_error_a_metric_discovery_or_a_file() {
         String::from_utf8_lossy(&refused.stdout),
         String::from_utf8_lossy(&refused.stderr)
     );
-    let recovery = CANARIES[3].1;
+    let recovery = CANARIES[2].1;
     let fingerprint = permguard_host::operations::backup::recovery_key_id(recovery.as_bytes());
     assert!(error.contains("recovery_key_mismatch"), "{error}");
     assert!(error.contains(&fingerprint), "the id, not the key: {error}");

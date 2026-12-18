@@ -37,7 +37,7 @@ pub use host::{HostKeys, HostLog, RecordKeys};
 pub use record::{Decided, Epoch, Written};
 pub use service::DecisionService;
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use permguard_core::PlaneContext;
 
@@ -64,37 +64,48 @@ pub trait DecisionRecorder: Send + Sync {
     }
 }
 
-/// The log this plane records to, when it keeps one: a singleton, so one process marks each run
-/// once and measures each stream once.
-static HOST_LOG: OnceLock<Option<Arc<HostLog>>> = OnceLock::new();
+/// The log each Data Plane records to, when it keeps one: one per Data Plane, on its own space's
+/// producer, so one process marks each run once and measures each stream once.
+static HOST_LOG: crate::spaced::PerSpace<Option<Arc<HostLog>>> = crate::spaced::PerSpace::new();
 
-/// The file naming every zone key version this plane has tagged under, with the witness of that
-/// version's key (WP-3.3): beside the spool directory since WP-6.1c, the spool being archived and
-/// its directory removed once its shipper sent it.
-pub const ZONE_KEYS_FILE: &str = permguard_decisions::archive::ZONE_KEYS;
+/// The file naming every zone key version this plane has tagged a tenant's decisions under, with
+/// the witness of that version's key (WP-3.3): one per tenant, in the tenant's data in the Plane's
+/// space (`req1-iam-community.md` Files on the volume, Tenants on the volume).
+pub const ZONE_KEYS_FILE: &str = "ZONE_KEYS";
 
-/// Where the zone key witness of the spool at `spool` lives: beside it, in its parent directory.
-pub fn zone_keys_path(spool: &std::path::Path) -> std::path::PathBuf {
-    spool.parent().unwrap_or(spool).join(ZONE_KEYS_FILE)
+/// Where `tenant`'s zone key witness lives in the Plane's data `data`, `spaces/<plane_id>/data/`:
+/// `tenants/<tenant>/ZONE_KEYS`.
+pub fn zone_keys_path(
+    data: &std::path::Path,
+    tenant: permguard_core::identifier::Tenant,
+) -> std::path::PathBuf {
+    permguard_host::spaces::tenants::tenant_directory(data, tenant).join(ZONE_KEYS_FILE)
 }
 
-/// Refuses a zone key version that would name two keys in this plane's decision log: one the
-/// legacy records used with another scheme or another key, as their markers' `key_version` says,
-/// in the spool at `spool` or in its archive at `archive`, or one witnessed under another key.
-/// Records the version and its witness the first time (owner decision of 2026-10-08).
+/// The tenants whose zone key witness the Plane's data `data` holds.
+pub fn witnessed_tenants(data: &std::path::Path) -> Vec<permguard_core::identifier::Tenant> {
+    permguard_host::spaces::tenants::tenants_in(data)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|tenant| zone_keys_path(data, *tenant).is_file())
+        .collect()
+}
+
+/// Refuses a zone key version that would name two keys in this plane's decision log of `tenant`:
+/// one witnessed under another key in the tenant's `ZONE_KEYS` in the Plane's data `data`.
+/// Records the version and its witness there the first time (owner decision of 2026-10-08).
 ///
-/// The witness is the tag of a fixed input under the key of the nil zone and ledger: it names the
-/// key without showing it. A Host holding only delivered keys cannot compute it and records `-`.
-/// It lives beside the spool, seeded once from the copy a release before WP-6.1c kept in the
-/// spool, or from the archive's when the spool went (owner decision of 2026-10-18).
+/// The witness is the tag of a fixed input under the key of the nil zone and ledger of `tenant`,
+/// under that tenant's zone root: it names the key without showing it. A Host holding only
+/// delivered keys cannot compute it and records `-`.
 ///
 /// The witness is the Host's (BUG-0079): the zone keys derive from the `host_id`, so the Host an
 /// identity reset provisions witnesses its own key under the configured version, and the retired
 /// one's entries stay its own (`permguard_host::identity::witness`). With no `scope` entries are
 /// by version alone.
 pub fn check_zone_key_version(
-    spool: &std::path::Path,
-    archive: &std::path::Path,
+    data: &std::path::Path,
+    tenant: permguard_core::identifier::Tenant,
     keys: &permguard_host::secrets::ZoneHandle,
     scope: Option<&permguard_host::identity::witness::HostScope>,
 ) -> anyhow::Result<()> {
@@ -103,6 +114,7 @@ pub fn check_zone_key_version(
     let version = keys.version().to_string();
     let witness = keys
         .mac(
+            tenant,
             &[0; 16],
             &[0; 16],
             &[permguard_core::domains::digest::SECRET_WITNESS.as_bytes()],
@@ -111,51 +123,26 @@ pub fn check_zone_key_version(
             || "-".to_owned(),
             |tag| tag.iter().map(|byte| format!("{byte:02x}")).collect(),
         );
-    let path = zone_keys_path(spool);
-    // A seed is written beside the spool only once the version passed: nothing is recorded on a
-    // refusal (after the review).
-    let (held, seeded) = match read_witness(&path)? {
-        Some(text) => (text, false),
-        None => match read_witness(&spool.join(ZONE_KEYS_FILE))?.map_or_else(
-            || read_witness(&archive.join(ZONE_KEYS_FILE)),
-            |seed| Ok(Some(seed)),
-        )? {
-            Some(seed) => (seed, true),
-            None => (String::new(), false),
-        },
-    };
+    let path = zone_keys_path(data, tenant);
+    // Nothing is recorded on a refusal (after the review).
+    let held = read_witness(&path)?.unwrap_or_default();
     let mut entries: Vec<(String, String)> = held
         .lines()
         .filter_map(|line| line.split_once('\t'))
         .map(|(version, witness)| (version.to_owned(), witness.to_owned()))
         .collect();
-    let scoped = format!("{version}@");
-    let known = entries
-        .iter()
-        .any(|(label, _)| *label == version || label.starts_with(&scoped));
     let (outcome, changed) =
         witness::check(&mut entries, &version, &witness, scope, |held, now| {
             held == "-" || now == "-" || held == now
         });
-    match outcome {
-        Witnessed::KeyChanged => anyhow::bail!(
-            "the zone key version `{version}` names another key than the one this spool \
-             recorded it with: a new key takes a new `operations.secrets.zone_key_version`"
-        ),
-        Witnessed::Recorded
-            if !known
-                && (marker_versions(spool)?.contains(&version)
-                    || marker_versions(archive)?.contains(&version)) =>
-        {
-            anyhow::bail!(
-                "this spool holds records whose markers name `{version}` under the commitment key \
-                 before zone keys (WP-3.3): raise `operations.secrets.zone_key_version` so one \
-                 version never names two keys"
-            )
-        }
-        _ => {}
+    if outcome == Witnessed::KeyChanged {
+        anyhow::bail!(
+            "the zone key version `{version}` names another key than the one the decisions of \
+             the tenant `{tenant}` were recorded with: a new key takes a new \
+             `operations.secrets.zone_key_version`"
+        );
     }
-    if changed || seeded {
+    if changed {
         let text: String = entries
             .iter()
             .map(|(version, witness)| format!("{version}\t{witness}\n"))
@@ -187,42 +174,6 @@ fn write_witness(path: &std::path::Path, text: &str) -> anyhow::Result<()> {
         .with_context(|| format!("opening {}", directory.display()))?;
     permguard_host::storage::write::replace_bytes(&dir, ZONE_KEYS_FILE, text.as_bytes())
         .with_context(|| format!("writing {}", path.display()))
-}
-
-/// The `commitments.key_version` of every marker in the spool's segments.
-fn marker_versions(directory: &std::path::Path) -> anyhow::Result<Vec<String>> {
-    use anyhow::Context as _;
-
-    let mut versions = Vec::new();
-    let entries = match std::fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(versions),
-        Err(error) => {
-            return Err(error).with_context(|| format!("listing {}", directory.display()));
-        }
-    };
-    for entry in entries {
-        let path = entry
-            .with_context(|| format!("listing {}", directory.display()))?
-            .path();
-        if path.extension().and_then(std::ffi::OsStr::to_str) != Some("jsonl") {
-            continue;
-        }
-        let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("reading {}", path.display()))?;
-        for line in text.lines() {
-            let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
-                continue;
-            };
-            if record["kind"] == "marker"
-                && let Some(version) = record["commitments"]["key_version"].as_str()
-                && !versions.iter().any(|held| held == version)
-            {
-                versions.push(version.to_owned());
-            }
-        }
-    }
-    Ok(versions)
 }
 
 /// Renders a sampling rate the way it is written in configuration.
@@ -265,76 +216,76 @@ fn epoch_of(config: &permguard_core::Config) -> Epoch {
 /// plane configured to record and unable to is a plane whose operator must hear about it, and
 /// [`DecisionService`] refuses to start.
 pub fn host_log(context: &PlaneContext<'_>) -> Option<Arc<HostLog>> {
-    HOST_LOG
-        .get_or_init(|| {
-            let config = context.config();
-            if !config.log_enabled() {
-                return None;
-            }
-            let unavailable = |error: &str| {
-                tracing::error!(
-                    event.name = "decisions.unavailable",
-                    component = "data-plane",
-                    error = error,
-                    "the decision log is configured and this plane cannot write it"
-                );
-            };
-            let Some(producer) = crate::handles::decision_producer(context) else {
-                unavailable("the Host composes no stream engine producing `data/decisions`");
-                return None;
-            };
-            // How the engine rewrites a decision record it carries into the run the first
-            // membership fences (BUG-0115).
-            producer.carry_with(Arc::new(host::rebase_decision));
-            let Some(host_id) = crate::handles::host_id(context) else {
-                unavailable("the Host composes no identity to name the decision stream with");
-                return None;
-            };
-            let Some(held) = crate::handles::zone_keys(context) else {
-                unavailable("the Host composes no zone keys for this plane");
-                return None;
-            };
-            // The zone key version must never name two keys under this plane's decision log
-            // (WP-3.3, owner decision of 2026-10-08), witnessed beside the spool (WP-6.1c) the
-            // first time each version is used.
-            let spool = config.working_dir().join(config.log_spool_directory());
-            let archive = config
-                .working_dir()
-                .join(permguard_decisions::archive::TARGET);
-            let scope = permguard_host::identity::witness::HostScope::new(
-                &host_id,
-                permguard_host::identity::files::was_reset_at(config.working_dir()),
+    HOST_LOG.get_or_init(context, || {
+        let config = context.config();
+        if !config.log_enabled() {
+            return None;
+        }
+        let unavailable = |error: &str| {
+            tracing::error!(
+                event.name = "decisions.unavailable",
+                component = "data-plane",
+                error = error,
+                "the decision log is configured and this plane cannot write it"
             );
-            let witness = move |keys: &permguard_host::secrets::ZoneHandle| {
-                check_zone_key_version(&spool, &archive, keys, Some(&scope))
-                    .map_err(|error| format!("{error:#}"))
-            };
-            // The keys are the Host's at each use (iteration 05, decision C11): a member that
-            // holds none yet starts, records nothing and is not ready until its coordinator
-            // delivered them over `zone.secrets` (BUG-0344).
-            let log = HostLog::following(
-                producer,
-                host_id,
-                epoch_of(config),
-                HostKeys {
-                    held,
-                    witness: Box::new(witness),
-                },
-                host::Bounds {
-                    max_bytes: config.log_spool_bytes(),
-                    max_age_secs: config.log_spool_age().as_secs(),
-                },
-                context.metrics().clone(),
-            );
-            log.refresh_keys();
-            // A version naming another key than the one this spool recorded refuses the start.
-            if let Some(refused) = log.key_refusal() {
-                unavailable(&refused);
-                return None;
-            }
-            Some(Arc::new(log))
-        })
-        .clone()
+        };
+        let Some(producer) = crate::handles::decision_producer(context) else {
+            unavailable("the Host composes no stream engine producing `data/decisions`");
+            return None;
+        };
+        // How the engine rewrites a decision record it carries into the run the first
+        // membership fences (BUG-0115).
+        producer.carry_with(Arc::new(host::rebase_decision));
+        let Some(host_id) = crate::handles::host_id(context) else {
+            unavailable("the Host composes no identity to name the decision stream with");
+            return None;
+        };
+        let Some(held) = crate::handles::zone_keys(context) else {
+            unavailable("the Host composes no zone keys for this plane");
+            return None;
+        };
+        let Some(data) = crate::handles::data_dir(context) else {
+            unavailable("the Host gives this plane no space to witness its zone keys in");
+            return None;
+        };
+        // The zone key version must never name two keys under this plane's decision log
+        // (WP-3.3, owner decision of 2026-10-08), witnessed in each tenant's `ZONE_KEYS` in the
+        // Plane's space the first time each version is used for the tenant.
+        let scope = permguard_host::identity::witness::HostScope::new(
+            &host_id,
+            permguard_host::identity::files::was_reset_at(config.working_dir()),
+        );
+        let witnessed = data.clone();
+        let witness = move |tenant, keys: &permguard_host::secrets::ZoneHandle| {
+            check_zone_key_version(&data, tenant, keys, Some(&scope))
+                .map_err(|error| format!("{error:#}"))
+        };
+        // The keys are the Host's at each use (iteration 05, decision C11): a member that
+        // holds none yet starts, records nothing and is not ready until its coordinator
+        // delivered them over `zone.secrets` (BUG-0344).
+        let log = HostLog::following(
+            producer,
+            host_id,
+            epoch_of(config),
+            HostKeys {
+                held,
+                witness: Box::new(witness),
+                tenants: Box::new(move || witnessed_tenants(&witnessed)),
+            },
+            host::Bounds {
+                max_bytes: config.log_spool_bytes(),
+                max_age_secs: config.log_spool_age().as_secs(),
+            },
+            context.metrics().clone(),
+        );
+        log.refresh_keys();
+        // A version naming another key than the one this spool recorded refuses the start.
+        if let Some(refused) = log.key_refusal() {
+            unavailable(&refused);
+            return None;
+        }
+        Some(Arc::new(log))
+    })
 }
 
 /// What the decision path records with: the [`host_log`].

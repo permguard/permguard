@@ -99,7 +99,7 @@ pub fn key(source: Option<&str>, origin: &str, event_id: &str) -> Key {
     match source {
         Some(source)
             if !source.is_empty()
-                && source != permguard_core::authz::Principal::anonymous().as_str() =>
+                && source != permguard_core::authz::Principal::Anonymous.to_string() =>
         {
             (format!("source:{source}"), event_id.to_owned())
         }
@@ -403,7 +403,7 @@ mod tests {
     #[test]
     fn an_identity_nobody_vouched_for_keys_by_its_origin() {
         let mut anonymous = record("aa", "r1", 1, "e1", "sha256:d", "2026-10-22T00:00:00Z");
-        anonymous["source"] = json!(permguard_core::authz::Principal::anonymous().as_str());
+        anonymous["source"] = json!(permguard_core::authz::Principal::Anonymous.to_string());
         assert_eq!(key_of(&anonymous).0, "origin:aa");
         anonymous.as_object_mut().expect("a map").remove("source");
         assert_eq!(key_of(&anonymous).0, "origin:aa");

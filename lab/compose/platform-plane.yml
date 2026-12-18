@@ -1,0 +1,66 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+#
+# The Compose lab's Platform Plane Host (`req1-iam-community.md` Platform Plane): the partition's
+# entry point, started first, alone on its Host. Its configuration is the only place that names the
+# partition's Authority, Audit and Inventory Plane; every other Host names only this Plane, and
+# reads them from its document. It needs no other Plane to start and serve.
+#
+# Every attestation is made on this Host's own volume, its key never leaving it, and signed by the
+# lab's authority (`permguard-lab serve`): the Host's own, `…/host/<host_id>`, and the Platform
+# Plane's, `…/platform-plane`, which its listener serves and every caller proves under the anchor.
+#
+# A lab, on its own network: the development profile and a test authority. Never a template for a
+# deployment.
+
+working_dir: /var/lib/permguard/volume
+development_mode: true
+autogenerate: true
+assurance: { profile: development }
+log: { level: info, format: json }
+
+runtime: { planes: [platform] }
+
+# The Server Host: discovery, health and metrics, in the clear, for the lab's health checks.
+host: { addr: 0.0.0.0:5443 }
+# The Operations API, mutual TLS, under a server certificate of the lab's authority, its DNS name
+# the service's.
+admin:
+  addr: 0.0.0.0:5444
+  tls: { cert: /var/lib/permguard/attestation/admin.crt, key: /var/lib/permguard/attestation/admin.key, client_auth: attestation }
+
+# The Platform Plane's own Host reads its record from the Platform Plane too: its own.
+platform:
+  url: "https://platform-plane:11443"
+  identifier: "permguard://permguard.lab/global/local/platform-plane"
+  anchor: /lab/pki/ca.crt
+attestation:
+  cert: /var/lib/permguard/attestation/host.crt
+  key: /var/lib/permguard/attestation/host.key
+  chain: /lab/pki/ca.crt
+
+platformPlane:
+  attestation:
+    cert: /var/lib/permguard/attestation/platform-plane.crt
+    key: /var/lib/permguard/attestation/platform-plane.key
+    chain: /lab/pki/ca.crt
+  public:
+    http: { addr: 0.0.0.0:11443, public_url: "https://platform-plane:11443" }
+  authority:
+    identifier: "permguard://permguard.lab/global/local/authority-plane"
+    url: "https://authority-plane:8443"
+  audit:
+    identifier: "permguard://permguard.lab/global/local/audit-plane"
+    peer: "https://audit-plane:5445"
+    url: "https://audit-plane:9443"
+    history: []
+  inventory:
+    identifier: "permguard://permguard.lab/global/local/inventory-plane"
+    peer: "https://inventory-plane:5445"
+    url: "https://inventory-plane:10443"
+    history: []
+
+operations:
+  keys: { enabled: "true", publish_ahead: 5m, rotate_every: 1h, retain: 1d }
+  secrets: { provider: directory }
+  audit: { pseudonym: { enabled: true, key_ref: audit-pseudonym, key_version: "v1" } }

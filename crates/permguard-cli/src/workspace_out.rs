@@ -297,7 +297,14 @@ pub struct RemoteListReport {
 #[derive(Debug, Serialize)]
 pub struct RemoteLine {
     pub name: String,
-    pub url: String,
+    /// The Control Plane's identifier.
+    pub identifier: String,
+    /// Its own address, `--url`, when one was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// The Host identity it is pinned to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
 }
 
 impl Report for RemoteListReport {
@@ -305,7 +312,7 @@ impl Report for RemoteListReport {
         if self.remotes.is_empty() {
             return writeln!(
                 out,
-                "no remotes: add one with `permguard remote add <name> <url>`"
+                "no remotes: add one with `permguard remote add <name> <identifier>`"
             );
         }
         let widest = self
@@ -315,7 +322,14 @@ impl Report for RemoteListReport {
             .max()
             .unwrap_or(0);
         for remote in &self.remotes {
-            writeln!(out, "{:widest$}  {}", remote.name, style::id(&remote.url))?;
+            writeln!(
+                out,
+                "{:widest$}  {}  {}  {}",
+                remote.name,
+                style::id(&remote.identifier),
+                remote.url.as_deref().unwrap_or("(resolved)"),
+                style::id(remote.identity.as_deref().unwrap_or("(not pinned)"))
+            )?;
         }
         Ok(())
     }
@@ -326,6 +340,10 @@ impl Report for RemoteListReport {
 pub struct RemoteChangedReport {
     pub action: &'static str,
     pub name: String,
+    /// The Control Plane's identifier, for a remote added.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identifier: Option<String>,
+    /// Where it is reached, its own `--url` or the address its identifier resolved to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     /// The Host identity the remote is pinned to, its first key's fingerprint (iteration 06, D8).
@@ -346,9 +364,10 @@ impl Report for RemoteChangedReport {
             (_, Some(url)) => {
                 writeln!(
                     out,
-                    "{} `{}` -> {} (discovery verified)",
+                    "{} `{}` -> {} at {} (its proof verified)",
                     style::ok(&style::bold("Remote added.")),
                     self.name,
+                    style::id(self.identifier.as_deref().unwrap_or_default()),
                     style::id(url)
                 )?;
                 match &self.identity {
@@ -656,13 +675,18 @@ pub struct StatusReport {
     pub languages: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
-    /// The URL the next `pull` or `apply` would go to: the tracked remote's when the workspace
-    /// names one, the CLI's configured endpoint otherwise — the same fallback `apply` takes.
+    /// The tracked ledger's full reference, its tenant included, when its remote is recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// Where the next `pull` or `apply` reaches the remote: its own `--url`, or the address its
+    /// identifier resolves to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_url: Option<String>,
-    /// Whether `remote_url` is a remote this workspace configured. `false` with a URL present is
-    /// the fallback: the tracked remote was never added, or was removed.
+    /// Whether the tracked ledger's remote is recorded: without it the workspace names no Control
+    /// Plane, and `pull` and `apply` are refused.
     pub remote_configured: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zone: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -687,28 +711,29 @@ impl Report for StatusReport {
             style::bold(&self.workspace),
             self.languages.join(", ")
         )?;
-        match (&self.remote, &self.zone, &self.ledger) {
-            (Some(remote), Some(zone), Some(ledger)) => {
-                // The path `apply` would take, said the way `apply` takes it. "url unknown" for
-                // a remote that had been removed, while `apply` went ahead through the CLI's
-                // fallback, was two commands describing one workspace differently.
+        match (&self.remote, &self.tenant, &self.zone, &self.ledger) {
+            (Some(remote), Some(tenant), Some(zone), Some(ledger)) => {
+                // The path `apply` would take, said the way `apply` takes it.
                 let where_to = match (self.remote_url.as_deref(), self.remote_configured) {
                     (Some(url), true) => format!("({url})"),
-                    (Some(url), false) => format!(
-                        "({url} — remote `{remote}` is not configured; the CLI's endpoint stands in)"
+                    (_, false) => format!(
+                        "(remote `{remote}` is not configured: add it with `permguard remote add`)"
                     ),
-                    (None, _) => "(url unknown)".to_owned(),
+                    (None, true) => "(its address does not resolve)".to_owned(),
                 };
                 writeln!(
                     out,
-                    "{} {remote}/{zone}/{ledger} {}",
+                    "{} {remote}/tenants/{tenant}/profile/native/zones/{zone}/ledgers/{ledger} {}",
                     style::dim("Tracking: "),
                     style::dim(&where_to)
                 )?;
+                if let Some(reference) = &self.reference {
+                    writeln!(out, "{} {}", style::dim("Reference:"), style::id(reference))?;
+                }
             }
             _ => writeln!(
                 out,
-                "{} nothing — run `permguard checkout <remote>/<zone>/<ledger>`",
+                "{} nothing — run `permguard checkout <remote>/tenants/<tenant>/profile/native/zones/<zone>/ledgers/<ledger>`",
                 style::dim("Tracking: ")
             )?,
         }
@@ -777,6 +802,8 @@ fn when(seconds: impl TryInto<i64>) -> String {
 pub struct ZoneView {
     pub id: String,
     pub name: String,
+    /// The tenant the zone belongs to.
+    pub tenant: String,
     pub created_at: String,
     pub updated_at: String,
     /// What a rename or a delete names as `--expected-revision` (WP-7.3a).
@@ -788,6 +815,7 @@ impl From<Zone> for ZoneView {
         Self {
             id: zone.id,
             name: zone.name,
+            tenant: zone.tenant,
             created_at: when(zone.created_at),
             updated_at: when(zone.updated_at),
             revision: zone.revision,
@@ -890,6 +918,7 @@ impl Report for ZoneReport {
             style::dim("id:     "),
             style::id(&self.zone.id)
         )?;
+        writeln!(out, "  {} {}", style::dim("tenant: "), self.zone.tenant)?;
         writeln!(out, "  {} {}", style::dim("created:"), self.zone.created_at)?;
         writeln!(out, "  {} {}", style::dim("updated:"), self.zone.updated_at)?;
         writeln!(out, "  {} {}", style::dim("revision:"), self.zone.revision)
@@ -909,9 +938,10 @@ fn sigil(action: &str) -> String {
 #[derive(Debug, Serialize)]
 pub struct ZoneListReport {
     pub zones: Vec<ZoneView>,
-    /// The page this listing is, when the caller asked for one — `null` otherwise, and present
-    /// either way: a consumer reads one shape whether or not `--page` was given.
-    pub page: Option<u32>,
+    /// The token of the page after this one, when the caller asked for a page — empty on the last,
+    /// `null` for a whole listing, and present either way: a consumer reads one shape whether or
+    /// not `--page-size` was given.
+    pub next_page_token: Option<String>,
 }
 
 impl Report for ZoneListReport {
@@ -919,8 +949,8 @@ impl Report for ZoneListReport {
         if self.zones.is_empty() {
             // An empty page says nothing of the catalog: only an unpaged listing may say it is
             // empty (BUG-0003).
-            return match self.page {
-                Some(page) => writeln!(out, "no zones on page {page}"),
+            return match self.next_page_token {
+                Some(_) => writeln!(out, "no zones on this page"),
                 None => writeln!(
                     out,
                     "no zones yet: create one with `permguard zones create <name>`"
@@ -928,16 +958,135 @@ impl Report for ZoneListReport {
             };
         }
 
-        writeln!(out, "{}", style::dim(&format!("{:<38} name", "id")))?;
+        writeln!(
+            out,
+            "{}",
+            style::dim(&format!("{:<38} {:<38} name", "id", "tenant"))
+        )?;
         for zone in &self.zones {
-            writeln!(out, "{:<38} {}", style::id(&zone.id), zone.name)?;
+            writeln!(
+                out,
+                "{:<38} {:<38} {}",
+                style::id(&zone.id),
+                zone.tenant,
+                zone.name
+            )?;
         }
         writeln!(out)?;
-        let summary = match self.page {
-            Some(page) => format!("{} zone(s) on page {page}.", self.zones.len()),
+        let summary = match self.next_page_token.as_deref() {
+            Some("") => format!("{} zone(s) on the last page.", self.zones.len()),
+            Some(next) => format!(
+                "{} zone(s) on this page; the next: --page-token {next}",
+                self.zones.len()
+            ),
             None => format!("{} zone(s).", self.zones.len()),
         };
         writeln!(out, "{}", style::bold(&summary))
+    }
+}
+
+/// A tenant's fence, and the change that left it when one did.
+#[derive(Debug, Serialize)]
+pub struct FenceReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<permguard_client::catalog::ManagementAnswer>,
+    pub fence: permguard_client::catalog::Fence,
+}
+
+impl Report for FenceReport {
+    fn render_terminal(&self, out: &mut dyn Write) -> io::Result<()> {
+        let fence = &self.fence;
+        writeln!(
+            out,
+            "{} {}",
+            style::bold(&format!("tenant {}", fence.tenant)),
+            style::dim(&format!("fenced {}", fence.state)),
+        )?;
+        writeln!(out, "  {} {}", style::dim("generation:"), fence.generation)?;
+        writeln!(
+            out,
+            "  {} {}",
+            style::dim("in force:  "),
+            if fence.in_force { "yes" } else { "no" }
+        )?;
+        if let Some(deletion) = &fence.deletion {
+            writeln!(out, "  {} {deletion}", style::dim("deletion:  "))?;
+        }
+        if let Some(answer) = &self.answer {
+            writeln!(
+                out,
+                "  {} {}",
+                style::dim("propagation:"),
+                answer.propagation
+            )?;
+        }
+        if fence.participants.is_empty() {
+            return writeln!(out, "no participant replica");
+        }
+        writeln!(
+            out,
+            "{}",
+            style::dim(&format!(
+                "{:<34} {:<38} {:>12}  {:<9} data plane",
+                "host_id", "plane_id", "acknowledged", "cleanup"
+            ))
+        )?;
+        for participant in &fence.participants {
+            let plane_id = if participant.plane_id.is_empty() {
+                "-"
+            } else {
+                participant.plane_id.as_str()
+            };
+            writeln!(
+                out,
+                "{:<34} {:<38} {:>12}  {:<9} {}",
+                participant.host_id,
+                plane_id,
+                participant.acknowledged_generation,
+                participant.cleanup.as_deref().unwrap_or("-"),
+                participant.data_plane,
+            )?;
+            if let Some(exclusion) = &participant.exclusion {
+                writeln!(
+                    out,
+                    "  {} {} by {} at {}",
+                    style::dim("excluded:"),
+                    exclusion.barrier,
+                    exclusion.stated_by,
+                    exclusion.at
+                )?;
+                if let Some(approval) = &exclusion.approval {
+                    writeln!(
+                        out,
+                        "  {} plan {} by {}, approved by {} at {}",
+                        style::dim("under dual control:"),
+                        approval.plan_id,
+                        approval.planned_by,
+                        approval.approved_by.join(", "),
+                        approval.approved_at
+                    )?;
+                }
+            }
+        }
+        for plan in &fence.plans {
+            writeln!(
+                out,
+                "{} {} {} of {}{} by {}, until {}, approvals {}/{}",
+                style::dim("plan"),
+                plan.plan_id,
+                plan.barrier,
+                plan.data_plane,
+                plan.host_id
+                    .as_deref()
+                    .map(|host| format!(" on {host}"))
+                    .unwrap_or_default(),
+                plan.planned_by,
+                plan.expires,
+                plan.approvals.len(),
+                plan.approvals_required
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -1158,14 +1307,14 @@ mod tests {
         }
         let page = said(&ZoneListReport {
             zones: Vec::new(),
-            page: Some(9),
+            next_page_token: Some(String::new()),
         });
-        assert!(page.contains("no zones on page 9"), "{page}");
+        assert!(page.contains("no zones on this page"), "{page}");
         assert!(!page.contains("create one"), "{page}");
         assert!(
             said(&ZoneListReport {
                 zones: Vec::new(),
-                page: None
+                next_page_token: None
             })
             .contains("no zones yet")
         );
@@ -1459,7 +1608,9 @@ mod tests {
         let text = terminal(&RemoteListReport {
             remotes: vec![RemoteLine {
                 name: "origin".into(),
-                url: "https://permguard.acme.com".into(),
+                identifier: "permguard://acme.com/global/eu-west-1/control-plane/billing".into(),
+                url: Some("https://permguard.acme.com".into()),
+                identity: None,
             }],
         });
         assert!(text.contains("origin"), "{text}");
@@ -1468,14 +1619,16 @@ mod tests {
         let added = terminal(&RemoteChangedReport {
             action: "added",
             name: "origin".into(),
+            identifier: Some("permguard://acme.com/global/eu-west-1/control-plane/billing".into()),
             url: Some("https://x".into()),
             identity: Some("sha256:21fe".into()),
         });
-        assert!(added.contains("discovery verified"), "{added}");
+        assert!(added.contains("proof verified"), "{added}");
         assert!(added.contains("pinned to sha256:21fe"), "{added}");
         let trusted = terminal(&RemoteChangedReport {
             action: "trusted",
             name: "origin".into(),
+            identifier: None,
             url: None,
             identity: Some("sha256:21fe".into()),
         });
@@ -1483,6 +1636,7 @@ mod tests {
         let removed = terminal(&RemoteChangedReport {
             action: "removed",
             name: "origin".into(),
+            identifier: None,
             url: None,
             identity: None,
         });
@@ -1634,8 +1788,13 @@ mod tests {
             workspace: "lab".into(),
             languages: vec!["cedar".into()],
             remote: Some("origin".into()),
+            reference: Some(
+                "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/acme/ledgers/main-ledger@main"
+                    .into(),
+            ),
             remote_url: Some("https://x".into()),
             remote_configured: true,
+            tenant: Some("application".into()),
             zone: Some("acme".into()),
             ledger: Some("main-ledger".into()),
             r#ref: "main".into(),
@@ -1647,16 +1806,22 @@ mod tests {
             sources_valid: true,
         });
         assert!(clean.contains("Clean."), "{clean}");
-        assert!(clean.contains("origin/acme/main-ledger"), "{clean}");
-        assert!(!clean.contains("stands in"), "{clean}");
+        assert!(
+            clean.contains(
+                "origin/tenants/application/profile/native/zones/acme/ledgers/main-ledger"
+            ),
+            "the tracked reference names its tenant: {clean}"
+        );
 
-        // The remote was removed: the URL the fallback takes is shown, and named as the fallback.
-        let fallback = terminal(&StatusReport {
+        // The remote was removed: the workspace names no Control Plane, and says so.
+        let removed = terminal(&StatusReport {
             workspace: "lab".into(),
             languages: vec!["cedar".into()],
             remote: Some("origin".into()),
-            remote_url: Some("http://127.0.0.1:6443".into()),
+            reference: None,
+            remote_url: None,
             remote_configured: false,
+            tenant: Some("application".into()),
             zone: Some("acme".into()),
             ledger: Some("main-ledger".into()),
             r#ref: "main".into(),
@@ -1667,18 +1832,16 @@ mod tests {
             pending_delete: 0,
             sources_valid: true,
         });
-        assert!(fallback.contains("http://127.0.0.1:6443"), "{fallback}");
-        assert!(
-            fallback.contains("is not configured"),
-            "a fallback URL says it is one: {fallback}"
-        );
+        assert!(removed.contains("is not configured"), "{removed}");
 
         let pending = terminal(&StatusReport {
             workspace: "lab".into(),
             languages: vec![],
             remote: None,
+            reference: None,
             remote_url: None,
             remote_configured: false,
+            tenant: None,
             zone: None,
             ledger: None,
             r#ref: "main".into(),
@@ -1698,8 +1861,10 @@ mod tests {
                 workspace: "lab".into(),
                 languages: vec![],
                 remote: None,
+                reference: None,
                 remote_url: None,
                 remote_configured: false,
+                tenant: None,
                 zone: None,
                 ledger: None,
                 r#ref: "main".into(),

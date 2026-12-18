@@ -548,7 +548,7 @@ const LEDGER_ID: &str = "7a1c3e5f-9b2d-4f6a-8c0e-1d3f5a7b9c2e";
 
 /// WP-7.2d (F-17): the aliases the configuration assigns are the ones the plane's lookups resolve
 /// through — the gate, the decision path and the round all ask `store` — from the moment its
-/// decider exists.
+/// decider exists, under the mirrors root of the Plane's space.
 #[test]
 fn the_configured_aliases_are_what_the_plane_resolves_through() {
     let volume = std::env::temp_dir().join(format!("pg-module-aliases-{}", std::process::id()));
@@ -574,15 +574,28 @@ fn the_configured_aliases_are_what_the_plane_resolves_through() {
         authority: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb".to_owned(),
     }])
     .expect("one alias");
-    let root = config.mirrors_directory();
+    // The Data Plane's space on the volume, where its mirrors are.
+    let (space, root) = permguard_host::spaces::testing::registered(
+        &volume,
+        "permguard://localhost/global/local/data-plane/aliases",
+    )
+    .expect("the Data Plane's space");
     for authority in ["a", "b"] {
         let hex = authority.repeat(32);
-        let path = root.join(&hex).join("zone-id").join("ledger-id");
+        // Each coordinator's zone of the same name has its own id.
+        let zone_id = format!("zone-{authority}");
+        let path = permguard_mirror::layout::Mirror {
+            tenant: permguard_core::identifier::Tenant::Application,
+            zone_id: zone_id.clone(),
+            ledger_id: "ledger-id".to_owned(),
+        }
+        .path(&root);
         std::fs::create_dir_all(&path).expect("the mirror");
         permguard_data_plane::authz::store::record(
             &path,
             &permguard_data_plane::authz::store::Identity {
-                zone_id: "zone-id".to_owned(),
+                tenant: permguard_core::identifier::Tenant::Application,
+                zone_id,
                 zone_name: "acme".to_owned(),
                 ledger_id: "ledger-id".to_owned(),
                 ledger_name: "main".to_owned(),
@@ -592,15 +605,28 @@ fn the_configured_aliases_are_what_the_plane_resolves_through() {
             },
         )
         .expect("the identity");
+        confirm_fences(&path, &hex);
     }
     assert!(
         permguard_data_plane::authz::store::find(&root, "acme", "main").is_none(),
         "contested until the plane assigns its aliases"
     );
 
+    let volume = permguard_host::storage::volume::Volume::claim(
+        &volume,
+        permguard_core::assurance::AssuranceProfile::Development,
+    )
+    .expect("the volume");
+    let registration = permguard_host::composition::Host::builder()
+        .volume(&volume)
+        .space("data", space)
+        .build()
+        .register(permguard_data_plane_server::module().declaration(&config))
+        .expect("the data plane registers");
     let storage = MemoryStorage::new();
     let audit = RecordingAuditSink::new();
-    let server = ServerContext::new(identity(), &config, &storage, &audit);
+    let server = ServerContext::new(identity(), &config, &storage, &audit)
+        .with_plane_handles("data", std::sync::Arc::new(registration));
     let context = PlaneContext::new(&server, "data");
     let _decider = permguard_data_plane::authz::decider(&context);
     let found = permguard_data_plane::authz::store::find(&root, "acme", "main")
@@ -677,4 +703,19 @@ fn a_decision_log_server_or_an_event_destination_is_refused_as_retired() {
         .to_string();
     assert!(said.contains("dataPlane.events.destination"), "{said}");
     assert!(said.contains("retired"), "{said}");
+}
+
+/// What the mirror at `path`'s coordinator `authority` confirmed of its fences in a round of this
+/// boot just now, as a synchronization round keeps it: this test feeds the volume itself.
+fn confirm_fences(path: &std::path::Path, authority: &str) {
+    let root = path
+        .ancestors()
+        .nth(6)
+        .expect("a mirror lives at <root>/tenants/<tenant>/zones/<zone>/ledgers/<ledger>");
+    permguard_mirror::fences::write(
+        root,
+        authority,
+        &permguard_mirror::fences::Held::confirmed(Vec::new(), permguard_core::time::unix_now()),
+    )
+    .expect("the fences are kept");
 }

@@ -135,8 +135,10 @@ either bound turns autoscaling on, unless the group says `enabled: false`.
       "temporal" (not (empty $temporal))
       "pullMode" (toString (dig "mode" "local" $pull))
       "pullLedgers" (dig "ledgers" list $pull | default list)
-      "join" ($g.join | default dict)
       "identity" ($g.identity | default dict)
+      "identifier" (toString ($g.identifier | default (printf "%s/data-plane/%s" (include "permguard.partitionBase" $root) $name)))
+      "attestations" (mergeOverwrite (deepCopy (ternary ($dp.attestations | default dict) (omit ($dp.attestations | default dict) "host") $flag.persistence)) (deepCopy ($g.attestations | default dict)))
+      "control" (include "permguard.groupControl" (dict "root" $root "group" $g) | fromJson)
 -}}
 {{- $groups = append $groups $resolved -}}
 {{- end -}}
@@ -144,10 +146,34 @@ either bound turns autoscaling on, unless the group says `enabled: false`.
 {{- end -}}
 
 {{/*
+The Control Plane a group follows (`req1-iam-community.md` Run a Plane with its attestation), its
+own `control` over `dataPlane.control`, and both left empty this release's Control Plane: its
+Service's Peer API and `controlPlane.identifier`. `{"url", "identifier"}` as JSON, both empty when
+it follows none.
+*/}}
+{{- define "permguard.groupControl" -}}
+{{- $root := .root -}}
+{{- $stated := mergeOverwrite (deepCopy ($root.Values.dataPlane.control | default dict)) (deepCopy (.group.control | default dict)) -}}
+{{- $url := toString ($stated.url | default "") -}}
+{{- $identifier := toString ($stated.identifier | default "") -}}
+{{- if and $root.Values.controlPlane.enabled (not $url) -}}
+{{- $url = include "permguard.serviceUrl" (dict "root" $root "name" "control-plane" "port" $root.Values.controlPlane.ports.peer) -}}
+{{- end -}}
+{{- if and $root.Values.controlPlane.enabled (not $identifier) -}}
+{{- $identifier = toString $root.Values.controlPlane.identifier -}}
+{{- end -}}
+{{- dict "url" $url "identifier" $identifier | toJson -}}
+{{- end -}}
+
+{{/*
 A selector, parsed as the Host parses it (`permguard_core::authz::Selector`): `{"valid", "prefix",
-"descendants", "data"}`. A resource is `host`, `plane/<p>`, `plane/<p>/zone/<id>` or
-`plane/<p>/zone/<id>/ledger/<id>`, each component 1 to 128 of `A-Z a-z 0-9 - _ . :`; the selector
-is one, optionally ending in `/*`. `data` says the resource is under `plane/data`.
+"descendants", "data"}`. A resource is `host`, `plane/<p>`, `plane/<p>/tenant/<tenant>`, or on a
+Control or Data Plane `plane/<p>/tenant/<tenant>/profile/native/zone/<id>` and
+`…/zone/<id>/ledger/<id>`, each component 1 to 128 of `A-Z a-z 0-9 - _ . :`, the tenant
+`administration`, `application` or a lower-case UUID; the selector is one, optionally ending in `/*`,
+or a tenant's native resources, `plane/<p>/tenant/<tenant>/profile/native/*`. Every tenant's form,
+`plane/<p>/tenant/*`, is a management entry's, never a group's. `data` says the resource is under
+`plane/data`.
 */}}
 {{- define "permguard.selector" -}}
 {{- $text := toString . -}}
@@ -161,14 +187,22 @@ is one, optionally ending in `/*`. `data` says the resource is under `plane/data
 {{- end -}}
 {{- end -}}
 {{- $n := len $parts -}}
+{{- $tenant := "^(administration|application|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$" -}}
+{{- /* `and` stops at its first false argument, so no index below runs past the parts. */ -}}
+{{- $tenanted := and (ge $n 4) (eq (index $parts 0) "plane") (eq (index $parts 2) "tenant") (regexMatch $tenant (index $parts 3)) -}}
+{{- $native := and $tenanted (ge $n 6) (has (index $parts 1) (list "control" "data")) (eq (index $parts 4) "profile") (eq (index $parts 5) "native") -}}
 {{- if eq $n 1 -}}
 {{- $valid = and $valid (eq (index $parts 0) "host") -}}
 {{- else if eq $n 2 -}}
 {{- $valid = and $valid (eq (index $parts 0) "plane") -}}
 {{- else if eq $n 4 -}}
-{{- $valid = and $valid (eq (index $parts 0) "plane") (eq (index $parts 2) "zone") -}}
+{{- $valid = and $valid $tenanted (not (and $descendants (eq (index $parts 1) "authority"))) -}}
 {{- else if eq $n 6 -}}
-{{- $valid = and $valid (eq (index $parts 0) "plane") (eq (index $parts 2) "zone") (eq (index $parts 4) "ledger") -}}
+{{- $valid = and $valid $native $descendants -}}
+{{- else if eq $n 8 -}}
+{{- $valid = and $valid $native (eq (index $parts 6) "zone") -}}
+{{- else if eq $n 10 -}}
+{{- $valid = and $valid $native (eq (index $parts 6) "zone") (eq (index $parts 8) "ledger") -}}
 {{- else -}}
 {{- $valid = false -}}
 {{- end -}}
@@ -187,7 +221,7 @@ true
 {{- end -}}
 
 {{/*
-The membership tasks of a resolved group, as the closed task contract (`host members invite create
+The membership tasks of a resolved group, as the closed task contract (`host members grants create
 --tasks`, version 1): `{"tasks": [...]}` as JSON, in type order.
 
 The defaults: `policy.mirror` always, on the Control Plane's tree the group's selector names (its
@@ -203,7 +237,6 @@ stated task of another type adds it.
       "decisions.ship" (list "member" "coordinator" "decision")
       "events.ship" (list "member" "coordinator" "event")
       "events.import" (list "coordinator" "member" "")
-      "audit.checkpoints" (list "member" "coordinator" "")
       "zone.secrets" (list "coordinator" "member" "")
 -}}
 {{- $limits := dict "max_body_bytes" 1048576 "max_concurrency" 4 "max_rate_per_minute" 600 "max_batch_records" 1000 "retention_seconds" 86400 -}}
@@ -331,13 +364,14 @@ The assurance values of the control plane or the all-in-one, resolved as a group
 {{/*
 Every Host this release configures, for the checks a configuration answers whatever its Plane:
 `{"units": [{"label", "kind", "extraConfig", "extraEnv", "persists", "assurance", "tls"}]}` as JSON.
-`kind` is `controlPlane`, `allInOne` or `dataPlane`; a data plane group's `label` is
+`kind` is `controlPlane`, `allInOne`, `platformPlane`, `auditPlane`, `inventoryPlane` or
+`dataPlane`; a data plane group's `label` is
 `dataPlane.groups[<name>]` and its configuration and environment are the merged ones.
 */}}
 {{- define "permguard.configUnits" -}}
 {{- $root := . -}}
 {{- $units := list -}}
-{{- range $kind, $plane := dict "controlPlane" .Values.controlPlane "allInOne" .Values.allInOne -}}
+{{- range $kind, $plane := dict "controlPlane" .Values.controlPlane "allInOne" .Values.allInOne "platformPlane" .Values.platformPlane "auditPlane" .Values.auditPlane "inventoryPlane" .Values.inventoryPlane -}}
 {{- if $plane.enabled -}}
 {{- $units = append $units (dict
       "label" $kind
@@ -347,7 +381,7 @@ Every Host this release configures, for the checks a configuration answers whate
       "extraEnv" ($plane.extraEnv | default list)
       "persists" (not (empty (include "permguard.persists" (dict "root" $root "plane" $plane))))
       "assurance" (include "permguard.planeAssurance" $plane | fromJson)
-      "tls" $plane.tls
+      "tls" ($plane.tls | default dict)
 ) -}}
 {{- end -}}
 {{- end -}}
@@ -371,9 +405,9 @@ Every Host this release configures, for the checks a configuration answers whate
 
 {{/*
 The `admin` section of a Host whose `hostListener` is on (TD-2): every interface, the mounted
-Secret's certificate and key, and its `ca.crt` as the authority a presented client certificate is
-verified against, the certificate optional since callers present the Authority Plane's tokens.
-Takes `(dict "listener" $hostListener "advertised" url)`; answers YAML, empty when the listener is
+Secret's certificate and key, and `client_auth: attestation`: every caller proves its certificate's
+key, with no authority named, and acts by the Authority Plane's token.
+Takes `(dict "listener" $hostListener "publicUrl" url)`; answers YAML, empty when the listener is
 off.
 */}}
 {{- define "permguard.hostListenerConfig" -}}
@@ -381,9 +415,9 @@ off.
 {{- if $l.enabled -}}
 {{- $admin := dict
       "addr" (printf "0.0.0.0:%d" (int $l.port))
-      "tls" (dict "cert" "/etc/permguard-host-tls/tls.crt" "key" "/etc/permguard-host-tls/tls.key" "client_ca" "/etc/permguard-host-tls/ca.crt" "client_auth" "optional")
+      "tls" (dict "cert" "/etc/permguard-host-tls/tls.crt" "key" "/etc/permguard-host-tls/tls.key" "client_auth" "attestation")
 -}}
-{{- with .advertised }}{{ $_ := set $admin "advertised_url" . }}{{ end -}}
+{{- with .publicUrl }}{{ $_ := set $admin "public_url" . }}{{ end -}}
 {{- toYaml (dict "admin" $admin) -}}
 {{- end -}}
 {{- end -}}

@@ -11,7 +11,7 @@
       "get": {
         "operationId": "getServerConfiguration",
         "summary": "A plane's, or the process's, configuration document",
-        "description": "Served on the control plane, on the data plane and on the telemetry listener, each with its own schema: ControlPlaneConfiguration, DataPlaneConfiguration and ServerConfiguration.",
+        "description": "Served on each Plane's public listener and on the telemetry listener, each with its own schema: ControlPlaneConfiguration, DataPlaneConfiguration, AuditPlaneConfiguration, InventoryPlaneConfiguration, PlatformPlaneConfiguration and ServerConfiguration.",
         "responses": {
           "200": {
             "description": "The document of the listener asked.",
@@ -26,6 +26,15 @@
                       "$ref": "#/components/schemas/DataPlaneConfiguration"
                     },
                     {
+                      "$ref": "audit.json#/components/schemas/AuditPlaneConfiguration"
+                    },
+                    {
+                      "$ref": "inventory.json#/components/schemas/InventoryPlaneConfiguration"
+                    },
+                    {
+                      "$ref": "platform.json#/components/schemas/PlatformPlaneConfiguration"
+                    },
+                    {
                       "$ref": "#/components/schemas/ServerConfiguration"
                     }
                   ]
@@ -35,7 +44,7 @@
           }
         },
         "x-grpc-rpc": "permguard.control.v1.ControlPlane/GetServerConfiguration",
-        "x-grpc-note": "gRPC returns the document as a JSON string (`GetServerConfigurationResponse.document_json`) on every Plane: `ControlPlane`, `DataPlane` and `AuthorityPlane` each answer `GetServerConfiguration`; the telemetry listener has no gRPC counterpart.",
+        "x-grpc-note": "gRPC returns the document as a JSON string (`GetServerConfigurationResponse.document_json`) on every Plane: `ControlPlane`, `DataPlane`, `AuthorityPlane`, `AuditPlane` and `InventoryPlane` each answer `GetServerConfiguration`; the telemetry listener has no gRPC counterpart.",
         "x-permguard-endpoint": {
           "plane": "every surface",
           "category": "discovery",
@@ -592,24 +601,21 @@
         "properties": {
           "served": {
             "type": "boolean",
-            "description": "Whether the Host listener's `PeerChannel` serves peer Host sessions."
+            "description": "Whether the Peer API's `PeerChannel` serves peer Host sessions."
           },
           "reason": {
             "type": "string",
             "enum": [
-              "no_listener",
-              "disabled",
-              "no_client_certificate",
-              "tls_1_2_refused"
+              "no_listener"
             ],
-            "description": "Why not (`no_listener`, `disabled`, `no_client_certificate`), or the limit sessions are served under (`tls_1_2_refused`); absent when there is nothing to say. A deployment behind a TLS-terminating proxy or sidecar states `admin.peer_sessions: disabled`."
+            "description": "Why not: `no_listener`, no Peer API listener (`peer.addr`) is configured; absent when they are served."
           }
         },
         "required": [
           "served"
         ],
         "additionalProperties": false,
-        "description": "Whether peer Host sessions are served (WP-2.3): only on a mutual-TLS Host listener whose connections are end to end, on TLS 1.3; `GET /host/v1/status` carries the same block.",
+        "description": "Whether peer Host sessions are served: by the Peer API's own listener, `peer.addr`, mutual TLS 1.3 with the caller's attestation, never decided by the Operations API's listener; `GET /host/v1/status` carries the same block.",
         "x-grpc-message": null,
         "x-grpc-note": "The process-level registry has no gRPC counterpart; the same block travels over gRPC as `permguard.host.v1.PeerSessions` inside `GetStatusResponse`."
       },
@@ -638,11 +644,7 @@
               "mutual_tls_optional",
               "upstream_tls"
             ],
-            "description": "What the listener demands of a client before a route: `none` (the clear), `tls` (TLS the process serves), `mutual_tls` (a client certificate demanded), `mutual_tls_optional` (a client certificate verified when presented, a bearer token otherwise: `tls.client_auth: optional`) or `upstream_tls` (the clear behind an ingress or a sidecar the deployment declares terminates TLS: the relaxation `tls.terminated_upstream`)."
-          },
-          "client_allow": {
-            "type": "boolean",
-            "description": "Whether an allow list names which authenticated clients it answers."
+            "description": "What the listener demands of a client before a route: `none` (the clear), `tls` (TLS the process serves), `mutual_tls` (a client certificate demanded and its key proved, with no authority: `tls.client_auth: attestation`), `mutual_tls_optional` (a client certificate asked without being required, verified against every authority the Authority Plane registered: the Authority Plane's own listener) or `upstream_tls` (the clear behind an ingress or a sidecar the deployment declares terminates TLS: the relaxation `tls.terminated_upstream`)."
           },
           "tls_min_version": {
             "type": "string",
@@ -656,8 +658,7 @@
         "required": [
           "name",
           "class",
-          "authentication",
-          "client_allow"
+          "authentication"
         ],
         "additionalProperties": false,
         "description": "One listener of the process and what it demands of its clients (WP-2.11): never its address, certificate or peers.",
@@ -822,10 +823,20 @@
             "description": "The share of the decision spool kept free.",
             "maximum": 90
           },
-          "checkpoint_export_lag_seconds": {
+          "audit_ingestion_lag_seconds": {
             "type": "integer",
             "minimum": 0,
-            "description": "The audit checkpoint export lag objective."
+            "description": "The audit ingestion lag objective: the oldest record no Audit Plane acknowledged."
+          },
+          "audit_acknowledgement_lag_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The audit acknowledgement lag objective: the oldest seal no Audit Plane acknowledged."
+          },
+          "audit_silence_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The audit silence objective: the longest the Audit Plane may go without acknowledging a batch or a heartbeat."
           },
           "backup_interval_seconds": {
             "type": "integer",

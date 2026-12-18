@@ -18,34 +18,40 @@ pub fn streams(config: &permguard_core::Config) -> Vec<permguard_stream::StreamD
 
     // Declared whether or not the deployment turned them on: "not here" and "here, turned
     // off" are different answers, and discovery serves the second one too. Only enabled
-    // streams own their directories.
+    // streams own their directories. Both are produced on the Host's stream engine, in this
+    // plane's space, and shipped by it; the registry names each by the versioned layout.
+    let mut declare = |stream_type: &str, record_type: &str, enabled: bool| {
+        if let Ok(identity) = permguard_stream::StreamIdentity::new("data-plane", stream_type) {
+            let directory = permguard_stream::layout::stream_directory(
+                &config.data_directory(),
+                &identity,
+                permguard_stream::Role::Producer,
+            );
+            streams.push(permguard_stream::StreamDescriptor {
+                identity,
+                role: permguard_stream::Role::Producer,
+                record_type: record_type.to_owned(),
+                directory,
+                enabled,
+            });
+        }
+    };
 
-    // The decision log: this plane produces it into a local spool and ships it. The spool
-    // directory predates the versioned layout and stays where recorded evidence already is.
+    // The decision log.
     #[cfg(feature = "decision-evidence")]
-    if let Ok(identity) = permguard_stream::StreamIdentity::new("data-plane", "decisions") {
-        streams.push(permguard_stream::StreamDescriptor {
-            identity,
-            role: permguard_stream::Role::Producer,
-            record_type: permguard_core::domains::record::DECISION_V1.to_owned(),
-            directory: config.working_dir().join(config.log_spool_directory()),
-            legacy: true,
-            enabled: config.log_enabled(),
-        });
-    }
+    declare(
+        "decisions",
+        permguard_core::domains::record::DECISION_V1,
+        config.log_enabled(),
+    );
 
-    // The temporal events: journals per ledger under the events root, produced and shipped.
+    // The temporal events, one stream per ledger.
     #[cfg(feature = "event-evidence")]
-    if let Ok(identity) = permguard_stream::StreamIdentity::new("data-plane", "events") {
-        streams.push(permguard_stream::StreamDescriptor {
-            identity,
-            role: permguard_stream::Role::Producer,
-            record_type: permguard_events::RECORD_TYPE.to_owned(),
-            directory: config.events_directory(),
-            legacy: true,
-            enabled: crate::temporal::served(config),
-        });
-    }
+    declare(
+        "events",
+        permguard_events::RECORD_TYPE,
+        crate::temporal::served(config),
+    );
 
     streams
 }

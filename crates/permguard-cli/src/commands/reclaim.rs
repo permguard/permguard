@@ -404,9 +404,7 @@ pub struct HostCoordinator(pub Box<dyn permguard_client::host::Host>);
 
 impl Coordinator for HostCoordinator {
     fn pin_of(&self, host_id: &str) -> Result<Option<String>, String> {
-        let members = self
-            .0
-            .members(None)
+        let members = permguard_client::host::every_member(self.0.as_ref(), None)
             .map_err(|failure| failure.to_string())?;
         Ok(members
             .members
@@ -717,9 +715,11 @@ impl Cluster for Kube {
 /// `permguard reclaim run`.
 pub fn run(
     globals: &Globals,
+    space: Option<&str>,
     trace: &Trace,
     args: ReclaimRun,
 ) -> Result<std::process::ExitCode, Failure> {
+    let about = super::host::About::parse(None, space)?;
     let template = std::fs::read_to_string(&args.job_template).map_err(|error| {
         Failure::usage(format!(
             "--job-template {}: {error}",
@@ -733,7 +733,11 @@ pub fn run(
         args.kube_ca,
     )
     .map_err(Failure::usage)?;
-    let coordinator = HostCoordinator(super::host::online_host(globals, trace, false)?);
+    let coordinator = HostCoordinator(super::host::online_host_about(
+        globals,
+        trace,
+        about.resource(),
+    )?);
     let outcomes =
         reclaim(&cluster, &coordinator, &args.selector, &template).map_err(Failure::usage)?;
     let mut kept = false;

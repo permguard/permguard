@@ -41,7 +41,7 @@ fn id(n: usize) -> String {
 }
 
 fn ledger() -> String {
-    format!("plane/control/zone/{ZONE}/ledger/{LEDGER}")
+    format!("plane/control/tenant/application/profile/native/zone/{ZONE}/ledger/{LEDGER}")
 }
 
 /// The hold `n` on the suite's ledger, written by the operation `applying`.

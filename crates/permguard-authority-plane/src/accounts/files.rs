@@ -1,49 +1,54 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The accounts on the file backend: one journal on the volume.
+//! The accounts on the file backend: a journal for each tenant, below the tenant's directory
+//! (`req1-iam-community.md` Files on the volume, Tenants on the volume).
 //!
 //! ```text
-//! planes/authority/accounts/journal/     one frame per change: the account as it stands after it
+//! spaces/<plane_id>/data/tenants/<tenant>/accounts/journal/     one frame per change of one of the tenant's accounts
 //! ```
 //!
 //! A frame is a closed CBOR map with integer labels (`contracts/cbor/authority.json`):
 //!
 //! | Label | Member         | Type                         |
 //! | ----- | -------------- | ---------------------------- |
-//! | 1     | `name`         | text                         |
+//! | 1     | `name`         | text: unique within its tenant |
 //! | 2     | `revision`     | uint                         |
 //! | 3     | `at`           | uint, seconds                |
 //! | 4     | `by`           | text                         |
 //! | 5     | `operation_id` | bytes, 16, optional          |
 //! | 6     | `status`       | `active`, `suspended`, `deleted` |
 //! | 7     | `description`  | text, optional               |
-//! | 8     | `scopes`       | array of `{1 operations, 2 selector}` |
+//! | 8     | `tenant`       | text: the account's tenant, the directory's |
 //! | 9     | `keys`         | array of `{1 access_key, 2 secret_hash, 3 created_at, 4? expires_at}` |
 //! | 10    | `created_at`   | uint, seconds, optional      |
 //!
-//! The journal is the truth and is replayed whole at open: the last frame of a name is the
-//! account. A secret key is kept as its Argon2id hash and nothing else. The state replayed is
-//! this backend's own: every rule of [`AccountStore`] is judged and written under the journal's
-//! lock, so the state in memory never holds what the journal does not.
+//! The journals are the truth and are replayed whole at open, in the order of their revisions,
+//! which one counter of the Plane numbers across every tenant: the last frame of a tenant and name
+//! is the account. A frame whose tenant is not its directory's, or that does not follow the one
+//! before, is corruption. A tenant's directory removed whole takes its accounts and nothing else.
+//! A secret key is kept as its Argon2id hash and nothing else. The state replayed is this
+//! backend's own: every rule of [`AccountStore`] is judged and written under the journals' lock,
+//! so the state in memory never holds what the journals do not. An access key names no tenant, so
+//! which account holds one is read from that state, of every tenant.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use permguard_core::authz::{Selector, TokenScope};
+use permguard_core::identifier::Tenant;
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
 use permguard_host::storage::StorageError;
 use permguard_host::storage::dir::Dir;
-use permguard_host::storage::journal::{Journal, Options, Recovery};
+use permguard_host::storage::journal::{Options, Recovery};
 use permguard_objects::cbor::Value;
 
 use super::{AccessKey, Account, AccountStore, AccountsError, MAX_ACCOUNTS, Status, validate};
 use crate::cbor::{self, RecordError};
+use crate::tenants::TenantJournals;
 
-/// The directory below `planes/authority/`.
+/// The directory below `spaces/<plane_id>/data/tenants/<tenant>/`.
 pub const DIRECTORY: &str = "accounts";
-const JOURNAL: &str = "journal";
 const FRAME_ACCOUNT: u16 = 1;
 
 impl From<StorageError> for AccountsError {
@@ -61,6 +66,7 @@ impl From<RecordError> for AccountsError {
 /// One journaled frame: the account after a change, or its deletion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountRecord {
+    pub tenant: Tenant,
     pub name: String,
     pub revision: u64,
     pub at: u64,
@@ -68,28 +74,6 @@ pub struct AccountRecord {
     pub operation_id: Option<OperationId>,
     /// `None` for a deletion.
     pub account: Option<Account>,
-}
-
-fn scope_value(scope: &TokenScope) -> Value {
-    cbor::map(vec![
-        (1, Some(cbor::texts(scope.operations.iter()))),
-        (2, Some(Value::Text(scope.selector.to_string()))),
-    ])
-}
-
-fn scope_of(value: Value) -> Result<TokenScope, RecordError> {
-    let mut read = cbor::Labelled::new(value, 2)?;
-    let operations = read
-        .array(1, cbor::text_of)?
-        .into_iter()
-        .collect::<std::collections::BTreeSet<_>>();
-    let selector = Selector::parse(&read.text(2)?)
-        .map_err(|error| RecordError::Malformed(format!("a scope's selector: {error}")))?;
-    read.finish()?;
-    Ok(TokenScope {
-        operations,
-        selector,
-    })
 }
 
 fn key_value(key: &AccessKey) -> Result<Value, RecordError> {
@@ -132,11 +116,7 @@ impl AccountRecord {
                 7,
                 account.map(|account| Value::Text(account.description.clone())),
             ),
-            (
-                8,
-                account
-                    .map(|account| Value::Array(account.scopes.iter().map(scope_value).collect())),
-            ),
+            (8, Some(Value::Text(self.tenant.to_string()))),
             (
                 9,
                 account
@@ -169,13 +149,16 @@ impl AccountRecord {
         let operation_id = read.optional_operation_id(5)?;
         let status = read.text(6)?;
         let description = read.optional_text(7)?;
-        let scopes = read.array(8, scope_of)?;
+        let tenant = read.text(8)?;
+        let tenant = Tenant::parse(&tenant)
+            .ok_or_else(|| RecordError::Malformed(format!("`{tenant}` is not a tenant")))?;
         let keys = read.array(9, key_of)?;
         let created_at = read.optional_uint(10)?;
         read.finish()?;
         let account = match status.as_str() {
             "deleted" => None,
             "active" | "suspended" => Some(Account {
+                tenant,
                 name: name.clone(),
                 description: description.unwrap_or_default(),
                 status: if status == "active" {
@@ -183,7 +166,6 @@ impl AccountRecord {
                 } else {
                     Status::Suspended
                 },
-                scopes,
                 keys,
                 created_at: created_at.unwrap_or(at),
                 updated_at: at,
@@ -196,6 +178,7 @@ impl AccountRecord {
             }
         };
         Ok(Self {
+            tenant,
             name,
             revision,
             at,
@@ -208,31 +191,34 @@ impl AccountRecord {
 
 #[derive(Default)]
 struct State {
-    accounts: BTreeMap<String, Account>,
+    /// Every tenant's accounts, by tenant and name.
+    accounts: BTreeMap<(Tenant, String), Account>,
     revision: u64,
     operations: BTreeMap<OperationId, (u64, String)>,
 }
 
 fn apply(state: &mut State, frame: AccountRecord) -> Result<(), AccountsError> {
-    if frame.revision != state.revision + 1 {
+    if frame.revision <= state.revision {
         return Err(RecordError::Malformed(format!(
-            "the accounts journal at revision {} follows revision {}",
+            "the accounts journals at revision {} follow revision {}",
             frame.revision, state.revision
         ))
         .into());
     }
     state.revision = frame.revision;
+    let key = (frame.tenant, frame.name.clone());
     if let Some(id) = frame.operation_id {
-        state
-            .operations
-            .insert(id, (frame.revision, frame.name.clone()));
+        state.operations.insert(
+            id,
+            (frame.revision, super::key_of(frame.tenant, &frame.name)),
+        );
     }
     match frame.account {
         Some(account) => {
-            state.accounts.insert(frame.name, account);
+            state.accounts.insert(key, account);
         }
         None => {
-            state.accounts.remove(&frame.name);
+            state.accounts.remove(&key);
         }
     }
     Ok(())
@@ -240,7 +226,7 @@ fn apply(state: &mut State, frame: AccountRecord) -> Result<(), AccountsError> {
 
 /// The accounts of one Authority Plane, on its volume.
 pub struct FileAccounts {
-    journal: Mutex<Journal>,
+    journals: Mutex<TenantJournals>,
     state: RwLock<State>,
 }
 
@@ -253,24 +239,16 @@ impl std::fmt::Debug for FileAccounts {
 }
 
 impl FileAccounts {
-    /// Opens the accounts under `dir`, the plane's directory, replaying the journal.
+    /// Opens the accounts under `dir`, the plane's directory, replaying every tenant's journal.
     pub fn open(dir: &Dir, options: Options) -> Result<(Arc<Self>, Recovery), AccountsError> {
-        let journal_dir = dir.subdir(DIRECTORY, true)?.subdir(JOURNAL, true)?;
-        let (journal, recovery) = Journal::open(journal_dir, options)?;
+        let (journals, recovery) = TenantJournals::open(dir, DIRECTORY, options)?;
         let mut state = State::default();
-        for frame in journal.frames()? {
-            if frame.kind != FRAME_ACCOUNT {
-                return Err(RecordError::Malformed(format!(
-                    "the accounts journal holds a frame of kind {}",
-                    frame.kind
-                ))
-                .into());
-            }
-            apply(&mut state, AccountRecord::decode(&frame.payload)?)?;
+        for record in records(&journals)? {
+            apply(&mut state, record)?;
         }
         Ok((
             Arc::new(Self {
-                journal: Mutex::new(journal),
+                journals: Mutex::new(journals),
                 state: RwLock::new(state),
             }),
             recovery,
@@ -281,13 +259,13 @@ impl FileAccounts {
         self.state.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Appends one frame and applies it; the caller holds both locks, so what it judged is
-    /// what the frame follows.
+    /// Appends one frame to the journal of its tenant and applies it; the caller holds both
+    /// locks, so what it judged is what the frame follows.
     fn write(
-        journal: &mut Journal,
+        journals: &mut TenantJournals,
         state: &mut State,
         applying: Option<&Applying<'_>>,
-        name: &str,
+        (tenant, name): (Tenant, &str),
         account: Option<Account>,
         by: &str,
         now: u64,
@@ -306,6 +284,7 @@ impl FileAccounts {
             ..account
         });
         let frame = AccountRecord {
+            tenant,
             name: name.to_owned(),
             revision,
             at: now,
@@ -314,7 +293,7 @@ impl FileAccounts {
             account: account.clone(),
         };
         let bytes = frame.encode()?;
-        journal.append(FRAME_ACCOUNT, &bytes)?;
+        journals.append(tenant, FRAME_ACCOUNT, &bytes)?;
         apply(state, frame)?;
         Ok(account)
     }
@@ -324,12 +303,11 @@ impl FileAccounts {
     /// Everything held, as the journal leaves it: what an import carries to another backend
     /// (iteration 03, WP-27.6). Who made each account's last change is read from its frame.
     pub fn export(&self) -> Result<super::Exported, AccountsError> {
-        let journal = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
+        let journals = self.journals.lock().unwrap_or_else(PoisonError::into_inner);
         let state = self.read();
         let mut by = BTreeMap::new();
-        for frame in journal.frames()? {
-            let record = AccountRecord::decode(&frame.payload)?;
-            by.insert(record.name, record.by);
+        for record in records(&journals)? {
+            by.insert(super::key_of(record.tenant, &record.name), record.by);
         }
         Ok(super::Exported {
             revision: state.revision,
@@ -339,7 +317,7 @@ impl FileAccounts {
                 .map(|account| {
                     (
                         account.clone(),
-                        by.get(&account.name).cloned().unwrap_or_default(),
+                        by.get(&account.held_as()).cloned().unwrap_or_default(),
                     )
                 })
                 .collect(),
@@ -357,12 +335,44 @@ impl AccountStore for FileAccounts {
         Ok(self.read().revision)
     }
 
-    fn get(&self, name: &str) -> Result<Option<Account>, AccountsError> {
-        Ok(self.read().accounts.get(name).cloned())
+    fn remove_tenant(&self, tenant: Tenant) -> Result<usize, AccountsError> {
+        super::removable(tenant)?;
+        let mut journals = self.journals.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        let before = state.accounts.len();
+        state.accounts.retain(|(held, _), _| *held != tenant);
+        let removed = before - state.accounts.len();
+        journals.remove(tenant)?;
+        Ok(removed)
     }
 
-    fn list(&self) -> Result<Vec<Account>, AccountsError> {
-        Ok(self.read().accounts.values().cloned().collect())
+    fn get(&self, tenant: Tenant, name: &str) -> Result<Option<Account>, AccountsError> {
+        Ok(self
+            .read()
+            .accounts
+            .get(&(tenant, name.to_owned()))
+            .cloned())
+    }
+
+    fn tenants(&self) -> Result<Vec<Tenant>, AccountsError> {
+        let mut tenants: Vec<Tenant> = self
+            .read()
+            .accounts
+            .keys()
+            .map(|(tenant, _)| *tenant)
+            .collect();
+        tenants.dedup();
+        Ok(tenants)
+    }
+
+    fn list(&self, tenant: Tenant) -> Result<Vec<Account>, AccountsError> {
+        Ok(self
+            .read()
+            .accounts
+            .range((tenant, String::new())..)
+            .take_while(|((held, _), _)| *held == tenant)
+            .map(|(_, account)| account.clone())
+            .collect())
     }
 
     fn count(&self) -> Result<usize, AccountsError> {
@@ -395,12 +405,15 @@ impl AccountStore for FileAccounts {
         now: u64,
     ) -> Result<Account, AccountsError> {
         validate(&account, now)?;
-        let mut journal = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut journals = self.journals.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
-        if state.accounts.contains_key(&account.name) {
+        if state
+            .accounts
+            .contains_key(&(account.tenant, account.name.clone()))
+        {
             return Err(AccountsError::Conflict(format!(
-                "the service account `{}` exists",
-                account.name
+                "the service account `{}` of the tenant `{}` exists",
+                account.name, account.tenant
             )));
         }
         if state.accounts.len() >= MAX_ACCOUNTS {
@@ -409,12 +422,12 @@ impl AccountStore for FileAccounts {
             )));
         }
         key_of_another(&state, &account)?;
-        let name = account.name.clone();
+        let (tenant, name) = (account.tenant, account.name.clone());
         let written = Self::write(
-            &mut journal,
+            &mut journals,
             &mut state,
             applying,
-            &name,
+            (tenant, &name),
             Some(account),
             by,
             now,
@@ -425,6 +438,7 @@ impl AccountStore for FileAccounts {
     fn update(
         &self,
         applying: Option<&Applying<'_>>,
+        tenant: Tenant,
         name: &str,
         change: &dyn Fn(&Account) -> Result<Account, AccountsError>,
         by: &str,
@@ -432,45 +446,48 @@ impl AccountStore for FileAccounts {
     ) -> Result<Account, AccountsError> {
         // Both locks are held from the read to the write: the account `change` is given is the
         // one its answer replaces.
-        let mut journal = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut journals = self.journals.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
         let held = state
             .accounts
-            .get(name)
-            .ok_or_else(|| AccountsError::NotFound(format!("no service account `{name}`")))?;
+            .get(&(tenant, name.to_owned()))
+            .ok_or_else(|| not_found(tenant, name))?;
+        let name = held.name.clone();
         let changed = Account {
-            name: held.name.clone(),
+            tenant,
+            name: name.clone(),
             created_at: held.created_at,
             ..change(held)?
         };
         validate(&changed, now)?;
         key_of_another(&state, &changed)?;
         let written = Self::write(
-            &mut journal,
+            &mut journals,
             &mut state,
             applying,
-            name,
+            (tenant, &name),
             Some(changed),
             by,
             now,
         )?;
-        written.ok_or_else(|| AccountsError::NotFound(name.to_owned()))
+        written.ok_or_else(|| not_found(tenant, &name))
     }
 
     fn delete(
         &self,
         applying: Option<&Applying<'_>>,
+        tenant: Tenant,
         name: &str,
         allow: &dyn Fn(&Account) -> Result<(), AccountsError>,
         by: &str,
         now: u64,
     ) -> Result<(), AccountsError> {
-        let mut journal = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut journals = self.journals.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
         let account = state
             .accounts
-            .get(name)
-            .ok_or_else(|| AccountsError::NotFound(format!("no service account `{name}`")))?;
+            .get(&(tenant, name.to_owned()))
+            .ok_or_else(|| not_found(tenant, name))?;
         if account.is_admin() {
             return Err(AccountsError::Conflict(
                 "`admin` is never deleted: there is always one account that can repair the \
@@ -479,19 +496,59 @@ impl AccountStore for FileAccounts {
             ));
         }
         allow(account)?;
-        Self::write(&mut journal, &mut state, applying, name, None, by, now).map(|_| ())
+        let name = account.name.clone();
+        Self::write(
+            &mut journals,
+            &mut state,
+            applying,
+            (tenant, &name),
+            None,
+            by,
+            now,
+        )
+        .map(|_| ())
     }
+}
+
+fn not_found(tenant: Tenant, name: &str) -> AccountsError {
+    AccountsError::NotFound(format!(
+        "no service account `{name}` in the tenant `{tenant}`"
+    ))
+}
+
+/// Every account record of every tenant's journal, in the order of their revisions: a frame of
+/// another kind, or naming another tenant than its directory's, is corruption.
+fn records(journals: &TenantJournals) -> Result<Vec<AccountRecord>, AccountsError> {
+    let mut records = Vec::new();
+    for (tenant, frame) in journals.frames()? {
+        if frame.kind != FRAME_ACCOUNT {
+            return Err(RecordError::Malformed(format!(
+                "the accounts journal of `{tenant}` holds a frame of kind {}",
+                frame.kind
+            ))
+            .into());
+        }
+        let record = AccountRecord::decode(&frame.payload)?;
+        if record.tenant != tenant {
+            return Err(RecordError::Malformed(format!(
+                "the accounts journal of `{tenant}` holds an account of `{}`",
+                record.tenant
+            ))
+            .into());
+        }
+        records.push(record);
+    }
+    records.sort_by_key(|record| record.revision);
+    Ok(records)
 }
 
 /// Refuses an access key of `account` that another account holds: a key names one key of one
 /// account.
 fn key_of_another(state: &State, account: &Account) -> Result<(), AccountsError> {
     for key in &account.keys {
-        if state
-            .accounts
-            .values()
-            .any(|other| other.name != account.name && other.key(&key.access_key).is_some())
-        {
+        if state.accounts.values().any(|other| {
+            other.held_as() != account.held_as() && other.key(&key.access_key).is_some()
+        }) {
             return Err(AccountsError::Conflict(format!(
                 "the access key {} belongs to another account",
                 key.access_key
@@ -505,9 +562,7 @@ fn key_of_another(state: &State, account: &Account) -> Result<(), AccountsError>
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use permguard_core::authz::operations;
-
-    use super::super::{ADMIN, admin_scopes};
+    use super::super::ADMIN;
     use super::*;
 
     fn scratch(tag: &str) -> Dir {
@@ -518,13 +573,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("scratch");
         Dir::open(&root).expect("a directory")
-    }
-
-    fn scope(operations: &[&str], selector: &str) -> TokenScope {
-        TokenScope {
-            operations: operations.iter().map(|op| (*op).to_owned()).collect(),
-            selector: Selector::parse(selector).expect("a selector"),
-        }
     }
 
     fn key(id: &str) -> AccessKey {
@@ -540,17 +588,13 @@ mod tests {
     fn accounts_survive_a_reopen_and_the_last_frame_of_a_name_is_the_account() {
         let dir = scratch("reopen");
         let (accounts, _) = FileAccounts::open(&dir, Options::default()).expect("opens");
-        let billing = Account::new(
-            "billing",
-            "the billing service",
-            vec![scope(&[operations::DECISION_EVALUATE], "plane/data/*")],
-            10,
-        );
+        let billing = Account::new(Tenant::Application, "billing", "the billing service", 10);
         let written = accounts.create(None, billing, "test", 10).expect("written");
         assert_eq!(written.revision, 1);
         accounts
             .update(
                 None,
+                Tenant::Application,
                 "billing",
                 &|held| {
                     let mut changed = held.clone();
@@ -563,20 +607,33 @@ mod tests {
             )
             .expect("changed");
         accounts
-            .create(None, Account::new("gone", "", Vec::new(), 30), "test", 30)
+            .create(
+                None,
+                Account::new(Tenant::Application, "gone", "", 30),
+                "test",
+                30,
+            )
             .expect("written");
         accounts
-            .delete(None, "gone", &|_| Ok(()), "test", 40)
+            .delete(None, Tenant::Application, "gone", &|_| Ok(()), "test", 40)
             .expect("deleted");
         drop(accounts);
         let (reopened, _) = FileAccounts::open(&dir, Options::default()).expect("reopens");
         assert_eq!(reopened.revision().expect("read"), 4);
-        let held = reopened.get("billing").expect("read").expect("held");
+        let held = reopened
+            .get(Tenant::Application, "billing")
+            .expect("read")
+            .expect("held");
         assert_eq!(held.status, Status::Suspended);
         assert_eq!(held.created_at, 10);
         assert_eq!(held.updated_at, 20);
-        assert_eq!(held.scopes.len(), 1);
-        assert!(reopened.get("gone").expect("read").is_none());
+        assert_eq!(held.tenant, Tenant::Application);
+        assert!(
+            reopened
+                .get(Tenant::Application, "gone")
+                .expect("read")
+                .is_none()
+        );
         assert_eq!(
             reopened
                 .by_access_key("pgak_AAAAAAAAAAAAAAAAAAAA")
@@ -588,6 +645,90 @@ mod tests {
         );
     }
 
+    /// Files on the volume, Tenants on the volume: each tenant's accounts are a journal below
+    /// its own directory, `tenants/<tenant>/accounts/`, and removing that directory takes its
+    /// accounts and nothing of another tenant's.
+    #[test]
+    fn sec_023_each_tenants_accounts_are_kept_apart_under_its_own_directory() {
+        let dir = scratch("by-tenant");
+        let (accounts, _) = FileAccounts::open(&dir, Options::default()).expect("opens");
+        let tenant = Tenant::parse("0198f2aa-0000-7000-8000-000000000077").expect("a tenant");
+        accounts
+            .create(
+                None,
+                Account::new(Tenant::Application, "billing", "", 1),
+                "t",
+                1,
+            )
+            .expect("written");
+        let mut keyed = Account::new(tenant, "billing", "", 2);
+        keyed.keys = vec![key("pgak_AAAAAAAAAAAAAAAAAAAA")];
+        accounts.create(None, keyed, "t", 2).expect("written");
+        assert_eq!(
+            accounts.tenants().expect("read"),
+            vec![Tenant::Application, tenant]
+        );
+        assert_eq!(accounts.list(tenant).expect("read").len(), 1);
+        assert_eq!(
+            accounts.list(Tenant::Application).expect("read")[0].tenant,
+            Tenant::Application
+        );
+        for held in [Tenant::Application, tenant] {
+            assert!(
+                dir.path()
+                    .join(format!("tenants/{held}/accounts/journal"))
+                    .is_dir(),
+                "{held}"
+            );
+        }
+        assert!(!dir.path().join(DIRECTORY).exists(), "nothing at the root");
+        drop(accounts);
+
+        // The tenant's directory removed whole: its accounts and its access key go with it,
+        // every other tenant's stay, and the revision goes on past what is left.
+        std::fs::remove_dir_all(dir.path().join(format!("tenants/{tenant}"))).expect("removed");
+        let (reopened, _) = FileAccounts::open(&dir, Options::default()).expect("reopens");
+        assert!(reopened.get(tenant, "billing").expect("read").is_none());
+        assert!(
+            reopened
+                .by_access_key("pgak_AAAAAAAAAAAAAAAAAAAA")
+                .expect("read")
+                .is_none()
+        );
+        assert!(
+            reopened
+                .get(Tenant::Application, "billing")
+                .expect("read")
+                .is_some()
+        );
+        let next = reopened
+            .create(
+                None,
+                Account::new(Tenant::Application, "next", "", 3),
+                "t",
+                3,
+            )
+            .expect("written");
+        assert_eq!(next.revision, 2);
+
+        // A frame filed under another tenant's directory is never read as that tenant's.
+        let misfiled = dir.path().join(format!("tenants/{tenant}/accounts"));
+        std::fs::create_dir_all(&misfiled).expect("made");
+        drop(reopened);
+        let copy = |from: &std::path::Path, to: &std::path::Path| {
+            std::fs::create_dir_all(to).expect("made");
+            for entry in std::fs::read_dir(from).expect("read") {
+                let entry = entry.expect("an entry");
+                std::fs::copy(entry.path(), to.join(entry.file_name())).expect("copied");
+            }
+        };
+        copy(
+            &dir.path().join("tenants/application/accounts/journal"),
+            &misfiled.join("journal"),
+        );
+        assert!(FileAccounts::open(&dir, Options::default()).is_err());
+    }
+
     #[test]
     fn what_the_store_would_never_hold_is_refused() {
         let dir = scratch("refused");
@@ -595,24 +736,12 @@ mod tests {
         for bad in ["", "Upper", "-dash", &"a".repeat(64), "sp ace"] {
             assert!(
                 accounts
-                    .create(None, Account::new(bad, "", Vec::new(), 1), "t", 1)
+                    .create(None, Account::new(Tenant::Application, bad, "", 1), "t", 1)
                     .is_err(),
                 "{bad:?}"
             );
         }
-        // An operation outside the registry, or one that never applies where it is placed.
-        for scopes in [
-            vec![scope(&["nothing.at.all"], "plane/data/*")],
-            vec![scope(&[operations::DECISION_EVALUATE], "plane/control/*")],
-            vec![scope(&[], "plane/data/*")],
-        ] {
-            assert!(
-                accounts
-                    .create(None, Account::new("a", "", scopes, 1), "t", 1)
-                    .is_err()
-            );
-        }
-        let mut three = Account::new("three", "", Vec::new(), 1);
+        let mut three = Account::new(Tenant::Application, "three", "", 1);
         three.keys = vec![
             key("pgak_AAAAAAAAAAAAAAAAAAAA"),
             key("pgak_BBBBBBBBBBBBBBBBBBBB"),
@@ -622,20 +751,25 @@ mod tests {
             accounts.create(None, three, "t", 1),
             Err(AccountsError::Conflict(_))
         ));
-        let mut one = Account::new("one", "", Vec::new(), 1);
+        let mut one = Account::new(Tenant::Application, "one", "", 1);
         one.keys = vec![key("pgak_AAAAAAAAAAAAAAAAAAAA")];
         accounts.create(None, one, "t", 1).expect("written");
-        let mut other = Account::new("other", "", Vec::new(), 1);
+        let mut other = Account::new(Tenant::Application, "other", "", 1);
         other.keys = vec![key("pgak_AAAAAAAAAAAAAAAAAAAA")];
         assert!(matches!(
             accounts.create(None, other, "t", 1),
             Err(AccountsError::Conflict(_))
         ));
         accounts
-            .create(None, Account::new(ADMIN, "", admin_scopes(), 1), "t", 1)
+            .create(
+                None,
+                Account::new(Tenant::Administration, ADMIN, "", 1),
+                "t",
+                1,
+            )
             .expect("the administrator");
         assert!(matches!(
-            accounts.delete(None, ADMIN, &|_| Ok(()), "t", 2),
+            accounts.delete(None, Tenant::Administration, "admin", &|_| Ok(()), "t", 2),
             Err(AccountsError::Conflict(_))
         ));
     }
@@ -662,11 +796,17 @@ mod tests {
         let dir = scratch("both");
         let (accounts, _) = FileAccounts::open(&dir, Options::default()).expect("opens");
         accounts
-            .create(None, Account::new("billing", "", Vec::new(), 1), "t", 1)
+            .create(
+                None,
+                Account::new(Tenant::Application, "billing", "", 1),
+                "t",
+                1,
+            )
             .expect("written");
         accounts
             .update(
                 None,
+                Tenant::Application,
                 "billing",
                 &|held| {
                     let mut changed = held.clone();
@@ -680,6 +820,7 @@ mod tests {
         accounts
             .update(
                 None,
+                Tenant::Application,
                 "billing",
                 &|held| {
                     let mut changed = held.clone();
@@ -695,6 +836,7 @@ mod tests {
             accounts
                 .update(
                     None,
+                    Tenant::Application,
                     "billing",
                     &|_| Err(AccountsError::Conflict("refused".to_owned())),
                     "t",
@@ -705,7 +847,10 @@ mod tests {
         drop(accounts);
         let (reopened, _) = FileAccounts::open(&dir, Options::default()).expect("reopens");
         assert_eq!(reopened.revision().expect("read"), 3);
-        let held = reopened.get("billing").expect("read").expect("held");
+        let held = reopened
+            .get(Tenant::Application, "billing")
+            .expect("read")
+            .expect("held");
         assert_eq!(held.keys.len(), 1);
         assert_eq!(held.description, "described");
     }

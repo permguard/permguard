@@ -4,11 +4,16 @@
 //! Every REST route of every Plane, as the contracts state it, on a running all-in-one
 //! (`2-security/8` Authorization): a route that names a credential refuses nobody `401` before it
 //! reads anything, a body it cannot parse included; a token that does not verify is refused `401`
-//! on every route, the open ones too; and the administrator is never refused for who it is. A
-//! route added without authorizing, or one that reads its body before it knows the caller, fails
-//! here. The Host API's routes have the same walk on both bindings in `permguard-server`.
+//! on every route, the open ones too; and the administrator is never refused for who it is: a route
+//! whose operation the built-in `admin` entry gives (`platform-admin`) admits it, any other refuses
+//! its verified token `403`, never `401`. The one route a certificate opens rather than a token,
+//! the Audit Plane's recovery read, answers any token `401`. A route added without authorizing,
+//! or one that reads its body before it knows the caller, fails here. The Host API's routes have
+//! the same walk on both bindings in `permguard-server`.
 
 #![allow(clippy::expect_used)]
+
+mod support;
 
 use std::io::Read as _;
 use std::process::{Child, Command};
@@ -52,6 +57,17 @@ fn free_port() -> u16 {
         .map(|address| address.port())
         .expect("a free port")
 }
+
+/// The probes every listener answers whoever asks.
+const PROBES: &[&str] = &["/health", "/healthz", "/livez", "/readyz"];
+
+/// What the Authority Plane's TLS listener serves anybody beside them: what every Host reads before
+/// it holds a token.
+const AUTHORITY_READABLE: &[&str] = &[
+    "/authority/v1/keys",
+    "/authority/v1/authorities",
+    "/authority/v1/status-lists",
+];
 
 /// What a server says when an address it was configured with is taken: the operating system's
 /// own words, `EADDRINUSE` on Unix and `WSAEADDRINUSE`, error 10048, on Windows.
@@ -170,8 +186,26 @@ struct Route {
     open: bool,
     /// The token endpoint proves a client by its key, never by a token.
     by_key: bool,
+    /// A recovery read proves its caller by the recovery principal's certificate, over mutual
+    /// TLS, never by a token: a token alone, the administrator's too, is nobody there (D-892).
+    by_certificate: bool,
+    /// What the route requires, `a + b` or `a | b`; empty for one that takes no token.
+    operation: String,
     content_type: Option<String>,
     body: Option<String>,
+}
+
+/// Whether the built-in `admin` entry, `platform-admin`, holds what a route requires.
+fn held_by_admin(requires: &str) -> bool {
+    let role = permguard_core::authz::Role::find("platform-admin").expect("a built-in role");
+    let held = |operation: &str| role.operations.contains(&operation.trim());
+    if requires.is_empty() {
+        true
+    } else if requires.contains('|') {
+        requires.split('|').any(held)
+    } else {
+        requires.split('+').all(held)
+    }
 }
 
 fn routes_of(document: &Value, seed: &mut usize) -> Vec<Route> {
@@ -242,6 +276,11 @@ fn routes_of(document: &Value, seed: &mut usize) -> Vec<Route> {
                 plane: endpoint["plane"].as_str().unwrap_or_default().to_owned(),
                 open: endpoint["credential"] == "no",
                 by_key: endpoint["credential"] == "access key and secret key",
+                by_certificate: endpoint["credential"] == "recovery certificate",
+                operation: endpoint["operation"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
                 content_type,
                 body,
             });
@@ -255,68 +294,164 @@ fn routes_of(document: &Value, seed: &mut usize) -> Vec<Route> {
 // in front of it: the administrator's bearer token is admitted there as on the others (BUG-0322).
 fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() {
     let dir = std::env::temp_dir().join(format!("permguard-every-route-{}", std::process::id()));
-    let ((authority, control, data, host), mut child, seen) = booted(&dir, || {
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("the scratch directory is created");
-        let (authority, control, data, host) = (free_port(), free_port(), free_port(), free_port());
-        std::fs::write(
+    let ((authority, audit, control, data, host, inventory), mut child, seen) = booted(
+        &dir,
+        || {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("the scratch directory is created");
+            let (authority, audit, control, data, host, inventory) = (
+                free_port(),
+                free_port(),
+                free_port(),
+                free_port(),
+                free_port(),
+                free_port(),
+            );
+            std::fs::write(
             dir.join("config.yml"),
             format!(
                 "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n\
                  log:\n  level: info\n  format: json\n\
                  experimental:\n  dogwood: {{ enabled: true }}\n\
                  host:\n  addr: 127.0.0.1:{host}\n\
-                 runtime:\n  planes: [authority, control, data]\n\
-                 authority:\n  url: http://127.0.0.1:{authority}\n\
-                 authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{authority} }}\n\
+                 runtime:\n  planes: [platform, authority, audit, control, data, inventory]\n\
+                 {}\
+                 authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{authority}, public_url: \"https://localhost:{authority}\", tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n\
                  operations:\n\
                  \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
-                 \x20 secrets: {{ provider: directory, coordinator_root_ref: zone-root }}\n\
+                 \x20 secrets: {{ provider: directory }}\n\
                  \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
+                 auditPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{audit}, tls: {{ cert: tls/audit-plane.pem, key: tls/audit-plane.key }} }}\n\
                  controlPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{control} }}\n\
                  \x20 decisions: {{ enabled: \"true\" }}\n\
                  \x20 events: {{ enabled: \"true\" }}\n\
                  dataPlane:\n  public:\n    http: {{ addr: 0.0.0.0:{data}, tls: {{ terminated_upstream: true }} }}\n\
                  \x20 mirrors: {{ enabled: \"true\", interval: 5s }}\n\
                  \x20 decisions:\n    log: {{ enabled: \"true\" }}\n\
-                 \x20 events:\n    enabled: \"true\"\n    directory: data/events\n"
+                 \x20 events:\n    enabled: \"true\"\n\
+                 inventoryPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{inventory} }}\n",
+                support::platform(free_port(), &format!("https://localhost:{authority}"), &support::SHARED),
             ),
         )
         .expect("the config writes");
-        let (child, seen) = start(&dir);
-        ((authority, control, data, host), child, seen)
-    });
+            let (child, seen) = start(&dir);
+            (
+                (authority, audit, control, data, host, inventory),
+                child,
+                seen,
+            )
+        },
+    );
     let outcome = (|| {
         if !seen.contains("server.started") {
             return Err(format!("the runtime did not start: {seen}"));
         }
-        let text = std::fs::read_to_string(dir.join("planes/authority/admin.key"))
-            .map_err(|error| error.to_string())?;
+        let text = std::fs::read_to_string(
+            permguard_host::spaces::state_at(
+                &dir,
+                permguard_core::identifier::Kind::AuthorityPlane,
+            )
+            .expect("the space registry")
+            .expect("the Authority Plane's space")
+            .join("admin.key"),
+        )
+        .map_err(|error| error.to_string())?;
         let field = |name: &str| {
             text.lines()
                 .find_map(|line| line.strip_prefix(name).map(str::trim).map(str::to_owned))
                 .ok_or(format!("no {name} in the key file"))
         };
         let (access_key, secret_key) = (field("access_key:")?, field("secret_key:")?);
-        let issued = Command::new("curl")
-            .args(["-sS", "--max-time", "10", "-u"])
-            .arg(format!("{access_key}:{secret_key}"))
-            .args(["--data", "grant_type=client_credentials"])
-            .arg(format!("http://127.0.0.1:{authority}/authority/v1/token"))
-            .output()
-            .expect("curl runs");
-        let issued = String::from_utf8_lossy(&issued.stdout).into_owned();
-        let token = issued
-            .split_once("\"access_token\":\"")
-            .and_then(|(_, rest)| rest.split_once('"'))
-            .map(|(token, _)| token.to_owned())
-            .ok_or(format!("no token: {issued}"))?;
-        let admin = format!("authorization: Bearer {token}");
+        // The Authority Plane serves its attestation, under the volume's local authority.
+        let ca = dir
+            .join("tls")
+            .join("ca.pem")
+            .to_string_lossy()
+            .into_owned();
+        // One token for each destination, as every client asks it: the Authority Plane's when no
+        // `resource` is named. The Host's own listener serves open routes alone here.
+        let issue = |resource: Option<&str>| {
+            let mut form = "grant_type=client_credentials".to_owned();
+            if let Some(resource) = resource {
+                form.push_str(&format!("&resource={resource}"));
+            }
+            let issued = Command::new("curl")
+                .args(["-sS", "--max-time", "10", "-u"])
+                .arg(format!("{access_key}:{secret_key}"))
+                .args(["--data", &form])
+                .args(["--cacert", &ca])
+                .arg(format!("https://localhost:{authority}/authority/v1/token"))
+                .output()
+                .expect("curl runs");
+            let issued = String::from_utf8_lossy(&issued.stdout).into_owned();
+            issued
+                .split_once("\"access_token\":\"")
+                .and_then(|(_, rest)| rest.split_once('"'))
+                .map(|(token, _)| format!("authorization: Bearer {token}"))
+                .ok_or(format!("no token: {issued}"))
+        };
+        // A token toward the Audit or Inventory Plane is issued once the Authority Plane has
+        // recorded the one the platform record names, which it does when it first reads the record,
+        // after the process started: until then it answers `invalid_target` saying so.
+        let issue_once_named = |resource: &str| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                match issue(Some(resource)) {
+                    Err(refused)
+                        if refused.contains("holds no")
+                            && refused.contains("once it reads it")
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                    }
+                    answered => return answered,
+                }
+            }
+        };
+        let own = issue(None)?;
+        // Each listener, its administrator's token, and what it serves a caller with neither a
+        // certificate nor a token: every open route in the clear; over TLS the probes, the
+        // discovery documents and the paths its Plane gives anybody, and no other (BUG-0487).
         let listeners = [
-            ("authority", format!("http://127.0.0.1:{authority}")),
-            ("control", format!("http://127.0.0.1:{control}")),
-            ("data", format!("http://127.0.0.1:{data}")),
-            ("every surface", format!("http://127.0.0.1:{host}")),
+            (
+                "authority",
+                format!("https://localhost:{authority}"),
+                own.clone(),
+                Some(AUTHORITY_READABLE),
+            ),
+            (
+                "audit",
+                // Its listener serves the Audit Plane's attestation, named by its own DNS name.
+                format!("https://audit-plane.localhost:{audit}"),
+                issue_once_named("permguard://localhost/global/local/audit-plane")?,
+                None,
+            ),
+            (
+                "control",
+                format!("http://127.0.0.1:{control}"),
+                issue(Some(
+                    "permguard://localhost/global/local/control-plane/local",
+                ))?,
+                None,
+            ),
+            (
+                "data",
+                format!("http://127.0.0.1:{data}"),
+                issue(Some("permguard://localhost/global/local/data-plane/local"))?,
+                None,
+            ),
+            (
+                "inventory",
+                format!("http://127.0.0.1:{inventory}"),
+                issue_once_named("permguard://localhost/global/local/inventory-plane")?,
+                None,
+            ),
+            (
+                "every surface",
+                format!("http://127.0.0.1:{host}"),
+                own,
+                None,
+            ),
         ];
         let contracts =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/openapi");
@@ -333,12 +468,12 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                 if route.plane == "host" {
                     continue;
                 }
-                let bases: Vec<&str> = listeners
+                let bases: Vec<(&str, &str, Option<&[&str]>)> = listeners
                     .iter()
-                    .filter(|(plane, _)| route.plane == "every surface" || *plane == route.plane)
-                    .map(|(_, base)| base.as_str())
+                    .filter(|(plane, ..)| route.plane == "every surface" || *plane == route.plane)
+                    .map(|(_, base, admin, anonymous)| (base.as_str(), admin.as_str(), *anonymous))
                     .collect();
-                for base in bases {
+                for (base, admin, anonymous) in bases {
                     walked += 1;
                     let url = format!("{base}{}", route.path);
                     let name = format!("{} {} on {base}", route.method, route.path);
@@ -347,7 +482,8 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                         .as_ref()
                         .map(|kind| format!("content-type: {kind}"));
                     let with = |extra: &[&str], body: Option<&str>| {
-                        let mut args: Vec<&str> = extra.to_vec();
+                        let mut args: Vec<&str> = vec!["--cacert", &ca];
+                        args.extend_from_slice(extra);
                         if let Some(content_type) = &content_type {
                             args.extend(["-H", content_type]);
                         }
@@ -361,11 +497,16 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                         &["-H", "authorization: Bearer not.a.token"],
                         route.body.as_deref(),
                     );
-                    let (administrator, answered) = with(&["-H", &admin], route.body.as_deref());
+                    let (administrator, answered) = with(&["-H", admin], route.body.as_deref());
                     if forged != 401 {
                         offences.push(format!("{name}: a forged token answered {forged}"));
                     }
-                    if route.open {
+                    let served_to_nobody = anonymous.is_none_or(|readable| {
+                        PROBES.contains(&route.path.as_str())
+                            || route.path.starts_with("/.well-known/")
+                            || readable.iter().any(|path| route.path.starts_with(path))
+                    });
+                    if route.open && served_to_nobody {
                         if matches!(nobody, 401 | 403) {
                             offences.push(format!("{name}: open, yet nobody answered {nobody}"));
                         }
@@ -384,7 +525,19 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                             }
                         }
                     }
-                    if !route.by_key && matches!(administrator, 401 | 403) {
+                    if route.by_certificate {
+                        if administrator != 401 {
+                            offences.push(format!(
+                                "{name}: a route only a certificate opens answered the administrator's token {administrator} {answered}"
+                            ));
+                        }
+                    } else if !route.by_key && !held_by_admin(&route.operation) {
+                        if administrator != 403 {
+                            offences.push(format!(
+                                "{name}: an operation the administrator does not hold answered {administrator} {answered}"
+                            ));
+                        }
+                    } else if !route.by_key && matches!(administrator, 401 | 403) {
                         offences.push(format!(
                             "{name}: the administrator answered {administrator} {answered}"
                         ));

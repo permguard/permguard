@@ -26,9 +26,9 @@ rule_files:
 scrape_configs:
   # The containers this lab is running, found by asking the compose network's DNS.
   #
-  # Not a static list, because a list has to name every shape the lab can take — the two planes and
-  # the all-in-one — and whichever shape is *not* running then shows as a target that is permanently
-  # down. In a demo a red target reads as a fault.
+  # Not a static list, because a list has to name every shape the lab can take — the partition's
+  # Planes each on its Host, the Control and Data Planes, and the all-in-one — and whichever shape is
+  # *not* running then shows as a target that is permanently down. In a demo a red target reads as a fault.
   #
   # DNS rather than the Docker daemon, because a service that is not running simply has no record:
   # discovery yields nothing and there is no target to be down. Asking the daemon would work too, and
@@ -38,7 +38,7 @@ scrape_configs:
     metrics_path: /metrics
     dns_sd_configs:
       # Each container is a separate Server Host and therefore uses the canonical operations port.
-      - names: [control-plane, data-plane, data-plane-a, data-plane-b, data-plane-acme, data-plane-beta, temporal-a, temporal-b, all-in-one]
+      - names: [platform-plane, authority-plane, audit-plane, inventory-plane, control-plane, data-plane, data-plane-a, data-plane-b, data-plane-acme, data-plane-beta, temporal-a, temporal-b, all-in-one]
         type: A
         port: 5443
         refresh_interval: 10s

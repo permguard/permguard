@@ -69,7 +69,8 @@ impl Requirement {
 pub struct AdmittedRoute {
     /// The HTTP method, or `None` for a gRPC method, whose path is the whole route.
     pub method: Option<Method>,
-    /// The path template, `{name}` standing for one segment; for gRPC, `/package.Service/Method`.
+    /// The path template, `{name}` standing for one segment and `{name}:verb` for one segment
+    /// ending in `:verb`, a custom method (AIP-136); for gRPC, `/package.Service/Method`.
     pub path: String,
     pub requires: Requirement,
     pub scopes: Vec<Resource>,
@@ -95,6 +96,17 @@ impl AdmittedRoute {
                     if template.starts_with('{') && template.ends_with('}') =>
                 {
                     if segment.is_empty() {
+                        return false;
+                    }
+                }
+                (Some(segment), Some(template)) if template.starts_with('{') => {
+                    let Some((_, verb)) = template.split_once("}:") else {
+                        return false;
+                    };
+                    let named = segment
+                        .strip_suffix(verb)
+                        .and_then(|head| head.strip_suffix(':'));
+                    if named.is_none_or(str::is_empty) {
                         return false;
                     }
                 }
@@ -160,13 +172,19 @@ where
     fn call(&mut self, request: Request<Body>) -> Self::Future {
         let grpc = crate::gate::speaks_grpc(&request);
         let path = request.uri().path();
-        let route = self.routes.iter().find(|route| {
-            if grpc {
-                route.method.is_none() && route.path == path
-            } else {
-                route.method.is_some() && route.matches(request.method(), path)
-            }
-        });
+        // A literal segment wins over a template where both match, as the router itself routes:
+        // `GET /host/v1/members/grants` is that route, never `GET /host/v1/members/{id}`.
+        let route = self
+            .routes
+            .iter()
+            .filter(|route| {
+                if grpc {
+                    route.method.is_none() && route.path == path
+                } else {
+                    route.method.is_some() && route.matches(request.method(), path)
+                }
+            })
+            .min_by_key(|route| route.path.matches('{').count());
         if let Some(route) = route {
             let actor = crate::actor::actor_of(request.extensions());
             let bearer = matches!(
@@ -211,7 +229,7 @@ where
                 );
                 let body = request.into_body();
                 return Box::pin(async move {
-                    Ok(crate::gate::drained(body, crate::gate::refused(denial, grpc)).await)
+                    Ok(crate::gate::answered(body, crate::gate::refused(denial, grpc), grpc).await)
                 });
             }
         }
@@ -256,10 +274,19 @@ mod tests {
 
     fn bearer(operation: &str, selector: &str) -> Actor {
         Actor::Authenticated(ActorContext::of_token(
-            Principal::new("sa:billing").expect("a principal"),
+            Principal::of_subject(
+                "https://authority.test",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing",
+            )
+            .expect("a principal"),
             TokenGrant {
-                scopes: vec![permguard_core::authz::TokenScope {
-                    operations: [operation.to_owned()].into_iter().collect(),
+                tenant: None,
+                expires_at: u64::MAX,
+                degraded: false,
+                audience: "permguard".to_owned(),
+                confirmation: permguard_core::authz::Confirmation::Bearer,
+                details: vec![permguard_core::authz::AuthorizationDetail {
+                    actions: [operation.to_owned()].into_iter().collect(),
                     selector: permguard_core::authz::Selector::parse(selector).expect("a selector"),
                 }],
                 jti: "j".to_owned(),
@@ -359,7 +386,10 @@ mod tests {
                 &router,
                 Method::GET,
                 "/catalog/v1/zones/z",
-                Some(bearer("catalog.read", "plane/control/zone/other")),
+                Some(bearer(
+                    "catalog.read",
+                    "plane/control/tenant/application/profile/native/zone/other"
+                )),
                 false
             )
             .await,
@@ -383,6 +413,52 @@ mod tests {
             .await,
             200,
             "a gRPC refusal is a 200 with a grpc-status"
+        );
+    }
+
+    /// A literal route beside a templated one that also matches its path is admitted under its own
+    /// requirement, whichever the table lists first, as the router routes it.
+    #[tokio::test]
+    async fn a_literal_route_is_admitted_under_its_own_requirement_beside_a_template() {
+        let route = |path: &str, operation: &str, plane: &str| AdmittedRoute {
+            method: Some(Method::GET),
+            path: path.to_owned(),
+            requires: Requirement::of(operation),
+            scopes: vec![Resource::plane(plane)],
+            own_token: false,
+        };
+        let router = Router::new()
+            .route("/catalog/v1/zones/{zone}", get(|| async { "read" }))
+            .route("/catalog/v1/zones/mine", get(|| async { "mine" }))
+            .route_layer(AdmissionLayer::new(
+                Arc::new(ByToken),
+                vec![
+                    route("/catalog/v1/zones/{zone}", "catalog.read", "control"),
+                    route("/catalog/v1/zones/mine", "decision.evaluate", "data"),
+                ],
+            ));
+        let evaluator = || Some(bearer("decision.evaluate", "plane/data/*"));
+        assert_eq!(
+            ask(
+                &router,
+                Method::GET,
+                "/catalog/v1/zones/mine",
+                evaluator(),
+                false
+            )
+            .await,
+            200
+        );
+        assert_eq!(
+            ask(
+                &router,
+                Method::GET,
+                "/catalog/v1/zones/z",
+                evaluator(),
+                false
+            )
+            .await,
+            403
         );
     }
 
@@ -426,7 +502,7 @@ mod tests {
             401
         );
         let certificate = Actor::Authenticated(ActorContext::new(
-            Principal::new("cert:sha256:ab").expect("a principal"),
+            Principal::bootstrap(&"ab".repeat(32)).expect("a principal"),
             Credential::Certificate,
             None,
         ));
@@ -464,10 +540,19 @@ mod tests {
     async fn a_requirement_is_all_of_or_any_of_its_operations() {
         let router = router(routes());
         let both = Actor::Authenticated(ActorContext::of_token(
-            Principal::new("sa:ops").expect("a principal"),
+            Principal::of_subject(
+                "https://authority.test",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/ops",
+            )
+            .expect("a principal"),
             TokenGrant {
-                scopes: vec![permguard_core::authz::TokenScope {
-                    operations: ["catalog.write".to_owned(), "policy.push".to_owned()]
+                tenant: None,
+                expires_at: u64::MAX,
+                degraded: false,
+                audience: "permguard".to_owned(),
+                confirmation: permguard_core::authz::Confirmation::Bearer,
+                details: vec![permguard_core::authz::AuthorizationDetail {
+                    actions: ["catalog.write".to_owned(), "policy.push".to_owned()]
                         .into_iter()
                         .collect(),
                     selector: permguard_core::authz::Selector::parse("plane/control/*")
@@ -535,8 +620,19 @@ mod tests {
         assert!(!route.matches(&Method::GET, "/catalog/v1/zones/"));
         assert!(!route.matches(&Method::GET, "/catalog/v1/zones/z/ledgers"));
         assert!(!route.matches(&Method::POST, "/catalog/v1/zones/z"));
+        let verb = AdmittedRoute {
+            method: Some(Method::POST),
+            path: "/authority/v1/attestations/{id}:disable".to_owned(),
+            requires: Requirement::of("attestations.write"),
+            scopes: vec![Resource::plane("authority")],
+            own_token: false,
+        };
+        assert!(verb.matches(&Method::POST, "/authority/v1/attestations/acme-ca:disable"));
+        assert!(!verb.matches(&Method::POST, "/authority/v1/attestations/:disable"));
+        assert!(!verb.matches(&Method::POST, "/authority/v1/attestations/acme-ca:enable"));
+        assert!(!verb.matches(&Method::POST, "/authority/v1/attestations/acme-ca"));
         let certificate = Actor::Authenticated(ActorContext::new(
-            Principal::new("cert:sha256:ab").expect("a principal"),
+            Principal::bootstrap(&"ab".repeat(32)).expect("a principal"),
             Credential::Certificate,
             None,
         ));

@@ -7,6 +7,7 @@
     "permguard-control-plane-server",
     "permguard-events",
     "permguard-host",
+    "permguard-inventory-plane",
     "permguard-offline",
     "permguard-postgres",
     "permguard-runtime",
@@ -29,6 +30,14 @@
       "reason": "the Authority Plane's composition: opens its file stores on the volume the process claimed"
     },
     {
+      "path": "crates/permguard-authority-plane/src/state/files.rs",
+      "reason": "the file implementation of `state::Table`: the rights and the trusted authorities"
+    },
+    {
+      "path": "crates/permguard-authority-plane/src/tenants.rs",
+      "reason": "the journals by tenant the file implementations of `accounts::AccountStore` and `tokens::TokenStore` keep under `data/tenants/<tenant>/`"
+    },
+    {
       "path": "crates/permguard-authority-plane/src/tokens/files.rs",
       "reason": "the file implementation of `tokens::TokenStore`"
     },
@@ -41,24 +50,16 @@
       "reason": "the file implementation of `decisions::cursorkey::CursorRoots`"
     },
     {
-      "path": "crates/permguard-control-plane/src/decisions/retention.rs",
-      "reason": "the sweep of that decision store's old segments"
+      "path": "crates/permguard-control-plane/src/events/index.rs",
+      "reason": "the event-type index on a volume: positions in the consumer's runs, under `data/tenants/<tenant>/zones/<zone>/events/`; the shared backend keeps none"
     },
     {
-      "path": "crates/permguard-control-plane/src/decisions/store.rs",
-      "reason": "the decision store a release before the Host's consumer wrote on a volume: read, and swept, never written; no other backend has one"
-    },
-    {
-      "path": "crates/permguard-control-plane/src/events/retention.rs",
-      "reason": "the sweep of that event store's old segments"
-    },
-    {
-      "path": "crates/permguard-control-plane/src/events/store.rs",
-      "reason": "the event store a release before the Host's consumer wrote on a volume: read, and swept, never written; no other backend has one"
+      "path": "crates/permguard-control-plane/src/fences/files.rs",
+      "reason": "the file implementation of `fences::FenceStore`: the tenants' fences and the replicas' last mirror rounds"
     },
     {
       "path": "crates/permguard-control-plane/src/plane.rs",
-      "reason": "the Control Plane's composition: makes its file stores below the configured directories and declares its tree to deep verification"
+      "reason": "the Control Plane's composition: makes its file stores in its space and declares its tree to deep verification"
     },
     {
       "path": "crates/permguard-control-plane/src/store/files.rs",
@@ -69,15 +70,7 @@
       "reason": "the file backend's deep verification of the zones tree, a sample of its objects read back"
     },
     {
-      "path": "crates/permguard-events/src/archive.rs",
-      "reason": "the Data Plane's temporal history, which stays on files (E6)"
-    },
-    {
       "path": "crates/permguard-events/src/index.rs",
-      "reason": "the Data Plane's temporal history, which stays on files (E6)"
-    },
-    {
-      "path": "crates/permguard-events/src/journal.rs",
       "reason": "the Data Plane's temporal history, which stays on files (E6)"
     },
     {
@@ -89,12 +82,20 @@
       "reason": "the index of the trails a volume ever held: the audit engine's file backend, reached through `audit::Engine` alone"
     },
     {
-      "path": "crates/permguard-host/src/audit/jsonl.rs",
-      "reason": "the migration of the audit trail's JSON-lines layout on a volume: a command of the file backend"
-    },
-    {
       "path": "crates/permguard-host/src/audit/query.rs",
       "reason": "a page of a trail and its checkpoints read from the day files: the audit engine's file backend, reached through `audit::Engine` alone"
+    },
+    {
+      "path": "crates/permguard-host/src/audit/ship.rs",
+      "reason": "the volume's implementation of `audit::ship::ShippedStore`, `host/shipped.cbor`, what the Audit Plane acknowledged of each trail"
+    },
+    {
+      "path": "crates/permguard-host/src/membership/registration/store.rs",
+      "reason": "the volume's implementations of `registration::registrar::RegistrationStore`, a coordinating space's `members/registrations`, and of `registration::host::RegisteredStore`, the Host's `host/registered`"
+    },
+    {
+      "path": "crates/permguard-host/src/membership/registration/testing.rs",
+      "reason": "test support, behind `test-support`: a Host on a volume of its own, with its identity, rings and attestations, registering with a coordinator on either backend"
     },
     {
       "path": "crates/permguard-host/src/audit/store.rs",
@@ -117,12 +118,28 @@
       "reason": "the file implementation of `authz::store::BootstrapStore`"
     },
     {
+      "path": "crates/permguard-host/src/authz/testing.rs",
+      "reason": "test support, behind `test-support`: composes a Host identity and the Authority Plane's two rings on a volume of their own, as a Host running the Authority Plane does"
+    },
+    {
       "path": "crates/permguard-host/src/composition.rs",
       "reason": "the Host's composition of the file backend: what it opens on the volume it is given"
     },
     {
       "path": "crates/permguard-host/src/hardening.rs",
       "reason": "the file backend's check that the process and the volume are private"
+    },
+    {
+      "path": "crates/permguard-host/src/platform.rs",
+      "reason": "the volume's implementation of `platform::PlatformStore`, `host/platform.cbor`, the platform record"
+    },
+    {
+      "path": "crates/permguard-host/src/spaces.rs",
+      "reason": "the volume's implementation of `spaces::SpaceStore`, `host/spaces.cbor`, and the space directories below the volume a Plane's state opens in"
+    },
+    {
+      "path": "crates/permguard-host/src/spaces/tenants.rs",
+      "reason": "the layout of a space's data by tenant on a volume, `tenants/<tenant>/`, which the file stores of the catalog, the ledgers and the archives open and the Authority Plane's journals by tenant are kept under"
     },
     {
       "path": "crates/permguard-host/src/holds/files.rs",
@@ -137,8 +154,8 @@
       "reason": "the file implementation of `identity::witness::VersionWitnesses`"
     },
     {
-      "path": "crates/permguard-host/src/keys/migration.rs",
-      "reason": "the migration of a legacy ring directory into `host/keys/<ring>` through the storage library's migration framework, and the home that hands a volume's rings to an opener: both exist on the file backend alone"
+      "path": "crates/permguard-host/src/keys/home.rs",
+      "reason": "the home that hands a volume's rings to an opener, declaring the operations ring's layout through the storage library's framework: the file backend alone"
     },
     {
       "path": "crates/permguard-host/src/keys/ring/files.rs",
@@ -162,15 +179,15 @@
     },
     {
       "path": "crates/permguard-host/src/restore.rs",
-      "reason": "the restore of a volume: a capability of the file backend, refused `storage_backend_unsupported` elsewhere"
+      "reason": "the restore of a volume, its marker `host/RESTORE` and the layout scan of its spaces; the shared backend's are `permguard-s3`'s restore over the Host's shared state"
+    },
+    {
+      "path": "crates/permguard-host/src/restore/reconcile.rs",
+      "reason": "`restore reconcile` reads, offline, the trails a restored volume's space knew and their last checkpoints: a command of the file backend"
     },
     {
       "path": "crates/permguard-host/src/secrets/files.rs",
-      "reason": "the file implementations of `secrets::WitnessStore` and `secrets::DeliveredKeys`"
-    },
-    {
-      "path": "crates/permguard-host/src/session/peers/files.rs",
-      "reason": "the file implementation of `session::peers::SeenStore`"
+      "reason": "the file implementations of `secrets::WitnessStore` and `secrets::SpaceSecrets`"
     },
     {
       "path": "crates/permguard-host/src/storage/",
@@ -181,12 +198,16 @@
       "reason": "the file implementation of `time::ClockMark`"
     },
     {
-      "path": "crates/permguard-offline/src/legacy_events.rs",
-      "reason": "the migration of a volume's legacy event history: a command of the file backend"
+      "path": "crates/permguard-inventory-plane/src/hosts/files.rs",
+      "reason": "the file implementation of `hosts::HostStore`: each Host's last report under `data/hosts/<host_id>/`"
     },
     {
-      "path": "crates/permguard-offline/src/legacy_spool.rs",
-      "reason": "the migration of a volume's legacy decision spool: a command of the file backend"
+      "path": "crates/permguard-inventory-plane/src/hosts/postgres.rs",
+      "reason": "the PostgreSQL implementation of `hosts::HostStore`: a row of `permguard_inventory_hosts` a Host"
+    },
+    {
+      "path": "crates/permguard-inventory-plane/src/plane.rs",
+      "reason": "the Inventory Plane's composition: opens its file store in its space, or the shared backend's by its plane id"
     },
     {
       "path": "crates/permguard-offline/src/migrate.rs",
@@ -201,6 +222,10 @@
       "reason": "the PostgreSQL implementation of `audit::store::Trails` and `audit::trail::TrailStore`, whose errors are the storage library's: it names the error type and reaches no file"
     },
     {
+      "path": "crates/permguard-postgres/src/mutations.rs",
+      "reason": "the mutation engine on PostgreSQL, the other implementation of `operations::mutation::Engine`: it names the storage library's crash points on both sides of its commit and reaches no file"
+    },
+    {
       "path": "crates/permguard-runtime/src/checkpoints.rs",
       "reason": "the composition of the checkpoint witnesses over the volume the process claimed"
     },
@@ -209,8 +234,16 @@
       "reason": "the process's composition root: where the backend is chosen, and the file backend opened on the volume it claims"
     },
     {
+      "path": "crates/permguard-runtime/src/reporting.rs",
+      "reason": "what a space's `tenants/<tenant>/` directories hold on a volume and the zones they name, read only, for the Inventory report's tenants and usage"
+    },
+    {
       "path": "crates/permguard-runtime/src/storage_quota.rs",
       "reason": "the file backend's quota, measured from the volume's directories"
+    },
+    {
+      "path": "crates/permguard-s3/src/backup.rs",
+      "reason": "the Host's backups on `postgresql-s3`, the other implementation of `operations::backup::BackupStore`: it names the storage library's crash points between its transactions and reaches no file"
     },
     {
       "path": "crates/permguard-s3/src/import.rs",
@@ -246,7 +279,7 @@
     },
     {
       "path": "crates/permguard-stream/src/engine/mod.rs",
-      "reason": "the stream engine on a volume: `Streams::open` registers producers and file consumers below `host/streams/`; a process on the other backend makes its consumers with `Consumer::over`"
+      "reason": "the stream engine on a volume: `Streams::open` registers producers and file consumers below each space's `spaces/<plane_id>/streams/`; a process on the other backend makes its consumers with `Consumer::over`"
     },
     {
       "path": "crates/permguard-stream/src/engine/producer.rs",
@@ -280,15 +313,23 @@
   "configured": [
     {
       "source": "crates/permguard-authority-plane/src/admin.rs",
-      "reason": "writes the administrator's first key, once, to `planes/authority/admin.key` below the working directory the configuration names, on any backend: the key is handed over as a file (`2-security/8`, decision X159); `authority admin-key` writes where `--secret-out` names"
+      "reason": "writes the administrator's first key, once, to `spaces/<plane_id>/data/admin.key` below the working directory the configuration names, on any backend: the key is handed over as a file (`2-security/8`, decision X159); `authority admin-key` writes where `--secret-out` names"
+    },
+    {
+      "source": "crates/permguard-host/src/attestation.rs",
+      "reason": "reads the certificate of the attestation the configuration names for the Host and each Plane, or the one provisioning wrote below the working directory in development, for its identifier"
+    },
+    {
+      "source": "crates/permguard-host/src/first_contact.rs",
+      "reason": "reads the certificate and key of the Control Plane's attestation the configuration names, or the ones provisioning wrote below the working directory in development, for each first-contact proof it signs"
+    },
+    {
+      "source": "crates/permguard-host/src/authz/server.rs",
+      "reason": "reads the certificate of the authority `platform.anchor` names, which attests the Platform Plane and the Authority Plane every Host reaches"
     },
     {
       "source": "crates/permguard-offline/src/custody/transit.rs",
       "reason": "reads the certificate authority file the configuration names for the KMS (`PERMGUARD_KEYS_KMS_CA`), to verify the KMS it calls"
-    },
-    {
-      "source": "crates/permguard-runtime/src/join.rs",
-      "reason": "reads the invitation an operator mounted as a file, once, to join a coordinator"
     },
     {
       "source": "crates/permguard-s3/src/backend.rs",

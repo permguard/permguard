@@ -27,7 +27,13 @@
 //! Totals only, with no label. Which zone or ledger is growing is a question for the catalog,
 //! asked by an authorized caller: a series per zone or per ledger would be a tenant identifier
 //! in the telemetry, which P10 forbids.
+//!
+//! The same measure, by tenant, is what this Plane's space holds in its Host's Inventory report
+//! (`req1-iam-community.md` Inventory Plane, Tenants and Usage): [`TenantHoldings`], the tenants
+//! of the zones the catalog holds, with those zones and the bytes their ledgers hold, read through
+//! the catalog and the ledger stores, so a volume and `postgresql-s3` report the same.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -121,7 +127,32 @@ impl PlaneTask for InventoryService {
 
                 return Ok(());
             };
-            let ledgers = self.ledgers.under(context).ledgers;
+            let Some(ledgers) = self.ledgers.under(context).map(|stores| stores.ledgers) else {
+                debug!(
+                    event.name = "inventory.disabled",
+                    component = COMPONENT,
+                    "this plane keeps no data: there is nothing to measure"
+                );
+                return Ok(());
+            };
+            // What the space holds, by tenant, for the Host's Inventory report: measured by
+            // whichever instance reports, at most at the report's pace.
+            if let (Some(holdings), Some(plane_id)) = (
+                context.extension::<permguard_host::inventory::SpaceHoldings>(),
+                crate::handles::registration(context)
+                    .and_then(|held| held.space().map(|space| *space.plane_id().as_bytes())),
+            ) {
+                holdings.publish(
+                    plane_id,
+                    Arc::new(permguard_host::inventory::Measured::new(
+                        Box::new(TenantHoldings {
+                            catalog: Arc::clone(&catalog),
+                            ledgers: Arc::clone(&ledgers),
+                        }),
+                        context.config().inventory_report_interval(),
+                    )),
+                );
+            }
             let metrics = context.metrics().clone();
             let every = self.every;
 
@@ -191,27 +222,18 @@ impl PlaneTask for InventoryService {
     }
 }
 
-/// One pass: every zone, every ledger, published as gauges.
-fn measure(catalog: &Arc<dyn Catalog>, stores: &dyn Ledgers, metrics: &Metrics) {
-    let started = Instant::now();
-    let zones = match catalog.list_zones() {
-        Ok(zones) => zones,
-        Err(error) => {
-            warn!(
-                event.name = "inventory.failed",
-                component = COMPONENT,
-                error = %error,
-                "the catalog could not be listed: what this plane holds is not reported this round"
-            );
-
-            return;
-        }
-    };
-
-    let mut total = 0u64;
-    let mut objects = 0u64;
+/// What the zones of the catalog hold, by tenant: each tenant's zones, the bytes their ledgers
+/// hold and how many objects. A zone whose ledgers cannot be listed counts for nothing this round.
+fn by_tenant(
+    catalog: &dyn Catalog,
+    stores: &dyn Ledgers,
+) -> Result<BTreeMap<String, (permguard_host::inventory::TenantHeld, u64)>, String> {
+    let zones = catalog.all_zones().map_err(|error| error.to_string())?;
+    let mut held: BTreeMap<String, (permguard_host::inventory::TenantHeld, u64)> = BTreeMap::new();
     for zone in &zones {
-        let ledgers = match catalog.list_ledgers(&Selector::Id(zone.id.clone())) {
+        let tenant = held.entry(zone.tenant.to_string()).or_default();
+        tenant.0.zones.insert(zone.id.clone());
+        let ledgers = match catalog.list_ledgers(zone.tenant, &Selector::Id(zone.id.clone())) {
             Ok(ledgers) => ledgers,
             Err(error) => {
                 warn!(
@@ -224,14 +246,50 @@ fn measure(catalog: &Arc<dyn Catalog>, stores: &dyn Ledgers, metrics: &Metrics) 
                 continue;
             }
         };
-        let mut zone_bytes = 0u64;
         for ledger in &ledgers {
-            let held = held_by(stores.ledger(&zone.id, &ledger.id).as_ref());
-            zone_bytes += held.bytes;
-            objects += held.objects;
+            let objects = held_by(stores.ledger(zone.tenant, &zone.id, &ledger.id).as_ref());
+            tenant.0.bytes += objects.bytes;
+            tenant.1 += objects.objects;
         }
-        total += zone_bytes;
     }
+    Ok(held)
+}
+
+/// What this Control Plane's space holds, by tenant, for its Host's Inventory report: the tenants
+/// of the zones its catalog holds, with their zones and the bytes their ledgers hold at rest.
+pub struct TenantHoldings {
+    pub catalog: Arc<dyn Catalog>,
+    pub ledgers: Arc<dyn Ledgers>,
+}
+
+impl permguard_host::inventory::Holdings for TenantHoldings {
+    fn by_tenant(&self) -> Result<BTreeMap<String, permguard_host::inventory::TenantHeld>, String> {
+        Ok(by_tenant(self.catalog.as_ref(), self.ledgers.as_ref())?
+            .into_iter()
+            .map(|(tenant, (held, _))| (tenant, held))
+            .collect())
+    }
+}
+
+/// One pass: every zone, every ledger, published as gauges.
+fn measure(catalog: &Arc<dyn Catalog>, stores: &dyn Ledgers, metrics: &Metrics) {
+    let started = Instant::now();
+    let held = match by_tenant(catalog.as_ref(), stores) {
+        Ok(held) => held,
+        Err(error) => {
+            warn!(
+                event.name = "inventory.failed",
+                component = COMPONENT,
+                error = %error,
+                "the catalog could not be listed: what this plane holds is not reported this round"
+            );
+
+            return;
+        }
+    };
+    let total: u64 = held.values().map(|(tenant, _)| tenant.bytes).sum();
+    let objects: u64 = held.values().map(|(_, objects)| objects).sum();
+    let zones: usize = held.values().map(|(tenant, _)| tenant.zones.len()).sum();
 
     metrics.set(&STORE_BYTES, &[], total as f64);
     metrics.set(&STORE_OBJECTS, &[], objects as f64);
@@ -239,7 +297,7 @@ fn measure(catalog: &Arc<dyn Catalog>, stores: &dyn Ledgers, metrics: &Metrics) 
     debug!(
         event.name = "inventory.measured",
         component = COMPONENT,
-        zones = zones.len(),
+        zones,
         bytes = total,
         "what this plane holds was measured"
     );

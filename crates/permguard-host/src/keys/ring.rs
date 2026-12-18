@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The ring registry (WP-3.1), a ring's records kept by a [`store::RingStore`]
-//! (`1-architecture/4` Stores): [`files`], the default, is `host/keys/<ring>/` on the volume.
+//! (`1-architecture/4` Stores): [`files`], the default, is `host/keys/<set>/` on the volume for the
+//! Host's own ring and `spaces/<plane_id>/keys/<set>/` for a space's.
 //!
 //! | State          | In the published set | Signs | Private half                          |
 //! | -------------- | -------------------- | ----- | ------------------------------------- |
@@ -49,6 +50,47 @@ pub mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod suite;
 
+/// The names a test gives the sets of the spaces it composes, one space per kind, as
+/// [`in_space`] writes them: what a test opens, signs with and verifies by.
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing {
+    /// The test's Control Plane space.
+    pub const CONTROL_SPACE: crate::spaces::PlaneId = crate::spaces::PlaneId::from_bytes([
+        0x01, 0x98, 0xf2, 0xaa, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x01,
+    ]);
+    /// The test's Data Plane space.
+    pub const DATA_SPACE: crate::spaces::PlaneId = crate::spaces::PlaneId::from_bytes([
+        0x01, 0x98, 0xf2, 0xaa, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 0x02,
+    ]);
+    /// The `attest` set of [`CONTROL_SPACE`].
+    pub const CONTROL_ATTEST: &str = "0198f2aa-0000-7000-8000-000000000001.control.attest";
+    /// The `attest` set of [`DATA_SPACE`].
+    pub const DATA_ATTEST: &str = "0198f2aa-0000-7000-8000-000000000002.data.attest";
+    /// The `tokens` set of the test's Authority Plane space.
+    pub const AUTHORITY_TOKENS: &str = "0198f2aa-0000-7000-8000-000000000004.authority.tokens";
+    /// The `trust` set of the test's Authority Plane space.
+    pub const AUTHORITY_TRUST: &str = "0198f2aa-0000-7000-8000-000000000004.authority.trust";
+
+    /// The test's spaces, each attested as its development Plane: the Control Plane's, the Data
+    /// Plane's and the Authority Plane's, whose sets the names above are.
+    pub fn spaces() -> Vec<crate::spaces::Space> {
+        [
+            (CONTROL_SPACE, "control-plane/local"),
+            (DATA_SPACE, "data-plane/local"),
+            (crate::authz::testing::AUTHORITY_SPACE, "authority-plane"),
+        ]
+        .into_iter()
+        .filter_map(|(plane_id, path)| {
+            let identifier = permguard_core::identifier::Identifier::parse(&format!(
+                "permguard://localhost/global/local/{path}"
+            ))
+            .ok()?;
+            crate::spaces::Space::new(plane_id, identifier)
+        })
+        .collect()
+    }
+}
+
 use store::RingStore;
 
 pub use files::{
@@ -60,20 +102,92 @@ pub use files::{
 pub const HOST_IDENTITY: &str = "host.identity";
 /// The Host's operations ring.
 pub const HOST_OPERATIONS: &str = "host.operations";
-/// The Control Plane's ring.
+/// The key set of a Control Plane's space, by its kind: what the Control Plane's artifacts and the
+/// configuration name. The ring of one space is [`in_space`]'s name, `<plane_id>.control.attest`.
 pub const CONTROL_ATTEST: &str = "control.attest";
-/// The Data Plane's ring.
+/// The key set of a Data Plane's space, by its kind.
 pub const DATA_ATTEST: &str = "data.attest";
-/// The Authority Plane's ring: access tokens and status list tokens.
+/// The key set of the Authority Plane's space that signs access tokens and status list tokens, by
+/// its kind.
 pub const AUTHORITY_TOKENS: &str = "authority.tokens";
-/// The rings this build registers.
+/// The key set of the Authority Plane's space that signs the authorities it publishes, never a
+/// token, by its kind.
+pub const AUTHORITY_TRUST: &str = "authority.trust";
+/// The kinds of key set this build registers: the Host's own two, and the sets a Plane's space
+/// holds (`req1-iam-community.md` Keys).
 pub const REGISTERED: &[&str] = &[
     HOST_IDENTITY,
     HOST_OPERATIONS,
     CONTROL_ATTEST,
     DATA_ATTEST,
     AUTHORITY_TOKENS,
+    AUTHORITY_TRUST,
 ];
+/// The kinds of key set a Plane's space holds, each in a space of its own.
+pub const SPACE_SETS: &[&str] = &[
+    CONTROL_ATTEST,
+    DATA_ATTEST,
+    AUTHORITY_TOKENS,
+    AUTHORITY_TRUST,
+];
+
+/// The set a ring's kind or name names: what follows its last dot, `attest` for `control.attest`
+/// and for `<plane_id>.control.attest`.
+pub fn set_of(ring: &str) -> &str {
+    ring.rsplit_once('.').map_or(ring, |(_, set)| set)
+}
+
+/// The space a ring's name names: the plane id before its kind, for a Plane's space; `None` for
+/// the Host's own rings, named by their kind.
+pub fn space_of(ring: &str) -> Option<crate::spaces::PlaneId> {
+    let (space, _) = ring.split_once('.')?;
+    crate::secrets::parse_uuid(space).map(crate::spaces::PlaneId::from_bytes)
+}
+
+/// The kind a ring's name names: what follows its plane id for a Plane's space's set, the name
+/// itself for the Host's own rings.
+pub fn kind_of(ring: &str) -> &str {
+    match space_of(ring) {
+        Some(_) => ring.split_once('.').map_or(ring, |(_, kind)| kind),
+        None => ring,
+    }
+}
+
+/// The name of the ring of `kind` in the space `plane_id`: `<plane_id>.<kind>`, so every signature
+/// names the space and the key set it was made with (`req1-iam-community.md` Host Space
+/// Capabilities, Today and target). Made once per process and kept for its life, as the kinds'
+/// names it stands beside are.
+pub fn in_space(plane_id: crate::spaces::PlaneId, kind: &str) -> &'static str {
+    static NAMES: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    let wanted = format!("{plane_id}.{kind}");
+    let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(held) = names.get(wanted.as_str()) {
+        return held;
+    }
+    let made: &'static str = Box::leak(wanted.into_boxed_str());
+    names.insert(made);
+    made
+}
+
+/// Whether `ring` names a ring with keys of its own: the Host's operations ring by its kind, or a
+/// set of a Plane's space by its plane id and kind. The Host identity's is a view, and no kind of a
+/// space's set names a ring.
+pub fn has_keys(ring: &str) -> bool {
+    ring == HOST_OPERATIONS
+        || (space_of(ring).is_some_and(|space| space != crate::spaces::PlaneId::HOST)
+            && SPACE_SETS.contains(&kind_of(ring)))
+}
+
+/// Whether the ring named `ring` holds a set of `kind`: the Host's own ring by its kind, a Plane's
+/// space's set by its plane id and kind. What a verifier of another Host's ring asks, the space read
+/// from the statement its Host identity binds, never from the kind.
+pub fn of_kind(ring: &str, kind: &str) -> bool {
+    if !SPACE_SETS.contains(&kind) {
+        return ring == kind;
+    }
+    space_of(ring).is_some_and(|space| space != crate::spaces::PlaneId::HOST)
+        && kind_of(ring) == kind
+}
 
 /// The most bytes a ring binding's envelope takes: its payload's bound, the protected header and
 /// the signature. Checked before the envelope is parsed.
@@ -232,25 +346,6 @@ impl Binder for crate::identity::Identity {
     }
 }
 
-/// What a ring asks before a prepublished key takes over from the active one (WP-4.5, owner
-/// decision): every peer that verifies the ring holds the pin of its epoch.
-pub trait ActivationGate: Send + Sync {
-    /// The memberships, as UUID text, that do not hold the pin of `ring` at `epoch` yet: what
-    /// holds its prepublished key back. None, and the key may take over now (BUG-0439).
-    fn waiting_for(&self, ring: &str, epoch: u64) -> Vec<String>;
-}
-
-/// A prepublished key past its window that the [`ActivationGate`] holds back (BUG-0439).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HeldActivation {
-    /// The ring's epoch, whose pin the memberships do not hold yet.
-    pub epoch: u64,
-    /// When the key fell due, in Unix seconds.
-    pub due_at: u64,
-    /// The memberships it waits for, as UUID text.
-    pub waiting: Vec<String>,
-}
-
 /// What holds a ring's background maintenance: a backup barrier, during which no key is published,
 /// activated, retired or archived, so a snapshot taken under it holds the ring it was inventoried
 /// with (BUG-0207). A ring with no active key is still given one: it is never left unable to sign.
@@ -344,6 +439,24 @@ pub fn verify_binding(
     ring: &str,
     now: u64,
 ) -> Result<Binding, String> {
+    let binding = attested_binding(envelope, identity_suite, identity_public_key, host_id, ring)?;
+    if now < binding.not_before || now >= binding.not_after {
+        return Err("the binding is outside its validity".to_owned());
+    }
+    Ok(binding)
+}
+
+/// What a ring binding attests, signed by the identity key `(suite, public_key)` of `host_id` for
+/// `ring`, whenever it was valid: what tells a key set the Host's identity once bound, read after
+/// the binding's validity, as `restore reconcile` reads the keys an operator kept apart. A
+/// binding for another Host or ring, or under another key, is refused.
+pub fn attested_binding(
+    envelope: &[u8],
+    identity_suite: Suite,
+    identity_public_key: &[u8],
+    host_id: &[u8; 16],
+    ring: &str,
+) -> Result<Binding, String> {
     if envelope.len() > MAX_BINDING_ENVELOPE_BYTES {
         return Err(format!(
             "a ring binding envelope takes at most {MAX_BINDING_ENVELOPE_BYTES} bytes"
@@ -366,9 +479,6 @@ pub fn verify_binding(
             "the binding names `{}`, not `{ring}`",
             binding.ring
         ));
-    }
-    if now < binding.not_before || now >= binding.not_after {
-        return Err("the binding is outside its validity".to_owned());
     }
     Ok(binding)
 }
@@ -692,8 +802,6 @@ pub struct Ring {
     stopped: Arc<AtomicBool>,
     /// Set when an identity reset retired the ring: it signs nothing more in this process.
     retired: Arc<AtomicBool>,
-    /// Asked before a prepublished key takes over (WP-4.5); none lets every one take over.
-    gate: RwLock<Option<Arc<dyn ActivationGate>>>,
     /// Asked before a background maintenance pass (BUG-0207); none never holds it.
     hold: RwLock<Option<Arc<dyn MaintenanceHold>>>,
     /// When the store was last read whole, on a store other instances share (WP-28.3).
@@ -775,7 +883,7 @@ impl Ring {
 
     /// Refuses what is not a ring with keys of its own.
     fn registered(ring: &str) -> Result<(), RingError> {
-        if !REGISTERED.contains(&ring) || ring == HOST_IDENTITY {
+        if !has_keys(ring) {
             return Err(RingError::Refused(format!(
                 "`{ring}` is not a ring with keys of its own"
             )));
@@ -845,19 +953,12 @@ impl Ring {
             serial: Mutex::new(()),
             stopped: Arc::new(AtomicBool::new(false)),
             retired: Arc::new(AtomicBool::new(false)),
-            gate: RwLock::new(None),
             hold: RwLock::new(None),
             read_at: Mutex::new(std::time::Instant::now()),
             undone: Arc::new(AtomicBool::new(false)),
             fresh_for: FRESH_FOR,
         };
         Ok(opened)
-    }
-
-    /// Asks `gate` before a prepublished key takes over from the active one (WP-4.5): set once the
-    /// memberships the ring is pinned by are open.
-    pub fn set_gate(&self, gate: Arc<dyn ActivationGate>) {
-        *self.gate.write().unwrap_or_else(PoisonError::into_inner) = Some(gate);
     }
 
     /// Asks `hold` before every background maintenance pass (BUG-0207): the Host's backup barrier.
@@ -921,23 +1022,6 @@ impl Ring {
                 undone.store(true, Ordering::SeqCst);
             }
         });
-    }
-
-    /// The epoch the active key was prepublished at, from the journal: what tells a key a pin's
-    /// set published from one a later rotation added (BUG-0104). `None` without an active key.
-    pub fn active_published_epoch(&self) -> Result<Option<u64>, RingError> {
-        self.current()?;
-        let Some(active) = self.read().active().map(|key| key.kid.clone()) else {
-            return Ok(None);
-        };
-        let entries = {
-            let _serial = self.serial();
-            entries_of(self.store.as_ref())?
-        };
-        Ok(entries
-            .into_iter()
-            .find(|entry| entry.kind == Kind::Prepublished && entry.kid == active)
-            .map(|entry| entry.epoch))
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, Materialized> {
@@ -1303,32 +1387,6 @@ impl Ring {
     /// `publish_ahead` takes over and its predecessor's private half is destroyed; a successor is
     /// prepublished `publish_ahead` before the active key's turn ends; a retired key past
     /// `retain` is archived; the binding is issued for a new epoch and before it ends.
-    /// The prepublished key past its window the gate holds back, when one is (BUG-0439): what
-    /// the Host reports as a degraded capability until every membership pins its epoch.
-    pub fn held_activation(&self) -> Option<HeldActivation> {
-        let gate = self
-            .gate
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()?;
-        let now = self.time.now_secs();
-        let (epoch, due_at) = {
-            let state = self.read();
-            state.active()?;
-            let due_at = state
-                .prepublished()?
-                .prepublished_at
-                .saturating_add(self.policy.publish_ahead.as_secs());
-            (due_at <= now).then_some((state.epoch, due_at))?
-        };
-        let waiting = gate.waiting_for(self.id, epoch);
-        (!waiting.is_empty()).then_some(HeldActivation {
-            epoch,
-            due_at,
-            waiting,
-        })
-    }
-
     pub fn maintain_now(&self) -> Result<Maintenance, RingError> {
         let _serial = self.writing()?;
         let now = self.time.now_secs();
@@ -1386,28 +1444,6 @@ impl Ring {
             let Some(due) = due else {
                 break;
             };
-            // A key takes over only once every peer holds the pin of this epoch (WP-4.5); until
-            // then the active key goes on signing, and the memberships it waits for are named
-            // (BUG-0439).
-            if active.is_some()
-                && let Some(gate) = self
-                    .gate
-                    .read()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clone()
-            {
-                let waiting = gate.waiting_for(self.id, self.read().epoch);
-                if !waiting.is_empty() {
-                    tracing::info!(
-                        event.name = "host.keys.activation_held",
-                        component = "host",
-                        ring = self.id,
-                        memberships = waiting.join(", ").as_str(),
-                        "a prepublished key waits for every peer to hold its pin"
-                    );
-                    break;
-                }
-            }
             let activated = match &active {
                 Some(active) => {
                     let retired = self.entry(Kind::Retired, active, 0, now);
@@ -1599,6 +1635,53 @@ impl Ring {
             }
         }
         Ok(kept)
+    }
+
+    /// What proves each of `epochs` below the current one to a verifier that holds only the
+    /// Host's identity (D-942): the set the ring published at that epoch, as its journal stood at
+    /// the identity's binding of it, with that binding, as the store kept it. An epoch the journal
+    /// holds no binding of is left out: nothing proves it.
+    pub fn earlier_epochs(
+        &self,
+        epochs: &std::collections::BTreeSet<u64>,
+    ) -> Result<Vec<Statement>, RingError> {
+        let current = self.epoch();
+        let Some((_, last, _)) = self.frontier()? else {
+            return Ok(Vec::new());
+        };
+        let history = self.history(last)?;
+        let mut proved: Vec<Statement> = Vec::new();
+        for (seq, epoch) in &history.bound {
+            if *epoch >= current
+                || !epochs.contains(epoch)
+                || proved.iter().any(|held| held.epoch == *epoch)
+            {
+                continue;
+            }
+            let Some(binding) = self.store.kept_binding(*seq)? else {
+                continue;
+            };
+            let entries = {
+                let _serial = self.serial();
+                entries_of(self.store.as_ref())?
+            };
+            let mut state = Materialized::default();
+            for entry in entries.into_iter().take_while(|entry| entry.seq <= *seq) {
+                state
+                    .apply(self.id, &entry)
+                    .map_err(|detail| RingError::Corrupt(format!("{}: {detail}", self.id)))?;
+            }
+            let (suite, key_set_digest, keys) = state.statement(self.id)?;
+            proved.push(Statement {
+                ring: self.id.to_owned(),
+                epoch: state.epoch,
+                suite,
+                key_set_digest,
+                keys,
+                binding: Some(binding),
+            });
+        }
+        Ok(proved)
     }
 
     /// Whether `envelope` is a binding the store keeps.
@@ -2008,7 +2091,7 @@ pub fn export_of(store: &dyn RingStore, place: &str) -> Result<String, RingError
         .find(|entry| entry.kind == Kind::Prepublished)
         .and_then(|entry| thumbprint::split_kid(&entry.kid))
         .map(|(ring, _)| ring.to_owned())
-        .filter(|ring| REGISTERED.contains(&ring.as_str()) && ring != HOST_IDENTITY)
+        .filter(|ring| has_keys(ring))
         .ok_or_else(|| RingError::Refused(format!("{place} holds no ring journal with a key")))?;
     let mut state = Materialized::default();
     for entry in &entries {
@@ -2040,6 +2123,13 @@ pub fn export_of(store: &dyn RingStore, place: &str) -> Result<String, RingError
             })
         })
         .collect();
+    // Every binding the identity signed of the ring's sets: what attests the published set to
+    // the Host's identity wherever the document is read (`restore reconcile --keys`).
+    let bindings: Vec<String> = store
+        .kept_bindings()?
+        .iter()
+        .map(|envelope| B64.encode(envelope))
+        .collect();
     serde_json::to_string_pretty(&serde_json::json!({
         "ring": ring,
         "epoch": state.epoch,
@@ -2047,6 +2137,7 @@ pub fn export_of(store: &dyn RingStore, place: &str) -> Result<String, RingError
         "keys": keys,
         "retained": retained,
         "revoked": revoked,
+        "bindings": bindings,
     }))
     .map_err(|error| RingError::Corrupt(error.to_string()))
 }

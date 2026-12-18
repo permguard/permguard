@@ -1,0 +1,279 @@
+{
+  "openapi": "3.1.0",
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "info": {
+    "title": "Permguard Platform Plane API",
+    "version": "1",
+    "description": "The Platform Plane (`req1-iam-community.md`, Platform Plane): one per partition, `…/platform-plane`, on its public listener, `11443`. It names, from its configuration, the partition's one Authority, Audit and Inventory Plane and publishes them read only: every Host and every client starts there. Only `GET`, no gRPC, no token, no storage of its own; no route changes anything."
+  },
+  "paths": {
+    "/.well-known/permguard-platform": {
+      "get": {
+        "operationId": "getPermguardPlatformDiscovery",
+        "summary": "The Platform Plane's document",
+        "description": "Open, served without a token, as discovery documents are, so a Host or a client finds the Authority Plane before it holds a token. The Platform Plane proves who it is by its attestation, `…/platform-plane`, under `platform.anchor`. The same document at both paths. Discovery says where to go: it grants nothing and replaces no attestation.",
+        "responses": {
+          "200": {
+            "description": "The document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformDocument"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Platform Plane cannot answer now (`unavailable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": null,
+        "x-grpc-note": "the Platform Plane has no gRPC service: in Community it answers `GET` only (Platform Plane, Read-only)",
+        "x-permguard-endpoint": {
+          "plane": "platform",
+          "category": "discovery",
+          "credential": "no",
+          "operation": "",
+          "target": ""
+        }
+      }
+    },
+    "/platform/v1": {
+      "get": {
+        "operationId": "getPermguardPlatform",
+        "summary": "The Platform Plane's document",
+        "description": "Open, served without a token, as discovery documents are, so a Host or a client finds the Authority Plane before it holds a token. The Platform Plane proves who it is by its attestation, `…/platform-plane`, under `platform.anchor`. The same document at both paths. Discovery says where to go: it grants nothing and replaces no attestation.",
+        "responses": {
+          "200": {
+            "description": "The document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformDocument"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Platform Plane cannot answer now (`unavailable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": null,
+        "x-grpc-note": "the Platform Plane has no gRPC service: in Community it answers `GET` only (Platform Plane, Read-only)",
+        "x-permguard-endpoint": {
+          "plane": "platform",
+          "category": "discovery",
+          "credential": "no",
+          "operation": "",
+          "target": ""
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "PlatformDocument": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "const": 1,
+            "description": "The document's format."
+          },
+          "platform": {
+            "type": "string",
+            "description": "An identifier in canonical form, `permguard://{org}/{partition}/{region}/{kind}[/{name}]`: lower case, no `%`, no empty segment, no trailing `/`, at most 2 048 bytes. The Platform Plane, `…/platform-plane`, from its attestation."
+          },
+          "org": {
+            "type": "string",
+            "description": "The trust domain, from the Platform Plane's attestation."
+          },
+          "partition": {
+            "type": "string",
+            "description": "`global`, or a UUID for a dedicated partition, from the Platform Plane's attestation."
+          },
+          "authority": {
+            "$ref": "#/components/schemas/PlatformAuthority"
+          },
+          "audit": {
+            "$ref": "#/components/schemas/PlatformSharedPlane"
+          },
+          "inventory": {
+            "$ref": "#/components/schemas/PlatformSharedPlane"
+          },
+          "digest": {
+            "type": "string",
+            "description": "`sha256:` and 64 lowercase hex characters: the SHA-256 of the document without `digest`, as RFC 8785 canonical JSON, so a Host tells a change from a refresh."
+          }
+        },
+        "required": [
+          "version",
+          "platform",
+          "org",
+          "partition",
+          "authority",
+          "audit",
+          "inventory",
+          "digest"
+        ],
+        "additionalProperties": false,
+        "description": "The Platform Plane's document: the partition's one Authority, Audit and Inventory Plane, as its configuration names them. A projection of named fields, never the file: no key, credential, database string, secret reference or Operations API address.",
+        "x-grpc-message": null,
+        "x-grpc-note": "the Platform Plane has no gRPC service: in Community it answers `GET` only (Platform Plane, Read-only)"
+      },
+      "PlatformAuthority": {
+        "type": "object",
+        "properties": {
+          "identifier": {
+            "type": "string",
+            "description": "An identifier in canonical form, `permguard://{org}/{partition}/{region}/{kind}[/{name}]`: lower case, no `%`, no empty segment, no trailing `/`, at most 2 048 bytes. `…/authority-plane`, without a name."
+          },
+          "url": {
+            "type": "string",
+            "description": "Its public listener."
+          },
+          "issuer": {
+            "type": "string",
+            "description": "The `iss` its tokens carry, the only issuer a Plane accepts."
+          }
+        },
+        "required": [
+          "identifier",
+          "url",
+          "issuer"
+        ],
+        "additionalProperties": false,
+        "description": "The partition's Authority Plane. A new one is another installation, never followed.",
+        "x-grpc-message": null,
+        "x-grpc-note": "the Platform Plane has no gRPC service: in Community it answers `GET` only (Platform Plane, Read-only)"
+      },
+      "PlatformSharedPlane": {
+        "type": "object",
+        "properties": {
+          "identifier": {
+            "type": "string",
+            "description": "An identifier in canonical form, `permguard://{org}/{partition}/{region}/{kind}[/{name}]`: lower case, no `%`, no empty segment, no trailing `/`, at most 2 048 bytes. Without a name, or with one only as a successor: `…/audit-plane/<name>`."
+          },
+          "peer": {
+            "type": "string",
+            "description": "Its Peer API, where Hosts ship and report."
+          },
+          "url": {
+            "type": "string",
+            "description": "Its public listener, where readers read."
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlatformHistoryEntry"
+            },
+            "description": "The Planes that came before it, newest first: empty until a change, and kept by every change after."
+          }
+        },
+        "required": [
+          "identifier",
+          "peer",
+          "url",
+          "history"
+        ],
+        "additionalProperties": false,
+        "description": "The partition's active Audit or Inventory Plane.",
+        "x-grpc-message": null,
+        "x-grpc-note": "the Platform Plane has no gRPC service: in Community it answers `GET` only (Platform Plane, Read-only)"
+      },
+      "PlatformHistoryEntry": {
+        "type": "object",
+        "properties": {
+          "identifier": {
+            "type": "string",
+            "description": "An identifier in canonical form, `permguard://{org}/{partition}/{region}/{kind}[/{name}]`: lower case, no `%`, no empty segment, no trailing `/`, at most 2 048 bytes. Of the same kind as the active one."
+          },
+          "url": {
+            "type": "string",
+            "description": "Where readers read it, read only."
+          }
+        },
+        "required": [
+          "identifier",
+          "url"
+        ],
+        "additionalProperties": false,
+        "description": "An Audit or Inventory Plane that came before the active one: read only, it receives nothing.",
+        "x-grpc-message": null,
+        "x-grpc-note": "the Platform Plane has no gRPC service: in Community it answers `GET` only (Platform Plane, Read-only)"
+      },
+      "PlatformPlaneConfiguration": {
+        "type": "object",
+        "properties": {
+          "plane": {
+            "type": "string",
+            "const": "platform-plane"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "bootstrap",
+              "load",
+              "initialize",
+              "ready",
+              "serving",
+              "draining",
+              "stopped",
+              "failed"
+            ],
+            "description": "The lifecycle phase when the document was answered (WP-7.4a)."
+          },
+          "identifier": {
+            "type": "string",
+            "description": "The identifier its attestation proves, `…/platform-plane`, the one every Host names in `platform.identifier`."
+          },
+          "transports": {
+            "type": "object",
+            "properties": {
+              "http": {
+                "type": "boolean"
+              },
+              "grpc": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "http",
+              "grpc"
+            ],
+            "additionalProperties": false,
+            "description": "Which transports this plane serves."
+          },
+          "platform_endpoint": {
+            "type": "string",
+            "description": "Where its document is, `/.well-known/permguard-platform`."
+          }
+        },
+        "required": [
+          "plane",
+          "state",
+          "identifier",
+          "transports"
+        ],
+        "additionalProperties": false,
+        "description": "The Platform Plane's discovery document (`configuration`, permguard-platform-plane-server module.rs): `discover` reaches it as every Plane's.",
+        "x-grpc-message": null,
+        "x-grpc-note": "the Platform Plane has no gRPC service: in Community it answers `GET` only (Platform Plane, Read-only)"
+      }
+    }
+  }
+}

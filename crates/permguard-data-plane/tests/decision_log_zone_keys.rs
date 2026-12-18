@@ -107,6 +107,30 @@ impl permguard_host::composition::StreamEngine for Engine {
     }
 }
 
+/// The Data Plane's space on the volume at `working`, claimed: where its decision log witnesses its
+/// zone keys, by tenant.
+fn on_volume(
+    working: &std::path::Path,
+) -> (
+    permguard_host::storage::volume::Volume,
+    permguard_host::spaces::Space,
+) {
+    let volume = permguard_host::storage::volume::Volume::claim(
+        working,
+        permguard_core::assurance::AssuranceProfile::Development,
+    )
+    .expect("the volume is claimed");
+    let space = permguard_host::spaces::Space::new(
+        permguard_host::spaces::PlaneId::from_bytes([0xd0; 16]),
+        permguard_core::identifier::Identifier::parse(
+            "permguard://localhost/global/local/data-plane/dp",
+        )
+        .expect("an identifier"),
+    )
+    .expect("a space");
+    (volume, space)
+}
+
 /// BUG-0344: a Data Plane holding no coordinator root and no delivered key yet starts its decision
 /// log, which records nothing and holds the process's readiness, saying why; once the zone keys
 /// its coordinator delivered are in the Host's keyring the log takes them, names them by their
@@ -128,11 +152,14 @@ async fn a_member_records_under_the_zone_keys_delivered_after_it_started() {
         (SETTING_WORKING_DIR, working.to_str().expect("a path")),
     ]);
     let keyring = Arc::new(ZoneKeyring::default());
+    let (volume, space) = on_volume(&working);
     let registration = Host::builder()
+        .volume(&volume)
+        .space_ring(space.plane_id(), DATA_ATTEST, Arc::new(Ring("data")))
+        .space("data", space)
         .streams(Arc::new(Engine))
         .host_id([1; 16])
         .zone_keyring(Arc::clone(&keyring))
-        .ring(DATA_ATTEST, Arc::new(Ring("data")))
         .build()
         .register(permguard_data_plane::plane::declaration(&logging))
         .expect("registers");
@@ -173,7 +200,7 @@ async fn a_member_records_under_the_zone_keys_delivered_after_it_started() {
     );
 
     // The coordinator's keys, as the zone pass holds them once they are received.
-    let coordinator = Coordinator::new(
+    let coordinator = Coordinator::of_root(
         Root::from_material(&[9u8; 32], KeyVersion::new(1).expect("v1")).expect("a root"),
         [5; 16],
     );
@@ -196,8 +223,16 @@ async fn a_member_records_under_the_zone_keys_delivered_after_it_started() {
         keys.pseudonyms
             .as_ref()
             .expect("the zone's pseudonym key")
-            .fingerprint(&zone, &zone),
-        ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator).fingerprint(&zone, &zone),
+            .fingerprint(
+                permguard_core::identifier::Tenant::Application,
+                &zone,
+                &zone
+            ),
+        ZoneHandle::coordinated(ZonePurpose::AuditPseudonym, coordinator).fingerprint(
+            permguard_core::identifier::Tenant::Application,
+            &zone,
+            &zone
+        ),
         "the coordinator's key, named by the coordinator's fingerprint"
     );
     service.stop(&context).await.expect("it stops");

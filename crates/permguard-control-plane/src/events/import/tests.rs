@@ -26,20 +26,42 @@ const A: [u8; 16] = [1; 16];
 const B: [u8; 16] = [2; 16];
 const STRANGER: [u8; 16] = [3; 16];
 
-/// A's `data.attest` pin, as its membership's manifests held it.
-fn a_pin() -> permguard_host::membership::record::RingPin {
-    permguard_host::membership::record::RingPin {
-        owner: permguard_host::membership::record::Role::Member,
-        ring: permguard_host::keys::ring::DATA_ATTEST.to_owned(),
-        epoch: 2,
-        key_set_digest: [0xA2; 32],
-        binding: vec![0xA2; 8],
-        retiring: false,
+/// A's space at the coordinator.
+const A_SPACE: [u8; 16] = [0xA5; 16];
+/// A's `data.attest` key, as its registration registered it.
+const A_KEY: [u8; 32] = [0xA2; 32];
+
+/// The keys the members registered at the coordinator: A's alone.
+struct Registered;
+
+impl permguard_host::composition::MemberKeys for Registered {
+    fn check(&self, plane_id: &[u8; 16], _purpose: &str, public: &[u8]) -> Result<(), String> {
+        (*plane_id == A_SPACE && public == A_KEY)
+            .then_some(())
+            .ok_or_else(|| "not registered".to_owned())
+    }
+
+    fn identity(&self, _host_id: &[u8; 16]) -> Result<permguard_host::identity::Verified, String> {
+        Err("no Host enrolled".to_owned())
+    }
+
+    fn keys(&self, plane_id: &[u8; 16], purpose: &str) -> Result<Vec<Vec<u8>>, String> {
+        assert_eq!(purpose, permguard_host::keys::ring::DATA_ATTEST);
+        Ok(if *plane_id == A_SPACE {
+            vec![A_KEY.to_vec()]
+        } else {
+            Vec::new()
+        })
     }
 }
 
 fn ledger() -> Resource {
-    Resource::ledger("data", ZONE, LEDGER)
+    Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        ZONE,
+        LEDGER,
+    )
 }
 
 /// A batch file naming `kid`, unsigned: the provider reads its key and forwards it verbatim.
@@ -85,7 +107,12 @@ impl StreamConsumerReads for Held {
             .collect())
     }
 
-    fn locate(&self, _: &[u8; 16], _: &[u8; 16]) -> Result<Option<Resource>, String> {
+    fn locate(
+        &self,
+        _: permguard_core::identifier::Tenant,
+        _: &[u8; 16],
+        _: &[u8; 16],
+    ) -> Result<Option<Resource>, String> {
         Ok(None)
     }
 
@@ -174,7 +201,7 @@ fn fixture(tag: &str) -> Fixture {
         std::thread::current().id()
     ));
     let _ = std::fs::remove_dir_all(&root);
-    let keys = crate::handles::ring_for_tests(&root);
+    let keys = crate::handles::ring_for_tests();
     let held = Arc::new(Held::default());
     held.runs.lock().unwrap().extend([
         run(B, 7, 4, 1),
@@ -191,8 +218,9 @@ fn fixture(tag: &str) -> Fixture {
     let set = OriginSet {
         revision: [0x5E; 32],
         origins: vec![origin(A), origin(B), origin([4; 16]), origin(MEMBER)],
-        // A's history: the pin its batches verify under, signed into the checkpoint.
-        pins: vec![(A, vec![a_pin()])],
+        // A's space and B's: whose registered keys its batches verify under, signed into the
+        // checkpoint.
+        spaces: vec![(A, A_SPACE), (B, [0xB5; 16])],
     };
     Fixture {
         import: Import {
@@ -203,6 +231,8 @@ fn fixture(tag: &str) -> Fixture {
             }),
             signer: crate::handles::import_signer_for_tests(Arc::clone(&keys)),
             coordinator: [0xC0; 16],
+            keys: Arc::new(Registered),
+            fences: None,
         },
         held,
         keys,
@@ -219,6 +249,7 @@ fn context(resource: &str) -> TaskContext {
         epoch: 1,
         resource: resource.to_owned(),
         member: MEMBER,
+        member_plane_id: [0x5a; 16],
         request_id: "r1".to_owned(),
         limits: Limits {
             max_body_bytes: 1 << 20,
@@ -307,17 +338,21 @@ fn the_origins_come_with_a_checkpoint_of_what_the_consumer_holds_of_each() {
         "every run, by run id, with what was admitted and retained"
     );
     assert_eq!(of(B), vec![(7, 4, 1, Some(1_700_000_007))]);
-    let pins_of = |host: [u8; 16]| {
+    let keys_of = |host: [u8; 16]| {
         checkpoint
             .origins
             .iter()
             .find(|origin| origin.host_id == host)
             .expect("named")
-            .pins
+            .keys
             .clone()
     };
-    assert_eq!(pins_of(A), vec![a_pin()], "each origin's pins, signed");
-    assert!(pins_of(B).is_empty());
+    assert_eq!(
+        keys_of(A),
+        vec![A_KEY.to_vec()],
+        "each origin's registered keys, signed"
+    );
+    assert!(keys_of(B).is_empty());
     assert_eq!(of([4; 16]), vec![], "a required origin with nothing yet");
     assert_eq!(
         of(MEMBER).len(),
@@ -407,9 +442,15 @@ fn a_session_reads_one_data_ledger_and_a_malformed_message_is_refused() {
     let fixture = fixture("scope");
     let origins = Request::Origins.encode().expect("encodes");
     for resource in [
-        "plane/data/zone/zone-1".to_owned(),
+        "plane/data/tenant/application/profile/native/zone/zone-1".to_owned(),
         "plane/data".to_owned(),
-        Resource::ledger("control", ZONE, LEDGER).to_string(),
+        Resource::ledger(
+            "control",
+            permguard_core::identifier::Tenant::Application,
+            ZONE,
+            LEDGER,
+        )
+        .to_string(),
     ] {
         assert_eq!(
             refused(fixture.import.handle(&context(&resource), &origins)),
@@ -441,7 +482,7 @@ fn a_checkpoint_a_member_would_refuse_is_never_signed() {
     // More required origins than a member reads.
     fixture.import.origins = Arc::new(|_: &Resource| {
         Ok(OriginSet {
-            pins: Vec::new(),
+            spaces: Vec::new(),
             revision: [1; 32],
             origins: (0..=MAX_ORIGINS)
                 .map(|at| Origin {
@@ -492,4 +533,45 @@ fn a_checkpoint_past_its_run_bound_is_refused_rather_than_cut() {
         ),
         codes::common::UNAVAILABLE
     );
+}
+
+/// SEC-038 (D-261): an `events.import` session is a call on the ledger it names, held to its
+/// tenant's fence: the history of an `open` tenant is answered, of a tenant fenced `suspended` or
+/// `deleting` none, `tenant_fenced`, whatever the member's task grants.
+#[test]
+fn sec_038_an_import_session_serves_no_history_of_a_fenced_tenant() {
+    use crate::fences::{FenceRecord, FenceStore as _, FileFences};
+    use permguard_core::fence::FenceState;
+    use permguard_core::identifier::Tenant;
+
+    let mut fixture = fixture("fenced");
+    let directory = std::env::temp_dir().join(format!(
+        "permguard-events-import-fences-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+    let fences = Arc::new(FileFences::new(&directory));
+    fixture.import.fences = Some(Arc::clone(&fences) as Arc<dyn crate::fences::FenceStore>);
+    let origins = || {
+        fixture
+            .import
+            .handle(&session(), &Request::Origins.encode().expect("encodes"))
+    };
+    origins().expect("an open tenant's history is answered");
+    for state in [FenceState::Suspended, FenceState::Deleting] {
+        fences
+            .update(Tenant::Application, &mut |record: &mut FenceRecord| {
+                record.state = state;
+                record.generation += 1;
+                Ok(true)
+            })
+            .expect("fenced");
+        assert_eq!(
+            refused(origins()),
+            permguard_core::codes::iam::TENANT_FENCED,
+            "under `{state}`"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&directory);
 }

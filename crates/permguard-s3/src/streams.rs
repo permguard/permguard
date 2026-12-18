@@ -3,7 +3,11 @@
 
 //! A stream consumer's runs on PostgreSQL and S3 (iteration 03, WP-27.4): the batches and the
 //! ring statements, the signed evidence exactly as its producer sent it, in the bucket; each
-//! run's journal, its views and its place in the listing, in the database.
+//! run's journal, its views and its place in the listing, in the database. Every row names the
+//! consumer's space, `plane_id`, and the tenant its run is filed under, and every file is under
+//! `<plane_id>/tenants/<tenant>/streams/`, as a volume files them under
+//! `spaces/<plane_id>/streams/<type>/<version>/consumer/tenants/<tenant>/`
+//! (`req1-iam-community.md`, Tenants on the volume): a tenant's runs are read and removed apart.
 //!
 //! | Kept                                   | In                                                   |
 //! | -------------------------------------- | ---------------------------------------------------- |
@@ -19,11 +23,12 @@
 //! row first and from the bucket after: a row never names bytes the bucket lacks, and bytes no
 //! row names are read by nothing.
 
+use permguard_host::spaces::PlaneId;
 use permguard_host::storage::StorageError;
 use permguard_host::storage::journal::Frame;
 use permguard_postgres::{Database, Hold, Row, ToSql};
 use permguard_stream::engine::StreamError;
-use permguard_stream::engine::consumer::store::{Exported, RunFiles, RunStore, Runs};
+use permguard_stream::engine::consumer::store::{Exported, RunFiles, RunStore, Runs, TENANTS};
 
 use crate::{Bucket, Put};
 
@@ -90,23 +95,66 @@ impl Connection {
     }
 }
 
-/// The runs of one consumer, named `plane/type/version`, in one database and one bucket.
+/// The runs of one consumer, named `type/version`, of one space, in one database and one bucket.
 #[derive(Debug, Clone)]
 pub struct PostgresRuns {
     database: Database,
     bucket: Bucket,
+    space: PlaneId,
     consumer: String,
 }
 
+/// The tenant a component names: a consumer files every run under `tenants/<tenant>/<resource>`
+/// (`req1-iam-community.md`, Tenants on the volume, At rest, by directory), the tenant read from
+/// the run's resource; a component that names none is not one of its.
+fn tenant_in(component: &str) -> Result<String, StreamError> {
+    filed_under(component).ok_or_else(|| {
+        StreamError::Corruption(format!(
+            "`{component}` names no tenant: a run is filed under `{TENANTS}/<tenant>/`"
+        ))
+    })
+}
+
+/// The tenant `component` is filed under, when it names one.
+fn filed_under(component: &str) -> Option<String> {
+    component
+        .strip_prefix(TENANTS)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .and_then(|rest| rest.split_once('/'))
+        .and_then(|(tenant, resource)| {
+            (permguard_core::identifier::Tenant::parse(tenant).is_some() && !resource.is_empty())
+                .then(|| tenant.to_owned())
+        })
+}
+
+/// What a component names below its tenant: the digest of the run's resource.
+fn resource_of(component: &str) -> &str {
+    component
+        .strip_prefix(TENANTS)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .and_then(|rest| rest.split_once('/'))
+        .map_or(component, |(_, resource)| resource)
+}
+
+/// Where the bucket keeps `tenant`'s files of the consumer `consumer` of the space `space`.
+fn consumer_objects(space: PlaneId, tenant: &str, consumer: &str) -> String {
+    format!("{space}/{TENANTS}/{tenant}/streams/{consumer}/")
+}
+
 impl PostgresRuns {
-    /// The runs of the consumer `consumer` kept in `database`, whose schema is this build's,
-    /// and in `bucket`.
-    pub fn new(database: Database, bucket: Bucket, consumer: &str) -> Self {
+    /// The runs of the consumer `consumer`, `type/version`, of the space `space`, kept in
+    /// `database`, whose schema is this build's, and in `bucket`.
+    pub fn new(database: Database, bucket: Bucket, space: PlaneId, consumer: &str) -> Self {
         Self {
             database,
             bucket,
+            space,
             consumer: consumer.to_owned(),
         }
+    }
+
+    fn space(&self) -> &[u8] {
+        self.space.as_bytes()
     }
 
     fn run(
@@ -115,17 +163,19 @@ impl PostgresRuns {
         component: &str,
         producer: &str,
         run: &str,
-    ) -> PostgresRun {
-        PostgresRun {
+    ) -> Result<PostgresRun, StreamError> {
+        Ok(PostgresRun {
             connection,
             bucket: self.bucket.clone(),
+            space: self.space,
+            tenant: tenant_in(component)?,
             consumer: self.consumer.clone(),
             component: component.to_owned(),
             producer: producer.to_owned(),
             run: run.to_owned(),
             first: 0,
             next: 0,
-        }
+        })
     }
 
     fn view_at(
@@ -134,13 +184,24 @@ impl PostgresRuns {
         producer: &str,
         name: &str,
     ) -> Result<Option<Vec<u8>>, StreamError> {
+        // A component that names no tenant holds nothing.
+        let Some(tenant) = filed_under(component) else {
+            return Ok(None);
+        };
         let pool = Connection::Pool(self.database.clone());
         Ok(pool
             .query(
                 "reading a view",
                 "SELECT bytes FROM permguard_stream_views
-                 WHERE consumer = $1 AND component = $2 AND producer = $3 AND run = '' AND name = $4",
-                &[&self.consumer, &component, &producer, &name],
+                 WHERE plane_id = $1 AND tenant = $2 AND consumer = $3 AND component = $4 AND producer = $5 AND run = '' AND name = $6",
+                &[
+                    &self.space(),
+                    &tenant,
+                    &self.consumer,
+                    &component,
+                    &producer,
+                    &name,
+                ],
             )?
             .pop()
             .map(|row| row.get(0)))
@@ -153,12 +214,21 @@ impl PostgresRuns {
         name: &str,
         bytes: &[u8],
     ) -> Result<(), StreamError> {
+        let tenant = tenant_in(component)?;
         Connection::Pool(self.database.clone()).execute(
             "replacing a view",
-            "INSERT INTO permguard_stream_views (consumer, component, producer, run, name, bytes)
-             VALUES ($1, $2, $3, '', $4, $5)
-             ON CONFLICT (consumer, component, producer, run, name) DO UPDATE SET bytes = EXCLUDED.bytes",
-            &[&self.consumer, &component, &producer, &name, &bytes],
+            "INSERT INTO permguard_stream_views (plane_id, tenant, consumer, component, producer, run, name, bytes)
+             VALUES ($1, $2, $3, $4, $5, '', $6, $7)
+             ON CONFLICT (plane_id, tenant, consumer, component, producer, run, name) DO UPDATE SET bytes = EXCLUDED.bytes",
+            &[
+                &self.space(),
+                &tenant,
+                &self.consumer,
+                &component,
+                &producer,
+                &name,
+                &bytes,
+            ],
         )?;
         Ok(())
     }
@@ -189,7 +259,7 @@ impl PostgresRuns {
                 &run.component,
                 &run.producer,
                 &run.run,
-            );
+            )?;
             for (shelf, name, bytes) in &run.shelves {
                 let key = held.key(shelf, name);
                 if self
@@ -212,13 +282,19 @@ impl PostgresRuns {
         }
         self.database
             .transaction(|unit| {
+                let tenant = |component: &str| {
+                    tenant_in(component).map_err(permguard_postgres::Failure::Refused)
+                };
                 for run in &exported.runs {
                     let at = [&run.component, &run.producer, &run.run];
+                    let tenant = tenant(&run.component)?;
                     unit.execute(
                         "INSERT INTO permguard_stream_runs
-                             (consumer, component, producer, run, first_index, next_index)
-                         VALUES ($1, $2, $3, $4, $5, $6)",
+                             (plane_id, tenant, consumer, component, producer, run, first_index, next_index)
+                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
                         &[
+                            &self.space(),
+                            &tenant,
                             &self.consumer,
                             at[0],
                             at[1],
@@ -232,9 +308,11 @@ impl PostgresRuns {
                     for frame in &run.frames {
                         unit.execute(
                             "INSERT INTO permguard_stream_frames
-                                 (consumer, component, producer, run, idx, kind, payload)
-                             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                                 (plane_id, tenant, consumer, component, producer, run, idx, kind, payload)
+                             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
                             &[
+                                &self.space(),
+                                &tenant,
                                 &self.consumer,
                                 at[0],
                                 at[1],
@@ -249,17 +327,35 @@ impl PostgresRuns {
                     for (name, bytes) in &run.views {
                         unit.execute(
                             "INSERT INTO permguard_stream_views
-                                 (consumer, component, producer, run, name, bytes)
-                             VALUES ($1, $2, $3, $4, $5, $6)",
-                            &[&self.consumer, at[0], at[1], at[2], name, bytes],
+                                 (plane_id, tenant, consumer, component, producer, run, name, bytes)
+                             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                            &[
+                                &self.space(),
+                                &tenant,
+                                &self.consumer,
+                                at[0],
+                                at[1],
+                                at[2],
+                                name,
+                                bytes,
+                            ],
                         )?;
                     }
                     for (shelf, name, _) in &run.shelves {
                         unit.execute(
                             "INSERT INTO permguard_stream_shelves
-                                 (consumer, component, producer, run, shelf, name)
-                             VALUES ($1, $2, $3, $4, $5, $6)",
-                            &[&self.consumer, at[0], at[1], at[2], shelf, name],
+                                 (plane_id, tenant, consumer, component, producer, run, shelf, name)
+                             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                            &[
+                                &self.space(),
+                                &tenant,
+                                &self.consumer,
+                                at[0],
+                                at[1],
+                                at[2],
+                                shelf,
+                                name,
+                            ],
                         )?;
                     }
                 }
@@ -275,11 +371,20 @@ impl PostgresRuns {
                             .map(|(component, name, bytes)| (component, &empty, name, bytes)),
                     );
                 for (component, producer, name, bytes) in views {
+                    let tenant = tenant(component)?;
                     unit.execute(
                         "INSERT INTO permguard_stream_views
-                             (consumer, component, producer, run, name, bytes)
-                         VALUES ($1, $2, $3, '', $4, $5)",
-                        &[&self.consumer, component, producer, name, bytes],
+                             (plane_id, tenant, consumer, component, producer, run, name, bytes)
+                         VALUES ($1, $2, $3, $4, $5, '', $6, $7)",
+                        &[
+                            &self.space(),
+                            &tenant,
+                            &self.consumer,
+                            component,
+                            producer,
+                            name,
+                            bytes,
+                        ],
                     )?;
                 }
                 Ok(())
@@ -300,20 +405,33 @@ impl Runs for PostgresRuns {
         run: &str,
         create: bool,
     ) -> Result<Option<Box<dyn RunStore>>, StreamError> {
+        // A component that names no tenant holds no run, and none is made under it.
+        let tenant = match (filed_under(component), create) {
+            (Some(tenant), _) => tenant,
+            (None, false) => return Ok(None),
+            (None, true) => tenant_in(component)?,
+        };
         let hold = self
             .database
             .hold(&format!(
-                "stream-run/{}/{component}/{producer}/{run}",
-                self.consumer
+                "stream-run/{}/{}/{component}/{producer}/{run}",
+                self.space, self.consumer
             ))
             .map_err(|error| failed("holding a run", error))?;
-        let mut held = self.run(Connection::Held(Box::new(hold)), component, producer, run);
+        let mut held = self.run(Connection::Held(Box::new(hold)), component, producer, run)?;
         if create {
             held.connection.execute(
                 "opening a run",
-                "INSERT INTO permguard_stream_runs (consumer, component, producer, run, first_index, next_index)
-                 VALUES ($1, $2, $3, $4, 0, 0) ON CONFLICT DO NOTHING",
-                &[&self.consumer, &component, &producer, &run],
+                "INSERT INTO permguard_stream_runs (plane_id, tenant, consumer, component, producer, run, first_index, next_index)
+                 VALUES ($1, $2, $3, $4, $5, $6, 0, 0) ON CONFLICT DO NOTHING",
+                &[
+                    &self.space(),
+                    &tenant,
+                    &self.consumer,
+                    &component,
+                    &producer,
+                    &run,
+                ],
             )?;
         }
         let Some(row) = held
@@ -321,8 +439,15 @@ impl Runs for PostgresRuns {
             .query(
                 "opening a run",
                 "SELECT first_index, next_index FROM permguard_stream_runs
-                 WHERE consumer = $1 AND component = $2 AND producer = $3 AND run = $4",
-                &[&self.consumer, &component, &producer, &run],
+                 WHERE plane_id = $1 AND tenant = $2 AND consumer = $3 AND component = $4 AND producer = $5 AND run = $6",
+                &[
+                    &self.space(),
+                    &tenant,
+                    &self.consumer,
+                    &component,
+                    &producer,
+                    &run,
+                ],
             )?
             .pop()
         else {
@@ -339,21 +464,32 @@ impl Runs for PostgresRuns {
         producer: &str,
         run: &str,
     ) -> Result<Option<Box<dyn RunFiles>>, StreamError> {
+        let Some(tenant) = filed_under(component) else {
+            return Ok(None);
+        };
         let exists = !self
             .list(
                 "SELECT run FROM permguard_stream_runs
-                 WHERE consumer = $1 AND component = $2 AND producer = $3 AND run = $4",
-                &[&self.consumer, &component, &producer, &run],
+                 WHERE plane_id = $1 AND tenant = $2 AND consumer = $3 AND component = $4 AND producer = $5 AND run = $6",
+                &[
+                    &self.space(),
+                    &tenant,
+                    &self.consumer,
+                    &component,
+                    &producer,
+                    &run,
+                ],
             )?
             .is_empty();
-        Ok(exists.then(|| {
-            Box::new(self.run(
-                Connection::Pool(self.database.clone()),
-                component,
-                producer,
-                run,
-            )) as Box<dyn RunFiles>
-        }))
+        if !exists {
+            return Ok(None);
+        }
+        Ok(Some(Box::new(self.run(
+            Connection::Pool(self.database.clone()),
+            component,
+            producer,
+            run,
+        )?)))
     }
 
     fn producer_view(
@@ -390,25 +526,45 @@ impl Runs for PostgresRuns {
 
     fn components(&self) -> Result<Vec<String>, StreamError> {
         self.list(
-            "SELECT DISTINCT component FROM permguard_stream_runs WHERE consumer = $1
-             ORDER BY component",
-            &[&self.consumer],
+            "SELECT DISTINCT component FROM permguard_stream_runs
+             WHERE plane_id = $1 AND consumer = $2 ORDER BY component",
+            &[&self.space(), &self.consumer],
+        )
+    }
+
+    fn components_of(&self, tenant: &str) -> Result<Vec<String>, StreamError> {
+        self.list(
+            "SELECT DISTINCT component FROM permguard_stream_runs
+             WHERE plane_id = $1 AND tenant = $2 AND consumer = $3 ORDER BY component",
+            &[&self.space(), &tenant, &self.consumer],
         )
     }
 
     fn producers(&self, component: &str) -> Result<Vec<String>, StreamError> {
+        let Some(tenant) = filed_under(component) else {
+            return Ok(Vec::new());
+        };
         self.list(
             "SELECT DISTINCT producer FROM permguard_stream_runs
-             WHERE consumer = $1 AND component = $2 ORDER BY producer",
-            &[&self.consumer, &component],
+             WHERE plane_id = $1 AND tenant = $2 AND consumer = $3 AND component = $4 ORDER BY producer",
+            &[&self.space(), &tenant, &self.consumer, &component],
         )
     }
 
     fn runs(&self, component: &str, producer: &str) -> Result<Vec<String>, StreamError> {
+        let Some(tenant) = filed_under(component) else {
+            return Ok(Vec::new());
+        };
         self.list(
             "SELECT run FROM permguard_stream_runs
-             WHERE consumer = $1 AND component = $2 AND producer = $3 ORDER BY run",
-            &[&self.consumer, &component, &producer],
+             WHERE plane_id = $1 AND tenant = $2 AND consumer = $3 AND component = $4 AND producer = $5 ORDER BY run",
+            &[
+                &self.space(),
+                &tenant,
+                &self.consumer,
+                &component,
+                &producer,
+            ],
         )
     }
 
@@ -418,12 +574,49 @@ impl Runs for PostgresRuns {
     }
 
     fn keep_reserve(&self, _component: &str, _producer: &str) {}
+
+    /// The tenant's rows of this space first, in one unit: once they are gone no row names the
+    /// bytes, which are unlinked from the bucket after, as a run's files are.
+    fn remove_tenant(&self, tenant: &str) -> Result<bool, StreamError> {
+        let removed = self
+            .database
+            .write(|unit| {
+                let mut removed = 0;
+                for table in [
+                    "permguard_stream_views",
+                    "permguard_stream_frames",
+                    "permguard_stream_shelves",
+                    "permguard_stream_runs",
+                ] {
+                    removed += unit.execute(
+                        &format!(
+                            "DELETE FROM {table} WHERE plane_id = $1 AND tenant = $2 AND consumer = $3"
+                        ),
+                        &[&self.space(), &tenant, &self.consumer],
+                    )?;
+                }
+                Ok(removed)
+            })
+            .map_err(|error| failed("removing a tenant's runs", error))?;
+        for listed in self
+            .bucket
+            .list(&consumer_objects(self.space, tenant, &self.consumer))
+            .map_err(|error| failed("listing a tenant's files", error))?
+        {
+            self.bucket
+                .delete(&listed.key)
+                .map_err(|error| failed("removing a tenant's file", error))?;
+        }
+        Ok(removed > 0)
+    }
 }
 
 /// One run: its journal and views in rows, its shelves in the bucket.
 struct PostgresRun {
     connection: Connection,
     bucket: Bucket,
+    space: PlaneId,
+    tenant: String,
     consumer: String,
     component: String,
     producer: String,
@@ -433,10 +626,19 @@ struct PostgresRun {
 }
 
 impl PostgresRun {
+    fn space(&self) -> &[u8] {
+        self.space.as_bytes()
+    }
+
+    /// Where the file `name` of the shelf `shelf` is, in the bucket: below the tenant's objects of
+    /// the space, `<plane_id>/tenants/<tenant>/streams/<type>/<version>/<resource>/…`.
     fn key(&self, shelf: &str, name: &str) -> String {
         format!(
-            "streams/{}/{}/{}/{}/{shelf}/{name}",
-            self.consumer, self.component, self.producer, self.run
+            "{}/{}/{}/{shelf}/{name}",
+            consumer_objects(self.space, &self.tenant, &self.consumer)
+                + resource_of(&self.component),
+            self.producer,
+            self.run
         )
     }
 
@@ -446,9 +648,11 @@ impl PostgresRun {
             .query(
                 "reading a shelf",
                 "SELECT 1 FROM permguard_stream_shelves
-                 WHERE consumer = $1 AND component = $2 AND producer = $3 AND run = $4
-                   AND shelf = $5 AND name = $6",
+                 WHERE plane_id = $1 AND tenant = $2 AND consumer = $3 AND component = $4 AND producer = $5 AND run = $6
+                   AND shelf = $7 AND name = $8",
                 &[
+                    &self.space(),
+                    &self.tenant,
                     &self.consumer,
                     &self.component,
                     &self.producer,
@@ -468,9 +672,11 @@ impl RunFiles for PostgresRun {
             .query(
                 "reading a view",
                 "SELECT bytes FROM permguard_stream_views
-                 WHERE consumer = $1 AND component = $2 AND producer = $3 AND run = $4
-                   AND name = $5",
+                 WHERE plane_id = $1 AND tenant = $2 AND consumer = $3 AND component = $4 AND producer = $5 AND run = $6
+                   AND name = $7",
                 &[
+                    &self.space(),
+                    &self.tenant,
                     &self.consumer,
                     &self.component,
                     &self.producer,
@@ -501,9 +707,11 @@ impl RunFiles for PostgresRun {
             .query(
                 "listing a shelf",
                 "SELECT name FROM permguard_stream_shelves
-                 WHERE consumer = $1 AND component = $2 AND producer = $3 AND run = $4
-                   AND shelf = $5 ORDER BY name",
+                 WHERE plane_id = $1 AND tenant = $2 AND consumer = $3 AND component = $4 AND producer = $5 AND run = $6
+                   AND shelf = $7 ORDER BY name",
                 &[
+                    &self.space(),
+                    &self.tenant,
                     &self.consumer,
                     &self.component,
                     &self.producer,
@@ -528,9 +736,11 @@ impl RunStore for PostgresRun {
             .query(
                 "reading the journal",
                 "SELECT idx, kind, payload FROM permguard_stream_frames
-                 WHERE consumer = $1 AND component = $2 AND producer = $3 AND run = $4
-                   AND idx >= $5 ORDER BY idx",
+                 WHERE plane_id = $1 AND tenant = $2 AND consumer = $3 AND component = $4 AND producer = $5 AND run = $6
+                   AND idx >= $7 ORDER BY idx",
                 &[
+                    &self.space(),
+                    &self.tenant,
                     &self.consumer,
                     &self.component,
                     &self.producer,
@@ -574,14 +784,16 @@ impl RunStore for PostgresRun {
                 "appending to the journal",
                 "WITH given AS (
                      UPDATE permguard_stream_runs SET next_index = next_index + 1
-                     WHERE consumer = $1 AND component = $2 AND producer = $3 AND run = $4
+                     WHERE plane_id = $1 AND tenant = $2 AND consumer = $3 AND component = $4 AND producer = $5 AND run = $6
                      RETURNING next_index - 1 AS idx
                  )
                  INSERT INTO permguard_stream_frames
-                     (consumer, component, producer, run, idx, kind, payload)
-                 SELECT $1, $2, $3, $4, given.idx, $5, $6 FROM given
+                     (plane_id, tenant, consumer, component, producer, run, idx, kind, payload)
+                 SELECT $1, $2, $3, $4, $5, $6, given.idx, $7, $8 FROM given
                  RETURNING idx",
                 &[
+                    &self.space(),
+                    &self.tenant,
                     &self.consumer,
                     &self.component,
                     &self.producer,
@@ -606,9 +818,11 @@ impl RunStore for PostgresRun {
         // next deletion removes them.
         self.connection.execute(
             "dropping a prefix",
-            "UPDATE permguard_stream_runs SET first_index = $5
-             WHERE consumer = $1 AND component = $2 AND producer = $3 AND run = $4",
+            "UPDATE permguard_stream_runs SET first_index = $7
+             WHERE plane_id = $1 AND tenant = $2 AND consumer = $3 AND component = $4 AND producer = $5 AND run = $6",
             &[
+                &self.space(),
+                &self.tenant,
                 &self.consumer,
                 &self.component,
                 &self.producer,
@@ -620,8 +834,10 @@ impl RunStore for PostgresRun {
         self.connection.execute(
             "dropping a prefix",
             "DELETE FROM permguard_stream_frames
-             WHERE consumer = $1 AND component = $2 AND producer = $3 AND run = $4 AND idx < $5",
+             WHERE plane_id = $1 AND tenant = $2 AND consumer = $3 AND component = $4 AND producer = $5 AND run = $6 AND idx < $7",
             &[
+                &self.space(),
+                &self.tenant,
                 &self.consumer,
                 &self.component,
                 &self.producer,
@@ -635,10 +851,10 @@ impl RunStore for PostgresRun {
     fn replace_view(&self, name: &str, bytes: &[u8]) -> Result<(), StreamError> {
         self.connection.execute(
             "replacing a view",
-            "INSERT INTO permguard_stream_views (consumer, component, producer, run, name, bytes)
-             VALUES ($1, $2, $3, $4, $5, $6)
-             ON CONFLICT (consumer, component, producer, run, name) DO UPDATE SET bytes = EXCLUDED.bytes",
-            &[&self.consumer, &self.component, &self.producer, &self.run, &name, &bytes],
+            "INSERT INTO permguard_stream_views (plane_id, tenant, consumer, component, producer, run, name, bytes)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             ON CONFLICT (plane_id, tenant, consumer, component, producer, run, name) DO UPDATE SET bytes = EXCLUDED.bytes",
+            &[&self.space(), &self.tenant, &self.consumer, &self.component, &self.producer, &self.run, &name, &bytes],
         )?;
         Ok(())
     }
@@ -663,9 +879,11 @@ impl RunStore for PostgresRun {
         }
         self.connection.execute(
             "naming a file of a shelf",
-            "INSERT INTO permguard_stream_shelves (consumer, component, producer, run, shelf, name)
-             VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
+            "INSERT INTO permguard_stream_shelves (plane_id, tenant, consumer, component, producer, run, shelf, name)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING",
             &[
+                &self.space(),
+                &self.tenant,
                 &self.consumer,
                 &self.component,
                 &self.producer,
@@ -683,9 +901,11 @@ impl RunStore for PostgresRun {
             self.connection.execute(
                 "unlinking a file of a shelf",
                 "DELETE FROM permguard_stream_shelves
-                 WHERE consumer = $1 AND component = $2 AND producer = $3 AND run = $4
-                   AND shelf = $5 AND name = $6",
+                 WHERE plane_id = $1 AND tenant = $2 AND consumer = $3 AND component = $4 AND producer = $5 AND run = $6
+                   AND shelf = $7 AND name = $8",
                 &[
+                    &self.space(),
+                    &self.tenant,
                     &self.consumer,
                     &self.component,
                     &self.producer,

@@ -1162,8 +1162,7 @@ async fn test_a_request_says_whether_its_listener_can_authenticate_a_caller() {
     impl Authenticator for Tokens {
         fn authenticate(
             &self,
-            _peer: Option<&permguard_core::PeerIdentity>,
-            _bearer: Option<&str>,
+            _presented: &permguard_core::authz::Presented<'_>,
         ) -> Result<Actor, AccessDenial> {
             Ok(Actor::Anonymous)
         }

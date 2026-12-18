@@ -48,20 +48,14 @@ use crate::config::{
     SETTING_LOG_BATCH_INTERVAL, SETTING_LOG_COMMITMENT_KEY_REF, SETTING_LOG_COMMITMENT_KEY_VERSION,
     SETTING_LOG_ENABLED, SETTING_LOG_MODE, SETTING_LOG_ON_FULL, SETTING_LOG_PDP_ID,
     SETTING_LOG_SAMPLE_PERMITS, SETTING_LOG_SPOOL_AGE, SETTING_LOG_SPOOL_BYTES,
-    SETTING_LOG_SPOOL_DIRECTORY, SETTING_MAX_BLOCKING, SETTING_RESPONSE_SIGNING_CLOCK_SKEW,
-    SETTING_RESPONSE_SIGNING_ENABLED, SETTING_RESPONSE_SIGNING_VALIDITY,
+    SETTING_MAX_BLOCKING, SETTING_RESPONSE_SIGNING_CLOCK_SKEW, SETTING_RESPONSE_SIGNING_ENABLED,
+    SETTING_RESPONSE_SIGNING_VALIDITY,
 };
+use crate::config::{SETTING_DECISION_STORE_ENABLED, SETTING_EVENT_STORE_ENABLED};
 use crate::config::{
-    SETTING_DECISION_STORE_DIRECTORY, SETTING_DECISION_STORE_ENABLED,
-    SETTING_DECISION_STORE_RETENTION,
-};
-use crate::config::{
-    SETTING_EVENT_STORE_DIRECTORY, SETTING_EVENT_STORE_ENABLED, SETTING_EVENT_STORE_RETENTION,
-};
-use crate::config::{
-    SETTING_EVENTS_ALLOWED_LATENESS, SETTING_EVENTS_CLOCK_SKEW, SETTING_EVENTS_DIRECTORY,
-    SETTING_EVENTS_ENABLED, SETTING_EVENTS_MAX_BYTES, SETTING_EVENTS_MAX_RECORD_BYTES,
-    SETTING_EVENTS_PRODUCER_ID, SETTING_EVENTS_RETENTION_MINIMUM, SETTING_EVENTS_SEGMENT_BYTES,
+    SETTING_EVENTS_ALLOWED_LATENESS, SETTING_EVENTS_CLOCK_SKEW, SETTING_EVENTS_ENABLED,
+    SETTING_EVENTS_MAX_BYTES, SETTING_EVENTS_MAX_RECORD_BYTES, SETTING_EVENTS_PRODUCER_ID,
+    SETTING_EVENTS_RETENTION_MINIMUM,
 };
 use crate::config::{
     SETTING_EVENTS_GROUP_COMMIT_DELAY, SETTING_EVENTS_PULL_INTERVAL,
@@ -219,9 +213,6 @@ struct LogServerSection {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpoolSection {
-    /// Where under the volume it lives.
-    #[serde(default)]
-    directory: Option<String>,
     /// The bound on decision records. The terminal record is reserved apart.
     #[serde(default)]
     bytes: Option<String>,
@@ -327,12 +318,6 @@ pub struct DecisionStoreSection {
     /// Whether this plane receives decision records at all.
     #[serde(default)]
     enabled: Option<String>,
-    /// Where they are kept, under the working directory.
-    #[serde(default)]
-    directory: Option<String>,
-    /// How long they are kept before segments leave.
-    #[serde(default)]
-    retention: Option<String>,
     /// The published key sets of the producers this plane accepts records from.
     ///
     /// A batch is signed by the **data plane** that decided, not by this one,
@@ -374,14 +359,10 @@ pub struct DecisionProducerSource {
 impl DecisionStoreSection {
     /// The block, as pairs for the configuration-file layer.
     pub fn settings(&self) -> Vec<(String, String)> {
-        [
-            (SETTING_DECISION_STORE_ENABLED, self.enabled.as_ref()),
-            (SETTING_DECISION_STORE_DIRECTORY, self.directory.as_ref()),
-            (SETTING_DECISION_STORE_RETENTION, self.retention.as_ref()),
-        ]
-        .into_iter()
-        .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value.clone())))
-        .collect()
+        [(SETTING_DECISION_STORE_ENABLED, self.enabled.as_ref())]
+            .into_iter()
+            .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value.clone())))
+            .collect()
     }
 
     /// The producers' key sets, as declared: each a JWKS path bound to one producer.
@@ -450,10 +431,6 @@ impl DecisionsSection {
             (SETTING_LOG_ENABLED, self.log.enabled.as_ref()),
             (SETTING_LOG_MODE, self.log.mode.as_ref()),
             (SETTING_LOG_PDP_ID, self.log.pdp_id.as_ref()),
-            (
-                SETTING_LOG_SPOOL_DIRECTORY,
-                self.log.spool.directory.as_ref(),
-            ),
             (SETTING_LOG_SPOOL_BYTES, self.log.spool.bytes.as_ref()),
             (SETTING_LOG_SPOOL_AGE, self.log.spool.age.as_ref()),
             (SETTING_LOG_BATCH_BYTES, self.log.batch.bytes.as_ref()),
@@ -516,12 +493,6 @@ pub struct EventStoreSection {
     /// Whether this plane receives event records at all.
     #[serde(default)]
     enabled: Option<String>,
-    /// Where they are kept, under the working directory.
-    #[serde(default)]
-    directory: Option<String>,
-    /// How long they are kept before sealed segments leave.
-    #[serde(default)]
-    retention: Option<String>,
     /// The published key sets of the producers this plane accepts records from.
     ///
     /// A batch is signed by the **data plane** that recorded, not by this one, so this plane
@@ -545,14 +516,10 @@ pub struct EventProducerSource {
 impl EventStoreSection {
     /// The block, as pairs for the configuration-file layer.
     pub fn settings(&self) -> Vec<(String, String)> {
-        [
-            (SETTING_EVENT_STORE_ENABLED, self.enabled.as_ref()),
-            (SETTING_EVENT_STORE_DIRECTORY, self.directory.as_ref()),
-            (SETTING_EVENT_STORE_RETENTION, self.retention.as_ref()),
-        ]
-        .into_iter()
-        .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value.clone())))
-        .collect()
+        [(SETTING_EVENT_STORE_ENABLED, self.enabled.as_ref())]
+            .into_iter()
+            .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value.clone())))
+            .collect()
     }
 
     /// The producers' published key sets, by path.
@@ -583,10 +550,7 @@ pub struct EventsSection {
     /// also claims.
     #[serde(default)]
     producer_id: Option<String>,
-    /// Where the journals live, under the working directory.
-    #[serde(default)]
-    directory: Option<String>,
-    /// What bounds one ledger's journal.
+    /// What bounds one ledger's stream.
     #[serde(default)]
     stream: EventsStreamSection,
     /// How long history is kept, and what this plane will believe about a caller's clock.
@@ -643,9 +607,6 @@ pub struct EventsStreamSection {
     /// The bound on one ledger's records. The reserve is kept outside it.
     #[serde(default)]
     max_bytes: Option<String>,
-    /// When a segment is closed and a new one started.
-    #[serde(default)]
-    segment_bytes: Option<String>,
     /// The largest single record a journal accepts.
     #[serde(default)]
     max_record_bytes: Option<String>,
@@ -729,12 +690,7 @@ impl EventsSection {
         [
             (SETTING_EVENTS_ENABLED, self.enabled.as_ref()),
             (SETTING_EVENTS_PRODUCER_ID, self.producer_id.as_ref()),
-            (SETTING_EVENTS_DIRECTORY, self.directory.as_ref()),
             (SETTING_EVENTS_MAX_BYTES, self.stream.max_bytes.as_ref()),
-            (
-                SETTING_EVENTS_SEGMENT_BYTES,
-                self.stream.segment_bytes.as_ref(),
-            ),
             (
                 SETTING_EVENTS_MAX_RECORD_BYTES,
                 self.stream.max_record_bytes.as_ref(),

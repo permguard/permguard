@@ -17,7 +17,112 @@ is cut.
 
 ## [Unreleased]
 
+**A first setup.**
+This release changes who a caller is, how it proves it, what a Plane trusts, how Hosts work together and where their files are, so it is one breaking release.
+Nothing of an earlier installation is read, converted or kept as a fallback: install it on empty volumes and an empty database, and its first start is its first setup.
+The Platform Plane names the partition's Authority, Audit and Inventory Plane; every caller has an identifier, proved by a certificate or a SPIFFE SVID, or an access key for a service account; rights are a table by identifier and destination, changed at runtime; every token is for one Plane and bound to its caller's key; Hosts enroll, their spaces register their keys, Data Planes join at start inside a grant, and every Host ships its trails to the Audit Plane and reports to the Inventory Plane.
+The documentation's [release notes](https://docs.permguard.com/release-notes) say what to prepare before installing it.
+
+### Removed
+
+Every form below is refused, with the form that replaces it in the message; none stays as an alias.
+
+- `permguard authority scopes get` and `set`: `authority rights get` and `set`.
+- `permguard authority service-accounts create --scope`: `create --tenant`, then `authority rights set`.
+- `--authority-endpoint` and `auth.client.authority_endpoint`: `--platform-endpoint`, `auth.client.platform_endpoint` and `auth.client.platform_anchor`; the Platform Plane names the Authority Plane.
+- `--endpoint`, the alias of `--control-endpoint`.
+- `remote add <name> <url>` and `<remote>/<zone>/<ledger>`: `remote add <name> <identifier> [--url <url>]` and references with the tenant and `profile/native`.
+- `host identity pin add`, `list` and `remove`, and `--pin-fingerprint`: Hosts call each other with tokens and prove themselves by their attestations.
+- `host members invite create`, `list` and `revoke`, and `host members join`: `host members grants`, and a Data Plane's join at start.
+- `host audit checkpoints --membership`, and the membership task `audit.checkpoints`: `audit.ship`, the Host's job toward the Audit Plane, and the `permguard audit` reads.
+- `authority`, `audit` and `inventory` in a Host's configuration: `platform` (`url`, `identifier`, `anchor`).
+- `rights` and `attestation` under `authorityPlane`: `permguard authority rights` and `permguard authority attestations`, at runtime.
+- A listener's `client_ca`, `allow` and `crl`, `admin.allow`, and `client_auth: required` or `optional`: `client_auth: none` or `attestation`.
+- The chart's `dataPlane.groups[].join` and its invitation Secret: grants at the Control Plane.
+- `operations.audit.checkpoints.max_lag` (`PERMGUARD_AUDIT_CHECKPOINTS_MAX_LAG`): `operations.audit.ship.max_lag`.
+- `objectives.checkpoint_export_lag`: `objectives.audit_ingestion_lag`, `objectives.audit_acknowledgement_lag` and `objectives.audit_silence`.
+- The development client certificate `tls/client.pem`: the development identities `administrator` and `developer`, attested by the local authority.
+- Selectors `plane/<plane>/zone/…`: `plane/<plane>/tenant/<tenant>/profile/native/zone/…`.
+- Tokens with `sub` `sa:<name>`, `aud` `permguard` and `permguard_scopes`: `sub` an identifier, `aud` one Plane, `authorization_details`.
+- A volume laid out by Plane kind, `data/` and `planes/`: a volume by space, `spaces/<plane_id>/`, started empty.
+- The migrations of the key rings and of the JSON-lines audit chain of before: the server binary's `migrate keys` and `migrate audit`, `--legacy` on `permguard migrate plan`, the `audit-legacy` layout and `audit verify` of a JSON-lines chain; nothing replaces them, since nothing of before is read, and `migrate plan` refuses every subsystem saying so.
+- `operations.audit.directory` (`PERMGUARD_AUDIT_DIRECTORY`) and `operations.keys.directory` (`PERMGUARD_KEYS_DIRECTORY`), which only located a chain or a ring of before: none, the Host's trails and rings are under `host/`.
+- `config.local-experimental.yml` of `permguard-all-in-one`, which served the Control and Data Planes in the clear: `config.local-experimental-tls.yml`, every Plane over TLS with its attestation, which `task run:experimental` starts.
+- The `file` audit sink, `operations.audit.sink: file` (`PERMGUARD_AUDIT_SINK`), and `directory`, its alias: refused at start, naming what replaces it; the Host's trails on the volume hold every record whatever the sink is, and `tracing`, the default, also writes each record to the log stream.
+  No shipped template, lab file or chart names it any more, and the production chart values no longer set the Control Plane's refused `keys.directory`.
+- Realms, the issuers a server once hosted beside its own, never composed by any build: `realms`, `realms_from` and every setting of a realm, its trusted attesters included; the Authority Plane issues every token.
+  `permguard_keys_active` loses its `issuer` label, labelled by `role` alone.
+- A `kid` that is a key's bare thumbprint: a signed artifact names its key as the key is published, `<ring>:<thumbprint>`, and nothing else selects it; the shared golden vectors of `contracts/vectors/evidence.json` name `data.attest:<thumbprint>`.
+- The CLI's verification of the JWS proof entries of before in `decisions` and `events` reads and archives: a proof entry is a batch a Host sealed, `host-batch-v1`, and an entry of any other format fails the verification.
+
 ### Changed
+
+- **`authority whoami` reads the caller's own entry whatever its destinations.**
+  A person, a service account or an application whose entry gives it nothing toward the Authority Plane gets there, asking nothing, a token of one element, `authority.whoami` on `plane/authority` (`plane/authority/tenant/<tenant>` for a tenant's), which no role or right gives and no route asks: it reads that entry, `whoami`, and is refused on every other route, its own revocation included.
+  A Host or a Plane gets none, and an identifier with no entry still gets `invalid_target`.
+  `GET /authority/v1/rights/explain` and `ExplainRight` answer an entry none of whose destinations covers the resource with an empty `destination` and nothing a token would carry, in place of `not_found`.
+
+- **A CA that constrains URI names is refused where it is configured.**
+  `authority attestations set` and `apply` (`invalid_argument`), `platform.anchor`, `auth.client.platform_anchor`, a SPIFFE bundle's root and `--tls-ca-file` refuse a CA whose name constraints name a URI subtree, naming the DNS form to use: TLS clients that verify with rustls-webpki, the CLI among them, refuse every certificate with a URI SAN under one (`NameConstraintViolation`), so no listener serving an attestation could be reached.
+  Limit the domain's CA with `nameConstraints=critical,permitted;DNS:<domain>`; its authority's prefixes limit the identifiers it attests.
+
+- **The membership commands ask their operation on the membership's selector, with a token for the space.**
+  `host members list`, `get`, `sessions` and `verify` ask `membership.read`, `approve` and `reject` `members.approve`, `suspend`, `resume`, `fence` and `revoke plan|run` `members.revoke`, and `record` and `sync` `membership.admin`, each on the selector of a membership the space coordinates.
+  `membership.admin` on the Host alone no longer reaches a coordinated membership; a membership the Host follows as a member stays the Host's own.
+  Every member command takes `--space <identifier>`, the Control Plane's space the token is asked for, so a Host of several Control Planes answers each.
+
+- **Every change of the memberships a Control Plane coordinates is a security mutation.**
+  A grant made, suspended, resumed or revoked, an enrollment, an approval, a rejection, a suspension, a resumption, a fence, a revocation, a rename and a Host recorded revoked each take the next number of the Control Plane space's `security_seq`, and one `host.membership.recorded` record carries every journal entry the change wrote, whole.
+  `restore reconcile` writes them back into the restored space's memberships, on a volume and on PostgreSQL, so a `dr` never brings back a grant or a membership suspended or revoked after the snapshot.
+
+- **A plan, an approval and a retry are kept under the caller's issuer.**
+  A plan receipt (label 12), a plan approval (label 5) and an operator approval of a membership (label 8) name the Authority Plane that vouched for the principal, and a plan is run, and a request retried, only by the same pair (`iss`, `sub`).
+
+- **A member's keys are the keys its registration registered: ring pins and re-pins are gone.**
+  A Control Plane verifies a member's shipped batches and the origins it signs into an `events.import` checkpoint with the keys the member space's key registrations registered there: a rotation is the space's next registration in the chain, sent within a second of the ring activating its key, and a batch its new key signs verifies once that registration is acknowledged, while one the replaced key sealed still verifies.
+  A batch under a key no registration of the space holds, a revoked attestation key's or a revoked Host's, is answered `unverifiable`, and the member ships it again after a backoff rather than pausing until the membership moves.
+  A member verifies what its Control Plane signs, manifests, leases, head statements and import checkpoints, under the `host.operations` and `control.attest` sets the session's first-contact proof presents, each bound to the Host identity the proof proves.
+  A Data Plane's join at start waits, at most a minute, for its space's registration at the Control Plane it follows, which opens no session before it (`host.join_unregistered` at WARN when it joins without one).
+  A manifest pins no ring, an enrollment presents no ring statement, and the `repin` and `cutover` task messages, the stream's pending cutover, a ring's held activation and `host status`'s `keys.<ring>.activation` are removed: a prepublished key takes over when it falls due.
+
+- **A backup's finalize receipt on PostgreSQL and S3 names its audit record.**
+  Its `audit.seq` and `audit.digest` are set, as on a volume, where they were `null`.
+
+- **A member runs only the tasks its token holds, and a Data Plane that moves drops its old cluster.**
+  A task type is an operation: a task's session opens, and each lease is signed, only under a token whose `authorization_details` hold that operation on the task's selector, whatever the grant and the membership say; the token is asked again at every lease, so a Data Plane whose rights lose a zone loses its tasks there at its next token.
+  `audit.checkpoints` is no operation, so no token holds it and its session never opens: a member's checkpoints stay on its volume until `audit.ship` replaces the task.
+  A Data Plane's space whose `dataPlane.control.identifier` names another Control Plane than the one its memberships follow drops, at start and before it serves or joins, everything of the old cluster: its mirrors and their fences, its `ZONE_KEYS` and zone keys, its other data under `data/tenants/`, its secrets and the history its consumers received; its memberships there end on it as `orphaned`.
+  `host members revoke plan|run` and `host members sessions` take `--space`, the space whose side answers.
+
+- **Grants replace invitations: a Data Plane's Host joins its Control Plane at start.**
+  A Control Plane's operator grants an identifier prefix with `permguard host members grants --space <identifier> create --prefix … --selector … --tasks … --approval automatic|manual`, under `members.grant` on the grant's whole selector; `grants list`, `get`, `suspend`, `resume` and `revoke` follow, on `GET|POST /host/v1/members/grants…` and `permguard.host.v1.GrantService`.
+  A grant under another (`--parent`) keeps within it on every dimension, `grant_outside_lineage` otherwise; `--max-depth` is 1 by default, no grant of a grant; `--auto-approve-limit` and `--max-instances` are shared by every grant under a parent.
+  What a grant allows is the intersection of its lineage, read again at every join, lease and session: a lease ends no later than every grant above it, and a grant suspended, revoked or expired stops everything under it.
+  Each Data Plane's Host joins, at start and every minute after, the Control Plane its `dataPlane.control` names, with its space's token: one membership under each grant that admits it, approved at once inside an automatic grant's limit, else pending; `host status` reports `join` degraded while a space holds none.
+  `host members invite create|list|revoke`, `host members join`, `POST /host/v1/members/invites`, `POST /host/v1/memberships/join`, the `CreateInvite`, `ListInvites`, `DeleteInvite` and `JoinMembership` RPCs, the codes `invite_unknown` and `invite_token_shown`, and `host.join` (`PERMGUARD_HOST_JOIN_INVITATION_FILE`, `_NAME`, `_GROUPS`) are removed, each refused naming what replaces it; the chart's `dataPlane.groups[].join` goes with them.
+  `host members control replace` takes no invitation: it joins the Control Plane the configuration names now.
+  A member's view names the grant its membership was made under, `grant_id`.
+
+- **Hosts call each other with a token: the pins between Hosts are gone.**
+  A membership session on the PeerChannel carries the access token of the Data Plane it acts for, toward the Control Plane its `dataPlane.control` names, on a connection that shows the Data Plane's attestation; the Control Plane resolves the member from the token's `sub` and the key registration it holds for that space, and answers with its first-contact proof, which binds its identifier to its Host identity.
+  The hello, challenge and proof handshake is removed, and so are `host identity pin add|list|remove`, `--pin-fingerprint`, `host.peers` (`PERMGUARD_HOST_PEERS`), `host.join.pin_fingerprint` (`PERMGUARD_HOST_JOIN_PIN_FINGERPRINT`) and `invite create --coordinator-address`: each is refused, naming what replaces it.
+  `host members join` and `host members control replace` take no address: the coordinator is the Control Plane the Data Plane follows, `--space` naming the Data Plane on a Host that runs several.
+  `host identity verify <url> --identifier <identifier>` proves the Control Plane at a Peer API and prints the Host identity it binds; `--fingerprint` compares it.
+  A membership's manifest names each side's space, its identifier and plane id beside its Host, and a lease names both plane ids; a session reaches only the memberships of its own space, a lease request under another boot than the space's registration is refused as a clone, and another boot of a space beside a live session is refused `registration_clone`.
+  PostgreSQL migration 42 drops `permguard_seen_peers` and keys the open task sessions by the member's space.
+
+- **`restore reconcile` brings a Server restored as `dr` back into service.**
+  It reads, at the Audit Plane the Platform Plane names and at each one of its history, every trail of each space the restore left awaiting, verifies them by their seals with the Host's keys, and replays the security mutations past the snapshot in `security_seq` order; the Authority and Control Planes serve once their space is `reconciled`.
+  A missing number, a fork, a trail without the snapshot's checkpoint or a record no registered type decodes leaves that space not ready, and the other spaces are still settled; an Audit Plane restored or unreachable leaves it `recovery_uncertain`, which only `--accept-risk` with `--operator` settles, as `risk_accepted`, never as reconciled, and refused under `regulated`.
+  A Control Plane's zones created, renamed and deleted, its tenants' fences and a deleted tenant's tombstone are each recorded whole in the trail and replayed, as the Authority Plane's rights, authorities, accounts and revocations are.
+  A key document given with `--keys` counts only the keys a binding of the Host's identity attests: `host keys export` now carries the ring's `bindings`.
+  The Host's own space is replayed too, without making the Host wait: a fingerprint trusted with `host authority trust` and a key revoked after the snapshot are trusted and revoked again; a ring rotated or the identity rotated or reset after it cannot be replayed, and the report names each under `unreplayable` so the operator rotates again.
+  It runs on a volume and, with `--server-config`, on PostgreSQL and S3, under the Host's lease.
+
+- **`restore plan` and `restore run` work on a Server that keeps its state in PostgreSQL and S3.**
+  With `--server-config` naming that backend they restore its database and its bucket, as they restore a volume, where they answered `storage_backend_unsupported`.
+  The fence is the Host's lease: the plan takes it under a holder of its own, refused while an instance holds it, binds its generation and keeps it until the run; the run is refused when an instance held the lease or started since the plan.
+  `dr`, `forensic` and `clone` keep their meaning: a `clone` removes every row and object of the snapshot's spaces, and after a `forensic` restore the offline commands that write refuse the backend.
 
 - **`development_mode` is refused under the `production` and `regulated` assurance profiles.**
   It turns refusals into acceptances (an unencrypted or plain-HTTP bucket, PostgreSQL without TLS on loopback, keys retained less than the audit, a key published inside the cache horizon), and under a profile that promises them discovery published that profile with none drawn and no relaxation named.
@@ -25,7 +130,49 @@ is cut.
   The Helm chart refuses `developmentMode` for any unit above `development` at render, where it refused only `regulated`.
   A process in development mode says so once at start, `server.development_mode` at WARN.
 
+- **Peer sessions are served by the Peer API's own listener; `admin.peer_sessions` is removed.**
+  A Host serves membership sessions whenever `peer.addr` is configured, whatever its Operations API (`admin`) is: none, plain TLS on a development loopback, or mutual TLS.
+  The PeerChannel still requires a client certificate and a TLS 1.3 channel binding on its own connection.
+  `admin.peer_sessions` (`PERMGUARD_ADMIN_PEER_SESSIONS`) is refused at start, naming `peer.addr`; discovery's `peer_sessions` says `no_listener` when no Peer API is configured, and nothing else.
+  `peer.addr` written as a host alone, such as `0.0.0.0`, listens on port `5445`.
+
+- **The memberships keep the Management APIs contract.**
+  `GET /host/v1/members` and `MembershipService.ListMembers` are paginated by membership id: `page_size`, 100 when absent and at most 1 000, `page_token`, and `next_page_token` in the answer; `host members list` reads every page, or one with `--page-size` and `--page-token`.
+  `approve`, `reject`, `suspend`, `resume`, `fence`, `record`, `appraise` and `revoke/run`, and each `control` membership a replace or a release ends, answer `answer`, how far the change went (`operation_id`, `state`, `revision`, `tokens_revoked`, `propagation`, `witnessed`), in place of `receipt`.
+
+- **A membership records the Authority Plane it trusts by its issuer alone.**
+  The cluster audience `permguard` is gone from the membership record (CBOR label 2), from `MembershipAuthority` and from the Host's trust: a token names its one destination in `aud`.
+
+- **A principal holds at most its share of a coordinator's peer sessions.**
+  Each principal, the token's (`iss`, `sub`), holds at most 256 open sessions on a Host, every principal together at most 4 096: past its share a session is refused `principal_bound_exceeded`, past the Host's capacity `unavailable`, recorded and counted, the second also in `permguard_host_peer_sessions_saturation_total`.
+
 ### Fixed
+
+- **The Audit and Inventory Planes serve their discovery documents.**
+  `GET /.well-known/server-configuration` on each, and `permguard.audit.v1.AuditPlane` and `permguard.inventory.v1.InventoryPlane` (`GetInfo`, `GetHealth`, `GetServerConfiguration`) over gRPC, answer the Plane, its phase, the identifier its attestation proves, its transports and where its reads are, so the Host's registry links to a document that answers and `permguard discover` reaches both Planes over either transport.
+  They were `404`, and `discover` reported both unreachable.
+
+- **The Platform Plane serves its discovery document, and the Host's registry lists it.**
+  `GET /.well-known/server-configuration` on its listener answers the Plane, its phase, the identifier its attestation proves, its transports (HTTP alone) and where its document is, and `permguard discover` reaches it from the Host's registry or from its own address.
+  It was `404`, and the registry left it out.
+
+- **A ledger a Data Plane serves for the first time is decided at once for a caller whose grant covers it.**
+  The gate remembered for two seconds that a ledger's mirror was not there, so a caller granted on the ledger's tree was refused `forbidden` (gRPC `PERMISSION_DENIED`) right after the ledger was first served; it now remembers only a mirror it found.
+
+- **On `postgresql-s3`, the units of work of one process take a scope in the order they asked for it.**
+  A trail written by many requests at once no longer leaves one waiting behind every later one until `scope_wait` refuses it `unavailable`; under a saturated host one did.
+
+- **The all-in-one image exposes every port it serves.**
+  `EXPOSE` names the Platform, Audit and Inventory Planes' `11443`, `9443` and `10443`, and the Operations and Peer APIs' `5444` and `5445`, beside `5443`, `6443`, `7443` and `8443`.
+
+- **The release benchmark runs on the target flow.**
+  `permguard-bench` starts every Plane, the Platform Plane first, gives the development administrator `zone-manager`, creates the zone, and applies the dataset as the developer through a remote named by the Control Plane's identifier, checked out in the native reference form.
+
+- **A Data Plane joins its Control Plane at start beside a Control Plane of its own Host, and its grants can be read.**
+  A Data Plane of a `dataPlane` list never joined: the Control Plane each entry follows was read from the process's configuration, which names none; it is read from the entry's own, and the Host logs `host.join_state` when a space comes to hold a membership at the Control Plane it follows, or holds none any more.
+  A Data Plane's space on a Host that also runs a Control Plane was refused `membership_conflict`; only a Control Plane's space follows none now, as `control replace` checks too.
+  A session on a member's registration was refused `unavailable`, its `host.session.established` record naming facts the action did not declare; it declares the member's `host_id` and `plane_id`.
+  `membership-manager` and `membership.read` on `plane/data/…` toward a Control Plane are accepted, where the grants of `decisions.ship` and `events.ship` select, and are carried in its tokens; `grants list` and `get` ask `membership.read` on the grant's selector, not on the Host, and `GET /host/v1/members/grants` is no longer admitted as `GET /host/v1/members/{id}`: a literal route wins over a template.
 
 - **A ledger the Data Plane has not mirrored yet is refused `ledger_not_mirrored`, not `ledger_empty`.**
   A ledger a coordinator lists and no round had mirrored, its pulls refused or abandoned, was refused `ledger_empty` ("the ledger has no history yet") while it had history on its coordinator.
@@ -34,7 +181,7 @@ is cut.
 - **A mirror whose checkpoint does not parse is repaired at the next round.**
   A mirror's `refs/main` overwritten with garbage, truncated or emptied kept its ledger refused `ledger_damaged` for good, new commits included: every round failed reading it before it pulled anything.
   The next round now writes it again from the mirror's journal, the state last verified, and goes on from there, so a head below it is still refused as a rollback and another head at its counter as equivocation (`sync.checkpoint_repaired` at WARN).
-  A mirror whose journal holds no state is pulled as one never verified, bound to the authority and the `control.attest` set its membership pins, and stays refused `ledger_damaged` until that pull replaces the file (`sync.checkpoint_unreadable` at WARN).
+  A mirror whose journal holds no state is pulled as one never verified, bound to the authority and the `control.attest` set its task session's first-contact proof presents, and stays refused `ledger_damaged` until that pull replaces the file (`sync.checkpoint_unreadable` at WARN).
   A round that could not repair a damaged mirror, its pull failed or past its deadline, now reports it damaged and names it in the plane's readiness, instead of logging that what it holds is still served, and a checkpoint that does not parse is read as damaged, never as an empty ledger (BUG-0431).
 - **A Windows pull of a ledger holding a file named after a device exits 65, not 64.**
   `clone`, `checkout` and `pull` on Windows refused a ledger that holds a file such as `lpt9.cedar`, applied by a release that still accepted such an alias, with exit `64` (usage), although the command line was right and the operator could not fix it from there.

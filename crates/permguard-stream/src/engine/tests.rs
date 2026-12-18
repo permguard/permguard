@@ -19,6 +19,9 @@ use permguard_host::keys::ring::Policy;
 use super::producer::RESERVE_BYTES;
 use super::*;
 
+/// The space the tests' streams are registered in.
+const SPACE: PlaneId = PlaneId::from_bytes([0x5a; 16]);
+
 /// A record of the tests' streams: text.
 struct Text;
 
@@ -103,7 +106,7 @@ impl Host {
         let attest = Arc::new(
             Ring::open(
                 &volume,
-                DATA_ATTEST,
+                permguard_host::keys::ring::testing::DATA_ATTEST,
                 Suite::Ed25519Sha256V1,
                 policy,
                 Arc::clone(&time),
@@ -134,7 +137,7 @@ impl Host {
 
     fn producer(&self) -> Producer<Text> {
         self.streams()
-            .register_producer(descriptor(), Text)
+            .register_producer(SPACE, descriptor(), Text)
             .expect("registered")
     }
 
@@ -156,9 +159,9 @@ impl Host {
             .key(resource, self.identity.host_id())
             .expect("a key");
         self.root
-            .join("host")
+            .join("spaces")
+            .join(SPACE.to_string())
             .join(STREAMS)
-            .join("data")
             .join("decisions")
             .join("1")
             .join("producer")
@@ -187,7 +190,12 @@ fn descriptor() -> Descriptor {
 }
 
 fn ledger(n: u8) -> Resource {
-    Resource::ledger("data", "zone-a", format!("ledger-{n}"))
+    Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::Application,
+        "zone-a",
+        format!("ledger-{n}"),
+    )
 }
 
 fn records_dir(path: &Path) -> PathBuf {
@@ -236,23 +244,24 @@ fn a_descriptor_is_validated_and_a_protected_change_is_a_new_version() {
 
     let host = Host::new("descriptor");
     host.streams()
-        .register_producer(descriptor(), Text)
+        .register_producer(SPACE, descriptor(), Text)
         .expect("registered");
     let mut changed = descriptor();
     changed.codec_version = 2;
     assert!(matches!(
-        host.streams().register_producer(changed.clone(), Text),
+        host.streams()
+            .register_producer(SPACE, changed.clone(), Text),
         Err(StreamError::Descriptor(_))
     ));
     changed.version = 2;
     host.streams()
-        .register_producer(changed, Text)
+        .register_producer(SPACE, changed, Text)
         .expect("a new version");
     let mut tuned = descriptor();
     tuned.max_record_bytes = 8192;
     tuned.subscription_required = false;
     host.streams()
-        .register_producer(tuned, Text)
+        .register_producer(SPACE, tuned, Text)
         .expect("a limit is no protected field");
 }
 
@@ -263,17 +272,17 @@ fn a_duplicate_identity_or_handler_is_refused() {
     let host = Host::new("duplicate");
     let streams = host.streams();
     streams
-        .register_producer(descriptor(), Text)
+        .register_producer(SPACE, descriptor(), Text)
         .expect("the producer");
     assert!(matches!(
-        streams.register_producer(descriptor(), Text),
+        streams.register_producer(SPACE, descriptor(), Text),
         Err(StreamError::Duplicate(_))
     ));
     streams
-        .register_consumer(descriptor(), Text)
+        .register_consumer(SPACE, descriptor(), Text)
         .expect("the consumer");
     assert!(matches!(
-        streams.register_consumer(descriptor(), Text),
+        streams.register_consumer(SPACE, descriptor(), Text),
         Err(StreamError::Duplicate(_))
     ));
 }
@@ -285,17 +294,35 @@ fn a_stream_key_names_its_four_parts_and_no_path_holds_caller_text() {
     let key = descriptor().key(&ledger(1), [7; 16]).expect("a key");
     assert_eq!(key.plane, "data");
     assert_eq!(key.stream_type, "decisions");
-    assert_eq!(key.resource, "plane/data/zone/zone-a/ledger/ledger-1");
+    assert_eq!(
+        key.resource,
+        "plane/data/tenant/application/profile/native/zone/zone-a/ledger/ledger-1"
+    );
     assert_eq!(key.producer_host_id, [7; 16]);
     assert_eq!(key.resource_component().len(), 64);
     assert!(
         descriptor()
-            .key(&Resource::zone("data", "zone-a"), [7; 16])
+            .key(
+                &Resource::zone(
+                    "data",
+                    permguard_core::identifier::Tenant::Application,
+                    "zone-a"
+                ),
+                [7; 16]
+            )
             .is_err()
     );
     assert!(
         descriptor()
-            .key(&Resource::ledger("control", "zone-a", "l"), [7; 16])
+            .key(
+                &Resource::ledger(
+                    "control",
+                    permguard_core::identifier::Tenant::Application,
+                    "zone-a",
+                    "l"
+                ),
+                [7; 16]
+            )
             .is_err()
     );
     let host = Host::new("key");
@@ -306,7 +333,12 @@ fn a_stream_key_names_its_four_parts_and_no_path_holds_caller_text() {
     assert!(dir.join("STATE").is_file());
     assert!(dir.join("RESERVE").is_file());
     assert!(records_dir(&dir).is_dir());
-    let mut paths = vec![host.root.join("host").join(STREAMS)];
+    let mut paths = vec![
+        host.root
+            .join("spaces")
+            .join(SPACE.to_string())
+            .join(STREAMS),
+    ];
     while let Some(path) = paths.pop() {
         let name = path.to_string_lossy().into_owned();
         assert!(
@@ -321,7 +353,9 @@ fn a_stream_key_names_its_four_parts_and_no_path_holds_caller_text() {
     }
     assert!(
         host.root
-            .join("host/streams/data/decisions/1/DESCRIPTOR")
+            .join("spaces")
+            .join(SPACE.to_string())
+            .join("streams/decisions/1/DESCRIPTOR")
             .is_file()
     );
 }
@@ -509,7 +543,7 @@ fn one_frame_producer(host: &Host, sealing: bool) -> Producer<Text> {
     let producer = host
         .streams()
         .with_segment_bytes(1)
-        .register_producer(descriptor(), Text)
+        .register_producer(SPACE, descriptor(), Text)
         .expect("registered");
     if sealing {
         producer
@@ -1764,10 +1798,10 @@ fn a_producer_appends_and_a_consumer_reads_back_through_typed_handles() {
     let host = Host::new("handles");
     let streams = host.streams();
     let producer = streams
-        .register_producer(descriptor(), Text)
+        .register_producer(SPACE, descriptor(), Text)
         .expect("the producer");
     let consumer = streams
-        .register_consumer(descriptor(), Text)
+        .register_consumer(SPACE, descriptor(), Text)
         .expect("the consumer");
     let receipt = producer.append(&ledger(1), &"a".to_owned()).expect("a");
     let remote = [5; 16];
@@ -1997,7 +2031,7 @@ fn a_record_is_taken_only_in_its_canonical_encoding() {
     let host = Host::new("canonical");
     let producer = host
         .streams()
-        .register_producer(descriptor(), Trimmed)
+        .register_producer(SPACE, descriptor(), Trimmed)
         .expect("registered");
     assert!(matches!(
         producer.append_bytes(&ledger(1), b" a ".to_vec()),
@@ -2663,177 +2697,26 @@ fn a_signer_span_is_appended_with_its_batch_and_never_amended() {
     assert!(Spans::decode(&unordered.encode().expect("encodes")).is_err());
 }
 
-/// WP-5.2, WP-4.5: under a fence, a new key seals nothing until the coordinator journaled the
-/// cutover naming the stream's next sequence; the cutover is listed until confirmed, and only
-/// the cutover the stream waits for is confirmed.
+/// WP-5.2, `req1-iam-community.md` Key registration: under a fence, a key the ring activated
+/// seals the stream's next sequence at once, its span from there: what verifies it at the
+/// coordinator is the space's next registration, not a cutover the coordinator journals.
 #[test]
-fn a_new_key_seals_only_after_its_cutover_is_journaled() {
-    let (host, wall, mono) = manual_host("cutover");
+fn a_new_key_seals_a_fenced_stream_at_once() {
+    let (host, wall, mono) = manual_host("rotation-fenced");
     let producer = host.sealer();
-    let fence = Fence {
-        membership_id: [5; 16],
-        task_id: "decisions".to_owned(),
-        epoch: 1,
-    };
     let run = producer
-        .open_run(&ledger(1), Some(fence))
+        .open_run(&ledger(1), Some(fence(1)))
         .expect("opened")
         .run_id;
     producer.append(&ledger(1), &"a".to_owned()).expect("a");
     sealed(producer.seal(&ledger(1), 10).expect("sealed"));
-    assert!(producer.pending_cutovers().expect("listed").is_empty());
     let rotated = rotate_attest(&host, &wall, &mono);
     producer.append(&ledger(1), &"b".to_owned()).expect("b");
-    let key = descriptor()
-        .key(&ledger(1), host.identity.host_id())
-        .expect("a key");
-    let stream = format!("data/decisions/{}/{}", key.resource_component(), hex(&run));
-    let waiting = Sealing::AwaitingCutover {
-        stream: stream.clone(),
-        from_seq: 2,
-    };
-    assert_eq!(producer.seal(&ledger(1), 10).expect("waits"), waiting);
-    assert_eq!(producer.seal(&ledger(1), 10).expect("waits"), waiting);
-    let pending = producer.pending_cutovers().expect("listed");
-    assert_eq!(
-        pending,
-        vec![Cutover {
-            stream: stream.clone(),
-            membership_id: [5; 16],
-            ring: DATA_ATTEST.to_owned(),
-            kid: rotated.clone(),
-            from_seq: 2,
-            confirmed: false,
-        }]
-    );
-    assert!(producer.confirm_cutover(&stream, "another-key").is_err());
-    assert!(
-        producer
-            .confirm_cutover("data/decisions/x/y", &rotated)
-            .is_err()
-    );
-    assert_eq!(producer.seal(&ledger(1), 10).expect("waits"), waiting);
-    // A fresh handle sees the persisted cutover too.
-    assert_eq!(host.sealer().pending_cutovers().expect("listed"), pending);
-    producer
-        .confirm_cutover(&stream, &rotated)
-        .expect("confirmed");
-    assert!(producer.pending_cutovers().expect("listed").is_empty());
-    let (_, first, _, bytes) = sealed(producer.seal(&ledger(1), 10).expect("sealed"));
-    assert_eq!(first, 2);
-    assert_eq!(
-        batch::SealedBatch::decode(&bytes)
-            .expect("decodes")
-            .kid()
-            .expect("a kid"),
-        rotated
-    );
+    let (sealed_run, first, ..) = sealed(producer.seal(&ledger(1), 10).expect("sealed at once"));
+    assert_eq!((sealed_run, first), (run, 2));
     let spans = producer.spans(&ledger(1)).expect("spans");
-    assert_eq!(
-        spans.signing(&run, 2).map(|span| span.kid.as_str()),
-        Some(rotated.as_str())
-    );
-    assert_eq!(
-        Cutover::decode(&pending[0].encode().expect("encodes")).expect("decodes"),
-        pending[0]
-    );
-}
-
-/// WP-5.2, WP-4.5: the engine names, for a membership and its ring's new key, each stream that
-/// membership fences and that sealed under another key, from its next sequence; a stream of
-/// another membership, unfenced, or sealing nothing yet is not named; a stream on disk is found
-/// by a handle that never opened it; the cutover journaled, the stream seals under the new key.
-#[test]
-fn a_member_sends_its_streams_cutover_from_the_engine() {
-    use permguard_host::composition::StreamCutovers as _;
-    let (host, wall, mono) = manual_host("due");
-    let producer = host.sealer();
-    let fence = |membership: u8| Fence {
-        membership_id: [membership; 16],
-        task_id: "decisions".to_owned(),
-        epoch: 1,
-    };
-    let run = producer
-        .open_run(&ledger(1), Some(fence(5)))
-        .expect("opened")
-        .run_id;
-    producer
-        .open_run(&ledger(2), Some(fence(6)))
-        .expect("opened");
-    producer
-        .open_run(&ledger(4), Some(fence(5)))
-        .expect("opened");
-    for resource in [ledger(1), ledger(2), ledger(3)] {
-        producer.append(&resource, &"a".to_owned()).expect("a");
-        sealed(producer.seal(&resource, 10).expect("sealed"));
-    }
-    producer.append(&ledger(1), &"b".to_owned()).expect("b");
-    producer.append(&ledger(4), &"a".to_owned()).expect("a");
-    let rotated = rotate_attest(&host, &wall, &mono);
-    drop(producer);
-    let fresh = host.sealer();
-    let key = descriptor()
-        .key(&ledger(1), host.identity.host_id())
-        .expect("a key");
-    let stream = format!("data/decisions/{}/{}", key.resource_component(), hex(&run));
-    assert_eq!(
-        permguard_host::composition::StreamCutovers::due(&fresh, &[5; 16], DATA_ATTEST, &rotated)
-            .expect("due"),
-        vec![(stream.clone(), 2)]
-    );
-    assert_eq!(
-        permguard_host::composition::StreamCutovers::due(
-            &fresh,
-            &[5; 16],
-            HOST_OPERATIONS,
-            &rotated
-        )
-        .expect("due"),
-        Vec::new(),
-        "another ring"
-    );
-    // Asked again, the same cutover.
-    assert_eq!(
-        permguard_host::composition::StreamCutovers::due(&fresh, &[5; 16], DATA_ATTEST, &rotated)
-            .expect("due"),
-        vec![(stream.clone(), 2)]
-    );
-    assert_eq!(
-        fresh.seal(&ledger(1), 10).expect("waits"),
-        Sealing::AwaitingCutover {
-            stream: stream.clone(),
-            from_seq: 2
-        }
-    );
-    // Another plane's streams are not this producer's to confirm.
-    fresh
-        .journaled(
-            DATA_ATTEST,
-            &rotated,
-            &[("control/decisions/x/y".to_owned(), 1)],
-        )
-        .expect("ignored");
-    fresh
-        .journaled(DATA_ATTEST, &rotated, &[(stream.clone(), 2)])
-        .expect("confirmed");
-    let (_, first, ..) = sealed(fresh.seal(&ledger(1), 10).expect("sealed"));
-    assert_eq!(first, 2);
-    // Confirmed and sealed under the new key: named again only as journaled.
-    assert_eq!(
-        permguard_host::composition::StreamCutovers::due(&fresh, &[5; 16], DATA_ATTEST, &rotated)
-            .expect("due"),
-        vec![(stream, 2)]
-    );
-    assert!(
-        fresh
-            .journaled(
-                DATA_ATTEST,
-                &rotated,
-                &[("data/decisions/x/y".to_owned(), 1)]
-            )
-            .is_err(),
-        "a stream this Host does not hold"
-    );
+    let span = spans.signing(&run, 2).expect("a span");
+    assert_eq!((span.from_seq, span.kid.as_str()), (2, rotated.as_str()));
 }
 
 /// WP-5.2, after the review: a crash between a batch signed by a new key and its span leaves the
@@ -3078,48 +2961,11 @@ fn a_batch_past_its_bound_or_signed_by_another_key_is_refused() {
     ));
 }
 
-/// WP-5.2, after the mutants: a cutover journaled for one run does not let the new key seal the
-/// next run, which waits for its own; a batch file sealing past the run's records is corruption;
-/// a forked stream seals nothing.
+/// WP-5.2, after the mutants: a batch file sealing past the run's records is corruption; a
+/// forked stream seals nothing.
 #[test]
-fn a_cutover_names_its_run_and_a_batch_its_records() {
-    let (host, wall, mono) = manual_host("cutover-run");
-    let producer = host.sealer();
-    let fence = Fence {
-        membership_id: [5; 16],
-        task_id: "decisions".to_owned(),
-        epoch: 1,
-    };
-    let run = producer
-        .open_run(&ledger(1), Some(fence.clone()))
-        .expect("opened")
-        .run_id;
-    producer.append(&ledger(1), &"a".to_owned()).expect("a");
-    sealed(producer.seal(&ledger(1), 10).expect("sealed"));
-    let rotated = rotate_attest(&host, &wall, &mono);
-    let first = producer.due_cutovers(&[5; 16], &rotated).expect("due");
-    assert_eq!(first.len(), 1);
-    producer
-        .confirm_cutover(&first[0].0, &rotated)
-        .expect("confirmed");
-    let next = producer
-        .rollover(&ledger(1), Some(fence))
-        .expect("rolled over")
-        .run_id;
-    assert_ne!(next, run);
-    producer.append(&ledger(1), &"b".to_owned()).expect("b");
-    let key = descriptor()
-        .key(&ledger(1), host.identity.host_id())
-        .expect("a key");
-    assert_eq!(
-        producer.seal(&ledger(1), 10).expect("waits"),
-        Sealing::AwaitingCutover {
-            stream: format!("data/decisions/{}/{}", key.resource_component(), hex(&next)),
-            from_seq: 1
-        }
-    );
+fn a_batch_past_its_runs_records_is_corruption_and_a_forked_stream_seals_nothing() {
     // A batch file sealing past the run's records.
-    drop(producer);
     let other = Host::new("past-records");
     let producer = other.sealer();
     producer.append(&ledger(1), &"a".to_owned()).expect("a");
@@ -3216,7 +3062,7 @@ fn spans_and_stream_directories_are_checked() {
     )
     .expect("moved");
     assert!(matches!(
-        moved.sealer().pending_cutovers(),
+        super::reads::Inspect::view(&moved.sealer()),
         Err(StreamError::Corruption(_))
     ));
 }
@@ -3236,16 +3082,38 @@ fn fence(epoch: u64) -> Fence {
     }
 }
 
-/// The member's `data.attest` pin, as the coordinator's manifest holds it.
-fn pin_of(host: &Host) -> permguard_host::membership::record::RingPin {
-    let statement = host.attest.statement().expect("a statement");
-    permguard_host::membership::record::RingPin {
-        owner: permguard_host::membership::record::Role::Member,
-        ring: DATA_ATTEST.to_owned(),
-        epoch: statement.epoch,
-        key_set_digest: statement.key_set_digest,
-        binding: statement.binding.expect("a binding"),
-        retiring: false,
+/// The keys of the member's `data.attest` set as it stands, as its registration at the
+/// coordinator registers them.
+fn keys_of(host: &Host) -> Vec<Vec<u8>> {
+    permguard_host::membership::statement_of(&host.attest)
+        .expect("a statement")
+        .keys
+        .iter()
+        .filter_map(|text| serde_json::from_str::<permguard_core::keys::Jwk>(text).ok())
+        .filter_map(|jwk| permguard_host::keys::bundle::public_of(&jwk))
+        .map(|(_, public)| public)
+        .collect()
+}
+
+/// The keys the members registered at the coordinator, as a test fixes them: `keys` for every
+/// space.
+struct Registered(Vec<Vec<u8>>);
+
+impl permguard_host::composition::MemberKeys for Registered {
+    fn check(&self, _plane_id: &[u8; 16], _purpose: &str, public: &[u8]) -> Result<(), String> {
+        if self.0.iter().any(|key| key.as_slice() == public) {
+            Ok(())
+        } else {
+            Err("not registered".to_owned())
+        }
+    }
+
+    fn identity(&self, _host_id: &[u8; 16]) -> Result<permguard_host::identity::Verified, String> {
+        Err("no Host enrolled".to_owned())
+    }
+
+    fn keys(&self, _plane_id: &[u8; 16], _purpose: &str) -> Result<Vec<Vec<u8>>, String> {
+        Ok(self.0.clone())
     }
 }
 
@@ -3272,7 +3140,7 @@ thread_local! {
 fn consumer_on(host: &Host) -> Consumer<Text> {
     let consumer = host
         .streams()
-        .register_consumer(descriptor(), Text)
+        .register_consumer(SPACE, descriptor(), Text)
         .expect("registered");
     if REOPENING.with(std::cell::Cell::get) {
         consumer.reopening()
@@ -3281,13 +3149,13 @@ fn consumer_on(host: &Host) -> Consumer<Text> {
     }
 }
 
-/// Ships `body` from `member` at epoch 1 of the test membership, the member's pin current.
+/// Ships `body` from `member` at epoch 1 of the test membership, the member's keys registered.
 fn ingest(
     consumer: &Consumer<Text>,
     member: &Host,
     body: &[u8],
 ) -> Result<(Answer, Option<Forked>), StreamError> {
-    ingest_at(consumer, member, body, 1, vec![pin_of(member)])
+    ingest_at(consumer, member, body, 1, keys_of(member))
 }
 
 fn ingest_at(
@@ -3295,9 +3163,9 @@ fn ingest_at(
     member: &Host,
     body: &[u8],
     epoch: u64,
-    pins: Vec<permguard_host::membership::record::RingPin>,
+    keys: Vec<Vec<u8>>,
 ) -> Result<(Answer, Option<Forked>), StreamError> {
-    let pinned = move |_: &str, _: u64| pins.clone();
+    let registered = move |public: &[u8]| keys.iter().any(|key| key.as_slice() == public);
     let resource = ledger(1).to_string();
     consumer.ingest(
         &Shipping {
@@ -3305,7 +3173,7 @@ fn ingest_at(
             epoch,
             member: member.identity.host_id(),
             resource: &resource,
-            pins: &pinned,
+            registered: &registered,
         },
         body,
     )
@@ -3418,13 +3286,13 @@ fn consumer_run_dir(host: &Host, member: &Host, run: &[u8; 16]) -> PathBuf {
         .key(&ledger(1), member.identity.host_id())
         .expect("a key");
     host.root
-        .join("host")
+        .join("spaces")
+        .join(SPACE.to_string())
         .join(STREAMS)
-        .join("data")
         .join("decisions")
         .join("1")
         .join("consumer")
-        .join(key.resource_component())
+        .join(key.consumer_component())
         .join(hex(&member.identity.host_id()))
         .join(hex(run))
 }
@@ -3836,9 +3704,10 @@ fn a_range_below_the_oldest_retained_is_gone() {
     );
 }
 
-/// WP-5.3: a batch whose statement is not the member's pin, whose key is outside the pinned set,
-/// whose signature, membership, producer or resource is not the task's, or whose epoch is above
-/// the lease's, is `unverifiable`; below it, `closed`; nothing of any is kept.
+/// WP-5.3: a batch signed by a key the member's space did not register at the coordinator, or
+/// whose statement does not hold its key, whose signature, membership, producer or resource is not
+/// the task's, or whose epoch is above the lease's, is `unverifiable`; below it, `closed`; nothing
+/// of any is kept.
 #[test]
 fn an_unverifiable_batch_stores_nothing() {
     let host = Host::new("ingest-unverifiable");
@@ -3847,27 +3716,19 @@ fn an_unverifiable_batch_stores_nothing() {
     let body = ship_of(&host, &batches[0]);
     let outcome =
         |answer: Result<(Answer, Option<Forked>), StreamError>| answer.expect("answered").0.outcome;
-    // No pin, or the pin of another epoch.
+    // No key registered, or only another key.
     assert_eq!(
         outcome(ingest_at(&consumer, &host, &body, 1, Vec::new())),
         Outcome::Unverifiable
     );
-    let mut stale = pin_of(&host);
-    stale.epoch += 1;
     assert_eq!(
-        outcome(ingest_at(&consumer, &host, &body, 1, vec![stale])),
-        Outcome::Unverifiable
-    );
-    let mut digest = pin_of(&host);
-    digest.key_set_digest = [9; 32];
-    assert_eq!(
-        outcome(ingest_at(&consumer, &host, &body, 1, vec![digest])),
+        outcome(ingest_at(&consumer, &host, &body, 1, vec![vec![9; 32]])),
         Outcome::Unverifiable
     );
     // Another member's statement, or a member shipping another's batch.
     let other = Host::new("ingest-other-member");
     assert_eq!(
-        outcome(ingest_at(&consumer, &other, &body, 1, vec![pin_of(&other)])),
+        outcome(ingest_at(&consumer, &other, &body, 1, keys_of(&other))),
         Outcome::Unverifiable
     );
     let foreign = Ship {
@@ -3880,13 +3741,7 @@ fn an_unverifiable_batch_stores_nothing() {
     .encode()
     .expect("encodes");
     assert_eq!(
-        outcome(ingest_at(
-            &consumer,
-            &host,
-            &foreign,
-            1,
-            vec![pin_of(&host)]
-        )),
+        outcome(ingest_at(&consumer, &host, &foreign, 1, keys_of(&host))),
         Outcome::Unverifiable
     );
     // A changed signature.
@@ -3925,14 +3780,14 @@ fn an_unverifiable_batch_stores_nothing() {
         }
     };
     let resource = ledger(2).to_string();
-    let pins = vec![pin_of(&host)];
-    let pinned = move |_: &str, _: u64| pins.clone();
+    let keys = keys_of(&host);
+    let registered = move |public: &[u8]| keys.iter().any(|key| key.as_slice() == public);
     let shipping = Shipping {
         membership_id: MEMBERSHIP,
         epoch: 1,
         member: host.identity.host_id(),
         resource: &resource,
-        pins: &pinned,
+        registered: &registered,
     };
     assert_eq!(
         consumer
@@ -3944,7 +3799,7 @@ fn an_unverifiable_batch_stores_nothing() {
     );
     // Another resource than the task's.
     let shipping = Shipping {
-        resource: "plane/data/zone/zone-a/ledger/ledger-9",
+        resource: "plane/data/tenant/application/profile/native/zone/zone-a/ledger/ledger-9",
         ..shipping
     };
     assert_eq!(
@@ -3963,7 +3818,7 @@ fn an_unverifiable_batch_stores_nothing() {
             &host,
             &ship_of(&host, &ahead),
             2,
-            vec![pin_of(&host)]
+            keys_of(&host)
         )),
         Outcome::Unverifiable
     );
@@ -3993,7 +3848,7 @@ fn each_check_refuses_in_the_documented_order() {
     tampered.records.swap(0, 1);
     let tampered = ship_of(&host, &tampered.encode().expect("encodes"));
     assert_eq!(
-        ingest_at(&consumer, &host, &tampered, 2, vec![pin_of(&host)])
+        ingest_at(&consumer, &host, &tampered, 2, keys_of(&host))
             .expect("answered")
             .0
             .outcome,
@@ -4006,7 +3861,7 @@ fn each_check_refuses_in_the_documented_order() {
             &host,
             &ship_of(&host, &batches[1]),
             0,
-            vec![pin_of(&host)]
+            keys_of(&host)
         )
         .expect("answered")
         .0
@@ -4111,29 +3966,31 @@ fn the_answers_carry_the_stable_codes() {
     );
 }
 
-/// C15: a coordinator takes evidence only of zones it created: a batch of a zone its catalog
-/// neither holds nor keeps the tombstone of is answered `gone` and nothing of it is kept; one of
-/// a zone it created is taken (iteration 05, WP-37.3).
+/// SEC-024, SEC-038: a batch the receiving Plane refuses on receipt, `ledger_not_held` for a zone
+/// or a ledger it does not hold or a tenant fenced `deleting`, `tenant_fenced` under `suspended`,
+/// is refused with that code and nothing of it is kept; one it takes is kept (Tenants on the
+/// volume, Filed on receipt).
 #[test]
-fn a_batch_of_a_zone_the_coordinator_never_created_is_gone() {
+fn sec_024_a_batch_the_receiving_plane_does_not_hold_is_refused_and_kept_nowhere() {
     use permguard_host::membership::task::{TaskContext, TaskHandler as _};
-    struct Zones(bool);
-    impl super::ingest::KnownZones for Zones {
-        fn created(&self, zone_id: &str) -> Result<bool, String> {
-            assert_eq!(zone_id, "zone-a", "the lease's zone is asked");
-            Ok(self.0)
-        }
-    }
-    struct Pinned(permguard_host::membership::record::RingPin);
-    impl super::ingest::StreamPins for Pinned {
-        fn verifying_pins(
+    struct Answering(Option<&'static str>);
+    impl permguard_host::composition::RunReceipt for Answering {
+        fn receives(
             &self,
-            _: &[u8; 16],
-            _: &str,
-            _: &str,
-            _: u64,
-        ) -> Vec<permguard_host::membership::record::RingPin> {
-            vec![self.0.clone()]
+            resource: &permguard_core::authz::Resource,
+        ) -> Result<(), permguard_host::session::Refusal> {
+            assert_eq!(
+                resource.to_string(),
+                ledger(1).to_string(),
+                "the lease's resource"
+            );
+            match self.0 {
+                None => Ok(()),
+                Some(code) => Err(permguard_host::session::Refusal {
+                    code,
+                    reason: "refused".to_owned(),
+                }),
+            }
         }
     }
     let host = Host::new("ingest-unknown-zone");
@@ -4147,6 +4004,7 @@ fn a_batch_of_a_zone_the_coordinator_never_created_is_gone() {
         epoch: 1,
         resource: ledger(1).to_string(),
         member: host.identity.host_id(),
+        member_plane_id: [0x5a; 16],
         request_id: "r".to_owned(),
         limits: permguard_host::membership::record::Limits {
             max_body_bytes: 1 << 20,
@@ -4158,25 +4016,33 @@ fn a_batch_of_a_zone_the_coordinator_never_created_is_gone() {
         channel_binding: [0; 32],
     };
     let consumer = Arc::new(consumer_on(&host));
-    let answered = |created: bool| {
-        let handler = super::ingest::Ingest {
-            zones: Some(Arc::new(Zones(created)) as Arc<dyn super::ingest::KnownZones>),
-            consumer: Arc::clone(&consumer),
-            pins: Arc::new(Pinned(pin_of(&host))),
-        };
-        Answer::decode(
-            &handler
-                .handle(&context, &ship_of(&host, &batches[0]))
-                .expect("answered"),
-        )
-        .expect("decodes")
+    let handler = |refused: Option<&'static str>| super::ingest::Ingest {
+        receipt: Some(
+            Arc::new(Answering(refused)) as Arc<dyn permguard_host::composition::RunReceipt>
+        ),
+        consumer: Arc::clone(&consumer),
+        keys: Arc::new(Registered(keys_of(&host))),
     };
-    assert_eq!(answered(false), Answer::of(Outcome::Gone, 0));
-    assert!(
-        !consumer_run_dir(&host, &host, &run).exists(),
-        "nothing of a batch answered gone is kept"
-    );
-    assert_eq!(answered(true), Answer::of(Outcome::Ok, 2));
+    for code in [
+        permguard_core::codes::stream::LEDGER_NOT_HELD,
+        permguard_core::codes::iam::TENANT_FENCED,
+    ] {
+        let refusal = handler(Some(code))
+            .handle(&context, &ship_of(&host, &batches[0]))
+            .expect_err("refused on receipt");
+        assert_eq!(refusal.code, code);
+        assert!(
+            !consumer_run_dir(&host, &host, &run).exists(),
+            "nothing of a batch refused {code} is kept"
+        );
+    }
+    let answer = Answer::decode(
+        &handler(None)
+            .handle(&context, &ship_of(&host, &batches[0]))
+            .expect("answered"),
+    )
+    .expect("decodes");
+    assert_eq!(answer, Answer::of(Outcome::Ok, 2));
 }
 
 /// BUG-0399: a coordinator refuses `batch_rejected` a batch carrying more records than the
@@ -4184,18 +4050,6 @@ fn a_batch_of_a_zone_the_coordinator_never_created_is_gone() {
 #[test]
 fn a_batch_over_the_tasks_signed_record_bound_is_refused() {
     use permguard_host::membership::task::{TaskContext, TaskHandler as _};
-    struct Pinned(permguard_host::membership::record::RingPin);
-    impl super::ingest::StreamPins for Pinned {
-        fn verifying_pins(
-            &self,
-            _: &[u8; 16],
-            _: &str,
-            _: &str,
-            _: u64,
-        ) -> Vec<permguard_host::membership::record::RingPin> {
-            vec![self.0.clone()]
-        }
-    }
     let host = Host::new("ingest-record-bound");
     let (_producer, run, batches) = shipped(&host, 2, 2);
     let context = |max_batch_records| TaskContext {
@@ -4207,6 +4061,7 @@ fn a_batch_over_the_tasks_signed_record_bound_is_refused() {
         epoch: 1,
         resource: ledger(1).to_string(),
         member: host.identity.host_id(),
+        member_plane_id: [0x5a; 16],
         request_id: "r".to_owned(),
         limits: permguard_host::membership::record::Limits {
             max_body_bytes: 1 << 20,
@@ -4219,9 +4074,9 @@ fn a_batch_over_the_tasks_signed_record_bound_is_refused() {
     };
     let consumer = Arc::new(consumer_on(&host));
     let handler = super::ingest::Ingest {
-        zones: None,
+        receipt: None,
         consumer: Arc::clone(&consumer),
-        pins: Arc::new(Pinned(pin_of(&host))),
+        keys: Arc::new(Registered(keys_of(&host))),
     };
     let body = ship_of(&host, &batches[0]);
     let refused = handler
@@ -4264,28 +4119,12 @@ fn the_handler_reports_a_fork_and_defers_a_store_failure() {
             Ok(())
         }
     }
-    struct Pinned(permguard_host::membership::record::RingPin);
-    impl super::ingest::StreamPins for Pinned {
-        fn verifying_pins(
-            &self,
-            membership_id: &[u8; 16],
-            _: &str,
-            _: &str,
-            _: u64,
-        ) -> Vec<permguard_host::membership::record::RingPin> {
-            if *membership_id == MEMBERSHIP {
-                vec![self.0.clone()]
-            } else {
-                Vec::new()
-            }
-        }
-    }
     let host = Host::new("ingest-handler");
     let (_producer, run, batches) = shipped(&host, 4, 2);
     let handler = super::ingest::Ingest {
-        zones: None,
+        receipt: None,
         consumer: Arc::new(consumer_on(&host)),
-        pins: Arc::new(Pinned(pin_of(&host))),
+        keys: Arc::new(Registered(keys_of(&host))),
     };
     let context = TaskContext {
         selector: permguard_core::authz::Selector::under(permguard_core::authz::Resource::host()),
@@ -4296,6 +4135,7 @@ fn the_handler_reports_a_fork_and_defers_a_store_failure() {
         epoch: 1,
         resource: ledger(1).to_string(),
         member: host.identity.host_id(),
+        member_plane_id: [0x5a; 16],
         request_id: "r".to_owned(),
         limits: permguard_host::membership::record::Limits {
             max_body_bytes: 1 << 20,
@@ -4360,12 +4200,13 @@ fn the_handler_reports_a_fork_and_defers_a_store_failure() {
     );
 }
 
-/// WP-5.3, after the review: a run opened under an earlier epoch of the membership ships after
-/// a re-pin moved the lease's on: its batches under the replaced key verify against the retiring
-/// pin, those under the new key against the current one, each with its span.
+/// WP-5.3, `req1-iam-community.md` Key registration ("Key rotation: the next registration in the
+/// chain"): a run opened under an earlier epoch of the membership ships on after a rotation: its
+/// batches under the replaced key verify as that key's registration registered it, those under
+/// the new key as the next registration does, each with its span.
 #[test]
-fn a_run_ships_on_after_a_repin_under_both_pins() {
-    let (host, wall, mono) = manual_host("ingest-repin");
+fn a_run_ships_on_after_a_rotation_under_both_registered_keys() {
+    let (host, wall, mono) = manual_host("ingest-rotation");
     let consumer = consumer_on(&host);
     let producer = host.sealer();
     let run = producer
@@ -4377,7 +4218,7 @@ fn a_run_ships_on_after_a_repin_under_both_pins() {
             .append(&ledger(1), &format!("r{n}"))
             .expect("appended");
     }
-    let old_pin = pin_of(&host);
+    let old_keys = keys_of(&host);
     let old_statement = ship_of(&host, b"");
     let (.., first) = sealed(producer.seal(&ledger(1), 2).expect("sealed"));
     let (.., second) = sealed(producer.seal(&ledger(1), 2).expect("sealed"));
@@ -4385,54 +4226,32 @@ fn a_run_ships_on_after_a_repin_under_both_pins() {
     producer
         .append(&ledger(1), &"r4".to_owned())
         .expect("appended");
-    let new_pin = pin_of(&host);
-    assert_ne!(old_pin, new_pin);
-    let retiring = permguard_host::membership::record::RingPin {
-        retiring: true,
-        ..old_pin
-    };
+    // The next registration's keys, beside the ones the replaced registration registered.
+    let mut keys = keys_of(&host);
+    assert_ne!(keys, old_keys);
+    keys.extend(old_keys.iter().cloned());
     let with_old = |batch: &[u8]| {
         let mut ship = Ship::decode(&old_statement).expect("decodes");
         ship.batch = batch.to_vec();
         ship.encode().expect("encodes")
     };
     // The lease is at epoch 2 now; the run's fence is epoch 1.
-    let pins = vec![new_pin.clone(), retiring.clone()];
     assert_eq!(
-        ingest_at(&consumer, &host, &with_old(&first), 2, pins.clone())
+        ingest_at(&consumer, &host, &with_old(&first), 2, keys.clone())
             .expect("ok")
             .0,
         Answer::of(Outcome::Ok, 2)
     );
     assert_eq!(
-        ingest_at(&consumer, &host, &with_old(&second), 2, pins.clone())
+        ingest_at(&consumer, &host, &with_old(&second), 2, keys.clone())
             .expect("ok")
             .0,
         Answer::of(Outcome::Ok, 4)
     );
-    // The new key's batch, after its cutover, under the current pin and statement.
-    let stream = {
-        let key = descriptor()
-            .key(&ledger(1), host.identity.host_id())
-            .expect("a key");
-        format!("data/decisions/{}/{}", key.resource_component(), hex(&run))
-    };
-    let rotated = {
-        use permguard_core::keys::Sign as _;
-        host.attest
-            .active_key_id()
-            .expect("a key")
-            .as_str()
-            .to_owned()
-    };
-    let due = producer.due_cutovers(&MEMBERSHIP, &rotated).expect("due");
-    assert_eq!(due, vec![(stream.clone(), 5)]);
-    producer
-        .confirm_cutover(&stream, &rotated)
-        .expect("confirmed");
+    // The new key's batch, sealed at once, under the next registration's key.
     let (.., third) = sealed(producer.seal(&ledger(1), 2).expect("sealed"));
     assert_eq!(
-        ingest_at(&consumer, &host, &ship_of(&host, &third), 2, pins.clone())
+        ingest_at(&consumer, &host, &ship_of(&host, &third), 2, keys.clone())
             .expect("ok")
             .0,
         Answer::of(Outcome::Ok, 5)
@@ -4452,7 +4271,7 @@ fn a_run_ships_on_after_a_repin_under_both_pins() {
     // decided before any file of it is written.
     let conflicting = forge(&host, run, 3, record_digest_of("r1"), &["r2", "r3"], 1);
     let (answer, forked) =
-        ingest_at(&consumer, &host, &ship_of(&host, &conflicting), 2, pins).expect("fork");
+        ingest_at(&consumer, &host, &ship_of(&host, &conflicting), 2, keys).expect("fork");
     assert_eq!(answer.outcome, Outcome::Fork);
     assert_eq!(forked.map(|forked| forked.at_seq), Some(3));
     assert_eq!(
@@ -4478,9 +4297,9 @@ fn a_consumer_journal_of_a_later_claim_is_refused() {
                 permguard_host::storage::Dir::open(
                     &host
                         .root
-                        .join("host")
+                        .join("spaces")
+                        .join(SPACE.to_string())
                         .join(STREAMS)
-                        .join("data")
                         .join("decisions")
                         .join("1")
                         .join("consumer"),
@@ -4496,9 +4315,9 @@ fn a_consumer_journal_of_a_later_claim_is_refused() {
     };
     std::fs::create_dir_all(
         host.root
-            .join("host")
+            .join("spaces")
+            .join(SPACE.to_string())
             .join(STREAMS)
-            .join("data")
             .join("decisions")
             .join("1")
             .join("consumer"),
@@ -4528,12 +4347,11 @@ fn a_consumer_journal_of_a_later_claim_is_refused() {
 }
 
 /// WP-5.3, after the mutants: a batch of another descriptor version, of a record the codec does
-/// not read, signed under another of the member's rings with that ring's statement and pin, or
-/// presented with a statement whose binding is not the pinned one, is `unverifiable`; below the
-/// oldest retained sequence no chain is compared; a span conflict over a range with no batch file
-/// yet is still a fork.
+/// not read, or signed under another of the member's rings with that ring's statement and keys, is
+/// `unverifiable`; below the oldest retained sequence no chain is compared; a span conflict over a
+/// range with no batch file yet is still a fork.
 #[test]
-fn the_ingest_refuses_what_its_task_does_not_pin() {
+fn the_ingest_refuses_what_its_task_is_not_signed_with() {
     let (host, wall, mono) = manual_host("ingest-mutants");
     let consumer = consumer_on(&host);
     let producer = host.sealer();
@@ -4542,8 +4360,8 @@ fn the_ingest_refuses_what_its_task_does_not_pin() {
         .expect("opened")
         .run_id;
     let genesis = batch::GENESIS_HEAD.to_owned();
-    let outcome = |body: &[u8], pins: Vec<permguard_host::membership::record::RingPin>| {
-        ingest_at(&consumer, &host, body, 1, pins)
+    let outcome = |body: &[u8], keys: Vec<Vec<u8>>| {
+        ingest_at(&consumer, &host, body, 1, keys)
             .expect("answered")
             .0
             .outcome
@@ -4559,7 +4377,7 @@ fn the_ingest_refuses_what_its_task_does_not_pin() {
         |envelope| envelope.descriptor_version = 2,
     );
     assert_eq!(
-        outcome(&ship_of(&host, &version), vec![pin_of(&host)]),
+        outcome(&ship_of(&host, &version), keys_of(&host)),
         Outcome::Unverifiable
     );
     let unreadable = forge_with(
@@ -4573,10 +4391,10 @@ fn the_ingest_refuses_what_its_task_does_not_pin() {
         |_| {},
     );
     assert_eq!(
-        outcome(&ship_of(&host, &unreadable), vec![pin_of(&host)]),
+        outcome(&ship_of(&host, &unreadable), keys_of(&host)),
         Outcome::Unverifiable
     );
-    // Signed under `host.operations`, with that ring's own statement and pin.
+    // Signed under `host.operations`, with that ring's own statement and keys.
     let operations = forge_with(
         host.operations.as_ref(),
         &host,
@@ -4587,15 +4405,15 @@ fn the_ingest_refuses_what_its_task_does_not_pin() {
         1,
         |_| {},
     );
-    let statement = host.operations.statement().expect("a statement");
-    let operations_pin = permguard_host::membership::record::RingPin {
-        owner: permguard_host::membership::record::Role::Member,
-        ring: HOST_OPERATIONS.to_owned(),
-        epoch: statement.epoch,
-        key_set_digest: statement.key_set_digest,
-        binding: statement.binding.expect("a binding"),
-        retiring: false,
-    };
+    let operations_statement =
+        permguard_host::membership::statement_of(&host.operations).expect("a statement");
+    let operations_keys = operations_statement
+        .keys
+        .iter()
+        .filter_map(|text| serde_json::from_str::<permguard_core::keys::Jwk>(text).ok())
+        .filter_map(|jwk| permguard_host::keys::bundle::public_of(&jwk))
+        .map(|(_, public)| public)
+        .collect();
     let body = Ship {
         batch: operations,
         statement: permguard_host::membership::statement_of(&host.operations)
@@ -4605,24 +4423,14 @@ fn the_ingest_refuses_what_its_task_does_not_pin() {
     }
     .encode()
     .expect("encodes");
-    assert_eq!(outcome(&body, vec![operations_pin]), Outcome::Unverifiable);
-    // A statement of the pinned keys under another binding.
+    assert_eq!(outcome(&body, operations_keys), Outcome::Unverifiable);
     producer.append(&ledger(1), &"r0".to_owned()).expect("r0");
     producer.append(&ledger(1), &"r1".to_owned()).expect("r1");
     let (.., first) = sealed(producer.seal(&ledger(1), 2).expect("sealed"));
-    let mut rebound = permguard_host::membership::statement_of(&host.attest).expect("a statement");
-    rebound.binding.push(0);
-    let body = Ship {
-        batch: first.clone(),
-        statement: rebound.encode().expect("encodes"),
-    }
-    .encode()
-    .expect("encodes");
-    let mut pin = pin_of(&host);
-    pin.binding = rebound.binding.clone();
-    pin.binding.pop();
-    assert_eq!(outcome(&body, vec![pin.clone()]), Outcome::Unverifiable);
-    assert_eq!(outcome(&ship_of(&host, &first), vec![pin]), Outcome::Ok);
+    assert_eq!(
+        outcome(&ship_of(&host, &first), keys_of(&host)),
+        Outcome::Ok
+    );
     // A span conflict over a range with no batch file yet: the new key over the old key's.
     for n in 2..4 {
         producer
@@ -4631,17 +4439,17 @@ fn the_ingest_refuses_what_its_task_does_not_pin() {
     }
     let (.., second) = sealed(producer.seal(&ledger(1), 2).expect("sealed"));
     assert_eq!(
-        outcome(&ship_of(&host, &second), vec![pin_of(&host)]),
+        outcome(&ship_of(&host, &second), keys_of(&host)),
         Outcome::Ok
     );
-    let old_pin = pin_of(&host);
+    let mut keys = keys_of(&host);
     rotate_attest(&host, &wall, &mono);
-    let pins = vec![pin_of(&host), old_pin];
+    keys.extend(keys_of(&host));
     // The new key from 5, then over 3 alone, which the old key's span covers.
     let late = forge(&host, run, 5, record_digest_of("r3"), &["r4"], 1);
-    assert_eq!(outcome(&ship_of(&host, &late), pins.clone()), Outcome::Ok);
+    assert_eq!(outcome(&ship_of(&host, &late), keys.clone()), Outcome::Ok);
     let conflicting = forge(&host, run, 3, record_digest_of("r1"), &["r2"], 1);
-    assert_eq!(outcome(&ship_of(&host, &conflicting), pins), Outcome::Fork);
+    assert_eq!(outcome(&ship_of(&host, &conflicting), keys), Outcome::Fork);
     assert!(
         !consumer_run_dir(&host, &host, &run)
             .join("batches")
@@ -4701,14 +4509,14 @@ fn subscribed(task_id: &str, required: bool, epoch: u64) -> Subscribed<'_> {
     }
 }
 
-/// Ships `subscription`'s due batches of `ledger(1)` into `consumer` as a coordinator would, its
-/// pins `pins` at the lease's `epoch`: answers the outcomes, in order.
+/// Ships `subscription`'s due batches of `ledger(1)` into `consumer` as a coordinator would, the
+/// member's registered keys `keys`, at the lease's `epoch`: answers the outcomes, in order.
 fn pump(
     producer: &Producer<Text>,
     consumer: &Consumer<Text>,
     member: &Host,
     subscription: &Subscribed<'_>,
-    pins: Vec<permguard_host::membership::record::RingPin>,
+    keys: Vec<Vec<u8>>,
     epoch: u64,
 ) -> Vec<Outcome> {
     let mut outcomes = Vec::new();
@@ -4722,7 +4530,7 @@ fn pump(
         .expect("next")
     {
         let (answer, _) =
-            ingest_at(consumer, member, &shipment.body, epoch, pins.clone()).expect("ingested");
+            ingest_at(consumer, member, &shipment.body, epoch, keys.clone()).expect("ingested");
         outcomes.push(answer.outcome);
         if !producer
             .answered(
@@ -4769,7 +4577,7 @@ fn each_subscription_keeps_its_own_ack_and_truncate_safe_is_the_least_required()
     producer.due(&optional).expect("due");
     // The first ships everything; the second and the optional nothing yet.
     assert!(
-        pump(&producer, &consumer, &host, &first, vec![pin_of(&host)], 1)
+        pump(&producer, &consumer, &host, &first, keys_of(&host), 1)
             .iter()
             .all(|outcome| *outcome == Outcome::Ok)
     );
@@ -4802,7 +4610,7 @@ fn each_subscription_keeps_its_own_ack_and_truncate_safe_is_the_least_required()
         "nothing is deleted beyond truncate_safe"
     );
     // The second catches up: everything is acknowledged by every required one.
-    assert!(!pump(&producer, &consumer, &host, &second, vec![pin_of(&host)], 1).is_empty());
+    assert!(!pump(&producer, &consumer, &host, &second, keys_of(&host), 1).is_empty());
     assert_eq!(
         producer.truncate_safe(&ledger(1), &run).expect("safe"),
         Some(4)
@@ -4833,7 +4641,7 @@ fn each_subscription_keeps_its_own_ack_and_truncate_safe_is_the_least_required()
         .append(&ledger(1), &"r4".to_owned())
         .expect("appended");
     assert_eq!(
-        pump(&producer, &consumer, &host, &first, vec![pin_of(&host)], 1),
+        pump(&producer, &consumer, &host, &first, keys_of(&host), 1),
         vec![Outcome::Ok]
     );
     assert_eq!(ack("decisions"), 5);
@@ -4849,14 +4657,7 @@ fn a_silent_required_subscription_still_blocks_until_its_task_leaves_the_manifes
     let shipping = subscribed("decisions", true, 1);
     let silent = subscribed("decisions-copy", true, 1);
     producer.due(&silent).expect("due");
-    pump(
-        &producer,
-        &consumer,
-        &host,
-        &shipping,
-        vec![pin_of(&host)],
-        1,
-    );
+    pump(&producer, &consumer, &host, &shipping, keys_of(&host), 1);
     assert_eq!(
         producer.truncate_safe(&ledger(1), &run).expect("safe"),
         Some(0)
@@ -4876,10 +4677,11 @@ fn a_silent_required_subscription_still_blocks_until_its_task_leaves_the_manifes
     );
 }
 
-/// WP-5.4, F-08: a producer the coordinator refuses (`unverifiable`: no pin of its key) pauses;
-/// once approved (its pin in a manifest at a later epoch) it resumes by itself on the next pass,
-/// no restart; `fork` and `gone` stop it, an acknowledgement beyond what it holds stops it as
-/// `ack_ahead`, a deferral backs it off.
+/// WP-5.4, F-08: a producer the coordinator refuses (`unverifiable`: its key is not registered
+/// there yet) backs off; once its registration carries the key it ships by itself at a later
+/// pass, no restart (`req1-iam-community.md` Key registration: a rotation's key verifies once its
+/// registration is acknowledged); `fork` and `gone` stop it, an acknowledgement beyond what it
+/// holds stops it as `ack_ahead`, a deferral backs it off.
 #[test]
 fn a_refused_producer_ships_once_approved_without_restart() {
     let (host, wall, mono) = manual_host("fanout-f08");
@@ -4903,30 +4705,17 @@ fn a_refused_producer_ships_once_approved_without_restart() {
         .subscription(&ledger(1), &MEMBERSHIP, "decisions")
         .expect("read")
         .expect("held");
-    assert_eq!(held.state, SubscriptionState::Paused { epoch: 1 });
-    // The same epoch: still paused, nothing due.
+    assert_eq!(held.state, SubscriptionState::Active, "never stopped");
+    // Backed off: not due until its wait passes.
     assert!(producer.due(&refused).expect("due").is_empty());
-    // And said: the paused subscription is what health names meanwhile, never silent.
-    let named = producer.refused().expect("read");
-    assert_eq!(
-        named
-            .iter()
-            .map(|held| (held.task_id.as_str(), held.state.as_str()))
-            .collect::<Vec<_>>(),
-        vec![("decisions", "paused at epoch 1")]
-    );
-    assert_eq!(named[0].resource, resource);
-    // Approved: the manifest moves to epoch 2 with the member's pin; the next pass ships.
+    while producer.due(&refused).expect("due").is_empty() {
+        wall.jump(1);
+        mono.advance(Duration::from_secs(1));
+    }
+    // Registered: the key verifies, and the next pass ships.
     let approved = subscribed("decisions", true, 2);
     assert_eq!(
-        pump(
-            &producer,
-            &consumer,
-            &host,
-            &approved,
-            vec![pin_of(&host)],
-            2
-        ),
+        pump(&producer, &consumer, &host, &approved, keys_of(&host), 2),
         vec![Outcome::Ok]
     );
     assert_eq!(
@@ -5174,16 +4963,9 @@ fn the_consumer_answers_its_runs_records_and_batches() {
     let (producer, first_run) = streaming(&host, 3);
     let shipping = subscribed("decisions", true, 1);
     assert!(
-        pump(
-            &producer,
-            &consumer,
-            &host,
-            &shipping,
-            vec![pin_of(&host)],
-            1
-        )
-        .iter()
-        .all(|outcome| *outcome == Outcome::Ok)
+        pump(&producer, &consumer, &host, &shipping, keys_of(&host), 1)
+            .iter()
+            .all(|outcome| *outcome == Outcome::Ok)
     );
     // A second run of the same producer, shipped after the first.
     let second_run = producer
@@ -5196,16 +4978,9 @@ fn the_consumer_answers_its_runs_records_and_batches() {
             .expect("appended");
     }
     assert!(
-        pump(
-            &producer,
-            &consumer,
-            &host,
-            &shipping,
-            vec![pin_of(&host)],
-            1
-        )
-        .iter()
-        .all(|outcome| *outcome == Outcome::Ok)
+        pump(&producer, &consumer, &host, &shipping, keys_of(&host), 1)
+            .iter()
+            .all(|outcome| *outcome == Outcome::Ok)
     );
     let runs = consumer.runs(&ledger(1)).expect("runs");
     assert_eq!(
@@ -5225,6 +5000,19 @@ fn the_consumer_answers_its_runs_records_and_batches() {
         .expect("records");
     assert_eq!(page.records, vec![(2, b"r1".to_vec()), (3, b"r2".to_vec())]);
     assert_eq!(page.low_watermark, None);
+    // By position, as an index names them: each held sequence once, in order, and none past what
+    // the run acknowledged.
+    assert_eq!(
+        consumer
+            .records_at(
+                &ledger(1),
+                &host.identity.host_id(),
+                &first_run,
+                &[3, 1, 3, 9]
+            )
+            .expect("records"),
+        vec![(1, b"r0".to_vec()), (3, b"r2".to_vec())]
+    );
     let batch = consumer
         .batch(&ledger(1), &host.identity.host_id(), &second_run, 2)
         .expect("read")
@@ -5238,20 +5026,35 @@ fn the_consumer_answers_its_runs_records_and_batches() {
             .expect("read"),
         None
     );
+    let application = permguard_core::identifier::Tenant::Application;
     assert_eq!(
         consumer
-            .locate(&host.identity.host_id(), &second_run)
+            .locate(application, &host.identity.host_id(), &second_run)
             .expect("located"),
         Some(ledger(1))
     );
+    // A run is located in its resource's tenant alone: another tenant holds none of it.
     assert_eq!(
         consumer
-            .locate(&host.identity.host_id(), &[9; 16])
+            .locate(
+                permguard_core::identifier::Tenant::Administration,
+                &host.identity.host_id(),
+                &second_run
+            )
+            .expect("read"),
+        None,
+        "the run of another tenant"
+    );
+    assert_eq!(
+        consumer
+            .locate(application, &host.identity.host_id(), &[9; 16])
             .expect("read"),
         None
     );
     assert_eq!(
-        consumer.locate(&[7; 16], &second_run).expect("read"),
+        consumer
+            .locate(application, &[7; 16], &second_run)
+            .expect("read"),
         None,
         "the run of another producer"
     );
@@ -5319,9 +5122,9 @@ fn the_consumer_answers_its_runs_records_and_batches() {
     // key, the later epoch's is answered.
     let dir = statements_dir(&host.root, &first_run);
     std::fs::write(dir.join(".tmp-0123456789abcdef"), b"half").expect("planted");
-    let mut repinned = statement.clone();
-    repinned.epoch += 1;
-    let bytes = repinned.encode().expect("encodes");
+    let mut later = statement.clone();
+    later.epoch += 1;
+    let bytes = later.encode().expect("encodes");
     // Named to list before the first, so the epoch decides and not the order.
     std::fs::write(dir.join("0000-later.cbor"), &bytes).expect("planted");
     assert_eq!(
@@ -5409,9 +5212,8 @@ fn pressure_counts_only_the_unacknowledged() {
         Some(permguard_core::codes::stream::AGE_EXPIRY)
     );
     // Shipped and acknowledged: then idle for 48 hours.
-    let pins = vec![pin_of(&host)];
     assert_eq!(
-        pump(&producer, &consumer, &host, &shipping, pins, 1),
+        pump(&producer, &consumer, &host, &shipping, keys_of(&host), 1),
         vec![Outcome::Ok]
     );
     wall.jump(48 * 3600);
@@ -5444,14 +5246,7 @@ fn files_a_crash_left_below_the_pruned_mark_are_skipped_then_deleted() {
     sealed(producer.seal(&ledger(1), 10).expect("sealed"));
     let copy = std::fs::read(batches.join("1-2.jws")).expect("the batch");
     assert_eq!(
-        pump(
-            &producer,
-            &consumer,
-            &host,
-            &shipping,
-            vec![pin_of(&host)],
-            1
-        ),
+        pump(&producer, &consumer, &host, &shipping, keys_of(&host), 1),
         vec![Outcome::Ok]
     );
     assert!(
@@ -5468,14 +5263,7 @@ fn files_a_crash_left_below_the_pruned_mark_are_skipped_then_deleted() {
         .append(&ledger(1), &"r2".to_owned())
         .expect("appended");
     assert_eq!(
-        pump(
-            &producer,
-            &consumer,
-            &host,
-            &shipping,
-            vec![pin_of(&host)],
-            1
-        ),
+        pump(&producer, &consumer, &host, &shipping, keys_of(&host), 1),
         vec![Outcome::Ok]
     );
     gc(&producer);
@@ -5501,7 +5289,7 @@ fn only_the_fencing_memberships_subscriptions_block_a_run() {
     let (producer, first_run) = streaming(&host, 2);
     let first = subscribed("decisions", true, 1);
     producer.due(&first).expect("due");
-    pump(&producer, &consumer, &host, &first, vec![pin_of(&host)], 1);
+    pump(&producer, &consumer, &host, &first, keys_of(&host), 1);
     // The stream moves to another membership, whose required subscription never sees the first
     // run.
     let other_membership = [6; 16];
@@ -5541,14 +5329,7 @@ fn an_acknowledgement_never_moves_back_nor_past_what_was_sealed() {
     let resource = ledger(1).to_string();
     let shipping = subscribed("decisions", true, 1);
     producer.due(&shipping).expect("due");
-    pump(
-        &producer,
-        &consumer,
-        &host,
-        &shipping,
-        vec![pin_of(&host)],
-        1,
-    );
+    pump(&producer, &consumer, &host, &shipping, keys_of(&host), 1);
     assert_eq!(
         producer
             .state(&ledger(1))
@@ -5694,7 +5475,7 @@ fn a_ship_task_at_its_floor_carries_a_batch_of_one_record_at_the_streams_bound()
     capped.max_record_bytes = u32::try_from(cap).expect("in range");
     let producer = host
         .streams()
-        .register_producer(capped, Text)
+        .register_producer(SPACE, capped, Text)
         .expect("registered")
         .with_signer(Arc::clone(&host.attest))
         .expect("the descriptor's ring");
@@ -5794,7 +5575,7 @@ fn a_subscriptions_signed_record_bound_sizes_its_batches() {
 
 /// WP-5.4, after the mutants: deletion stops at `truncate_safe` exactly; STATE's acknowledgement
 /// never moves back when a required subscription joins; a subscription held off is not due; a
-/// stream waiting for a cutover, or fenced by another membership, is not due.
+/// stream fenced by another membership is not due.
 #[test]
 fn the_bounds_of_what_is_due_and_deleted_are_exact() {
     let (host, wall, mono) = manual_host("fanout-exact");
@@ -5807,7 +5588,7 @@ fn the_bounds_of_what_is_due_and_deleted_are_exact() {
     producer.due(&second).expect("due");
     sealed(producer.seal(&ledger(1), 2).expect("sealed"));
     sealed(producer.seal(&ledger(1), 2).expect("sealed"));
-    pump(&producer, &consumer, &host, &first, vec![pin_of(&host)], 1);
+    pump(&producer, &consumer, &host, &first, keys_of(&host), 1);
     // The second takes only the first batch: `truncate_safe` is 2, and 3-3 stays.
     let shipment = producer
         .next(&second, &resource, 448 * 1024, u64::MAX)
@@ -5843,7 +5624,7 @@ fn the_bounds_of_what_is_due_and_deleted_are_exact() {
     producer
         .append(&ledger(1), &"r3".to_owned())
         .expect("appended");
-    pump(&producer, &consumer, &host, &first, vec![pin_of(&host)], 1);
+    pump(&producer, &consumer, &host, &first, keys_of(&host), 1);
     assert_eq!(
         producer
             .state(&ledger(1))
@@ -5865,16 +5646,6 @@ fn the_bounds_of_what_is_due_and_deleted_are_exact() {
         ..subscribed("decisions", true, 1)
     };
     assert!(producer.due(&foreign).expect("due").is_empty());
-    // A new key waiting for its cutover: nothing is due.
-    rotate_attest(&host, &wall, &mono);
-    producer
-        .append(&ledger(1), &"r4".to_owned())
-        .expect("appended");
-    assert!(matches!(
-        producer.seal(&ledger(1), 10).expect("waits"),
-        Sealing::AwaitingCutover { .. }
-    ));
-    assert!(producer.due(&first).expect("due").is_empty());
 }
 
 /// WP-5.8: STATE's `unshipped` mark round-trips under label 10, and a mark whose tail is
@@ -6006,14 +5777,7 @@ fn an_incomplete_drain_marks_the_streams_behind_and_shipping_settles_them() {
     );
 
     // Shipped through the tail: the mark goes, and STATE no longer holds it.
-    let outcomes = pump(
-        &producer,
-        &consumer,
-        &host,
-        &shipping,
-        vec![pin_of(&host)],
-        1,
-    );
+    let outcomes = pump(&producer, &consumer, &host, &shipping, keys_of(&host), 1);
     assert!(
         outcomes.iter().all(|outcome| *outcome == Outcome::Ok),
         "{outcomes:?}"
@@ -6188,7 +5952,7 @@ fn a_mark_waits_for_every_older_run_whichever_membership_fences_it() {
         .expect("due");
 
     // The first run shipped too: the mark goes, the later run still behind notwithstanding.
-    let outcomes = pump(&producer, &consumer, &host, &first, vec![pin_of(&host)], 1);
+    let outcomes = pump(&producer, &consumer, &host, &first, keys_of(&host), 1);
     assert!(
         outcomes.iter().all(|outcome| *outcome == Outcome::Ok),
         "{outcomes:?}"
@@ -6215,7 +5979,7 @@ fn gc(prunable: &dyn super::retention::Prunable) -> Vec<super::retention::Pruned
 fn small_sealer(host: &Host, descriptor: Descriptor) -> Producer<Text> {
     host.streams()
         .with_segment_bytes(256)
-        .register_producer(descriptor, Text)
+        .register_producer(SPACE, descriptor, Text)
         .expect("registered")
         .with_signer(Arc::clone(&host.attest))
         .expect("the descriptor's ring")
@@ -6242,7 +6006,7 @@ fn acknowledged(
     let shipping = subscribed("decisions", true, 1);
     producer.due(&shipping).expect("due");
     assert!(
-        pump(producer, consumer, host, &shipping, vec![pin_of(host)], 1)
+        pump(producer, consumer, host, &shipping, keys_of(host), 1)
             .iter()
             .all(|outcome| *outcome == Outcome::Ok)
     );
@@ -6344,7 +6108,7 @@ fn a_pass_anchors_audits_then_deletes_what_was_acknowledged() {
             &consumer,
             &host,
             &subscribed("decisions", true, 1),
-            vec![pin_of(&host)],
+            keys_of(&host),
             1
         ),
         vec![Outcome::Ok]
@@ -6432,7 +6196,7 @@ fn a_history_stream_is_kept_above_its_floor() {
     let host = Host::new("prune-history");
     let consumer = host
         .streams()
-        .register_consumer(history.clone(), Text)
+        .register_consumer(SPACE, history.clone(), Text)
         .expect("registered");
     let producer = small_sealer(&host, history.clone()).with_retention_floor(Arc::new(Floor(5)));
     acknowledged(&producer, &consumer, &host, 8);
@@ -6445,7 +6209,7 @@ fn a_history_stream_is_kept_above_its_floor() {
     let host = Host::new("prune-history-unbounded");
     let consumer = host
         .streams()
-        .register_consumer(history.clone(), Text)
+        .register_consumer(SPACE, history.clone(), Text)
         .expect("registered");
     let producer = small_sealer(&host, history);
     acknowledged(&producer, &consumer, &host, 8);
@@ -6599,7 +6363,7 @@ fn a_consumer_deletes_what_its_retention_passed() {
     let small = |source: Option<u64>| {
         host.streams()
             .with_segment_bytes(256)
-            .register_consumer(descriptor(), Text)
+            .register_consumer(SPACE, descriptor(), Text)
             .expect("registered")
             .with_retention_source(Arc::new(Source(source)))
     };
@@ -6639,9 +6403,9 @@ fn a_consumer_deletes_what_its_retention_passed() {
     // The run's journal lost the segments that held only what went.
     let records = host
         .root
-        .join("host")
+        .join("spaces")
+        .join(SPACE.to_string())
         .join(STREAMS)
-        .join("data")
         .join("decisions")
         .join("1")
         .join("consumer")
@@ -6649,7 +6413,7 @@ fn a_consumer_deletes_what_its_retention_passed() {
             descriptor()
                 .key(&ledger(1), host.identity.host_id())
                 .expect("a key")
-                .resource_component(),
+                .consumer_component(),
         )
         .join(hex(&host.identity.host_id()))
         .join(hex(&run))
@@ -6834,7 +6598,7 @@ fn a_consumer_pass_stopped_after_its_anchor_is_finished() {
     let small = || {
         host.streams()
             .with_segment_bytes(1)
-            .register_consumer(descriptor(), Text)
+            .register_consumer(SPACE, descriptor(), Text)
             .expect("registered")
             .with_retention_source(Arc::new(Source))
     };
@@ -6857,9 +6621,9 @@ fn a_consumer_pass_stopped_after_its_anchor_is_finished() {
     assert_eq!((pruned[0].through, pruned[0].batches), (8, 4));
     let run_dir = host
         .root
-        .join("host")
+        .join("spaces")
+        .join(SPACE.to_string())
         .join(STREAMS)
-        .join("data")
         .join("decisions")
         .join("1")
         .join("consumer")
@@ -6867,7 +6631,7 @@ fn a_consumer_pass_stopped_after_its_anchor_is_finished() {
             descriptor()
                 .key(&ledger(1), host.identity.host_id())
                 .expect("a key")
-                .resource_component(),
+                .consumer_component(),
         )
         .join(hex(&host.identity.host_id()))
         .join(hex(&run));
@@ -6903,7 +6667,7 @@ fn a_reopened_stream_seals_what_follows_its_base() {
     let tiny = || {
         host.streams()
             .with_segment_bytes(1)
-            .register_producer(descriptor(), Text)
+            .register_producer(SPACE, descriptor(), Text)
             .expect("registered")
             .with_signer(Arc::clone(&host.attest))
             .expect("the descriptor's ring")
@@ -6924,14 +6688,7 @@ fn a_reopened_stream_seals_what_follows_its_base() {
     ));
     let shipping = subscribed("decisions", true, 1);
     assert_eq!(
-        pump(
-            &producer,
-            &consumer,
-            &host,
-            &shipping,
-            vec![pin_of(&host)],
-            1
-        ),
+        pump(&producer, &consumer, &host, &shipping, keys_of(&host), 1),
         vec![Outcome::Ok]
     );
     assert_eq!(
@@ -6985,7 +6742,7 @@ fn a_floor_answering_none_keeps_the_run() {
     let host = Host::new("prune-floor-none");
     let consumer = host
         .streams()
-        .register_consumer(history.clone(), Text)
+        .register_consumer(SPACE, history.clone(), Text)
         .expect("registered");
     let producer = small_sealer(&host, history).with_retention_floor(Arc::new(Keep));
     acknowledged(&producer, &consumer, &host, 4);
@@ -7070,7 +6827,7 @@ fn an_undated_admission_is_written_by_the_pass_and_a_straddle_is_refused() {
     let small = || {
         host.streams()
             .with_segment_bytes(256)
-            .register_consumer(descriptor(), Text)
+            .register_consumer(SPACE, descriptor(), Text)
             .expect("registered")
             .with_retention_source(Arc::new(Source))
     };
@@ -7081,9 +6838,9 @@ fn an_undated_admission_is_written_by_the_pass_and_a_straddle_is_refused() {
     drop(consumer);
     let run_dir = host
         .root
-        .join("host")
+        .join("spaces")
+        .join(SPACE.to_string())
         .join(STREAMS)
-        .join("data")
         .join("decisions")
         .join("1")
         .join("consumer")
@@ -7091,7 +6848,7 @@ fn an_undated_admission_is_written_by_the_pass_and_a_straddle_is_refused() {
             descriptor()
                 .key(&ledger(1), host.identity.host_id())
                 .expect("a key")
-                .resource_component(),
+                .consumer_component(),
         )
         .join(hex(&host.identity.host_id()))
         .join(hex(&run));
@@ -7130,9 +6887,9 @@ fn an_undated_admission_is_written_by_the_pass_and_a_straddle_is_refused() {
 /// The directory of `run` on the test consumer, as `host`'s member.
 fn run_dir_of(host: &Host, run: [u8; 16]) -> PathBuf {
     host.root
-        .join("host")
+        .join("spaces")
+        .join(SPACE.to_string())
         .join(STREAMS)
-        .join("data")
         .join("decisions")
         .join("1")
         .join("consumer")
@@ -7140,7 +6897,7 @@ fn run_dir_of(host: &Host, run: [u8; 16]) -> PathBuf {
             descriptor()
                 .key(&ledger(1), host.identity.host_id())
                 .expect("a key")
-                .resource_component(),
+                .consumer_component(),
         )
         .join(hex(&host.identity.host_id()))
         .join(hex(&run))
@@ -7179,7 +6936,7 @@ fn a_replay_signed_by_another_key_is_gone() {
     let (host, wall, mono) = manual_host("replay-key");
     let consumer = host
         .streams()
-        .register_consumer(descriptor(), Text)
+        .register_consumer(SPACE, descriptor(), Text)
         .expect("registered")
         .with_retention_source(Arc::new(Source));
     let (producer, run, batches) = shipped(&host, 4, 2);
@@ -7233,7 +6990,7 @@ fn the_host_api_reads_what_the_engine_holds() {
     let host = Host::new("reads");
     let consumer = Arc::new(
         host.streams()
-            .register_consumer(descriptor(), Text)
+            .register_consumer(SPACE, descriptor(), Text)
             .expect("registered")
             .with_retention_source(Arc::new(Source)),
     );
@@ -7580,7 +7337,7 @@ fn an_altered_record_fails_the_offline_check() {
     let consumer = host
         .streams()
         .with_segment_bytes(256)
-        .register_consumer(descriptor(), Text)
+        .register_consumer(SPACE, descriptor(), Text)
         .expect("registered")
         .with_retention_source(Arc::new(Source));
     let producer = small_sealer(&host, descriptor());
@@ -7701,14 +7458,14 @@ fn the_offline_check_finds_each_alteration() {
     let consumer = host
         .streams()
         .with_segment_bytes(1)
-        .register_consumer(descriptor(), Text)
+        .register_consumer(SPACE, descriptor(), Text)
         .expect("registered")
         .with_retention_source(Arc::new(Source));
     // One frame a segment: each journal frame is its own file.
     let producer = host
         .streams()
         .with_segment_bytes(1)
-        .register_producer(descriptor(), Text)
+        .register_producer(SPACE, descriptor(), Text)
         .expect("registered")
         .with_signer(Arc::clone(&host.attest))
         .expect("the descriptor's ring");
@@ -7856,7 +7613,7 @@ fn a_damaged_view_file_is_a_finding_and_the_check_goes_on() {
     let host = Host::new("verify-views");
     let consumer = host
         .streams()
-        .register_consumer(descriptor(), Text)
+        .register_consumer(SPACE, descriptor(), Text)
         .expect("registered")
         .with_retention_source(Arc::new(Source));
     let producer = small_sealer(&host, descriptor());
@@ -7928,7 +7685,7 @@ fn a_batch_signed_after_its_keys_compromise_fails_the_check() {
     let host = Host::new("verify-compromised");
     let consumer = host
         .streams()
-        .register_consumer(descriptor(), Text)
+        .register_consumer(SPACE, descriptor(), Text)
         .expect("registered");
     let producer = small_sealer(&host, descriptor());
     let run = acknowledged(&producer, &consumer, &host, 6);
@@ -8036,7 +7793,7 @@ fn the_offline_check_refuses_well_signed_lies() {
     let host = Host::new("verify-lies");
     let consumer = host
         .streams()
-        .register_consumer(descriptor(), Text)
+        .register_consumer(SPACE, descriptor(), Text)
         .expect("registered")
         .with_retention_source(Arc::new(Source));
     let producer = small_sealer(&host, descriptor());
@@ -8181,7 +7938,7 @@ fn a_producer_reads_back_its_runs_and_their_records() {
     let producer = host
         .streams()
         .with_segment_bytes(256)
-        .register_producer(descriptor(), Text)
+        .register_producer(SPACE, descriptor(), Text)
         .expect("registered");
     assert!(
         producer.produced_runs(&ledger(1)).expect("runs").is_empty(),
@@ -8257,7 +8014,7 @@ fn a_floor_registered_through_the_composition_bounds_a_history_stream() {
     let host = Host::new("plane-floor");
     let consumer = host
         .streams()
-        .register_consumer(history.clone(), Text)
+        .register_consumer(SPACE, history.clone(), Text)
         .expect("registered");
     let producer =
         small_sealer(&host, history).with_retention_floor(Arc::new(super::retention::KeepWhole));
@@ -8278,10 +8035,10 @@ fn a_floor_registered_through_the_composition_bounds_a_history_stream() {
 }
 
 /// WP-6.2c2a: an origin's batches, as the origin shipped them, are imported into the origin's own
-/// run of the member's consumer under the origin's membership, epoch and pins; a batch the origin's
-/// pins do not verify is not; the import's state reads back as kept.
+/// run of the member's consumer under the origin's membership, epoch and registered keys; a batch
+/// the origin's keys do not verify is not; the import's state reads back as kept.
 #[test]
-fn an_origins_batches_import_into_its_own_run_under_its_pins() {
+fn an_origins_batches_import_into_its_own_run_under_its_registered_keys() {
     use permguard_host::composition::{ImportOrigin, Imported, StreamImport as _};
     use permguard_host::membership::import::{Gap, RETENTION, State};
 
@@ -8290,12 +8047,12 @@ fn an_origins_batches_import_into_its_own_run_under_its_pins() {
     let consumer = consumer_on(&importer);
     let (producer, run, batches) = shipped(&origin, 3, 2);
     assert_eq!(batches.len(), 2);
-    let pins = vec![pin_of(&origin)];
+    let keys = keys_of(&origin);
     let from = ImportOrigin {
         membership_id: MEMBERSHIP,
         epoch: 1,
         host_id: origin.identity.host_id(),
-        pins: &pins,
+        keys: &keys,
     };
     let held = |consumer: &Consumer<Text>| {
         consumer
@@ -8330,14 +8087,14 @@ fn an_origins_batches_import_into_its_own_run_under_its_pins() {
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].producer, origin.identity.host_id());
 
-    // Under another Host's pins, or another membership, nothing is imported.
+    // Under another Host's keys, or another membership, nothing is imported.
     let stranger = Host::new("import-stranger");
     let other = Host::new("import-member-2");
     let fresh = consumer_on(&other);
-    let wrong_pins = vec![pin_of(&stranger)];
+    let wrong_keys = keys_of(&stranger);
     for wrong in [
         ImportOrigin {
-            pins: &wrong_pins,
+            keys: &wrong_keys,
             ..from
         },
         ImportOrigin {
@@ -8475,7 +8232,7 @@ fn a_consumer_keeps_an_unmeasured_run_and_prunes_a_measured_one_to_its_floor() {
     let host = Host::new("prune-consumer-floor");
     let consumer = host
         .streams()
-        .register_consumer(history.clone(), Text)
+        .register_consumer(SPACE, history.clone(), Text)
         .expect("registered")
         .with_retention_source(Arc::new(Source));
     let producer = small_sealer(&host, history);
@@ -8539,7 +8296,7 @@ fn drilled(host: &Host, prune_first: bool) -> (Producer<Text>, [u8; 16], PathBuf
     let snapshot = host.root.join("consumer-snapshot");
     copy_tree(&live, &snapshot);
     assert!(
-        pump(&producer, &consumer, host, &before, vec![pin_of(host)], 1)
+        pump(&producer, &consumer, host, &before, keys_of(host), 1)
             .iter()
             .all(|outcome| *outcome == Outcome::Ok)
     );
@@ -8681,14 +8438,7 @@ fn a_coordinator_restored_below_a_deleted_prefix_is_a_producer_gap() {
     producer
         .append(&ledger(1), &"r6".to_owned())
         .expect("appended");
-    let outcomes = pump(
-        &producer,
-        &consumer,
-        &host,
-        &under(2),
-        vec![pin_of(&host)],
-        1,
-    );
+    let outcomes = pump(&producer, &consumer, &host, &under(2), keys_of(&host), 1);
     assert_eq!(outcomes, vec![Outcome::OutOfOrder]);
     let held = producer
         .subscription(&ledger(1), &MEMBERSHIP, "decisions")
@@ -8724,14 +8474,7 @@ fn a_coordinator_restored_at_the_deleted_edge_is_resent() {
     producer
         .append(&ledger(1), &"r6".to_owned())
         .expect("appended");
-    let outcomes = pump(
-        &producer,
-        &consumer,
-        &host,
-        &under(2),
-        vec![pin_of(&host)],
-        1,
-    );
+    let outcomes = pump(&producer, &consumer, &host, &under(2), keys_of(&host), 1);
     assert_eq!(outcomes.first(), Some(&Outcome::OutOfOrder));
     assert!(outcomes[1..].iter().all(|outcome| *outcome == Outcome::Ok));
     assert_eq!(
@@ -8776,7 +8519,7 @@ fn a_fully_acknowledged_stream_is_named_for_a_restored_coordinator() {
         .expect("next")
     {
         let (answer, _) =
-            ingest_at(&consumer, &host, &shipment.body, 1, vec![pin_of(&host)]).expect("ingested");
+            ingest_at(&consumer, &host, &shipment.body, 1, keys_of(&host)).expect("ingested");
         outcomes.push(answer.outcome);
         if !producer
             .answered(
@@ -8862,16 +8605,9 @@ fn a_restored_coordinator_is_probed_for_the_runs_it_had_acknowledged_whole() {
     {
         let consumer = consumer_on(&host);
         assert!(
-            pump(
-                &producer,
-                &consumer,
-                &host,
-                &under(1),
-                vec![pin_of(&host)],
-                1
-            )
-            .iter()
-            .all(|outcome| *outcome == Outcome::Ok)
+            pump(&producer, &consumer, &host, &under(1), keys_of(&host), 1)
+                .iter()
+                .all(|outcome| *outcome == Outcome::Ok)
         );
         assert_eq!(
             consumer
@@ -8884,14 +8620,7 @@ fn a_restored_coordinator_is_probed_for_the_runs_it_had_acknowledged_whole() {
     producer
         .append(&ledger(1), &"r8".to_owned())
         .expect("appended");
-    let outcomes = pump(
-        &producer,
-        &consumer,
-        &host,
-        &under(2),
-        vec![pin_of(&host)],
-        1,
-    );
+    let outcomes = pump(&producer, &consumer, &host, &under(2), keys_of(&host), 1);
     assert!(
         outcomes.contains(&Outcome::OutOfOrder),
         "the probe found the loss: {outcomes:?}"
@@ -8912,21 +8641,11 @@ fn a_restored_coordinator_is_probed_for_the_runs_it_had_acknowledged_whole() {
     };
     assert_eq!((acked(first), acked(successor)), (6, 3));
     // Probed once: nothing more is due under that incarnation.
-    assert!(
-        pump(
-            &producer,
-            &consumer,
-            &host,
-            &under(2),
-            vec![pin_of(&host)],
-            1
-        )
-        .is_empty()
-    );
+    assert!(pump(&producer, &consumer, &host, &under(2), keys_of(&host), 1).is_empty());
 }
 
 /// WP-7.9b, after the review: an answer that states no position, `unverifiable`, records no
-/// incarnation: once the subscription resumes, the restored coordinator's first position is
+/// incarnation: once the subscription's backoff ends, the restored coordinator's first position is
 /// still read as a restore and resent from, never as `ack_behind`.
 #[test]
 fn an_unverifiable_first_answer_leaves_the_restore_to_the_next() {
@@ -8958,21 +8677,23 @@ fn an_unverifiable_first_answer_leaves_the_restore_to_the_next() {
         .subscription(&ledger(1), &MEMBERSHIP, "decisions")
         .expect("read")
         .expect("held");
-    assert_eq!(held.state, SubscriptionState::Paused { epoch: 1 });
+    assert_eq!(
+        held.state,
+        SubscriptionState::Active,
+        "backed off, never stopped"
+    );
     assert_eq!(held.boot(&run), Some([1; 16]));
     let resumed = Subscribed {
         epoch: 2,
         ..under(2)
     };
-    producer.due(&resumed).expect("due");
-    let outcomes = pump(
-        &producer,
-        &consumer,
-        &host,
-        &resumed,
-        vec![pin_of(&host)],
-        1,
-    );
+    // Its first backoff is at most a tenth of a second.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while producer.due(&resumed).expect("due").is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the backoff ends");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let outcomes = pump(&producer, &consumer, &host, &resumed, keys_of(&host), 1);
     assert_eq!(outcomes.first(), Some(&Outcome::OutOfOrder));
     let held = producer
         .subscription(&ledger(1), &MEMBERSHIP, "decisions")
@@ -9044,16 +8765,9 @@ fn an_acknowledged_batch_is_kept_the_retention_then_deleted() {
     let shipping = subscribed("decisions", true, 1);
     producer.due(&shipping).expect("due");
     assert!(
-        pump(
-            &producer,
-            &consumer,
-            &host,
-            &shipping,
-            vec![pin_of(&host)],
-            1
-        )
-        .iter()
-        .all(|outcome| *outcome == Outcome::Ok)
+        pump(&producer, &consumer, &host, &shipping, keys_of(&host), 1)
+            .iter()
+            .all(|outcome| *outcome == Outcome::Ok)
     );
     let held = producer
         .subscription(&ledger(1), &MEMBERSHIP, "decisions")
@@ -9084,14 +8798,7 @@ fn an_acknowledgement_from_before_the_retention_ages_from_the_first_pass() {
     let (producer, run) = retaining(&host, Duration::ZERO);
     let shipping = subscribed("decisions", true, 1);
     producer.due(&shipping).expect("due");
-    pump(
-        &producer,
-        &consumer,
-        &host,
-        &shipping,
-        vec![pin_of(&host)],
-        1,
-    );
+    pump(&producer, &consumer, &host, &shipping, keys_of(&host), 1);
     let unstamped = producer
         .subscription(&ledger(1), &MEMBERSHIP, "decisions")
         .expect("read")
@@ -9196,9 +8903,9 @@ fn the_retention_runs_from_the_last_required_acknowledgement() {
     let second = subscribed("decisions-copy", true, 1);
     producer.due(&first).expect("due");
     producer.due(&second).expect("due");
-    pump(&producer, &consumer, &host, &first, vec![pin_of(&host)], 1);
+    pump(&producer, &consumer, &host, &first, keys_of(&host), 1);
     elapse(&wall, &mono, 1800);
-    pump(&producer, &consumer, &host, &second, vec![pin_of(&host)], 1);
+    pump(&producer, &consumer, &host, &second, keys_of(&host), 1);
     let batch = host
         .producer_dir(&ledger(1))
         .join("batches")
@@ -9246,14 +8953,120 @@ fn acknowledgement_points_survive_a_clock_stepped_back_and_collapse_when_idle() 
 
 // ---- The local ship tasks of a Host running both Planes ----
 
+/// SEC-038, SEC-039: a run its Control Plane refuses `ledger_not_held`, a zone or a ledger it does
+/// not hold or a tenant it fences `deleting`, is dropped and never sent again, so the spool
+/// drains; one refused `tenant_fenced`, a tenant `suspended`, is kept and sent again once the
+/// tenant is `open` (Tenants on the volume, Refused, dropped).
+#[test]
+fn sec_038_a_run_refused_ledger_not_held_is_dropped_and_one_refused_tenant_fenced_waits() {
+    use permguard_host::membership::local::{LOCAL_MEMBERSHIP, LOCAL_TASK, LocalShipping};
+    use std::sync::Mutex;
+
+    struct Fenced(Mutex<Option<&'static str>>);
+    impl permguard_host::composition::RunReceipt for Fenced {
+        fn receives(
+            &self,
+            _: &permguard_core::authz::Resource,
+        ) -> Result<(), permguard_host::session::Refusal> {
+            match *self.0.lock().expect("held") {
+                None => Ok(()),
+                Some(code) => Err(permguard_host::session::Refusal {
+                    code,
+                    reason: "fenced".to_owned(),
+                }),
+            }
+        }
+    }
+    let host = Host::new("local-drop");
+    let consumer = Arc::new(consumer_on(&host));
+    let producer = Arc::new(host.sealer());
+    let receipt = Arc::new(Fenced(Mutex::new(None)));
+    let keys = Arc::new(permguard_host::membership::local::LocalKeys {
+        ring: Arc::clone(&host.attest),
+    });
+    let ingest = || {
+        Arc::new(super::ingest::Ingest {
+            receipt: Some(Arc::clone(&receipt) as Arc<dyn permguard_host::composition::RunReceipt>),
+            consumer: Arc::clone(&consumer),
+            keys: Arc::clone(&keys) as Arc<dyn permguard_host::composition::MemberKeys>,
+        })
+    };
+    let local = LocalShipping::new(
+        Arc::clone(&producer) as Arc<dyn StreamShipping>,
+        ingest(),
+        ingest(),
+        host.identity.host_id(),
+        Arc::clone(&host.attest),
+    );
+    // The first pass fences the stream; then a run whose tenant is suspended.
+    producer
+        .append(&ledger(1), &"before".to_owned())
+        .expect("appended");
+    assert_eq!(local.ship_due().shipped, 1);
+    let run = producer
+        .append(&ledger(1), &"r1".to_owned())
+        .expect("appended")
+        .run_id;
+    let held = |producer: &Arc<super::Producer<Text>>| {
+        producer
+            .subscription(&ledger(1), &LOCAL_MEMBERSHIP, LOCAL_TASK)
+            .expect("read")
+            .expect("held")
+            .acked(&run)
+    };
+    // Deleting: refused `ledger_not_held`, the run dropped and never sent again.
+    *receipt.0.lock().expect("held") = Some(permguard_core::codes::stream::LEDGER_NOT_HELD);
+    let round = local.ship_due();
+    assert_eq!(round.shipped, 0);
+    assert_eq!(round.dropped.len(), 1, "the run is dropped");
+    assert_eq!(round.dropped[0].through, 1);
+    assert_eq!(held(&producer), 1, "the dropped run counts as gone");
+    assert!(
+        !consumer_run_dir(&host, &host, &run).exists(),
+        "nothing of a refused run is kept"
+    );
+    let again = local.ship_due();
+    assert_eq!(
+        (again.shipped, again.dropped.len()),
+        (0, 0),
+        "never sent again"
+    );
+    use permguard_host::composition::StreamAppender as _;
+    let application = permguard_core::identifier::Tenant::Application;
+    assert!(
+        !producer.holds_tenant(application).expect("answered"),
+        "the spool holds no run of the tenant once dropped"
+    );
+    // Suspended: refused `tenant_fenced`, kept for a later pass, nothing acknowledged.
+    *receipt.0.lock().expect("held") = Some(permguard_core::codes::iam::TENANT_FENCED);
+    producer
+        .append(&ledger(1), &"r2".to_owned())
+        .expect("appended");
+    let round = local.ship_due();
+    assert_eq!(
+        (round.shipped, round.dropped.len()),
+        (0, 0),
+        "suspended: kept"
+    );
+    assert_eq!(
+        held(&producer),
+        1,
+        "nothing of a suspended tenant's run is acknowledged"
+    );
+    assert!(
+        producer.holds_tenant(application).expect("answered"),
+        "a run of the suspended tenant waits in the spool"
+    );
+}
+
 /// A Host running both Planes ships its own streams to its own consumer, in-process, verified
 /// under its own `data.attest`: a run opened before the first pass carries no fence and is rolled
 /// over, and the local task reads it as every other run (DEC-0034 option A), so its records are
-/// shipped too; what follows is shipped and acknowledged. The local pins answer the local
-/// membership only.
+/// shipped too; what follows is shipped and acknowledged. The local keys are this Host's own
+/// Data Plane's alone.
 #[test]
 fn a_host_ships_its_own_streams_to_itself_under_its_own_ring() {
-    use super::ingest::StreamPins as _;
+    use permguard_host::composition::MemberKeys as _;
     use permguard_host::membership::local::{LOCAL_MEMBERSHIP, LOCAL_TASK, LocalShipping};
 
     let host = Host::new("local-ship");
@@ -9263,26 +9076,25 @@ fn a_host_ships_its_own_streams_to_itself_under_its_own_ring() {
         .append(&ledger(1), &"before".to_owned())
         .expect("appended")
         .run_id;
-    let pins = Arc::new(super::ingest::LocalPins {
+    let keys = Arc::new(permguard_host::membership::local::LocalKeys {
         ring: Arc::clone(&host.attest),
     });
     let ingest = || {
         Arc::new(super::ingest::Ingest {
-            zones: None,
+            receipt: None,
             consumer: Arc::clone(&consumer),
-            pins: Arc::clone(&pins) as Arc<dyn super::ingest::StreamPins>,
+            keys: Arc::clone(&keys) as Arc<dyn permguard_host::composition::MemberKeys>,
         })
     };
     let local = LocalShipping::new(
         Arc::clone(&producer) as Arc<dyn StreamShipping>,
-        Arc::clone(&producer) as Arc<dyn permguard_host::composition::StreamCutovers>,
         ingest(),
         ingest(),
         host.identity.host_id(),
         Arc::clone(&host.attest),
     );
     // The first pass fences the stream: the unfenced run ends, and is shipped all the same.
-    assert_eq!(local.ship_due(), 1);
+    assert_eq!(local.ship_due().shipped, 1);
     let fenced = producer
         .append(&ledger(1), &"r1".to_owned())
         .expect("appended")
@@ -9291,7 +9103,7 @@ fn a_host_ships_its_own_streams_to_itself_under_its_own_ring() {
         .append(&ledger(1), &"r2".to_owned())
         .expect("appended");
     assert_ne!(fenced, unfenced, "the stream rolled over to a fenced run");
-    assert!(local.ship_due() > 0);
+    assert!(local.ship_due().shipped > 0);
     let subscription = producer
         .subscription(&ledger(1), &LOCAL_MEMBERSHIP, LOCAL_TASK)
         .expect("read")
@@ -9303,20 +9115,16 @@ fn a_host_ships_its_own_streams_to_itself_under_its_own_ring() {
         "the unfenced run's record too"
     );
     // Nothing left: the next pass ships nothing.
-    assert_eq!(local.ship_due(), 0);
-    // The local pins are this Host's own set, for the local membership alone.
+    assert_eq!(local.ship_due().shipped, 0);
+    // The local keys are this Host's own set, for its own Data Plane's space alone.
+    let space = *permguard_host::keys::ring::space_of(host.attest.id())
+        .expect("a space's ring")
+        .as_bytes();
     assert_eq!(
-        pins.verifying_pins(&LOCAL_MEMBERSHIP, DATA_ATTEST, "any", 1),
-        vec![pin_of(&host)]
+        keys.keys(&space, DATA_ATTEST).expect("listed"),
+        keys_of(&host)
     );
-    assert!(
-        pins.verifying_pins(&MEMBERSHIP, DATA_ATTEST, "any", 1)
-            .is_empty()
-    );
-    assert!(
-        pins.verifying_pins(&LOCAL_MEMBERSHIP, "control.attest", "any", 1)
-            .is_empty()
-    );
+    assert!(keys.keys(&[9; 16], DATA_ATTEST).expect("listed").is_empty());
 }
 
 /// A subscription of `membership_id`'s `decisions` task at `epoch`, covering `selector`.
@@ -9356,7 +9164,7 @@ fn a_run_fenced_by_a_membership_that_ended_is_rolled_over_for_the_live_one() {
         .run_id;
 
     // Both live: the run is the first one's, and the second says it cannot ship.
-    assert!(pump(&producer, &consumer, &host, &new, vec![pin_of(&host)], 1).is_empty());
+    assert!(pump(&producer, &consumer, &host, &new, keys_of(&host), 1).is_empty());
     let refused = producer.refused().expect("read");
     assert!(
         refused
@@ -9375,13 +9183,13 @@ fn a_run_fenced_by_a_membership_that_ended_is_rolled_over_for_the_live_one() {
 
     // The first one ended: its run is rolled over at the second one's next pass.
     producer.retain(&ENDED, &[]).expect("dropped");
-    assert!(pump(&producer, &consumer, &host, &new, vec![pin_of(&host)], 1).is_empty());
+    assert!(pump(&producer, &consumer, &host, &new, keys_of(&host), 1).is_empty());
     let own = producer
         .append(&ledger(1), &"c".to_owned())
         .expect("appended")
         .run_id;
     assert_ne!(own, held, "a successor under the live membership's fence");
-    assert!(!pump(&producer, &consumer, &host, &new, vec![pin_of(&host)], 1).is_empty());
+    assert!(!pump(&producer, &consumer, &host, &new, keys_of(&host), 1).is_empty());
     let subscription = producer
         .subscription(&ledger(1), &MEMBERSHIP, "decisions")
         .expect("read")
@@ -9442,14 +9250,7 @@ fn decisions_before_the_first_ship_pass_ship_and_an_earlier_run_is_stated() {
 
     // The first ship pass ships both.
     assert_eq!(
-        pump(
-            &producer,
-            &consumer,
-            &host,
-            &membership,
-            vec![pin_of(&host)],
-            1
-        ),
+        pump(&producer, &consumer, &host, &membership, keys_of(&host), 1),
         vec![Outcome::Ok]
     );
     let subscription = producer
@@ -9473,19 +9274,18 @@ fn a_both_planes_member_ships_to_its_coordinator_and_to_itself() {
     let remote = consumer_on(&coordinator);
     let own = Arc::new(consumer_on(&host));
     let producer = Arc::new(host.sealer());
-    let pins = Arc::new(super::ingest::LocalPins {
+    let keys = Arc::new(permguard_host::membership::local::LocalKeys {
         ring: Arc::clone(&host.attest),
     });
     let ingest = || {
         Arc::new(super::ingest::Ingest {
-            zones: None,
+            receipt: None,
             consumer: Arc::clone(&own),
-            pins: Arc::clone(&pins) as Arc<dyn super::ingest::StreamPins>,
+            keys: Arc::clone(&keys) as Arc<dyn permguard_host::composition::MemberKeys>,
         })
     };
     let local = LocalShipping::new(
         Arc::clone(&producer) as Arc<dyn StreamShipping>,
-        Arc::clone(&producer) as Arc<dyn permguard_host::composition::StreamCutovers>,
         ingest(),
         ingest(),
         host.identity.host_id(),
@@ -9494,7 +9294,11 @@ fn a_both_planes_member_ships_to_its_coordinator_and_to_itself() {
     producer
         .append(&ledger(1), &"before".to_owned())
         .expect("appended");
-    assert_eq!(local.ship_due(), 1, "the local task fences the stream");
+    assert_eq!(
+        local.ship_due().shipped,
+        1,
+        "the local task fences the stream"
+    );
     let local_run = producer
         .append(&ledger(1), &"local".to_owned())
         .expect("appended")
@@ -9503,17 +9307,7 @@ fn a_both_planes_member_ships_to_its_coordinator_and_to_itself() {
     // The membership's first pass takes the stream from the local task.
     let covering = permguard_core::authz::Selector::exactly(ledger(1));
     let membership = subscribed_by(MEMBERSHIP, &covering, 1);
-    assert!(
-        pump(
-            &producer,
-            &remote,
-            &host,
-            &membership,
-            vec![pin_of(&host)],
-            1
-        )
-        .is_empty()
-    );
+    assert!(pump(&producer, &remote, &host, &membership, keys_of(&host), 1).is_empty());
     let shipped_run = producer
         .append(&ledger(1), &"m1".to_owned())
         .expect("appended")
@@ -9523,14 +9317,7 @@ fn a_both_planes_member_ships_to_its_coordinator_and_to_itself() {
         .expect("appended");
     assert_ne!(shipped_run, local_run, "the membership's own run");
     assert_eq!(
-        pump(
-            &producer,
-            &remote,
-            &host,
-            &membership,
-            vec![pin_of(&host)],
-            1
-        ),
+        pump(&producer, &remote, &host, &membership, keys_of(&host), 1),
         vec![Outcome::Ok]
     );
     let to_coordinator = producer
@@ -9544,7 +9331,7 @@ fn a_both_planes_member_ships_to_its_coordinator_and_to_itself() {
     );
 
     // The local task keeps reading: its own run, and the membership's.
-    assert!(local.ship_due() >= 2);
+    assert!(local.ship_due().shipped >= 2);
     let to_itself = producer
         .subscription(&ledger(1), &LOCAL_MEMBERSHIP, LOCAL_TASK)
         .expect("read")
@@ -9552,7 +9339,7 @@ fn a_both_planes_member_ships_to_its_coordinator_and_to_itself() {
     assert_eq!(to_itself.acked(&local_run), 1);
     assert_eq!(to_itself.acked(&shipped_run), 2);
     // A later pass of the local task leaves the membership's run alone.
-    assert_eq!(local.ship_due(), 0);
+    assert_eq!(local.ship_due().shipped, 0);
     assert_eq!(
         producer
             .append(&ledger(1), &"m3".to_owned())
@@ -9582,30 +9369,29 @@ fn a_both_planes_member_carries_its_local_run_to_its_coordinator() {
         named.lock().expect("lock").push(carried);
         Ok(bytes.to_vec())
     }));
-    let pins = Arc::new(super::ingest::LocalPins {
+    let keys = Arc::new(permguard_host::membership::local::LocalKeys {
         ring: Arc::clone(&host.attest),
     });
     let ingest = || {
         Arc::new(super::ingest::Ingest {
-            zones: None,
+            receipt: None,
             consumer: Arc::clone(&own),
-            pins: Arc::clone(&pins) as Arc<dyn super::ingest::StreamPins>,
+            keys: Arc::clone(&keys) as Arc<dyn permguard_host::composition::MemberKeys>,
         })
     };
     let local = LocalShipping::new(
         Arc::clone(&producer) as Arc<dyn StreamShipping>,
-        Arc::clone(&producer) as Arc<dyn permguard_host::composition::StreamCutovers>,
         ingest(),
         ingest(),
         host.identity.host_id(),
         Arc::clone(&host.attest),
     );
-    assert_eq!(local.ship_due(), 0, "nothing to fence yet");
+    assert_eq!(local.ship_due().shipped, 0, "nothing to fence yet");
     producer
         .append(&ledger(1), &"before".to_owned())
         .expect("appended");
     assert_eq!(
-        local.ship_due(),
+        local.ship_due().shipped,
         1,
         "the local task's run, fenced at its genesis"
     );
@@ -9613,21 +9399,14 @@ fn a_both_planes_member_carries_its_local_run_to_its_coordinator() {
         .append(&ledger(1), &"local".to_owned())
         .expect("appended")
         .run_id;
-    assert!(local.ship_due() >= 1);
+    assert!(local.ship_due().shipped >= 1);
 
     // The membership's first pass takes the stream from the local task, carries its run and
     // ships the copy.
     let covering = permguard_core::authz::Selector::exactly(ledger(1));
     let membership = subscribed_by(MEMBERSHIP, &covering, 1);
     assert_eq!(
-        pump(
-            &producer,
-            &remote,
-            &host,
-            &membership,
-            vec![pin_of(&host)],
-            1
-        ),
+        pump(&producer, &remote, &host, &membership, keys_of(&host), 1),
         vec![Outcome::Ok]
     );
     assert_eq!(
@@ -9650,14 +9429,7 @@ fn a_both_planes_member_carries_its_local_run_to_its_coordinator() {
         .run_id;
     assert_ne!(shipped_run, local_run, "the membership's own run");
     assert_eq!(
-        pump(
-            &producer,
-            &remote,
-            &host,
-            &membership,
-            vec![pin_of(&host)],
-            1
-        ),
+        pump(&producer, &remote, &host, &membership, keys_of(&host), 1),
         vec![Outcome::Ok]
     );
     let to_coordinator = producer
@@ -9687,7 +9459,7 @@ fn a_both_planes_member_carries_its_local_run_to_its_coordinator() {
     );
 
     // The local task reads the original and the copy: its Control Plane leaves the copy out.
-    assert!(local.ship_due() >= 1);
+    assert!(local.ship_due().shipped >= 1);
     let to_itself = producer
         .subscription(&ledger(1), &LOCAL_MEMBERSHIP, LOCAL_TASK)
         .expect("read")
@@ -9696,86 +9468,10 @@ fn a_both_planes_member_carries_its_local_run_to_its_coordinator() {
     assert_eq!(to_itself.acked(&shipped_run), 3);
 }
 
-/// A Host stuck by the bug the local cutover fixes resumes once upgraded: its stream waits for a
-/// cutover recorded for a key the ring has since replaced, the records appended meanwhile never
-/// sealed. The first pass journals the cutover to the key active now, and every record of the
-/// fenced run reaches the consumer, nothing lost.
-#[test]
-fn a_host_stuck_on_an_old_cutover_resumes_shipping_to_itself() {
-    use permguard_host::membership::local::{LOCAL_MEMBERSHIP, LOCAL_TASK, LocalShipping};
-
-    let (host, wall, mono) = manual_host("local-stuck");
-    let consumer = Arc::new(consumer_on(&host));
-    let producer = Arc::new(host.sealer());
-    let pins = Arc::new(super::ingest::LocalPins {
-        ring: Arc::clone(&host.attest),
-    });
-    let ingest = || {
-        Arc::new(super::ingest::Ingest {
-            zones: None,
-            consumer: Arc::clone(&consumer),
-            pins: Arc::clone(&pins) as Arc<dyn super::ingest::StreamPins>,
-        })
-    };
-    let local = LocalShipping::new(
-        Arc::clone(&producer) as Arc<dyn StreamShipping>,
-        Arc::clone(&producer) as Arc<dyn permguard_host::composition::StreamCutovers>,
-        ingest(),
-        ingest(),
-        host.identity.host_id(),
-        Arc::clone(&host.attest),
-    );
-    assert_eq!(local.ship_due(), 0);
-    let run = producer
-        .append(&ledger(1), &"shipped".to_owned())
-        .expect("appended")
-        .run_id;
-    assert!(local.ship_due() > 0);
-    // The release before the fix: the key rotates, the producer records the cutover it waits for
-    // and seals nothing more; nobody journals it.
-    rotate_attest(&host, &wall, &mono);
-    producer
-        .append(&ledger(1), &"held 1".to_owned())
-        .expect("appended");
-    assert!(matches!(
-        producer.seal(&ledger(1), 10).expect("waits"),
-        Sealing::AwaitingCutover { .. }
-    ));
-    // Hours later, rotated again, the cutover still names the first new key.
-    rotate_attest(&host, &wall, &mono);
-    rotate_attest(&host, &wall, &mono);
-    producer
-        .append(&ledger(1), &"held 2".to_owned())
-        .expect("appended");
-    assert_eq!(producer.pending_cutovers().expect("listed").len(), 1);
-    // Upgraded: the next pass cuts over to the key active now and ships what was held.
-    local.ship_due();
-    local.ship_due();
-    assert!(producer.pending_cutovers().expect("listed").is_empty());
-    let subscription = producer
-        .subscription(&ledger(1), &LOCAL_MEMBERSHIP, LOCAL_TASK)
-        .expect("read")
-        .expect("held");
-    let runs: std::collections::BTreeSet<[u8; 16]> = producer
-        .spans(&ledger(1))
-        .expect("spans")
-        .runs
-        .iter()
-        .map(|(run, _)| *run)
-        .collect();
-    assert!(runs.contains(&run));
-    let acked: u64 = runs.iter().map(|run| subscription.acked(run)).sum();
-    assert_eq!(
-        acked, 3,
-        "the shipped record and the two held reached the consumer"
-    );
-}
-
 /// A Host running both Planes keeps shipping its own streams across `data.attest` rotations,
 /// with the local pass running between a key's prepublication and its activation as the server's
-/// two-second pass does: the producer waits for the cutover to the new key, and the local pass,
-/// this Host being both the member and the coordinator, journals it. Every record appended to a
-/// fenced run reaches the consumer. Found in a lab: an all-in-one's decisions stopped reaching
+/// two-second pass does: each new key seals at once and verifies under the Host's own set. Every
+/// record appended to a fenced run reaches the consumer. Found in a lab: an all-in-one's decisions stopped reaching
 /// its Control Plane at the first rotation, an hour after it started, and never resumed.
 #[test]
 fn a_host_keeps_shipping_to_itself_across_key_rotations() {
@@ -9785,26 +9481,25 @@ fn a_host_keeps_shipping_to_itself_across_key_rotations() {
     let (host, wall, mono) = manual_host("local-rotation");
     let consumer = Arc::new(consumer_on(&host));
     let producer = Arc::new(host.sealer());
-    let pins = Arc::new(super::ingest::LocalPins {
+    let keys = Arc::new(permguard_host::membership::local::LocalKeys {
         ring: Arc::clone(&host.attest),
     });
     let ingest = || {
         Arc::new(super::ingest::Ingest {
-            zones: None,
+            receipt: None,
             consumer: Arc::clone(&consumer),
-            pins: Arc::clone(&pins) as Arc<dyn super::ingest::StreamPins>,
+            keys: Arc::clone(&keys) as Arc<dyn permguard_host::composition::MemberKeys>,
         })
     };
     let local = LocalShipping::new(
         Arc::clone(&producer) as Arc<dyn StreamShipping>,
-        Arc::clone(&producer) as Arc<dyn permguard_host::composition::StreamCutovers>,
         ingest(),
         ingest(),
         host.identity.host_id(),
         Arc::clone(&host.attest),
     );
     // The first pass fences the stream.
-    assert_eq!(local.ship_due(), 0);
+    assert_eq!(local.ship_due().shipped, 0);
     let mut appended: Vec<[u8; 16]> = Vec::new();
     let first = host
         .attest
@@ -9812,7 +9507,7 @@ fn a_host_keeps_shipping_to_itself_across_key_rotations() {
         .expect("a key")
         .as_str()
         .to_owned();
-    let mut keys = std::collections::BTreeSet::from([first]);
+    let mut signing = std::collections::BTreeSet::from([first]);
     // Three rotations, a record and a pass at every step of the clock, as the server runs them.
     for step in 0..60 {
         let run = producer
@@ -9825,7 +9520,7 @@ fn a_host_keeps_shipping_to_itself_across_key_rotations() {
         mono.advance(Duration::from_secs(5));
         permguard_core::KeyManager::maintain(host.attest.as_ref()).expect("maintained");
         permguard_core::KeyManager::maintain(host.operations.as_ref()).expect("maintained");
-        keys.insert(
+        signing.insert(
             host.attest
                 .active_key_id()
                 .expect("a key")
@@ -9834,10 +9529,10 @@ fn a_host_keeps_shipping_to_itself_across_key_rotations() {
         );
     }
     local.ship_due();
-    assert!(keys.len() >= 4, "{} keys: the ring rotated", keys.len());
     assert!(
-        producer.pending_cutovers().expect("listed").is_empty(),
-        "no cutover left waiting"
+        signing.len() >= 4,
+        "{} keys: the ring rotated",
+        signing.len()
     );
     let subscription = producer
         .subscription(&ledger(1), &LOCAL_MEMBERSHIP, LOCAL_TASK)
@@ -9941,12 +9636,12 @@ fn a_run_started_past_its_beginning_admits_the_batch_that_chains_from_its_anchor
     assert_eq!(batches.len(), 2);
     let (envelope, _) = open_batch(&batches[1], &origin.attest_keys());
     assert_eq!(envelope.first_seq, 3);
-    let pins = vec![pin_of(&origin)];
+    let keys = keys_of(&origin);
     let from = ImportOrigin {
         membership_id: MEMBERSHIP,
         epoch: 1,
         host_id: origin.identity.host_id(),
-        pins: &pins,
+        keys: &keys,
     };
     let host_id = origin.identity.host_id();
 
@@ -10049,14 +9744,7 @@ fn records_before_the_first_membership_are_carried_into_its_run_and_ship() {
 
     // Every record of the fenced run ships: the carried ones and the one after.
     assert_eq!(
-        pump(
-            &producer,
-            &consumer,
-            &host,
-            &membership,
-            vec![pin_of(&host)],
-            1
-        ),
+        pump(&producer, &consumer, &host, &membership, keys_of(&host), 1),
         vec![Outcome::Ok]
     );
     let subscription = producer
@@ -10136,8 +9824,8 @@ fn pump_as(
     if !due.contains(&resource) {
         return outcomes;
     }
-    let pins = vec![pin_of(member)];
-    let pinned = move |_: &str, _: u64| pins.clone();
+    let keys = keys_of(member);
+    let registered = move |public: &[u8]| keys.iter().any(|key| key.as_slice() == public);
     while let Some(shipment) = producer
         .next(subscription, &resource, 448 * 1024, u64::MAX)
         .expect("next")
@@ -10149,7 +9837,7 @@ fn pump_as(
                     epoch: subscription.epoch,
                     member: member.identity.host_id(),
                     resource: &resource,
-                    pins: &pinned,
+                    registered: &registered,
                 },
                 &shipment.body,
             )
@@ -10365,8 +10053,8 @@ fn the_consumer_tests_pass_with_runs_opened_for_each_hold() {
     each_check_refuses_in_the_documented_order();
     a_store_failure_is_deferred();
     the_handler_reports_a_fork_and_defers_a_store_failure();
-    a_run_ships_on_after_a_repin_under_both_pins();
-    the_ingest_refuses_what_its_task_does_not_pin();
+    a_run_ships_on_after_a_rotation_under_both_registered_keys();
+    the_ingest_refuses_what_its_task_is_not_signed_with();
     each_subscription_keeps_its_own_ack_and_truncate_safe_is_the_least_required();
     a_silent_required_subscription_still_blocks_until_its_task_leaves_the_manifest();
     a_refused_producer_ships_once_approved_without_restart();
@@ -10384,7 +10072,7 @@ fn the_consumer_tests_pass_with_runs_opened_for_each_hold() {
     a_reopened_stream_seals_what_follows_its_base();
     a_pre_anchor_mark_is_anchored_and_the_journal_is_caught_up();
     a_run_never_pruned_reads_without_a_gap();
-    an_origins_batches_import_into_its_own_run_under_its_pins();
+    an_origins_batches_import_into_its_own_run_under_its_registered_keys();
     a_restored_coordinator_is_probed_for_the_runs_it_had_acknowledged_whole();
     an_acknowledged_batch_is_kept_the_retention_then_deleted();
     an_acknowledgement_from_before_the_retention_ages_from_the_first_pass();
@@ -10393,7 +10081,6 @@ fn the_consumer_tests_pass_with_runs_opened_for_each_hold() {
     a_run_fenced_by_a_membership_that_ended_is_rolled_over_for_the_live_one();
     decisions_before_the_first_ship_pass_ship_and_an_earlier_run_is_stated();
     a_both_planes_member_ships_to_its_coordinator_and_to_itself();
-    a_host_stuck_on_an_old_cutover_resumes_shipping_to_itself();
     a_host_keeps_shipping_to_itself_across_key_rotations();
     a_run_started_past_its_beginning_admits_the_batch_that_chains_from_its_anchor();
     records_before_the_first_membership_are_carried_into_its_run_and_ship();
@@ -10441,7 +10128,7 @@ fn an_append_wakes_the_shippers_and_an_ingest_its_readers_and_relays() {
     assert_eq!(count(&appended), 3, "one wake per durable append");
     let first = subscribed("decisions", true, 1);
     assert!(
-        pump(&producer, &consumer, &host, &first, vec![pin_of(&host)], 1)
+        pump(&producer, &consumer, &host, &first, keys_of(&host), 1)
             .iter()
             .all(|outcome| *outcome == Outcome::Ok)
     );
@@ -10455,4 +10142,73 @@ fn an_append_wakes_the_shippers_and_an_ingest_its_readers_and_relays() {
         "heard from elsewhere: not relayed again"
     );
     assert_eq!(count(&read), relayed_before + 1, "but read again");
+}
+
+/// ARCH-010, SEC-023: a consumer files a run under its tenant, read from the resource, with no
+/// directory for the resource profile: `tenants/<tenant>/<sha256(resource)>`, the resource's
+/// canonical text, `profile/native` included, kept only inside its digest.
+#[test]
+fn arch_010_a_consumer_files_by_tenant_and_no_directory_is_a_profile() {
+    let key = descriptor().key(&ledger(1), [1; 16]).expect("a key");
+    assert!(
+        key.resource.contains("/profile/native/"),
+        "{}",
+        key.resource
+    );
+    let component = key.consumer_component();
+    let parts: Vec<&str> = component.split('/').collect();
+    assert_eq!(parts.len(), 3, "{component}");
+    assert_eq!(&parts[..2], ["tenants", "application"]);
+    assert_eq!(parts[2], key.resource_component());
+    assert!(!component.contains("profile") && !component.contains("native"));
+    let other = Resource::ledger(
+        "data",
+        permguard_core::identifier::Tenant::parse("0198f2aa-0000-7000-8000-000000000099")
+            .expect("a tenant"),
+        "zone-a",
+        "ledger-1",
+    );
+    let other = descriptor().key(&other, [1; 16]).expect("a key");
+    assert!(
+        other
+            .consumer_component()
+            .starts_with("tenants/0198f2aa-0000-7000-8000-000000000099/"),
+        "another tenant's runs never share a directory"
+    );
+}
+
+/// SEC-023 (Tenants on the volume, At rest, by directory): the runs of one resource are read from
+/// its directory alone: another tenant's directory beside it, unreadable, is never opened.
+#[cfg(unix)]
+#[test]
+fn sec_023_a_resources_runs_are_read_from_its_own_directory_alone() {
+    use permguard_host::composition::StreamConsumerReads as _;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let host = Host::new("runs-own-directory");
+    let consumer = consumer_on(&host);
+    let (producer, run) = streaming(&host, 2);
+    let shipping = subscribed("decisions", true, 1);
+    assert!(
+        pump(&producer, &consumer, &host, &shipping, keys_of(&host), 1)
+            .iter()
+            .all(|outcome| *outcome == Outcome::Ok)
+    );
+    let tenants = consumer_run_dir(&host, &host, &run)
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "tenants"))
+        .expect("the consumer files by tenant")
+        .to_path_buf();
+    let other = tenants.join("0198f2aa-0000-7000-8000-000000000009");
+    std::fs::create_dir_all(other.join("a-resource")).expect("another tenant's runs");
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o000)).expect("locked");
+    let runs = consumer.runs(&ledger(1));
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o700)).expect("unlocked");
+    assert_eq!(
+        runs.expect("read without the other tenant's directory")
+            .iter()
+            .map(|held| (held.run, held.acked))
+            .collect::<Vec<_>>(),
+        vec![(run, 2)]
+    );
 }

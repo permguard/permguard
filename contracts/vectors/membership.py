@@ -66,15 +66,18 @@ def uuid_v7(byte):
     return bytes(h)
 
 COORDINATOR, MEMBER = uuid_v7(0x11), uuid_v7(0x22)
-INVITE_ID, MEMBERSHIP_ID = uuid_v7(0x33), uuid_v7(0x44)
+GRANT_ID, MEMBERSHIP_ID = uuid_v7(0x33), uuid_v7(0x44)
 AT = 1_800_000_000
-TOKEN = bytes(range(32))
-# The invitation's key pair, derived from its token: the coordinator keeps only the public key.
-TOKEN_KEY, TOKEN_PUB = key(hashlib.sha256(b"permguard.membership.token-key.v1\n" + TOKEN).hexdigest())
+# The connection's RFC 9266 exporter, what a lease binds its channel to.
 EXPORTER = bytes([0xE1]) * 32
 
-coordinator_ref = {1: COORDINATOR, 2: 1, 3: fingerprint(COORDINATOR_PUB)}
-member_ref = {1: MEMBER, 2: 1, 3: fingerprint(MEMBER_PUB)}
+# The membership's parties: a space each, by its identifier and plane id, on its Host.
+CONTROL_PLANE = "permguard://acme.com/global/eu-west-1/control-plane/billing"
+DATA_PLANE = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"
+COORDINATOR_PLANE, MEMBER_PLANE = uuid_v7(0x55), uuid_v7(0x66)
+coordinator_ref = {1: COORDINATOR, 2: 1, 3: fingerprint(COORDINATOR_PUB), 4: CONTROL_PLANE,
+                   5: COORDINATOR_PLANE}
+member_ref = {1: MEMBER, 2: 1, 3: fingerprint(MEMBER_PUB), 4: DATA_PLANE, 5: MEMBER_PLANE}
 limits = {1: 1_048_576, 2: 4, 3: 600, 4: 1000, 5: 2_592_000}
 task = {1: "decisions", 2: "decisions.ship", 3: "member", 4: "coordinator", 5: "plane/data/*",
         6: ["decision"], 7: True, 8: limits, 9: [], 10: 1}
@@ -82,16 +85,17 @@ task = {1: "decisions", 2: "decisions.ship", 3: "member", 4: "coordinator", 5: "
 capabilities = [{1: "decisions.ship", 2: 1, 3: "provider"}]
 lease_policy = {1: 3600, 2: 86_400, 3: 30, 4: 2_592_000, 5: 7_776_000}
 
-invitation = cbor({1: INVITE_ID, 2: TOKEN_PUB, 3: "plane/data/*", 4: [task], 5: AT + 86_400,
-                   6: fingerprint(MEMBER_PUB), 8: 1, 9: AT, 10: "spiffe://acme/operators/root"})
+# A grant of the coordinating space (Grants and delegation): every Data Plane of the region,
+# decisions under plane/data/*, approved at once up to 4 joins, until its expiry.
+AUTHORITY_PLANE = "permguard://acme.com/global/eu-west-1/authority-plane"
+grant = cbor({1: GRANT_ID, 3: "permguard://acme.com/global/eu-west-1/data-plane/",
+              4: "plane/data/*", 5: [task], 6: "automatic", 7: 4, 9: 1, 10: AT + 365 * 86_400,
+              11: "production", 12: AT,
+              13: AUTHORITY_PLANE + "/tenants/administration/identity/mario", 14: AUTHORITY_PLANE})
 
-# The token proof: the token key's Ed25519 signature over the domain, both Host ids and the
-# connection's exporter.
-token_proof = TOKEN_KEY.sign(b"permguard.membership.enroll.v1\n" + COORDINATOR + MEMBER + EXPORTER)
-
-# The ring statement the member presents: its data.attest set, one key, and the binding its
-# identity signs (keys.py's shape).
-RING = "data.attest"
+# A ring statement: a data.attest set, one key, and the binding its Host identity signs (keys.py's
+# shape), as a session's proof, a shipped batch or a journal entry carries one.
+RING = "0198f2aa-0000-7000-8000-000000000002.data.attest"
 SUITE = "pg-ed25519-sha256-v1"
 def thumbprint(pub):
     return b64url(hashlib.sha256(
@@ -106,34 +110,23 @@ _MEMBER_KEY, _ = key(SEED_MEMBER)
 ring_binding = sign1(_MEMBER_KEY, "permguard.host.ring-binding.v1", b"1",
                      cbor({1: MEMBER, 2: RING, 3: 1, 4: ring_digest, 5: SUITE, 6: AT,
                            7: AT + 30 * 86400}))
-ring_statement = {1: RING, 2: 1, 3: SUITE, 4: [ring_jwk], 5: ring_binding}
 
-request = cbor({1: INVITE_ID, 2: token_proof, 3: "plane/data/*", 4: [task], 5: member_ref,
-                6: [ring_statement], 7: capabilities, 8: "dp-eu-1", 9: ["eu"]})
-request_digest = digest(b"permguard.membership.request.v1\n", request)
-
-# The member's hello and the transcript of an enrollment session: 9 request_digest in the hello,
-# 16 in the transcript.
-NONCE_A, NONCE_B = bytes([0xA1]) * 16, bytes([0xB1]) * 16
-EXPIRES = AT + 60
-hello = cbor({1: 1, 2: MEMBER, 3: 1, 4: "production", 5: NONCE_A, 6: "enroll", 9: request_digest})
-challenge = cbor({1: COORDINATOR, 2: 1, 3: "production", 4: NONCE_B, 5: EXPIRES})
-transcript = cbor({1: "permguard.host.session.v1", 2: MEMBER, 3: COORDINATOR, 4: 1, 5: 1,
-                   6: NONCE_A, 7: NONCE_B, 10: "enroll", 11: EXPIRES, 12: EXPORTER,
-                   13: digest(b"permguard.host.session.hello.v1\n", hello),
-                   14: digest(b"permguard.host.session.challenge.v1\n", challenge),
-                   15: "initiator", 16: request_digest})
+# What a joining space asks: nothing it names but itself and its contracts.
+request = cbor({5: member_ref, 7: capabilities})
+# What the coordinator answers the join: each membership under a grant that admits the space,
+# and the party it records for itself, its Control Plane's space on the Host the session proved.
+enroll_answer = cbor({1: [{1: MEMBERSHIP_ID, 2: GRANT_ID, 3: "pending", 4: "plane/data/*",
+                           5: [task]}], 3: coordinator_ref})
 
 # The genesis manifest and its successor, under the coordinator's operations key.
 operations_kid = ("host.operations:" + thumbprint(OPERATIONS_PUB)).encode()
-pin = {1: "member", 2: RING, 3: 1, 4: ring_digest, 5: ring_binding}
 # The member record (iteration 02, WP-10.1): one per member Host, carried by each of its manifests.
 MEMBER_ID = uuid_v7(0x6D)
 member_record = {1: MEMBER_ID, 2: "dp-eu-1", 3: ["eu"]}
 
 def manifest(epoch, status, previous):
     payload = {1: MEMBERSHIP_ID, 2: coordinator_ref, 3: member_ref, 4: "plane/data/*", 5: [task],
-               6: "production", 9: [pin], 10: epoch, 11: lease_policy, 13: AT + epoch,
+               6: "production", 10: epoch, 11: lease_policy, 13: AT + epoch,
                14: AT + 365 * 86_400, 15: status, 16: member_record}
     if previous is not None:
         payload[12] = previous
@@ -145,15 +138,15 @@ genesis_digest = digest(b"permguard.membership.manifest.v1\n", genesis)
 successor_payload = manifest(2, "suspended", genesis_digest)
 successor = sign1(OPERATIONS, "permguard.membership.manifest.v1", operations_kid, successor_payload)
 
-# The pending membership an enrollment creates.
-pending = cbor({1: MEMBERSHIP_ID, 2: INVITE_ID, 3: coordinator_ref, 4: member_ref,
-                5: "plane/data/*", 6: [task], 7: "production", 8: [ring_statement], 9: AT + 1,
+# The pending membership a join creates under its grant.
+pending = cbor({1: MEMBERSHIP_ID, 2: GRANT_ID, 3: coordinator_ref, 4: member_ref,
+                5: "plane/data/*", 6: [task], 7: "production", 9: AT + 1,
                 12: capabilities, 13: "dp-eu-1", 14: ["eu"]})
 
 # Three journal entries, each carrying the record it concerns and chained to the one before; the
 # first to the digest of an empty journal.
 GENESIS_CHAIN = digest(b"permguard.membership.journal.v1\n", b"")
-first = cbor({1: 1, 2: "invited", 3: INVITE_ID, 5: AT, 7: GENESIS_CHAIN, 8: invitation})
+first = cbor({1: 1, 2: "granted", 3: GRANT_ID, 5: AT, 7: GENESIS_CHAIN, 8: grant})
 second = cbor({1: 2, 2: "enrolled", 3: MEMBERSHIP_ID, 5: AT + 1,
                7: digest(b"permguard.membership.journal.v1\n", first), 8: pending})
 third = cbor({1: 3, 2: "manifest", 3: MEMBERSHIP_ID, 4: 1, 5: AT + 1, 6: bytes([0x55]) * 16,
@@ -193,7 +186,7 @@ pending_nonce = hashlib.sha256(b"permguard.membership.assurance-nonce.v1\n" + CO
                                MEMBERSHIP_ID +
                                ("sha256:" + hashlib.sha256(pending).hexdigest()).encode()).digest()
 assured_payload = {1: MEMBERSHIP_ID, 2: coordinator_ref, 3: member_ref, 4: "plane/data/*",
-                   5: [assured_task], 6: "production", 8: binding, 9: [pin], 10: 2,
+                   5: [assured_task], 6: "production", 8: binding, 10: 2,
                    11: lease_policy, 12: genesis_digest, 13: APPROVED_AT, 14: AT + 365 * 86_400,
                    15: "active", 16: member_record}
 assured_payload = cbor(assured_payload)
@@ -203,12 +196,13 @@ assured = sign1(OPERATIONS, "permguard.membership.manifest.v1", operations_kid, 
 # key, bound to the connection by the digest of its exporter, the answer, one task message and its
 # answer, and a journal entry holding the membership for review.
 COORDINATOR_BOOT, MEMBER_BOOT = bytes([0xB0]) * 16, bytes([0xB1]) * 16
-RESOURCE = "plane/data/zone/z1"
+RESOURCE = "plane/data/tenant/application/profile/native/zone/z1"
 lease_request = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 1, 4: RESOURCE, 5: MEMBER_BOOT})
 channel = hashlib.sha256(b"permguard.membership.lease-channel.v1\n" + EXPORTER).digest()
 lease_payload = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 1, 4: COORDINATOR, 5: MEMBER,
                       6: COORDINATOR_BOOT, 7: MEMBER_BOOT, 8: "plane/data/*", 9: RESOURCE,
-                      10: limits, 11: AT + 20, 12: AT + 3620, 13: channel})
+                      10: limits, 11: AT + 20, 12: AT + 3620, 13: channel,
+                      15: COORDINATOR_PLANE, 16: MEMBER_PLANE})
 lease = sign1(OPERATIONS, "permguard.membership.lease.v1", operations_kid, lease_payload)
 lease_answer = cbor({1: lease})
 task_message = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 1, 4: "r-1", 5: b"hello"})
@@ -220,7 +214,7 @@ lease_request_evidence = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 1, 4: RESOUR
 lease_bound_payload = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 2, 4: COORDINATOR, 5: MEMBER,
                             6: COORDINATOR_BOOT, 7: MEMBER_BOOT, 8: "plane/data/*", 9: RESOURCE,
                             10: limits, 11: AT + 20, 12: AT + 3620, 13: channel,
-                            14: binding_digest})
+                            14: binding_digest, 15: COORDINATOR_PLANE, 16: MEMBER_PLANE})
 lease_bound = sign1(OPERATIONS, "permguard.membership.lease.v1", operations_kid, lease_bound_payload)
 lease_answer_revised = cbor({1: lease_bound, 2: assured})
 held = cbor({1: 4, 2: "held", 3: MEMBERSHIP_ID, 4: 7, 5: AT + 30,
@@ -233,7 +227,7 @@ CHECKPOINT = "sha256:" + hashlib.sha256(b"checkpoint 42").hexdigest()
 progress = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 1, 4: MEMBER_BOOT, 5: 7, 6: AT + 40,
                  7: [{1: RESOURCE, 2: "serving", 3: "42", 4: CHECKPOINT, 5: AT + 39,
                       6: "the last round verified"},
-                     {1: "plane/data/zone/z2", 2: "stale"}]})
+                     {1: "plane/data/tenant/application/profile/native/zone/z2", 2: "stale"}]})
 progress_message = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 1, 4: "progress-7", 5: progress,
                          6: "progress"})
 progress_answer = cbor({1: 7, 2: AT + 41})
@@ -248,45 +242,21 @@ replay_entry = cbor({1: "decisions", 2: "r-1",
                      3: hashlib.sha256(task_message + RESOURCE.encode()).digest(),
                      4: task_answer, 5: 1030})
 
-# The ring re-pin (WP-4.5): the member's data.attest moved to epoch 2 (the same key, a new set),
-# its statement the body of a `repin` message; the manifest at epoch 2 pins it and keeps the set
-# it replaced retiring; a cutover, an acknowledgement and a delivery.
-ring_digest2 = hashlib.sha256(b"permguard.key-set.v1\n" + cbor(
-    {"ring": RING, "epoch": 2, "algorithm": SUITE, "keys_by_thumbprint": [ring_thumbprint]})).digest()
-ring_binding2 = sign1(_MEMBER_KEY, "permguard.host.ring-binding.v1", b"1",
-                      cbor({1: MEMBER, 2: RING, 3: 2, 4: ring_digest2, 5: SUITE, 6: AT + 100,
-                            7: AT + 100 + 30 * 86400}))
-ring_statement2 = cbor({1: RING, 2: 2, 3: SUITE, 4: [ring_jwk], 5: ring_binding2})
-repin_message = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 1, 4: "repin-data.attest-2",
-                      5: ring_statement2, 6: "repin"})
-pin2 = {1: "member", 2: RING, 3: 2, 4: ring_digest2, 5: ring_binding2}
-retiring_pin = dict(pin); retiring_pin[6] = True
-repinned_payload = cbor({1: MEMBERSHIP_ID, 2: coordinator_ref, 3: member_ref, 4: "plane/data/*",
-                         5: [task], 6: "production", 9: [pin2, retiring_pin], 10: 2,
-                         11: lease_policy, 12: genesis_digest, 13: AT + 101,
-                         14: AT + 101 + 365 * 86_400, 15: "active", 16: member_record})
-repinned = sign1(OPERATIONS, "permguard.membership.manifest.v1", operations_kid, repinned_payload)
-cutover = cbor({1: RING, 2: 2, 3: [{1: "permguard.decisions", 2: 41}, {1: "permguard.events", 2: 7}]})
-cutover_message = cbor({1: MEMBERSHIP_ID, 2: "decisions", 3: 2, 4: "cutover-data.attest-2",
-                        5: cutover, 6: "cutover"})
-acknowledgement = cbor({1: RING, 2: 2, 3: "permguard.decisions", 4: 40})
-delivered = cbor({1: 2, 2: AT + 102})
-
-out = {"comment": "Membership records (WP-4.1), assurance appraisal (WP-4.2), task sessions (WP-4.3), the task router (WP-4.4) and the ring re-pin (WP-4.5); see README.md and membership.py",
+out = {"comment": "Membership records (WP-4.1), assurance appraisal (WP-4.2), task sessions (WP-4.3) and the task router (WP-4.4); see README.md and membership.py",
        "coordinator": {"host_id": COORDINATOR.hex(), "seed": SEED_COORDINATOR,
                        "public_key": COORDINATOR_PUB.hex(), "fingerprint": fingerprint(COORDINATOR_PUB)},
        "member": {"host_id": MEMBER.hex(), "seed": SEED_MEMBER, "public_key": MEMBER_PUB.hex(),
                   "fingerprint": fingerprint(MEMBER_PUB)},
        "operations": {"seed": SEED_OPERATIONS, "public_key": OPERATIONS_PUB.hex(),
                       "kid": operations_kid.decode()},
-       "invite_id": INVITE_ID.hex(), "membership_id": MEMBERSHIP_ID.hex(),
-       "token": TOKEN.hex(), "token_key": TOKEN_PUB.hex(), "exporter": EXPORTER.hex(),
-       "invitation": invitation.hex(),
+       "grant_id": GRANT_ID.hex(), "membership_id": MEMBERSHIP_ID.hex(),
+       "grant": grant.hex(), "exporter": EXPORTER.hex(),
        "member_record": {"bytes": cbor(member_record).hex(), "member_id": MEMBER_ID.hex()},
-       "token_proof": token_proof.hex(),
        "ring_statement": {"jwk": ring_jwk, "binding": ring_binding.hex(), "digest": ring_digest.hex()},
-       "request": {"bytes": request.hex(), "digest": request_digest},
-       "hello": hello.hex(), "challenge": challenge.hex(), "transcript_initiator": transcript.hex(),
+       "parties": {"control_plane": CONTROL_PLANE, "coordinator_plane_id": COORDINATOR_PLANE.hex(),
+                   "data_plane": DATA_PLANE, "member_plane_id": MEMBER_PLANE.hex()},
+       "request": {"bytes": request.hex()},
+       "enroll_answer": enroll_answer.hex(),
        "manifest_genesis": {"payload": genesis_payload.hex(), "cose_sign1": genesis.hex(),
                             "digest": genesis_digest},
        "manifest_successor": {"payload": successor_payload.hex(), "cose_sign1": successor.hex()},
@@ -316,12 +286,7 @@ out = {"comment": "Membership records (WP-4.1), assurance appraisal (WP-4.2), ta
                   "progress_answer": progress_answer.hex(), "kept_progress": kept_progress.hex(),
                   "last_session": last_session.hex(), "watch_request": watch_request.hex(),
                   "watch_event": watch_event.hex(), "heartbeat": heartbeat.hex(),
-                  "replay_entry": replay_entry.hex(), "checkpoint": CHECKPOINT},
-       "repin": {"ring_digest": ring_digest2.hex(), "binding": ring_binding2.hex(),
-                 "ring_statement": ring_statement2.hex(), "repin_message": repin_message.hex(),
-                 "manifest": {"payload": repinned_payload.hex(), "cose_sign1": repinned.hex()},
-                 "cutover": cutover.hex(), "cutover_message": cutover_message.hex(),
-                 "acknowledgement": acknowledgement.hex(), "delivered": delivered.hex()}}
+                  "replay_entry": replay_entry.hex(), "checkpoint": CHECKPOINT}}
 
 # The `zone.secrets` contract, version 1 (WP-4.7, owner decisions of 2026-10-12): the member's
 # request, the coordinator's delivery of the tuples its task grants for the session's resource,
@@ -342,7 +307,7 @@ zone_delivery = cbor({1: [zone_tuple("audit.pseudonym", ZONE, bytes([0x11] * 32)
                           zone_tuple("decision.commitment", LEDGER, bytes([0x22] * 32))]})
 zone_confirm = cbor({1: "confirm", 2: [zone_tuple("audit.pseudonym", ZONE, bytes([0x33] * 32)),
                                        zone_tuple("decision.commitment", LEDGER, bytes([0x44] * 32))]})
-ZONE_RESOURCE = "plane/data/zone/01a3185c-5000-7333-b333-333333333333"
+ZONE_RESOURCE = "plane/data/tenant/application/profile/native/zone/01a3185c-5000-7333-b333-333333333333"
 zone_receipt = cbor({1: 3, 2: 1_800_000_100, 3: bytes([0x55] * 32),
                      4: [zone_tuple("audit.pseudonym", ZONE),
                          zone_tuple("decision.commitment", LEDGER)],

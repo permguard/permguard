@@ -155,37 +155,11 @@ groups:
         annotations:
           summary: "The control plane rejected a decision-log batch"
 
-      - alert: PermguardDecisionStoreRefusingBatches
-        expr: increase(permguard_decisions_refusals_total[5m]) > 0
-        labels:
-          severity: warning
-        annotations:
-          summary: "The decision store refused one or more batches"
-
-      - alert: PermguardDecisionStreamClosed
-        expr: increase(permguard_decisions_streams_closed_total[1h]) > 0
-        labels:
-          severity: critical
-        annotations:
-          summary: "A decision stream was permanently closed"
-
   - name: permguard-tls
     rules:
       # A timestamp rather than "days remaining", so the subtraction happens here and is true
-      # whenever it is evaluated.
-      # Expiry of the revocation list is enforced at the handshake: past nextUpdate, every
-      # mutual-TLS client is refused. This alert is what turns that moment into a prediction.
-      - alert: PermguardRevocationListExpiringSoon
-        expr: |
-          (permguard_tls_crl_expiry_timestamp_seconds - time()) / 86400 < 7
-        labels:
-          severity: critical
-        annotations:
-          summary: "{{ $labels.surface }}'s revocation list expires in less than 7 days"
-          description: >-
-            An expired list refuses every mutual-TLS handshake, deliberately. The renewal process
-            that maintains it has this long to run.
-
+      # whenever it is evaluated. A listener holds no revocation list: each authority's CRL is
+      # the Authority Plane's.
       - alert: PermguardCertificateExpiringSoon
         expr: |
           (permguard_tls_certificate_expiry_timestamp_seconds - time()) / 86400 < 30

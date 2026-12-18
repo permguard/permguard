@@ -10,6 +10,7 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::keys::{PublicSet as _, Sign as _};
 use permguard_core::time::ManualClock;
 
+use super::testing::{CONTROL_ATTEST, DATA_ATTEST};
 use super::*;
 use crate::identity::Identity;
 use crate::keys::FileKeyProvider;
@@ -127,7 +128,7 @@ fn the_first_key_signs_at_once_named_by_its_ring_and_thumbprint() {
     assert_eq!(statement.keys.len(), 1);
     let kid = statement.keys[0].kid.clone();
     let thumbprint = thumbprint_part(&kid);
-    assert!(kid.starts_with("data.attest:"));
+    assert!(kid.starts_with(&format!("{DATA_ATTEST}:")));
     assert_eq!(
         thumbprint::jwk_thumbprint_of(&statement.keys[0]).as_deref(),
         Some(thumbprint.as_str())
@@ -736,7 +737,10 @@ fn an_operator_rotation_is_observed_by_its_operation_and_refused_while_one_waits
         .expect("the domain answers")
         .expect("the journal shows it");
     assert_eq!(observed.revision, 2);
-    assert_eq!(observed.target.as_deref(), Some("data.attest:epoch:2"));
+    assert_eq!(
+        observed.target.as_deref(),
+        Some(format!("{DATA_ATTEST}:epoch:2").as_str())
+    );
     assert!(
         Rings(&rings)
             .observe(&OperationId::from_bytes([3; 16]), None)
@@ -765,7 +769,7 @@ fn a_revoked_key_leaves_the_set_at_once_and_an_active_one_is_replaced() {
     assert!(matches!(
         ring.revoke(
             &Applying::for_tests(1),
-            "data.attest:nope",
+            &format!("{DATA_ATTEST}:nope"),
             "compromise",
             None,
             1
@@ -1137,7 +1141,9 @@ fn every_history_the_ring_does_not_allow_is_refused() {
         ),
         ("another ring's prefix", {
             // The jwk names the same kid, so only the prefix is wrong.
-            let kid = first.kid.replace("data.attest:", "control.attest:");
+            let kid = first
+                .kid
+                .replace(&format!("{DATA_ATTEST}:"), &format!("{CONTROL_ATTEST}:"));
             let mut jwk: Jwk =
                 serde_json::from_str(first.jwk.as_deref().expect("a jwk")).expect("json");
             jwk.kid = kid.clone();
@@ -1380,8 +1386,8 @@ fn the_file_backend_cuts_a_torn_entry_at_open_and_keeps_a_retired_ring_by_its_ho
         .expect("retired");
     let kept = volume
         .root()
-        .join("host/keys")
-        .join(RETIRED)
+        .join(files::relative(DATA_ATTEST))
+        .with_file_name(RETIRED)
         .join(crate::identity::record::uuid_text(&[0x0a; 16]))
         .join(DATA_ATTEST);
     assert!(kept.join(JOURNAL).is_file(), "the entries are kept");
@@ -1480,4 +1486,264 @@ fn a_ring_reads_again_what_another_maintained() {
         other.statement().expect("a statement"),
         holder.statement().expect("a statement")
     );
+}
+
+/// SEC-018, Instances (`req1-iam-community.md`; D-319, D-494): two Planes of one kind on one Host
+/// each keep their set under their own space, `spaces/<plane_id>/keys/<set>`, sign under kids that
+/// name it, and a binding of one does not verify as the other's.
+#[test]
+fn sec_018_two_planes_of_one_kind_sign_under_their_own_spaces_sets() {
+    let fixture = Fixture::new("two-spaces");
+    let identity = identity(&fixture);
+    let first = crate::spaces::PlaneId::from_bytes([1; 16]);
+    let second = crate::spaces::PlaneId::from_bytes([3; 16]);
+    let names = [
+        in_space(first, crate::keys::ring::CONTROL_ATTEST),
+        in_space(second, crate::keys::ring::CONTROL_ATTEST),
+    ];
+    let rings: Vec<Ring> = names
+        .iter()
+        .map(|name| {
+            let ring = Ring::open(
+                &fixture.volume,
+                name,
+                Suite::Ed25519Sha256V1,
+                policy(),
+                fixture.time.clone(),
+            )
+            .expect("opens")
+            .with_binder(identity.clone());
+            ring.maintain().expect("maintained");
+            ring
+        })
+        .collect();
+    for ((name, plane_id), ring) in names.iter().zip([first, second]).zip(&rings) {
+        assert_eq!(space_of(name), Some(plane_id));
+        assert_eq!(kind_of(name), crate::keys::ring::CONTROL_ATTEST);
+        assert_eq!(set_of(name), "attest");
+        let dir = directory(&fixture.volume, name).expect("the set's directory");
+        assert!(
+            dir.path()
+                .ends_with(format!("spaces/{plane_id}/keys/attest")),
+            "{}",
+            dir.path().display()
+        );
+        let statement = ring.statement().expect("a statement");
+        assert!(
+            statement
+                .keys
+                .iter()
+                .all(|key| key.kid.starts_with(&format!("{name}:")))
+        );
+    }
+    let [one, other] = [&rings[0], &rings[1]].map(|ring| ring.statement().expect("a statement"));
+    assert_ne!(one.key_set_digest, other.key_set_digest);
+    let public = identity.public_key();
+    let now = fixture.time.now_secs();
+    let envelope = one.binding.clone().expect("bound");
+    verify_binding(
+        &envelope,
+        public.suite,
+        &public.bytes,
+        &identity.host_id(),
+        names[0],
+        now,
+    )
+    .expect("verifies as its own set");
+    assert!(
+        verify_binding(
+            &envelope,
+            public.suite,
+            &public.bytes,
+            &identity.host_id(),
+            names[1],
+            now
+        )
+        .is_err(),
+        "never as the other space's"
+    );
+}
+
+/// ARCH-010, Resource profile (`req1-iam-community.md`): a key set's name, its kids and its
+/// directory are the Host's or a space's, `<plane_id>.<kind>`: no profile segment is a dimension
+/// of any of them.
+#[test]
+fn arch_010_a_key_sets_name_kid_and_directory_carry_no_profile() {
+    let fixture = Fixture::new("no-profile");
+    let name = in_space(
+        crate::spaces::PlaneId::from_bytes([2; 16]),
+        crate::keys::ring::DATA_ATTEST,
+    );
+    let ring = Ring::open(
+        &fixture.volume,
+        name,
+        Suite::Ed25519Sha256V1,
+        policy(),
+        fixture.time.clone(),
+    )
+    .expect("opens");
+    ring.maintain().expect("maintained");
+    let kid = ring.statement().expect("a statement").keys[0].kid.clone();
+    let dir = directory(&fixture.volume, name).expect("the set's directory");
+    let relative = dir
+        .path()
+        .strip_prefix(fixture.volume.root())
+        .expect("under the volume")
+        .to_string_lossy()
+        .into_owned();
+    for text in [name, kid.as_str(), relative.as_str()] {
+        assert!(
+            !text.contains("profile") && !text.contains("native"),
+            "{text} names a profile"
+        );
+    }
+    for held in REGISTERED.iter().chain(SPACE_SETS) {
+        assert!(!held.contains("profile"), "{held}");
+    }
+}
+
+/// audit-g10 G-6, Restore and clone ("each verified by its seals with the Host's keys"): a key
+/// document kept apart counts only the keys the Host's identity attests, the published set one of
+/// its bindings binds. A document whose set another key was added to, one stripped of its
+/// bindings, and one read against another identity are refused, so a seal by a key the Host never
+/// held verifies by nothing.
+#[test]
+fn sec_027_a_key_document_counts_only_the_keys_the_hosts_identity_attests() {
+    use crate::audit::checkpoint::Keys;
+
+    let fixture = Fixture::new("attested-document");
+    let identity = identity(&fixture);
+    let ring = Ring::open(
+        &fixture.volume,
+        HOST_OPERATIONS,
+        Suite::Ed25519Sha256V1,
+        policy(),
+        fixture.time.clone(),
+    )
+    .expect("opens")
+    .with_binder(identity.clone());
+    ring.maintain().expect("first key, bound");
+    let document = ring.export_document().expect("exported");
+    let attesting: Vec<(Suite, Vec<u8>)> = identity
+        .public_keys()
+        .expect("the identity's keys")
+        .into_iter()
+        .map(|key| (key.suite, key.bytes))
+        .collect();
+    let host_id = identity.host_id();
+    let held = Keys::from_attested_document(&document, &host_id, &attesting)
+        .expect("the Host's own document is attested");
+    assert!(!held.is_empty());
+
+    // A key the Host never held, added to the published set: the set's digest is no longer the
+    // one the identity bound.
+    let generated = || {
+        SigningKey::from_pkcs8(
+            Suite::Ed25519Sha256V1,
+            &SigningKey::generate_pkcs8(Suite::Ed25519Sha256V1).expect("generated"),
+        )
+        .expect("reads")
+    };
+    let stranger = generated();
+    let public = crate::keys::PublicKey {
+        suite: Suite::Ed25519Sha256V1,
+        bytes: stranger.public_key().to_vec(),
+    };
+    let thumbprint = crate::keys::thumbprint_of(&public).expect("a thumbprint");
+    let mut forged: serde_json::Value = serde_json::from_str(&document).expect("JSON");
+    forged["keys"]
+        .as_array_mut()
+        .expect("keys")
+        .push(serde_json::json!({
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "alg": "EdDSA",
+            "use": "sig",
+            "kid": format!("{HOST_OPERATIONS}:{thumbprint}"),
+            "x": B64.encode(&public.bytes),
+        }));
+    let refused = Keys::from_attested_document(&forged.to_string(), &host_id, &attesting)
+        .expect_err("a key not attested is refused");
+    assert!(refused.contains("binding"), "{refused}");
+    // The same document, its bindings taken away.
+    let mut unbound: serde_json::Value = serde_json::from_str(&document).expect("JSON");
+    unbound["bindings"] = serde_json::json!([]);
+    assert!(Keys::from_attested_document(&unbound.to_string(), &host_id, &attesting).is_err());
+    // Read against another Host's identity.
+    let other = generated();
+    assert!(
+        Keys::from_attested_document(
+            &document,
+            &host_id,
+            &[(Suite::Ed25519Sha256V1, other.public_key().to_vec())]
+        )
+        .is_err()
+    );
+    assert!(Keys::from_attested_document(&document, &[9; 16], &attesting).is_err());
+    // Nothing a refused document named verifies: the stranger's seal meets no key of the Host's.
+    let seal = permguard_objects::cose::Sign1::sign_with(
+        Suite::Ed25519Sha256V1,
+        permguard_core::domains::protected::AUDIT_CHECKPOINT,
+        format!("{HOST_OPERATIONS}:{thumbprint}").as_bytes(),
+        b"not a checkpoint".to_vec(),
+        |bytes| {
+            stranger
+                .sign(bytes)
+                .map(|signature| signature.to_vec())
+                .map_err(|error| error.to_string())
+        },
+    )
+    .expect("signed")
+    .encode()
+    .expect("encoded");
+    assert!(held.verify(&seal).is_err());
+}
+
+/// D-942: an earlier epoch is proved by what the ring kept of it, the set it published then and
+/// the identity's binding of that set, which a verifier holding only the identity checks; the
+/// epoch signing now is no earlier one, and an epoch the ring never bound proves nothing.
+#[test]
+fn an_earlier_epoch_is_proved_by_the_set_and_the_binding_the_ring_kept_of_it() {
+    let fixture = Fixture::new("earlier");
+    let identity = identity(&fixture);
+    let ring = fixture.ring().with_binder(identity.clone());
+    ring.maintain().expect("first");
+    let first = ring.epoch();
+    let first_set = ring.statement().expect("statement");
+    ring.rotate(&Applying::for_tests(2), first)
+        .expect("rotated");
+    assert!(ring.epoch() > first, "a new epoch");
+
+    let proved = ring
+        .earlier_epochs(&[first, ring.epoch(), first + 100].into_iter().collect())
+        .expect("proved");
+    assert_eq!(proved.len(), 1, "the earlier epoch alone");
+    let earlier = &proved[0];
+    assert_eq!(
+        (earlier.epoch, earlier.key_set_digest, &earlier.keys),
+        (first, first_set.key_set_digest, &first_set.keys),
+        "the set as it was published at that epoch"
+    );
+    let thumbprints: Vec<String> = earlier
+        .keys
+        .iter()
+        .map(|jwk| {
+            permguard_objects::crypto::thumbprint::split_kid(&jwk.kid)
+                .expect("a kid")
+                .1
+                .to_owned()
+        })
+        .collect();
+    let refs: Vec<&str> = thumbprints.iter().map(String::as_str).collect();
+    let digest = key_set_digest(DATA_ATTEST, first, earlier.suite, &refs).expect("digest");
+    let public = identity.public_key();
+    let binding = attested_binding(
+        earlier.binding.as_deref().expect("bound"),
+        public.suite,
+        &public.bytes,
+        &identity.host_id(),
+        DATA_ATTEST,
+    )
+    .expect("the identity's binding");
+    assert_eq!((binding.epoch, binding.key_set_digest), (first, digest));
 }

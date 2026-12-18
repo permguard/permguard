@@ -43,13 +43,15 @@ use permguard_core::{AuditError, AuditEvent, BoxFuture, Subject};
 
 use crate::time::TimeGuard;
 use permguard_core::authz::Resource;
+use permguard_core::fence::{FenceState, FencedCall};
 
 /// A key ring the Host holds, by its registered name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RingId(&'static str);
 
 impl RingId {
-    /// A ring named `name`: its directory under `host/keys`, and the name every key it holds and
+    /// A ring of the kind `name`: the Host's own, or the set a Plane's space holds of it, named
+    /// `<plane_id>.<name>` in that space ([`ring_name`]); what every key it holds and
     /// every record of it carries.
     ///
     /// A Plane's own ring is named under the Plane, `<plane>.<purpose>` (HX-3): [`Host::register`]
@@ -68,6 +70,21 @@ impl RingId {
     fn is_first_party(self) -> bool {
         FIRST_PARTY_RINGS.contains(&self)
     }
+
+    /// Whether this ring is the Host's own, kept in its own space whatever Plane signs under it.
+    fn is_host(self) -> bool {
+        self == HOST_OPERATIONS || self == HOST_IDENTITY
+    }
+}
+
+/// The name of the ring of `ring` a Plane in `space` signs under: its space's set,
+/// `<plane_id>.<kind>`, or the Host's own ring by its kind (`req1-iam-community.md` Host Space
+/// Capabilities, Today and target: a signature names the space and the key set).
+pub fn ring_name(space: Option<&crate::spaces::Space>, ring: RingId) -> &'static str {
+    match space.filter(|_| !ring.is_host()) {
+        Some(space) => crate::keys::ring::in_space(space.plane_id(), ring.as_str()),
+        None => ring.as_str(),
+    }
 }
 
 /// The ring the Control Plane signs what it serves with.
@@ -80,24 +97,27 @@ pub const HOST_OPERATIONS: RingId = RingId("host.operations");
 /// The Authority Plane's ring: access tokens and status list tokens, which only the Authority
 /// Plane signs; no other Plane declares a signer on it.
 pub const AUTHORITY_TOKENS: RingId = RingId("authority.tokens");
+/// The Authority Plane's `trust` ring: the authorities it publishes, with their prefixes, which
+/// only the Authority Plane signs, and never with `authority.tokens` (`req1-iam-community.md` Who
+/// the server is).
+pub const AUTHORITY_TRUST: RingId = RingId("authority.trust");
 
 /// The Host identity's ring: it binds every other ring, and no Plane signs under it.
 pub const HOST_IDENTITY: RingId = RingId("host.identity");
 
 /// The rings the Host and the first-party Planes name, opened by the Host whoever declares them;
 /// every other ring a Plane signs under is its own, named under it (HX-3).
-const FIRST_PARTY_RINGS: [RingId; 5] = [
+const FIRST_PARTY_RINGS: [RingId; 6] = [
     HOST_IDENTITY,
     HOST_OPERATIONS,
     CONTROL_ATTEST,
     DATA_ATTEST,
     AUTHORITY_TOKENS,
+    AUTHORITY_TRUST,
 ];
 
-/// The directory under the volume root each Plane keeps its own state in.
-pub const PLANES: &str = "planes";
-
-/// The Plane that issues the access tokens, and alone signs under [`AUTHORITY_TOKENS`].
+/// The Plane that issues the access tokens, and alone signs under [`AUTHORITY_TOKENS`] and
+/// [`AUTHORITY_TRUST`].
 pub const AUTHORITY_PLANE: &str = "authority";
 
 /// The Plane artifacts allowed on [`HOST_OPERATIONS`]: each a payload the Host writes.
@@ -206,9 +226,13 @@ pub struct Declaration {
     tasks: Vec<crate::membership::record::Capability>,
     scope_schemas: Vec<String>,
     mutations: Vec<&'static str>,
-    layouts: Vec<&'static str>,
     reads_holds: bool,
     gc_jobs: Vec<&'static str>,
+    receives_runs: bool,
+    receives_imports: bool,
+    fences_tenants: bool,
+    learns_revoked_hosts: bool,
+    coordinates_registrations: bool,
     feeds_trust: bool,
     presented: Vec<RingId>,
 }
@@ -360,19 +384,51 @@ impl Declaration {
         self
     }
 
+    /// Declares that this Plane decides which stream runs the Host keeps of what it receives
+    /// (Tenants on the volume, Filed on receipt): the zones and ledgers it holds, and its fences.
+    pub fn receives_runs(mut self) -> Self {
+        self.receives_runs = true;
+        self
+    }
+
+    /// Declares that this Plane decides which batches of the history its Host imports over
+    /// `events.import` it keeps (Tenants on the volume, Filed on receipt): the zones and ledgers
+    /// it mirrors, and the fences it holds.
+    pub fn receives_imports(mut self) -> Self {
+        self.receives_imports = true;
+        self
+    }
+
+    /// Declares that this Plane keeps the tenant fences the Host's memberships are held to
+    /// (Tenants): the work a membership does inside a tenant, and a new grant, request, approval
+    /// or membership naming it, only while its fence serves them.
+    pub fn fences_tenants(mut self) -> Self {
+        self.fences_tenants = true;
+        self
+    }
+
+    /// Declares that this Plane learns from the Authority Plane which Hosts it revoked, and hands
+    /// them to the Host, which suspends their memberships and refuses their enrollments
+    /// (Revocation, Host compromised).
+    pub fn learns_revoked_hosts(mut self) -> Self {
+        self.learns_revoked_hosts = true;
+        self
+    }
+
+    /// Declares that this Plane's space coordinates Key registration on the Host's Peer API: the
+    /// Hosts of the Data Planes that follow it enroll there, and those spaces register their keys
+    /// there (Memberships, step 3; Key registration).
+    pub fn coordinates_registrations(mut self) -> Self {
+        self.coordinates_registrations = true;
+        self
+    }
+
     /// Declares that this Plane provides the garbage-collection `job` the Host API plans and runs
     /// (WP-7.11b): one of [`crate::gc::JOBS`], provided by one Plane.
     pub fn provides_gc_job(mut self, job: &'static str) -> Self {
         if !self.gc_jobs.contains(&job) {
             self.gc_jobs.push(job);
         }
-        self
-    }
-
-    /// Declares a WP-1.9 layout subsystem whose version in force this Plane reads (WP-6.2d): a
-    /// legacy store it stops reading once the volume archived it, without touching the volume.
-    pub fn reads_layout(mut self, subsystem: &'static str) -> Self {
-        self.layouts.push(subsystem);
         self
     }
 
@@ -426,8 +482,11 @@ pub enum CompositionError {
         first: String,
         second: String,
     },
-    /// A Plane registered twice.
+    /// A Plane registered twice under one key, or a second Plane of a kind that runs in no space:
+    /// several Planes of one kind are told apart by their plane id alone.
     AlreadyRegistered(String),
+    /// A Plane registered in a space another Plane already runs in.
+    SpaceTaken { plane: String, identifier: String },
     /// A handle asked for something its Plane did not declare.
     Undeclared { plane: String, what: String },
     /// A Plane declared, as its own artifact, a content type only the Host identity signs: the
@@ -445,10 +504,9 @@ pub enum CompositionError {
 }
 
 /// The content types the Host identity signs and no Plane may declare as its artifact: a verifier
-/// of a session proof or a ring binding never meets one a Plane's ring signed (WP-2.3).
+/// of an enrollment or a ring binding never meets one a Plane's ring signed (WP-2.3).
 pub const HOST_RESERVED: &[&str] = &[
     permguard_core::domains::protected::HOST_IDENTITY,
-    permguard_core::domains::protected::HOST_PROOF,
     permguard_core::domains::protected::HOST_SESSION,
     permguard_core::domains::protected::HOST_SUCCESSION,
     permguard_core::domains::protected::HOST_RING_BINDING,
@@ -468,6 +526,11 @@ impl std::fmt::Display for CompositionError {
                  declared once"
             ),
             Self::AlreadyRegistered(plane) => write!(f, "the plane `{plane}` registered twice"),
+            Self::SpaceTaken { plane, identifier } => write!(
+                f,
+                "the plane `{plane}` registered in the space of `{identifier}`, which another \
+                 Plane runs in: one identifier is one space of a Host"
+            ),
             Self::ForeignRing { plane, ring } => write!(
                 f,
                 "the plane `{plane}` declared the ring `{ring}`: a Plane's own ring is named \
@@ -521,22 +584,69 @@ pub struct Host {
     holds: Option<Arc<dyn crate::holds::HoldStore>>,
     gc_jobs: Option<Arc<crate::gc::Jobs>>,
     streams: Option<Arc<dyn StreamEngine>>,
-    rings: BTreeMap<RingId, Arc<dyn KeyManager>>,
+    space_streams: BTreeMap<crate::spaces::PlaneId, Arc<dyn StreamEngine>>,
+    rings: BTreeMap<(Option<crate::spaces::PlaneId>, RingId), Arc<dyn KeyManager>>,
     recorder: Option<AuditRecorder>,
     authorization: Option<Arc<Authorization>>,
     time: Arc<TimeGuard>,
     zone_keys: Arc<crate::secrets::ZoneKeyring>,
     host_id: Option<[u8; 16]>,
-    layouts: BTreeMap<String, u16>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
     volume: Option<(std::path::PathBuf, crate::storage::journal::Options)>,
+    spaces: BTreeMap<String, crate::spaces::Space>,
+    space_members: BTreeMap<crate::spaces::PlaneId, SpaceMembers>,
     claimed: std::sync::Mutex<Claims>,
 }
 
 #[derive(Default)]
 struct Claims {
+    /// The keys the Planes registered under.
     planes: Vec<String>,
+    /// Each kind registered, and whether its Planes run in spaces: a kind registered without one
+    /// takes no second Plane, which nothing could tell from the first.
+    kinds: BTreeMap<String, bool>,
+    /// The identifiers of the spaces whose Plane registered: one identifier, one space.
+    spaces: Vec<permguard_core::identifier::Identifier>,
+    /// What each kind claimed by name: the Planes of one kind share their schemas, rings and
+    /// names, each in its own space, and no other kind claims them.
     by_kind: BTreeMap<(&'static str, String), String>,
+}
+
+/// The membership handles of one space (`req1-iam-community.md` Host Space Capabilities,
+/// Membership sides): what its Plane is given of its own side, and of no other space's.
+#[derive(Default, Clone)]
+pub struct SpaceMembers {
+    /// The slots of the handlers its Plane provides, which its side's task sessions route to.
+    pub task_slots: BTreeMap<
+        (crate::membership::record::TaskType, u64),
+        Arc<crate::membership::task::Deferred>,
+    >,
+    /// Who serves a resource under the memberships the space coordinates.
+    pub serving: Option<Arc<dyn ServingMembers>>,
+    /// The `policy.mirror` tasks of the memberships the space follows its Control Plane with.
+    pub mirror_tasks: Option<Arc<dyn MirrorTasks>>,
+    /// The receipt check of the stream runs the space receives.
+    pub run_receipts: Option<Arc<RunReceipts>>,
+    /// The receipt check of the history the space imports.
+    pub import_receipts: Option<Arc<RunReceipts>>,
+    /// The zone keys of the space: those its side received from its Control Plane.
+    pub zone_keys: Option<Arc<crate::secrets::ZoneKeyring>>,
+    /// The tenant fences the memberships the space coordinates are held to: its Control Plane,
+    /// which keeps them, fills the gate (Tenants).
+    pub tenant_fences: Option<Arc<FenceGate>>,
+    /// Where its Control Plane hands the Hosts the Authority Plane revoked: the coordinator of the
+    /// memberships the space coordinates fills it (Revocation, Host compromised).
+    pub revoked_hosts: Option<Arc<RevocationSlot>>,
+    /// Where its Control Plane hands its registrations, which the Host's Peer API serves to the
+    /// Hosts and spaces that register there (Key registration).
+    pub registrations: Option<Arc<RegistrationSlot>>,
+    /// The space's secrets by tenant on a backend that is not a volume, which deleting a tenant
+    /// removes as a volume's `secrets/tenants/<tenant>/` goes (Tenants on the volume, steps 3 and
+    /// 6): `None` on a volume, whose directory goes whole.
+    pub secrets: Option<Arc<dyn crate::secrets::SpaceSecrets>>,
+    /// The live task sessions of the memberships the space coordinates, by member space and boot:
+    /// what its Control Plane's registrations tell a clone from a new boot by (SEC-007).
+    pub sessions: Option<Arc<dyn crate::membership::registration::registrar::Sessions>>,
 }
 
 /// Builds the [`Host`] from the collaborators composition resolved.
@@ -554,20 +664,31 @@ pub struct HostBuilder {
     holds: Option<Arc<dyn crate::holds::HoldStore>>,
     gc_jobs: Option<Arc<crate::gc::Jobs>>,
     streams: Option<Arc<dyn StreamEngine>>,
-    rings: BTreeMap<RingId, Arc<dyn KeyManager>>,
+    space_streams: BTreeMap<crate::spaces::PlaneId, Arc<dyn StreamEngine>>,
+    rings: BTreeMap<(Option<crate::spaces::PlaneId>, RingId), Arc<dyn KeyManager>>,
     recorder: Option<AuditRecorder>,
     authorization: Option<Arc<Authorization>>,
     time: Option<Arc<TimeGuard>>,
     zone_keys: Arc<crate::secrets::ZoneKeyring>,
     host_id: Option<[u8; 16]>,
-    layouts: BTreeMap<String, u16>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
     volume: Option<(std::path::PathBuf, crate::storage::journal::Options)>,
+    spaces: BTreeMap<String, crate::spaces::Space>,
+    space_members: BTreeMap<crate::spaces::PlaneId, SpaceMembers>,
 }
 
 impl HostBuilder {
-    /// The volume this process claimed: each Plane keeps its own state under `planes/<plane>/`,
-    /// its journals stamped with the claim, as the Host's are.
+    /// The space the Plane registered under `plane` runs in, from the Host's registry
+    /// (`req1-iam-community.md` Host): set by the Host, never by the Plane, so every handle the
+    /// Plane is given acts in it. `plane` is the key the Plane registers under, its kind's Plane id
+    /// or, beside others of its kind, one of the space's own ([`crate::spaces::qualified`]).
+    pub fn space(mut self, plane: impl Into<String>, space: crate::spaces::Space) -> Self {
+        self.spaces.insert(plane.into(), space);
+        self
+    }
+
+    /// The volume this process claimed: each Plane keeps its own state in its space,
+    /// `spaces/<plane_id>/data/`, its journals stamped with the claim, as the Host's are.
     pub fn volume(mut self, volume: &crate::storage::volume::Volume) -> Self {
         self.volume = Some((
             volume.root().to_path_buf(),
@@ -583,9 +704,23 @@ impl HostBuilder {
         self
     }
 
-    /// The key manager behind `ring`.
+    /// The key manager behind `ring` for a Plane that runs in no space, or behind the Host's own
+    /// ring, `host.operations`.
     pub fn ring(mut self, ring: RingId, keys: Arc<dyn KeyManager>) -> Self {
-        self.rings.insert(ring, keys);
+        self.rings.insert((None, ring), keys);
+        self
+    }
+
+    /// The key manager behind the set `ring` of the space `plane_id` (`req1-iam-community.md`
+    /// Keys): only the Plane that runs in that space signs under it, whatever Planes of its kind
+    /// run beside it, so two Planes never share keys or signatures.
+    pub fn space_ring(
+        mut self,
+        plane_id: crate::spaces::PlaneId,
+        ring: RingId,
+        keys: Arc<dyn KeyManager>,
+    ) -> Self {
+        self.rings.insert((Some(plane_id), ring), keys);
         self
     }
 
@@ -636,6 +771,17 @@ impl HostBuilder {
     /// declared through it.
     pub fn streams(mut self, streams: Arc<dyn StreamEngine>) -> Self {
         self.streams = Some(streams);
+        self
+    }
+
+    /// The streams of the space `plane_id` (Host Space Capabilities, Streams): only the Plane that
+    /// runs in that space reaches them, whatever Planes of its kind run beside it.
+    pub fn space_streams(
+        mut self,
+        plane_id: crate::spaces::PlaneId,
+        streams: Arc<dyn StreamEngine>,
+    ) -> Self {
+        self.space_streams.insert(plane_id, streams);
         self
     }
 
@@ -698,10 +844,14 @@ impl HostBuilder {
         self
     }
 
-    /// The version in force of every WP-1.9 layout on the volume, as the start left it (WP-6.2d):
-    /// a Plane reads those it declared.
-    pub fn layouts(mut self, layouts: impl IntoIterator<Item = (String, u16)>) -> Self {
-        self.layouts.extend(layouts);
+    /// The membership handles of the space `plane_id`: its Plane is given these, and none of the
+    /// Host's, whatever Planes of its kind run beside it.
+    pub fn space_members(
+        mut self,
+        plane_id: crate::spaces::PlaneId,
+        members: SpaceMembers,
+    ) -> Self {
+        self.space_members.insert(plane_id, members);
         self
     }
 
@@ -716,6 +866,7 @@ impl HostBuilder {
             holds: self.holds,
             gc_jobs: self.gc_jobs,
             streams: self.streams,
+            space_streams: self.space_streams,
             rings: self.rings,
             recorder: self.recorder,
             authorization: self.authorization,
@@ -726,9 +877,10 @@ impl HostBuilder {
             }),
             zone_keys: self.zone_keys,
             host_id: self.host_id,
-            layouts: self.layouts,
             authority_trust: self.authority_trust,
             volume: self.volume,
+            spaces: self.spaces,
+            space_members: self.space_members,
             claimed: std::sync::Mutex::new(Claims::default()),
         }
     }
@@ -770,13 +922,42 @@ impl Host {
         HostBuilder::default()
     }
 
-    /// Registers a Plane's declaration and answers its handles. A Plane holds no secret: what it
-    /// MACs under is a zone key handle the Host holds (WP-3.3).
-    ///
-    /// Refuses a Plane registered before, and any declaration that collides with one already
-    /// registered: an artifact type, a ring signed by two Planes, an audit schema, a stream
-    /// descriptor, a task type or a scope schema.
+    /// The keys behind `ring` for a Plane in `space`: its space's set, never another space's, or
+    /// the Host's own ring; a Plane in no space signs under the ring composed for none.
+    fn ring_in(
+        &self,
+        space: Option<&crate::spaces::Space>,
+        ring: RingId,
+    ) -> Option<&Arc<dyn KeyManager>> {
+        let held_by = space
+            .filter(|_| !ring.is_host())
+            .map(crate::spaces::Space::plane_id);
+        self.rings.get(&(held_by, ring))
+    }
+
+    /// Registers a Plane's declaration under its kind's Plane id and answers its handles: what a
+    /// Host running one Plane of the kind does. See [`Host::register_in`].
     pub fn register(&self, declaration: Declaration) -> Result<Registration, CompositionError> {
+        let key = declaration.plane.clone();
+        self.register_in(&key, declaration)
+    }
+
+    /// Registers a Plane's declaration under `key`, the key the Host gave its space
+    /// ([`HostBuilder::space`]), and answers its handles, each acting in that space. A Plane holds
+    /// no secret: what it MACs under is a zone key handle the Host holds (WP-3.3).
+    ///
+    /// Several Planes of one kind register, each under its own key and in its own space, told
+    /// apart by their plane id (`req1-iam-community.md` Host Space Capabilities, Today and
+    /// target): they share what the kind claims by name, its artifact types, rings, schemas,
+    /// streams, jobs and domains, each a copy in its space. Refuses a key registered before, a
+    /// second Plane of a kind that runs in no space, a space whose identifier another space
+    /// holds, and any declaration that collides with another kind's: an artifact type, a ring
+    /// signed by two Planes, an audit schema, a stream descriptor, a task type or a scope schema.
+    pub fn register_in(
+        &self,
+        key: &str,
+        declaration: Declaration,
+    ) -> Result<Registration, CompositionError> {
         let plane = declaration.plane.clone();
         if let Some((artifact, _)) = declaration
             .signers
@@ -789,11 +970,12 @@ impl Host {
             });
         }
         // `host.operations` is the Host's: a Plane signs under it only a payload the Host writes
-        // (WP-7.10). `authority.tokens` is the Authority Plane's alone: whoever signs under it
-        // decides on every Plane.
+        // (WP-7.10). `authority.tokens` and `authority.trust` are the Authority Plane's alone:
+        // whoever signs under them decides on every Plane.
         if let Some((artifact, _)) = declaration.signers.iter().find(|(artifact, ring)| {
             (*ring == HOST_OPERATIONS && !OPERATIONS_ARTIFACTS.contains(artifact))
-                || (*ring == AUTHORITY_TOKENS && plane != AUTHORITY_PLANE)
+                || ((*ring == AUTHORITY_TOKENS || *ring == AUTHORITY_TRUST)
+                    && plane != AUTHORITY_PLANE)
         }) {
             return Err(CompositionError::Reserved {
                 plane,
@@ -902,8 +1084,27 @@ impl Host {
                 .claimed
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if claims.planes.contains(&plane) {
+            if claims.planes.iter().any(|registered| registered == key) {
+                return Err(CompositionError::AlreadyRegistered(key.to_owned()));
+            }
+            let space = self.spaces.get(key);
+            // A second Plane of a kind is told from the first by its plane id: neither may run
+            // without a space.
+            if claims
+                .kinds
+                .get(&plane)
+                .is_some_and(|spaced| !spaced || space.is_none())
+            {
                 return Err(CompositionError::AlreadyRegistered(plane));
+            }
+            // One space runs one Plane: two spaces of one Host never hold the same identifier.
+            if let Some(space) = space
+                && claims.spaces.contains(space.identifier())
+            {
+                return Err(CompositionError::SpaceTaken {
+                    plane,
+                    identifier: space.identifier().to_string(),
+                });
             }
             // The Host serves the sides of its own contracts: no Plane claims one (WP-4.7,
             // WP-6.2c1).
@@ -958,7 +1159,9 @@ impl Host {
                 declaration
                     .gc_jobs
                     .iter()
-                    .map(|job| ("gc job", (*job).to_owned())),
+                    // Each kind of Plane provides a job for its own Plane's scopes, a Control
+                    // Plane's `tenant` and the Authority Plane's, the call's scope choosing.
+                    .map(|job| ("gc job", format!("{plane}/{job}"))),
             );
             claimed.extend(
                 declaration
@@ -972,6 +1175,8 @@ impl Host {
             claimed.dedup_by(|left, right| left.0 == "signing ring" && left == right);
             for (at, (what, name)) in claimed.iter().enumerate() {
                 let first = match claims.by_kind.get(&(*what, name.clone())) {
+                    // Another Plane of this kind claimed it: the same name, a copy in each space.
+                    Some(first) if *first == plane => None,
                     Some(first) => Some(first.clone()),
                     None => claimed[..at]
                         .contains(&(*what, name.clone()))
@@ -989,8 +1194,50 @@ impl Host {
             for (what, name) in claimed {
                 claims.by_kind.insert((what, name), plane.clone());
             }
-            claims.planes.push(plane.clone());
+            claims.planes.push(key.to_owned());
+            claims.kinds.insert(plane.clone(), space.is_some());
+            if let Some(space) = space {
+                claims.spaces.push(space.identifier().clone());
+            }
         }
+        let space = self.spaces.get(key).cloned();
+        // Each space's membership handles are its own side's (Host Space Capabilities, Membership
+        // sides). A composition that gives a space none hands the Host's to the Plane it runs
+        // alone of its kind, and none to Planes of a kind it runs several of.
+        let alone = space.as_ref().is_none_or(|space| {
+            self.spaces
+                .values()
+                .filter(|other| other.kind() == space.kind())
+                .count()
+                == 1
+        });
+        let own = space
+            .as_ref()
+            .and_then(|space| self.space_members.get(&space.plane_id()));
+        let fallback = SpaceMembers {
+            task_slots: if alone {
+                self.task_slots.clone()
+            } else {
+                BTreeMap::new()
+            },
+            serving: self.memberships.clone().filter(|_| alone),
+            mirror_tasks: self.mirror_tasks.clone().filter(|_| alone),
+            run_receipts: None,
+            import_receipts: None,
+            zone_keys: None,
+            tenant_fences: None,
+            revoked_hosts: None,
+            registrations: None,
+            secrets: None,
+            sessions: None,
+        };
+        let members = own.unwrap_or(&fallback);
+        // The hub carries hints by resource, a zone being one Control Plane's: it is the Host's.
+        let hinted = own.is_some() || alone;
+        let streams = space
+            .as_ref()
+            .and_then(|space| self.space_streams.get(&space.plane_id()))
+            .or(self.streams.as_ref());
 
         let owned = |stream: &&String| {
             stream
@@ -1003,8 +1250,7 @@ impl Host {
             // A Plane reaches the producers of its own streams only, `<plane>/<type>`.
             .filter(owned)
             .filter_map(|stream| {
-                self.streams
-                    .as_ref()
+                streams
                     .and_then(|engine| engine.producer(stream))
                     .map(|producer| (stream.clone(), producer))
             })
@@ -1013,8 +1259,7 @@ impl Host {
             .read_streams
             .iter()
             .filter_map(|stream| {
-                self.streams
-                    .as_ref()
+                streams
                     .and_then(|engine| engine.consumer(stream))
                     .map(|consumer| (stream.clone(), consumer))
             })
@@ -1029,12 +1274,13 @@ impl Host {
             task_slots: provided
                 .iter()
                 .filter_map(|key| {
-                    self.task_slots
+                    members
+                        .task_slots
                         .get(key)
                         .map(|slot| (*key, Arc::clone(slot)))
                 })
                 .collect(),
-            hints: self.hub.as_ref().map(|hub| Hints {
+            hints: self.hub.as_ref().filter(|_| hinted).map(|hub| Hints {
                 hub: Arc::clone(hub),
                 tasks: provided.iter().map(|(task, _)| *task).collect(),
             }),
@@ -1051,8 +1297,7 @@ impl Host {
                 .signers
                 .iter()
                 .filter_map(|(artifact, ring)| {
-                    self.rings
-                        .get(ring)
+                    self.ring_in(space.as_ref(), *ring)
                         .map(|keys| (*artifact, (*ring, Arc::clone(keys))))
                 })
                 .collect(),
@@ -1064,23 +1309,28 @@ impl Host {
             public: declaration
                 .public_rings
                 .iter()
-                .filter_map(|ring| self.rings.get(ring).map(|keys| (*ring, Arc::clone(keys))))
+                .filter_map(|ring| {
+                    self.ring_in(space.as_ref(), *ring)
+                        .map(|keys| (*ring, Arc::clone(keys)))
+                })
                 .collect(),
             declared_public: declaration.public_rings.clone(),
             audit: declaration.audit.iter().map(|(name, _)| *name).collect(),
-            recorder: self.recorder.clone(),
-            zone_keys: Arc::clone(&self.zone_keys),
+            // Every record the Plane writes names its space, and is kept in that space's trails.
+            recorder: self.recorder.clone().map(|recorder| match &space {
+                Some(space) => recorder.in_space(*space.plane_id().as_bytes()),
+                None => recorder,
+            }),
+            zone_keys: members
+                .zone_keys
+                .clone()
+                .unwrap_or_else(|| Arc::clone(&self.zone_keys)),
             declared_zone_keys: declaration.zone_keys.clone(),
             producers,
             declared_streams: declaration.streams.clone(),
             consumers,
             declared_reads: declaration.read_streams.clone(),
             host_id: self.host_id,
-            layouts: declaration
-                .layouts
-                .iter()
-                .map(|subsystem| (*subsystem, self.layouts.get(*subsystem).copied()))
-                .collect(),
             authorization: self
                 .authorization
                 .clone()
@@ -1096,7 +1346,7 @@ impl Host {
                             | crate::membership::record::TaskType::EventsImport
                     ) && contract.role == crate::membership::record::ContractRole::Provider
                 })
-                .then(|| self.memberships.clone())
+                .then(|| members.serving.clone())
                 .flatten(),
             mirror_tasks: declaration
                 .tasks
@@ -1105,12 +1355,16 @@ impl Host {
                     contract.task_type == crate::membership::record::TaskType::PolicyMirror
                         && contract.role == crate::membership::record::ContractRole::Consumer
                 })
-                .then(|| self.mirror_tasks.clone())
+                .then(|| members.mirror_tasks.clone())
                 .flatten(),
             presenter: (!declaration.presented.is_empty())
                 .then(|| self.presenter.clone())
                 .flatten(),
-            presented: declaration.presented.clone(),
+            presented: declaration
+                .presented
+                .iter()
+                .map(|ring| (*ring, ring_name(space.as_ref(), *ring)))
+                .collect(),
             holds: declaration
                 .reads_holds
                 .then(|| self.holds.clone())
@@ -1119,11 +1373,38 @@ impl Host {
                 .then(|| self.gc_jobs.clone())
                 .flatten(),
             declared_gc_jobs: declaration.gc_jobs.clone(),
+            run_receipts: declaration
+                .receives_runs
+                .then(|| members.run_receipts.clone())
+                .flatten(),
+            import_receipts: declaration
+                .receives_imports
+                .then(|| members.import_receipts.clone())
+                .flatten(),
+            tenant_fences: declaration
+                .fences_tenants
+                .then(|| members.tenant_fences.clone())
+                .flatten()
+                .inspect(|gate| gate.claim()),
+            revoked_hosts: declaration
+                .learns_revoked_hosts
+                .then(|| members.revoked_hosts.clone())
+                .flatten(),
+            registrations: declaration
+                .coordinates_registrations
+                .then(|| members.registrations.clone())
+                .flatten(),
+            sessions: declaration
+                .coordinates_registrations
+                .then(|| members.sessions.clone())
+                .flatten(),
             authority_trust: declaration
                 .feeds_trust
                 .then(|| self.authority_trust.clone())
                 .flatten(),
+            secrets: members.secrets.clone(),
             volume: self.volume.clone(),
+            space,
         })
     }
 }
@@ -1154,18 +1435,26 @@ pub struct Registration {
     consumers: BTreeMap<String, Arc<dyn StreamConsumerReads>>,
     declared_reads: Vec<String>,
     host_id: Option<[u8; 16]>,
-    layouts: BTreeMap<&'static str, Option<u16>>,
     authorization: Arc<Authorization>,
     time: Arc<TimeGuard>,
     memberships: Option<Arc<dyn ServingMembers>>,
     mirror_tasks: Option<Arc<dyn MirrorTasks>>,
     presenter: Option<Arc<dyn Presenter>>,
-    presented: Vec<RingId>,
+    /// Each ring the Plane presents, with the name of its space's set.
+    presented: Vec<(RingId, &'static str)>,
     holds: Option<Arc<dyn crate::holds::HoldStore>>,
     gc_jobs: Option<Arc<crate::gc::Jobs>>,
     declared_gc_jobs: Vec<&'static str>,
+    run_receipts: Option<Arc<RunReceipts>>,
+    import_receipts: Option<Arc<RunReceipts>>,
+    tenant_fences: Option<Arc<FenceGate>>,
+    revoked_hosts: Option<Arc<RevocationSlot>>,
+    registrations: Option<Arc<RegistrationSlot>>,
+    sessions: Option<Arc<dyn crate::membership::registration::registrar::Sessions>>,
     authority_trust: Option<Arc<crate::authz::AuthorityTrust>>,
+    secrets: Option<Arc<dyn crate::secrets::SpaceSecrets>>,
     volume: Option<(std::path::PathBuf, crate::storage::journal::Options)>,
+    space: Option<crate::spaces::Space>,
 }
 
 /// A member as the reads of the Planes that coordinate it name it (owner decision of 2026-11-15):
@@ -1237,11 +1526,11 @@ pub struct LapsedTask {
     pub since: u64,
 }
 
-/// A `control.attest` set as a membership pins it (WP-7.2b): its epoch, the digest of its keys,
-/// the identity-signed binding the pin names, and the keys, each the RFC 7517 JSON the statement
-/// carries.
+/// A coordinator's key set as a member verified it (WP-7.2b): its binding under the coordinator's
+/// Host identity a session proved, its epoch, the digest of its keys, and the keys, each the
+/// RFC 7517 JSON its statement carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PinnedRing {
+pub struct VerifiedRing {
     pub epoch: u64,
     pub key_set_digest: [u8; 32],
     /// The exact `COSE_Sign1` binding of the set under the coordinator's identity.
@@ -1266,12 +1555,10 @@ impl std::fmt::Display for MirrorRefusal {
 pub trait MirrorSession: Send {
     fn call(&mut self, body: Vec<u8>) -> BoxFuture<'_, Result<Vec<u8>, MirrorRefusal>>;
 
-    /// The coordinator's `control.attest` set the membership pins as the session opened, its
-    /// binding verified under the coordinator's identity the session proved (WP-7.2b): what the
-    /// ledgers' head statements verify under, never a ring the coordinator hands over. `None`
-    /// when the manifest in force pins none, its statement is not held, or the binding does not
-    /// verify.
-    fn ring(&self) -> Option<PinnedRing>;
+    /// The coordinator's `control.attest` set the session's proof presented, its binding
+    /// verified under the coordinator's Host identity the session proved (WP-7.2b): what the
+    /// ledgers' head statements verify under. `None` when the binding does not verify.
+    fn ring(&self) -> Option<VerifiedRing>;
 
     /// Reports `resources`, one per ledger the task mirrors, as this session's task progress
     /// (WP-7.2d, `policy.mirror` progress): one bounded snapshot, numbered in this incarnation,
@@ -1336,9 +1623,10 @@ pub trait Presenter: Send + Sync {
     /// successions and its first public key, the chain a pin of its first fingerprint verifies.
     fn presentation(&self) -> Result<Vec<u8>, String>;
 
-    /// The statement of `ring`, as [`crate::membership::record::RingStatement::encode`] writes
-    /// it: its published keys and the identity-signed binding of their set at its epoch.
-    fn ring_statement(&self, ring: RingId) -> Result<Vec<u8>, String>;
+    /// The statement of the ring named `ring`, as
+    /// [`crate::membership::record::RingStatement::encode`] writes it: its published keys and the
+    /// identity-signed binding of their set at its epoch.
+    fn ring_statement(&self, ring: &str) -> Result<Vec<u8>, String>;
 }
 
 /// The Host's presentation and the statement of one ring, as `GetRingStatement` answers them.
@@ -1352,13 +1640,15 @@ pub struct Presented {
 #[derive(Clone)]
 pub struct RingPresentation {
     ring: RingId,
+    /// The name of the space's set it presents.
+    name: &'static str,
     presenter: Arc<dyn Presenter>,
 }
 
 impl std::fmt::Debug for RingPresentation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RingPresentation")
-            .field("ring", &self.ring.as_str())
+            .field("ring", &self.name)
             .finish_non_exhaustive()
     }
 }
@@ -1369,11 +1659,16 @@ impl RingPresentation {
         self.ring
     }
 
+    /// The name of the space's set it presents, `<plane_id>.<kind>`.
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
     /// The presentation and the statement, the statement read first: an identity rotation
     /// between the two reads leaves a presentation that still holds the epoch the binding was
     /// signed at, never a binding under an identity key the presentation does not name.
     pub fn present(&self) -> Result<Presented, String> {
-        let statement = self.presenter.ring_statement(self.ring)?;
+        let statement = self.presenter.ring_statement(self.name)?;
         let presentation = self.presenter.presentation()?;
         Ok(Presented {
             presentation,
@@ -1387,8 +1682,8 @@ impl Presenter for crate::api::HostApi {
         crate::api::HostApi::presentation(self)
     }
 
-    fn ring_statement(&self, ring: RingId) -> Result<Vec<u8>, String> {
-        crate::api::HostApi::ring_statement(self, ring.as_str())
+    fn ring_statement(&self, ring: &str) -> Result<Vec<u8>, String> {
+        crate::api::HostApi::ring_statement(self, ring)
     }
 }
 
@@ -1400,9 +1695,9 @@ impl Presenter for crate::keys::registry::Registry {
         crate::api::identity::presentation_of(served(self)?)
     }
 
-    fn ring_statement(&self, ring: RingId) -> Result<Vec<u8>, String> {
+    fn ring_statement(&self, ring: &str) -> Result<Vec<u8>, String> {
         served(self)?;
-        crate::api::identity::ring_statement_of(self, ring.as_str())
+        crate::api::identity::ring_statement_of(self, ring)
     }
 }
 
@@ -1464,6 +1759,98 @@ impl ServingMembers for crate::api::HostApi {
 
     fn member_named(&self, host_id: &[u8; 16]) -> Option<MemberName> {
         crate::api::HostApi::member_named(self, host_id)
+    }
+}
+
+/// One space's side of the Host's memberships, as the Plane of that space is handed it
+/// (`req1-iam-community.md` Host Space Capabilities, Membership sides): what the Host API answers
+/// of that side alone, so two Data Planes of one Host each mirror from their own Control Plane and
+/// two Control Planes each serve their own members.
+pub struct SpaceSide {
+    pub api: Arc<crate::api::HostApi>,
+    pub space: crate::spaces::PlaneId,
+}
+
+impl MirrorTasks for SpaceSide {
+    fn mirror_tasks(&self) -> Vec<MirrorTask> {
+        self.api
+            .side(self.space)
+            .map(|side| self.api.mirror_tasks_in(side))
+            .unwrap_or_default()
+    }
+
+    fn ended_memberships(&self) -> Vec<String> {
+        self.api
+            .side(self.space)
+            .map(|side| self.api.ended_memberships_in(side))
+            .unwrap_or_default()
+    }
+
+    fn ignored_memberships(&self) -> Vec<String> {
+        self.api
+            .side(self.space)
+            .map(|side| {
+                side.store
+                    .ignored()
+                    .keys()
+                    .map(crate::identity::record::uuid_text)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn lapsed_tasks(&self) -> Vec<LapsedTask> {
+        self.api
+            .side(self.space)
+            .map(|side| self.api.lapsed_tasks_in(side))
+            .unwrap_or_default()
+    }
+
+    fn open_mirror<'a>(
+        &'a self,
+        task: &'a MirrorTask,
+    ) -> BoxFuture<'a, Result<Box<dyn MirrorSession>, MirrorRefusal>> {
+        Box::pin(crate::api::HostApi::open_mirror(&self.api, task))
+    }
+
+    fn watch_mirror<'a>(
+        &'a self,
+        task: &'a MirrorTask,
+        positions: Vec<(String, u64)>,
+    ) -> BoxFuture<'a, Result<Box<dyn MirrorWatch>, MirrorRefusal>> {
+        Box::pin(crate::api::HostApi::watch_mirror(
+            &self.api, task, positions,
+        ))
+    }
+}
+
+impl ServingMembers for SpaceSide {
+    fn serving_members(
+        &self,
+        resource: &permguard_core::authz::Resource,
+    ) -> Vec<crate::api::members::ServingMemberView> {
+        self.api
+            .side(self.space)
+            .map(|side| self.api.serving_members_in(side, resource))
+            .unwrap_or_default()
+    }
+
+    fn import_origins(
+        &self,
+        resource: &permguard_core::authz::Resource,
+    ) -> Result<crate::membership::import::OriginSet, String> {
+        self.api.side(self.space).map_or_else(
+            || Ok(crate::membership::import::OriginSet::default()),
+            |side| self.api.import_origins_in(side, resource),
+        )
+    }
+
+    fn member_named(&self, host_id: &[u8; 16]) -> Option<MemberName> {
+        let record = self.api.side(self.space)?.store.live_member(host_id)?;
+        Some(MemberName {
+            member_id: crate::identity::record::uuid_text(&record.member_id),
+            name: record.name,
+        })
     }
 }
 
@@ -1545,11 +1932,12 @@ impl Registration {
         &self,
         ring: RingId,
     ) -> Result<Option<RingPresentation>, CompositionError> {
-        if !self.presented.contains(&ring) {
+        let Some((_, name)) = self.presented.iter().find(|(held, _)| *held == ring) else {
             return Err(self.undeclared(format!("the presentation of `{}`", ring.as_str())));
-        }
+        };
         Ok(self.presenter.as_ref().map(|presenter| RingPresentation {
             ring,
+            name,
             presenter: Arc::clone(presenter),
         }))
     }
@@ -1565,19 +1953,73 @@ impl Registration {
         }))
     }
 
-    /// This Plane's own directory on the volume, `planes/<plane>/`, created on first use, and the
-    /// options its journals open with: `None` when the Host composes no volume.
+    /// The space this Plane runs in, its plane id and identifier, as the Host's registry holds it,
+    /// on a volume or in the Host's shared state: `None` for a Plane registered with no space.
+    pub fn space(&self) -> Option<&crate::spaces::Space> {
+        self.space.as_ref()
+    }
+
+    /// The `security_seq` of this Plane's space, which every security mutation it makes takes the
+    /// next number of in its own operation: the journal's on a volume, the space's row of the
+    /// Host's shared state on `postgresql-s3`; `None` without a space or a mutation engine.
+    pub fn security_seq(&self) -> Option<crate::spaces::SecurityCounter> {
+        let (Some(space), Some(engine)) = (&self.space, &self.mutations) else {
+            return None;
+        };
+        Some(crate::spaces::SecurityCounter::new(
+            Arc::clone(engine),
+            space.plane_id(),
+        ))
+    }
+
+    /// This Plane's own state in its space, `spaces/<plane_id>/data/`, created on first use, and
+    /// the options its journals open with: `None` when the Host composes no volume.
     pub fn state_dir(
         &self,
     ) -> Result<
         Option<(crate::storage::Dir, crate::storage::journal::Options)>,
         crate::storage::StorageError,
     > {
-        let Some((root, options)) = &self.volume else {
+        let (Some((root, options)), Some(space)) = (&self.volume, &self.space) else {
             return Ok(None);
         };
-        let planes = crate::storage::Dir::open(root)?.subdir(PLANES, true)?;
-        Ok(Some((planes.subdir(&self.plane, true)?, *options)))
+        let data = crate::spaces::state_dir(root, space)?;
+        Ok(Some((data, *options)))
+    }
+
+    /// The registry this Plane's space keeps as a coordinator of Key registration
+    /// (`req1-iam-community.md`), `spaces/<plane_id>/members/registrations`: `None` when the
+    /// Host composes no volume, or gives the Plane no space.
+    pub fn registrations(
+        &self,
+    ) -> Option<Arc<dyn crate::membership::registration::registrar::RegistrationStore>> {
+        let (Some((root, _)), Some(space)) = (&self.volume, &self.space) else {
+            return None;
+        };
+        Some(Arc::new(
+            crate::membership::registration::store::VolumeRegistrations::new(
+                root,
+                space.plane_id(),
+            ),
+        ))
+    }
+
+    /// This Plane's data by tenant in its space, what deleting a tenant removes whole
+    /// (`req1-iam-community.md` Tenants on the volume, steps 3 and 6): its directories on a volume,
+    /// its secrets' rows on a shared backend, whose other stores are keyed by tenant (WP-17);
+    /// `None` when the Host composes neither for its space.
+    pub fn tenant_data(&self) -> Option<TenantData> {
+        match &self.space {
+            Some(space) => TenantData::of_space(
+                self.volume.as_ref().map(|(root, _)| root.clone()),
+                space.clone(),
+                self.secrets.clone(),
+            ),
+            None => self.secrets.clone().map(|secrets| TenantData {
+                volume: None,
+                secrets: Some(secrets),
+            }),
+        }
     }
 
     /// The key set and status lists every token verifies under, for the Authority Plane to feed:
@@ -1593,7 +2035,7 @@ impl Registration {
     }
 
     /// The zone keys of `purpose` as this Host holds them now: `None` when it holds none (no
-    /// coordinator root and nothing delivered), never another purpose's. A member's follow its
+    /// Control Plane beside it and nothing delivered), never another purpose's. A member's follow its
     /// receipts (iteration 05, decision C11), so a Plane asks at each use rather than keeping one.
     pub fn zone_key(
         &self,
@@ -1653,17 +2095,10 @@ impl Registration {
         Ok(self.mutations.as_ref().map(|engine| MutationHandle {
             engine: Arc::clone(engine),
             domain,
+            space: self.space.as_ref().map(crate::spaces::Space::plane_id),
             subsystem: None,
+            security: self.security_seq(),
         }))
-    }
-
-    /// The version in force of the layout `subsystem` on the volume, `None` when it is not laid
-    /// out (WP-6.2d); refused for a layout this Plane did not declare.
-    pub fn layout(&self, subsystem: &str) -> Result<Option<u16>, CompositionError> {
-        self.layouts
-            .get(subsystem)
-            .copied()
-            .ok_or_else(|| self.undeclared(format!("the layout `{subsystem}`")))
     }
 
     /// This Host's `host_id`, when the composition knows it: public, the salt of a Host-local
@@ -1691,7 +2126,12 @@ impl Registration {
         }
         match &self.gc_jobs {
             Some(jobs) => jobs
-                .provide(job, &self.plane, handler)
+                .provide(
+                    job,
+                    &self.plane,
+                    self.space.as_ref().map(crate::spaces::Space::identifier),
+                    handler,
+                )
                 .map(|()| true)
                 .map_err(|error| CompositionError::Collision {
                     what: "gc job",
@@ -1701,6 +2141,111 @@ impl Registration {
                 }),
             None => Ok(false),
         }
+    }
+
+    /// Decides from now on which stream runs this Host keeps of what it receives, as this Plane
+    /// declared (Tenants on the volume, Filed on receipt). Answers whether the Host receives
+    /// stream runs at all; one that composes no ingest does not.
+    pub fn receive_runs(&self, receipt: Arc<dyn RunReceipt>) -> Result<bool, CompositionError> {
+        let Some(receipts) = &self.run_receipts else {
+            return Ok(false);
+        };
+        receipts
+            .receive(receipt)
+            .map(|()| true)
+            .map_err(|error| CompositionError::Collision {
+                what: "stream receipt",
+                name: error,
+                first: "an earlier registration".to_owned(),
+                second: self.plane.clone(),
+            })
+    }
+
+    /// Decides from now on which batches of the history this Host imports over `events.import`
+    /// it keeps, as this Plane declared (Tenants on the volume, Filed on receipt). Answers whether
+    /// the Host imports at all; one that composes no import does not.
+    pub fn receive_imports(&self, receipt: Arc<dyn RunReceipt>) -> Result<bool, CompositionError> {
+        let Some(receipts) = &self.import_receipts else {
+            return Ok(false);
+        };
+        receipts
+            .receive(receipt)
+            .map(|()| true)
+            .map_err(|error| CompositionError::Collision {
+                what: "import receipt",
+                name: error,
+                first: "an earlier registration".to_owned(),
+                second: self.plane.clone(),
+            })
+    }
+
+    /// Holds from now on the memberships this Plane's space coordinates to `fences`, the tenant
+    /// fences this Plane keeps, as it declared (Tenants). Answers whether the space holds its
+    /// memberships to fences at all; one whose Host composes no gate for it does not.
+    pub fn serve_fences(&self, fences: Arc<dyn TenantFences>) -> Result<bool, CompositionError> {
+        let Some(gate) = &self.tenant_fences else {
+            return Ok(false);
+        };
+        gate.fill(fences)
+            .map(|()| true)
+            .map_err(|error| CompositionError::Collision {
+                what: "tenant fences",
+                name: error,
+                first: "an earlier registration".to_owned(),
+                second: self.plane.clone(),
+            })
+    }
+
+    /// Where this Plane hands the Hosts the Authority Plane revoked, as it declared: the
+    /// coordinator of the memberships its space coordinates; `None` for a space whose Host
+    /// composes none.
+    pub fn revoked_hosts(&self) -> Option<Arc<dyn RevokedHosts>> {
+        self.revoked_hosts
+            .clone()
+            .map(|slot| slot as Arc<dyn RevokedHosts>)
+    }
+
+    /// Hands the Host, once, this Plane's registrations, which its Peer API serves from now on:
+    /// `false` when the Host composes no Peer API slot for the space.
+    pub fn serve_registrations(
+        &self,
+        registrations: Arc<crate::membership::registration::control::ControlRegistrations>,
+    ) -> Result<bool, CompositionError> {
+        let Some(slot) = &self.registrations else {
+            return Ok(false);
+        };
+        slot.fill(registrations)
+            .map(|()| true)
+            .map_err(|error| CompositionError::Collision {
+                what: "registrations",
+                name: error,
+                first: "an earlier registration".to_owned(),
+                second: self.plane.clone(),
+            })
+    }
+
+    /// The live task sessions of the memberships the Plane's space coordinates: what its
+    /// registrations refuse another boot beside as a clone (SEC-007); `None` for a space whose
+    /// Host composes no Peer API slot for it.
+    pub fn sessions(
+        &self,
+    ) -> Option<Arc<dyn crate::membership::registration::registrar::Sessions>> {
+        self.sessions.clone()
+    }
+
+    /// The keys the members of the Plane's space registered there, once its registrations are
+    /// handed to the Host: `None` for a space whose Host composes no Peer API slot for it.
+    pub fn member_keys(&self) -> Option<Arc<dyn MemberKeys>> {
+        self.registrations
+            .clone()
+            .map(|slot| slot as Arc<dyn MemberKeys>)
+    }
+
+    /// This Plane's registrations, once handed to the Host.
+    pub fn registrations_served(
+        &self,
+    ) -> Option<Arc<crate::membership::registration::control::ControlRegistrations>> {
+        self.registrations.as_ref().and_then(|slot| slot.get())
     }
 
     /// The member side of `policy.mirror` (WP-7.2a): `None` for a Plane that does not consume
@@ -2071,8 +2616,27 @@ impl Artifact for StatusListTokenV1 {
     const TIME_SENSITIVE: bool = true;
 }
 
+/// The authorities the Authority Plane publishes: `authorities+jwt`, one document signed with
+/// its `trust` key set alone (`req1-iam-community.md` Who the server is).
+pub struct AuthoritiesV1;
+
+impl Artifact for AuthoritiesV1 {
+    const TYPE: &'static str = permguard_core::domains::jwt::AUTHORITIES;
+    const RING: RingId = AUTHORITY_TRUST;
+    /// `issued_at` orders two documents of one revision and `expires_at` bounds its use.
+    const TIME_SENSITIVE: bool = true;
+}
+
 impl sealed::Sealed for AccessTokenV1 {}
 impl sealed::Sealed for StatusListTokenV1 {}
+impl sealed::Sealed for AuthoritiesV1 {}
+
+/// The published authorities' header is the JCS `{"alg","kid","typ"}`.
+impl JwsArtifact for AuthoritiesV1 {
+    const ALGORITHM: &'static str = "EdDSA";
+    const DECLARES_TYPE: bool = true;
+    const CANONICAL_HEADER: bool = true;
+}
 
 /// The access tokens' header is the JCS `{"alg","kid","typ"}`.
 impl JwsArtifact for AccessTokenV1 {
@@ -2276,8 +2840,14 @@ pub struct MutationHandle {
     /// which.
     engine: Arc<dyn crate::operations::mutation::Engine>,
     domain: &'static str,
+    /// The space whose copy of the domain this handle applies, when the Plane runs in one: its
+    /// operations are journalled and recovered under the domain's name in that space, so two
+    /// Planes of one kind never recover each other's (Host Space Capabilities, Mutations and jobs).
+    space: Option<crate::spaces::PlaneId>,
     /// The subsystem whose gate every operation of this handle holds while it applies.
     subsystem: Option<crate::operations::mutation::Subsystem>,
+    /// The `security_seq` of the Plane's space, when its Host keeps one.
+    security: Option<crate::spaces::SecurityCounter>,
 }
 
 impl std::fmt::Debug for MutationHandle {
@@ -2302,8 +2872,51 @@ impl MutationHandle {
         Self {
             engine,
             domain,
+            space: None,
             subsystem: None,
+            security: None,
         }
+    }
+
+    /// The name the engine journals and recovers this handle's operations under: the domain's,
+    /// in the space of the Plane when it runs in one.
+    fn journaled(&self) -> &'static str {
+        match self.space {
+            Some(space) => crate::spaces::qualified(self.domain, space),
+            None => self.domain,
+        }
+    }
+
+    /// This handle, the security mutations of its domain numbered by `counter`, the space's.
+    #[must_use]
+    pub fn numbered_by(mut self, counter: crate::spaces::SecurityCounter) -> Self {
+        self.security = Some(counter);
+        self
+    }
+
+    /// The number of the space's `security_seq` the operation `applying` names takes, a security
+    /// mutation of a registered type (`req1-iam-community.md` Restore and clone): its outcome
+    /// record carries it. `None` on a handle numbered by no space.
+    pub fn security_seq(
+        &self,
+        applying: &crate::operations::mutation::Applying<'_>,
+    ) -> Result<Option<permguard_core::security::SecuritySeq>, String> {
+        match &self.security {
+            Some(counter) => counter.next(applying),
+            None => Ok(None),
+        }
+    }
+
+    /// Writes `event`, a record of the operation's own facts beside its phases, from inside the
+    /// operation's write ([`crate::operations::mutation::Engine::project`]), kept in the trails
+    /// of this handle's space when the Plane runs in one: what a Plane records a security
+    /// mutation whole in (`req1-iam-community.md` Restore and clone).
+    pub fn project(&self, event: permguard_core::audit::AuditEvent<'_>) -> Result<(), String> {
+        let event = match self.space {
+            Some(space) => event.in_space(*space.as_bytes()),
+            None => event,
+        };
+        self.engine.project(&event)
     }
 
     /// This handle, its operations applied under the gate of the subsystem `name` (iteration
@@ -2323,7 +2936,9 @@ impl MutationHandle {
         Self {
             engine: Arc::clone(&self.engine),
             domain,
+            space: self.space,
             subsystem: self.subsystem.clone(),
+            security: self.security.clone(),
         }
     }
 
@@ -2343,6 +2958,20 @@ impl MutationHandle {
     /// The domain it applies.
     pub fn domain(&self) -> &'static str {
         self.domain
+    }
+
+    /// Runs `write`, a write of the Plane outside the mutation transaction, held by the backup
+    /// barrier as a mutation is ([`crate::operations::mutation::Engine::beside`]): `Err` while a
+    /// barrier holds, and `write` was then not run.
+    pub fn beside<R>(&self, write: impl FnOnce() -> R) -> Result<R, String> {
+        let mut write = Some(write);
+        let mut answer = None;
+        self.engine.beside(&mut || {
+            if let Some(write) = write.take() {
+                answer = Some(write());
+            }
+        })?;
+        answer.ok_or_else(|| "the write was not run".to_owned())
     }
 
     /// The engine behind it: a Plane that declared two domains runs the second on a handle of
@@ -2378,6 +3007,10 @@ impl MutationHandle {
                 ),
             ));
         }
+        let begin = crate::operations::mutation::Begin {
+            domain: self.journaled(),
+            ..begin
+        };
         use crate::operations::mutation::run_checked_on;
         match &self.subsystem {
             Some(subsystem) => {
@@ -2419,7 +3052,11 @@ impl MutationHandle {
                 ),
             ));
         }
-        crate::operations::mutation::replayed_on(self.engine.as_ref(), begin)
+        let begin = crate::operations::mutation::Begin {
+            domain: self.journaled(),
+            ..begin.clone()
+        };
+        crate::operations::mutation::replayed_on(self.engine.as_ref(), &begin)
     }
 
     /// Resolves the open operations this domain left at a crash.
@@ -2435,8 +3072,31 @@ impl MutationHandle {
             )));
         }
         self.engine
-            .recover(domain)
+            .recover(&InSpace {
+                domain,
+                name: self.journaled(),
+            })
             .map_err(crate::storage::StorageError::Refused)
+    }
+}
+
+/// A domain as the engine journals it: under its name in the space of the Plane that applies it.
+struct InSpace<'a> {
+    domain: &'a dyn crate::operations::mutation::Domain,
+    name: &'static str,
+}
+
+impl crate::operations::mutation::Domain for InSpace<'_> {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn observe(
+        &self,
+        operation_id: &crate::operations::journal::OperationId,
+        target: Option<&str>,
+    ) -> Result<Option<crate::operations::mutation::Observed>, String> {
+        self.domain.observe(operation_id, target)
     }
 }
 
@@ -2458,6 +3118,132 @@ impl<T: AuditSchema> Clone for AuditHandle<T> {
 impl<T: AuditSchema> std::fmt::Debug for AuditHandle<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "AuditHandle<{}>", T::NAME)
+    }
+}
+
+/// A Plane's data by tenant in its space: on the volume `data/tenants/<tenant>/` and
+/// `secrets/tenants/<tenant>/`, on a shared backend the rows of its secrets, which deleting a
+/// tenant removes whole (`req1-iam-community.md` Tenants on the volume, steps 3 and 6).
+#[derive(Clone)]
+pub struct TenantData {
+    volume: Option<(std::path::PathBuf, crate::spaces::Space)>,
+    secrets: Option<Arc<dyn crate::secrets::SpaceSecrets>>,
+}
+
+impl std::fmt::Debug for TenantData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TenantData")
+            .field("volume", &self.volume)
+            .field("secrets", &self.secrets.is_some())
+            .finish()
+    }
+}
+
+impl TenantData {
+    /// The data of the space `space` on the volume at `root`: what a test of a Plane composes
+    /// without a Host.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new(root: std::path::PathBuf, space: crate::spaces::Space) -> Self {
+        Self {
+            volume: Some((root, space)),
+            secrets: None,
+        }
+    }
+
+    /// The data of `space` by tenant: its directories on the volume at `root`, when the Host
+    /// composes one, and `secrets`, its secrets on either backend; `None` when there is neither.
+    pub fn of_space(
+        root: Option<std::path::PathBuf>,
+        space: crate::spaces::Space,
+        secrets: Option<Arc<dyn crate::secrets::SpaceSecrets>>,
+    ) -> Option<Self> {
+        if root.is_none() && secrets.is_none() {
+            return None;
+        }
+        Some(Self {
+            volume: root.map(|root| (root, space)),
+            secrets,
+        })
+    }
+
+    /// Removes every tenant's data the Plane keeps in its space, its mirrors' fences with it, and
+    /// every row of its secrets: what a Data Plane's space drops of the cluster it leaves
+    /// (`req1-iam-community.md` Moving a Data Plane to another cluster, step 5). Answers whether
+    /// anything was there.
+    pub fn remove_cluster(&self) -> Result<bool, String> {
+        let mut removed = false;
+        if let Some((root, space)) = &self.volume {
+            removed |=
+                crate::spaces::remove_cluster(root, space).map_err(|error| error.to_string())?;
+        }
+        if let Some(secrets) = &self.secrets {
+            removed |= secrets
+                .remove_every_tenant()
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(removed)
+    }
+
+    /// Removes everything of `tenant` the Plane keeps in its space, each directory whole and every
+    /// row of its secrets; answers whether anything was there.
+    pub fn remove(&self, tenant: permguard_core::identifier::Tenant) -> Result<bool, String> {
+        let mut removed = false;
+        if let Some((root, space)) = &self.volume {
+            removed |= crate::spaces::remove_tenant(root, space, tenant)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(secrets) = &self.secrets {
+            removed |= secrets
+                .remove_tenant(tenant)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(removed)
+    }
+}
+
+/// What a Data Plane's space keeps of the cluster it follows, dropped whole before it joins
+/// another Control Plane (`req1-iam-community.md` Moving a Data Plane to another cluster, step 5):
+/// its data by tenant, mirrors, `ZONE_KEYS` and the mirrors' fences, its secrets, the zone keys
+/// among them, and the runs its consumers received, `streams/…/consumer/`. Its producer spool
+/// stays: a run left in it is refused by the new Control Plane, dropped and recorded.
+#[derive(Clone, Default)]
+pub struct ClusterData {
+    pub tenants: Option<TenantData>,
+    pub consumers: Vec<Arc<dyn StreamConsumerReads>>,
+}
+
+impl std::fmt::Debug for ClusterData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClusterData")
+            .field("tenants", &self.tenants)
+            .field("consumers", &self.consumers.len())
+            .finish()
+    }
+}
+
+impl ClusterData {
+    /// Drops all of it; answers whether anything was there.
+    pub fn remove(&self) -> Result<bool, String> {
+        let mut removed = false;
+        for consumer in &self.consumers {
+            // A resource that names no tenant is the platform's, filed under `administration`.
+            let tenants: std::collections::BTreeSet<_> = consumer
+                .resources()?
+                .iter()
+                .map(|resource| {
+                    resource
+                        .tenant()
+                        .unwrap_or(permguard_core::identifier::Tenant::Administration)
+                })
+                .collect();
+            for tenant in tenants {
+                removed |= consumer.remove_tenant(tenant)?;
+            }
+        }
+        if let Some(tenants) = &self.tenants {
+            removed |= tenants.remove_cluster()?;
+        }
+        Ok(removed)
     }
 }
 
@@ -2576,6 +3362,14 @@ pub type Rebase =
 pub trait StreamAppender: Send + Sync {
     fn append(&self, resource: &Resource, record: &[u8]) -> Result<StreamReceipt, String>;
 
+    /// Whether the spool still holds a run of `tenant`'s resources that its subscriptions have
+    /// neither acknowledged nor dropped (`req1-iam-community.md`, Tenants on the volume): a
+    /// replica acknowledges its cleanup of a tenant only once it holds none.
+    fn holds_tenant(&self, tenant: permguard_core::identifier::Tenant) -> Result<bool, String> {
+        let _ = tenant;
+        Err("this producer cannot say which tenants its spool holds".to_owned())
+    }
+
     /// Registers how the Plane rewrites its records for another place (BUG-0115): what carries
     /// the records of a run no membership fences into the run the first one fences. Without it,
     /// such records stay where they are, and are said to.
@@ -2661,24 +3455,6 @@ pub struct ProducedRun {
 /// whole.
 pub trait StreamFloor: Send + Sync {
     fn retention_safe(&self, resource: &str, run: &[u8; 16]) -> Option<u64>;
-}
-
-/// The streams this Host signs under a member ring, as a re-pin cuts them over to the ring's new
-/// key (WP-4.5, WP-5.2): the engine lives in `permguard-stream`, the membership side here.
-pub trait StreamCutovers: Send + Sync {
-    /// `(stream, from_seq)` of every stream fenced by `membership_id` whose batches `ring`
-    /// signs, from the first sequence its key `kid` seals: each recorded pending until journaled.
-    /// An error means the streams are unknown, never that there are none.
-    fn due(
-        &self,
-        membership_id: &[u8; 16],
-        ring: &str,
-        kid: &str,
-    ) -> Result<Vec<(String, u64)>, String>;
-
-    /// The coordinator journaled the cutover of `streams` to `ring`'s key `kid`: each seals under
-    /// it from its `from_seq`.
-    fn journaled(&self, ring: &str, kid: &str, streams: &[(String, u64)]) -> Result<(), String>;
 }
 
 /// One subscription a member ships under: its membership's task, as the manifest holds it
@@ -2795,6 +3571,19 @@ pub trait StreamShipping: Send + Sync {
     /// The coordinator could not keep a batch now: the subscription backs off.
     fn deferred(&self, subscription: &Subscribed<'_>, resource: &str) -> Result<(), String>;
 
+    /// The coordinator refused `shipment` `ledger_not_held` (Tenants on the volume, Refused,
+    /// dropped): its run is dropped, every record of it sealed so far counted as gone for the
+    /// subscription, and never sent again. Answers the last sequence dropped.
+    fn dropped(
+        &self,
+        subscription: &Subscribed<'_>,
+        resource: &str,
+        shipment: &Shipment,
+    ) -> Result<u64, String> {
+        let _ = (subscription, resource, shipment);
+        Err("this engine drops no run".to_owned())
+    }
+
     /// The ship tasks `membership_id`'s manifest still holds: every other subscription of it
     /// is dropped, which only a signed manifest revision does.
     fn retain(&self, membership_id: &[u8; 16], task_ids: &[String]) -> Result<(), String>;
@@ -2908,6 +3697,282 @@ pub struct Unshipped {
     pub truncate_safe: u64,
 }
 
+/// Whether the Plane receiving a stream run keeps it (`req1-iam-community.md`, Tenants on the
+/// volume, Filed on receipt): a Control or Data Plane files a batch only for a zone and a ledger
+/// its catalog holds, and only while its tenant's fence takes it.
+pub trait RunReceipt: Send + Sync {
+    /// `Ok` when the run of `resource` is kept. Refused `ledger_not_held` for a zone or a ledger
+    /// the Plane does not hold, deleted or never created, and for a tenant fenced `deleting`, so
+    /// its producer drops the run; `tenant_fenced` under `suspended`, sent again once `open`;
+    /// `store_unavailable` when the Plane cannot say now. A refused batch is kept nowhere.
+    fn receives(&self, resource: &Resource) -> Result<(), crate::session::Refusal>;
+}
+
+/// What a coordinator does of the Hosts the Authority Plane revoked (`req1-iam-community.md`,
+/// Revocation, Host compromised): suspends every membership of each and refuses its enrollments.
+pub trait RevokedHosts: Send + Sync {
+    /// Takes `hosts`, every Host revoked as the Authority Plane's revocations read whole now, by
+    /// `host_id`, and holds the read as fresh; answers what it learnt.
+    fn revoked(&self, hosts: &std::collections::BTreeSet<[u8; 16]>) -> HostsRevoked;
+
+    /// Whether the coordinator runs degraded now: the revocations not read within
+    /// `revocation.max_staleness`, so it admits no enrollment and no lease
+    /// (`membership::registration::revocations::Freshness`).
+    fn degraded(&self) -> bool;
+}
+
+/// What a coordinator learnt of a read of the revoked Hosts: how many it holds revoked now that it
+/// did not before, and how many memberships of theirs it suspended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HostsRevoked {
+    pub hosts: usize,
+    pub memberships: usize,
+}
+
+/// The coordinator of the memberships one space coordinates, filled once it is composed: what the
+/// Plane of that space, which learns the revoked Hosts, hands them to. Until it is filled nothing
+/// is suspended, and the next reading hands them again.
+#[derive(Default)]
+pub struct RevocationSlot(std::sync::OnceLock<Arc<dyn RevokedHosts>>);
+
+impl RevocationSlot {
+    /// `coordinator` takes the revoked Hosts from now on; filled once.
+    pub fn fill(&self, coordinator: Arc<dyn RevokedHosts>) -> Result<(), String> {
+        self.0
+            .set(coordinator)
+            .map_err(|_| "a coordinator takes the revoked Hosts already".to_owned())
+    }
+}
+
+impl RevokedHosts for RevocationSlot {
+    fn revoked(&self, hosts: &std::collections::BTreeSet<[u8; 16]>) -> HostsRevoked {
+        self.0
+            .get()
+            .map(|coordinator| coordinator.revoked(hosts))
+            .unwrap_or_default()
+    }
+
+    fn degraded(&self) -> bool {
+        self.0
+            .get()
+            .is_some_and(|coordinator| coordinator.degraded())
+    }
+}
+
+/// The registrations a Control Plane's space coordinates, filled once its Plane opened them: what
+/// the Host's Peer API serves the Hosts and spaces that register there (`req1-iam-community.md`
+/// Key registration). Until it is filled, a call there is refused `unavailable`.
+#[derive(Default)]
+pub struct RegistrationSlot(
+    std::sync::OnceLock<Arc<crate::membership::registration::control::ControlRegistrations>>,
+);
+
+impl RegistrationSlot {
+    /// `registrations` are served from now on; filled once.
+    pub fn fill(
+        &self,
+        registrations: Arc<crate::membership::registration::control::ControlRegistrations>,
+    ) -> Result<(), String> {
+        self.0
+            .set(registrations)
+            .map_err(|_| "a Plane serves the space's registrations already".to_owned())
+    }
+
+    /// The registrations served, once filled.
+    pub fn get(
+        &self,
+    ) -> Option<Arc<crate::membership::registration::control::ControlRegistrations>> {
+        self.0.get().cloned()
+    }
+}
+
+/// The keys a coordinating space verifies what a member signs with (`req1-iam-community.md` Key
+/// registration, step 3): those the member space's registrations registered here.
+pub trait MemberKeys: Send + Sync {
+    /// Whether `public`, a key of `purpose`, is one the space `plane_id` registered here and
+    /// that its registration still stands for: refused otherwise, with why.
+    fn check(&self, plane_id: &[u8; 16], purpose: &str, public: &[u8]) -> Result<(), String>;
+
+    /// The Host identity the Host `host_id` enrolled here with: what its own key sets verify
+    /// under. Refused for a Host not enrolled here, or revoked.
+    fn identity(&self, host_id: &[u8; 16]) -> Result<crate::identity::Verified, String>;
+
+    /// Every public key of `purpose` [`MemberKeys::check`] accepts of the space `plane_id`: what
+    /// a coordinator signs into an import checkpoint for the origin it names.
+    fn keys(&self, plane_id: &[u8; 16], purpose: &str) -> Result<Vec<Vec<u8>>, String>;
+}
+
+impl MemberKeys for RegistrationSlot {
+    /// Refused while the space's Plane serves no registrations: no key is accepted unchecked.
+    fn check(&self, plane_id: &[u8; 16], purpose: &str, public: &[u8]) -> Result<(), String> {
+        let registrations = self
+            .get()
+            .ok_or("the space serves no registrations yet: no member key is accepted")?;
+        registrations
+            .registrar()
+            .check_key(plane_id, purpose, public)
+            .map_err(|refusal| refusal.reason)
+    }
+
+    fn identity(&self, host_id: &[u8; 16]) -> Result<crate::identity::Verified, String> {
+        let registrations = self
+            .get()
+            .ok_or("the space serves no registrations yet: no member Host is known")?;
+        registrations
+            .registrar()
+            .enrolled_identity(host_id)
+            .map_err(|refusal| refusal.reason)
+    }
+
+    fn keys(&self, plane_id: &[u8; 16], purpose: &str) -> Result<Vec<Vec<u8>>, String> {
+        let registrations = self
+            .get()
+            .ok_or("the space serves no registrations yet: no member key is known")?;
+        registrations
+            .registrar()
+            .registered_keys(plane_id, purpose)
+            .map_err(|refusal| refusal.reason)
+    }
+}
+
+/// The tenant fences a coordinating Plane keeps (`req1-iam-community.md`, Tenants): what the work
+/// of a membership inside a tenant, a task session of `zone.secrets` or `events.import`, and a new
+/// grant, request, approval or membership naming the tenant, are held to.
+pub trait TenantFences: Send + Sync {
+    /// The state of `tenant`'s fence now, `open` for a tenant never fenced; `Err` when the Plane
+    /// cannot say now.
+    fn state(&self, tenant: permguard_core::identifier::Tenant) -> Result<FenceState, String>;
+}
+
+/// The fences the memberships one space coordinates are held to, as the Control Plane of that space
+/// keeps them.
+///
+/// | Gate                                         | A tenant's membership work              |
+/// | -------------------------------------------- | --------------------------------------- |
+/// | the space's Plane keeps no fences            | served: no fence is kept in the space   |
+/// | the Plane declared it keeps them, not filled | refused `unavailable`, never unchecked  |
+/// | filled                                       | served only while the fence is `open`   |
+#[derive(Default)]
+pub struct FenceGate(std::sync::RwLock<Gate>);
+
+#[derive(Default)]
+enum Gate {
+    #[default]
+    Unclaimed,
+    Awaiting,
+    Held(Arc<dyn TenantFences>),
+}
+
+impl FenceGate {
+    /// A Plane declared that it keeps the fences: until it fills the gate, nothing is served.
+    fn claim(&self) {
+        let mut gate = self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(*gate, Gate::Unclaimed) {
+            *gate = Gate::Awaiting;
+        }
+    }
+
+    /// Tests only: a Plane declared that it keeps the fences and has not filled the gate yet.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn claim_for_tests(&self) {
+        self.claim();
+    }
+
+    /// `fences` decide from now on; the space's one Plane keeps its fences.
+    pub fn fill(&self, fences: Arc<dyn TenantFences>) -> Result<(), String> {
+        let mut gate = self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(*gate, Gate::Held(_)) {
+            return Err("a Plane keeps the tenant fences already".to_owned());
+        }
+        *gate = Gate::Held(fences);
+        Ok(())
+    }
+
+    /// `Ok` when the fence of `tenant` serves a membership's work inside it, `call` naming that
+    /// work in a refusal: `tenant_fenced` under `suspended` and `deleting`, `unavailable` when the
+    /// fences cannot be read.
+    pub fn serves(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+        call: &str,
+    ) -> Result<(), crate::session::Refusal> {
+        let held = match &*self
+            .0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            Gate::Unclaimed => return Ok(()),
+            Gate::Awaiting => None,
+            Gate::Held(fences) => Some(Arc::clone(fences)),
+        };
+        let unavailable = |reason: String| crate::session::Refusal {
+            code: permguard_core::codes::common::UNAVAILABLE,
+            reason,
+        };
+        let fences = held.ok_or_else(|| {
+            unavailable(
+                "the Plane that keeps this Host's tenant fences is not composed yet".to_owned(),
+            )
+        })?;
+        let state = fences
+            .state(tenant)
+            .map_err(|error| unavailable(format!("the tenant fences did not answer: {error}")))?;
+        if state.serves(FencedCall::Other) {
+            Ok(())
+        } else {
+            Err(crate::session::Refusal {
+                code: permguard_core::codes::iam::TENANT_FENCED,
+                reason: format!(
+                    "the tenant `{tenant}` is fenced `{state}` on this coordinator: it serves no {call} of it"
+                ),
+            })
+        }
+    }
+}
+
+/// The receipt check of the Plane that receives this Host's stream runs, filled when that Plane
+/// registers: until one does, every run is refused `store_unavailable`, never kept unchecked.
+#[derive(Default)]
+pub struct RunReceipts(std::sync::RwLock<Option<Arc<dyn RunReceipt>>>);
+
+impl RunReceipts {
+    /// `receipt` decides from now on; one Plane decides for the Host.
+    pub fn receive(&self, receipt: Arc<dyn RunReceipt>) -> Result<(), String> {
+        let mut held = self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if held.is_some() {
+            return Err("a Plane decides the receipt of stream runs already".to_owned());
+        }
+        *held = Some(receipt);
+        Ok(())
+    }
+}
+
+impl RunReceipt for RunReceipts {
+    fn receives(&self, resource: &Resource) -> Result<(), crate::session::Refusal> {
+        let held = self
+            .0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        match held {
+            Some(receipt) => receipt.receives(resource),
+            None => Err(crate::session::Refusal {
+                code: permguard_core::codes::stream::STORE_UNAVAILABLE,
+                reason: "no Plane of this Host decides yet which stream runs it keeps".to_owned(),
+            }),
+        }
+    }
+}
+
 /// The Host's stream engine as composition reaches it (WP-5.1, interpretation): the engine lives
 /// in `permguard-stream`, which depends on this crate, so the server hands it in through this.
 pub trait StreamEngine: Send + Sync {
@@ -2951,13 +4016,14 @@ pub struct ConsumedPage {
 }
 
 /// The origin a batch is imported from (WP-6.2c2a): its membership with the coordinator, the
-/// manifest epoch it was verified at, its `host_id` and the `data.attest` pins that manifest holds.
+/// manifest epoch it was verified at, its `host_id` and the `data.attest` keys its registration
+/// registered at the coordinator, as the coordinator's checkpoint signs them.
 #[derive(Debug, Clone, Copy)]
 pub struct ImportOrigin<'a> {
     pub membership_id: [u8; 16],
     pub epoch: u64,
     pub host_id: [u8; 16],
-    pub pins: &'a [crate::membership::record::RingPin],
+    pub keys: &'a [Vec<u8>],
 }
 
 /// What importing one batch came to, as the engine's ingest answered it.
@@ -2972,7 +4038,7 @@ pub enum Imported {
     /// The origin's stream differs from what is held, in `run` from `at`: it is closed here,
     /// every later batch of the origin answered so.
     Fork { run: [u8; 16], at: u64 },
-    /// It did not verify under the origin's pins.
+    /// It did not verify under the origin's registered keys.
     Unverifiable,
 }
 
@@ -3033,8 +4099,23 @@ pub trait StreamConsumerReads: Send + Sync {
     /// The runs held over `resource`, by producer and then the order they opened.
     fn runs(&self, resource: &Resource) -> Result<Vec<ConsumedRun>, String>;
 
-    /// The resource over which `producer`'s run `run` is held, when it is.
-    fn locate(&self, producer: &[u8; 16], run: &[u8; 16]) -> Result<Option<Resource>, String>;
+    /// The resource of `tenant` over which `producer`'s run `run` is held, when it is: read from
+    /// that tenant's runs alone, never another tenant's (Tenants on the volume, At rest, by
+    /// directory).
+    fn locate(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+        producer: &[u8; 16],
+        run: &[u8; 16],
+    ) -> Result<Option<Resource>, String>;
+
+    /// Removes every run held of `tenant`'s resources, `tenants/<tenant>/` whole, deleting the
+    /// tenant (`req1-iam-community.md`, Tenants on the volume); answers whether any was held. A
+    /// consumer that keeps no run by tenant removes none.
+    fn remove_tenant(&self, tenant: permguard_core::identifier::Tenant) -> Result<bool, String> {
+        let _ = tenant;
+        Err("this consumer keeps no run by tenant".to_owned())
+    }
 
     /// At most `limit` records of `producer`'s run `run` over `resource` from `from`.
     fn records(
@@ -3045,6 +4126,29 @@ pub trait StreamConsumerReads: Send + Sync {
         from: u64,
         limit: usize,
     ) -> Result<ConsumedPage, String>;
+
+    /// The records at `seqs` of `producer`'s run `run` over `resource`, by sequence: what an
+    /// index naming positions in the run reads (`req1-iam-community.md`, Tenants on the volume).
+    /// A sequence the run does not hold, below its retained prefix or past what it acknowledged,
+    /// has none. By default, [`Self::records`] of each sequence, `seqs` taken in ascending order.
+    fn records_at(
+        &self,
+        resource: &Resource,
+        producer: &[u8; 16],
+        run: &[u8; 16],
+        seqs: &[u64],
+    ) -> Result<Vec<(u64, Vec<u8>)>, String> {
+        let mut found = Vec::new();
+        for seq in seqs {
+            found.extend(
+                self.records(resource, producer, run, *seq, 1)?
+                    .records
+                    .into_iter()
+                    .filter(|(held, _)| held == seq),
+            );
+        }
+        Ok(found)
+    }
 
     /// The batch file, as admitted, covering `seq` of `producer`'s run `run` over `resource`.
     fn batch(
@@ -3227,8 +4331,22 @@ impl StreamConsumer {
         self.reads.admitted_at(resource, producer, run)
     }
 
-    pub fn locate(&self, producer: &[u8; 16], run: &[u8; 16]) -> Result<Option<Resource>, String> {
-        self.reads.locate(producer, run)
+    /// [`StreamConsumerReads::locate`].
+    pub fn locate(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+        producer: &[u8; 16],
+        run: &[u8; 16],
+    ) -> Result<Option<Resource>, String> {
+        self.reads.locate(tenant, producer, run)
+    }
+
+    /// [`StreamConsumerReads::remove_tenant`].
+    pub fn remove_tenant(
+        &self,
+        tenant: permguard_core::identifier::Tenant,
+    ) -> Result<bool, String> {
+        self.reads.remove_tenant(tenant)
     }
 
     pub fn records(
@@ -3240,6 +4358,17 @@ impl StreamConsumer {
         limit: usize,
     ) -> Result<ConsumedPage, String> {
         self.reads.records(resource, producer, run, from, limit)
+    }
+
+    /// [`StreamConsumerReads::records_at`].
+    pub fn records_at(
+        &self,
+        resource: &Resource,
+        producer: &[u8; 16],
+        run: &[u8; 16],
+        seqs: &[u64],
+    ) -> Result<Vec<(u64, Vec<u8>)>, String> {
+        self.reads.records_at(resource, producer, run, seqs)
     }
 
     pub fn batch(
@@ -3285,6 +4414,11 @@ impl StreamProducer {
     /// Appends `record` to the stream of `resource`; answers once it is durable.
     pub fn append(&self, resource: &Resource, record: &[u8]) -> Result<StreamReceipt, String> {
         self.appender.append(resource, record)
+    }
+
+    /// [`StreamAppender::holds_tenant`].
+    pub fn holds_tenant(&self, tenant: permguard_core::identifier::Tenant) -> Result<bool, String> {
+        self.appender.holds_tenant(tenant)
     }
 
     /// Registers how the Plane rewrites its records for another place (BUG-0115).
@@ -3363,7 +4497,7 @@ mod tests {
     use permguard_core::keys::Maintenance;
 
     /// Iteration 05, decision C9: the kinds a Plane takes part in follow from the contracts it
-    /// declares, by side; a task of no kind names none, and a Plane declaring no task none.
+    /// declares, by side, and a Plane declaring no task none.
     #[test]
     fn the_kinds_a_plane_takes_part_in_follow_from_its_contracts() {
         use crate::membership::record::TaskType;
@@ -3383,8 +4517,7 @@ mod tests {
 
         let member = super::Declaration::new("data")
             .uses_task(TaskType::PolicyMirror, 1)
-            .handles_task(TaskType::DecisionsShip, 1)
-            .handles_task(TaskType::AuditCheckpoints, 1);
+            .handles_task(TaskType::DecisionsShip, 1);
         assert_eq!(
             serde_json::to_value(member.memberships()).expect("serializes"),
             serde_json::json!({ "member": [{
@@ -3413,6 +4546,7 @@ mod tests {
             framing::<DecisionResponseV1>(),
             framing::<AccessTokenV1>(),
             framing::<StatusListTokenV1>(),
+            framing::<AuthoritiesV1>(),
         ] {
             assert_eq!(canonical.algorithm, "EdDSA");
             assert!(matches!(canonical.header, Header::Canonical(_)));
@@ -3590,6 +4724,7 @@ mod tests {
             epoch: 1,
             resource: resource.to_owned(),
             member: [2; 16],
+            member_plane_id: [0x5a; 16],
             request_id: "r".to_owned(),
             limits: crate::membership::record::Limits {
                 max_body_bytes: 1024,
@@ -3791,11 +4926,13 @@ mod tests {
             epoch: 1,
             coordinator: [2; 16],
             member: [3; 16],
+            coordinator_plane_id: [6; 16],
+            member_plane_id: [7; 16],
             coordinator_boot_id: [4; 16],
             member_boot_id: [5; 16],
             selector: permguard_core::authz::Selector::parse("plane/control/*")
                 .expect("a selector"),
-            resource: "plane/control/zone/z".to_owned(),
+            resource: "plane/control/tenant/application/profile/native/zone/z".to_owned(),
             limits: Limits {
                 max_body_bytes: 1024,
                 max_concurrency: 1,
@@ -3817,7 +4954,12 @@ mod tests {
                 },
             )
             .expect("subscribes");
-        let resource = permguard_core::authz::Resource::ledger("control", "z", "l");
+        let resource = permguard_core::authz::Resource::ledger(
+            "control",
+            permguard_core::identifier::Tenant::Application,
+            "z",
+            "l",
+        );
         let hint = |counter| WatchHint {
             key: "z/l/main".to_owned(),
             head: "sha256:00".to_owned(),
@@ -3963,6 +5105,518 @@ mod tests {
     impl AuditSchema for CatalogActions {
         const NAME: &'static str = "catalog.v1";
         const ACTIONS: &'static [&'static str] = &["zone.created", "zone.deleted"];
+    }
+
+    /// A space of the Plane attested as `identifier`, its plane id all `byte`.
+    fn space_of(byte: u8, identifier: &str) -> crate::spaces::Space {
+        crate::spaces::Space::new(
+            crate::spaces::PlaneId::from_bytes([byte; 16]),
+            permguard_core::identifier::Identifier::parse(identifier).expect("an identifier"),
+        )
+        .expect("a Plane's space")
+    }
+
+    /// `req1-iam-community.md` Host Space Capabilities (Membership sides), Host (one Host may run
+    /// Data Planes of different clusters): two Data Planes and two Control Planes of one Host are
+    /// each given their own side's handles, a Data Plane the mirror tasks and the zone keys of its
+    /// own memberships, a Control Plane the slots its own side's sessions route to, and none the
+    /// Host's or another space's.
+    #[test]
+    fn sec_018_each_space_is_given_its_own_side_of_its_memberships() {
+        use crate::membership::record::TaskType;
+
+        struct Tasks;
+
+        impl MirrorTasks for Tasks {
+            fn mirror_tasks(&self) -> Vec<MirrorTask> {
+                Vec::new()
+            }
+
+            fn open_mirror<'a>(
+                &'a self,
+                _task: &'a MirrorTask,
+            ) -> BoxFuture<'a, Result<Box<dyn MirrorSession>, MirrorRefusal>> {
+                Box::pin(std::future::ready(Err(MirrorRefusal {
+                    code: "unavailable".to_owned(),
+                    reason: "none".to_owned(),
+                })))
+            }
+
+            fn watch_mirror<'a>(
+                &'a self,
+                _task: &'a MirrorTask,
+                _positions: Vec<(String, u64)>,
+            ) -> BoxFuture<'a, Result<Box<dyn MirrorWatch>, MirrorRefusal>> {
+                Box::pin(std::future::ready(Err(MirrorRefusal {
+                    code: "unavailable".to_owned(),
+                    reason: "none".to_owned(),
+                })))
+            }
+        }
+
+        let same = |held: &Arc<dyn MirrorTasks>, own: &Arc<dyn MirrorTasks>| {
+            std::ptr::addr_eq(Arc::as_ptr(held), Arc::as_ptr(own))
+        };
+        let (billing_dp, payments_dp) = (
+            space_of(
+                1,
+                "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+            ),
+            space_of(
+                2,
+                "permguard://acme.com/global/eu-west-1/data-plane/payments-dp-01",
+            ),
+        );
+        let (billing, payments) = (
+            space_of(
+                3,
+                "permguard://acme.com/global/eu-west-1/control-plane/billing",
+            ),
+            space_of(
+                4,
+                "permguard://acme.com/global/eu-west-1/control-plane/payments",
+            ),
+        );
+        let key = |kind: &str, space: &crate::spaces::Space| {
+            crate::spaces::qualified(kind, space.plane_id())
+        };
+        let tasks: [Arc<dyn MirrorTasks>; 3] = [Arc::new(Tasks), Arc::new(Tasks), Arc::new(Tasks)];
+        let slot = || SpaceMembers {
+            task_slots: [(
+                (TaskType::PolicyMirror, 1),
+                Arc::new(crate::membership::task::Deferred::default()),
+            )]
+            .into_iter()
+            .collect(),
+            ..SpaceMembers::default()
+        };
+        let host = Host::builder()
+            // The Host's own handles, which no space of a kind it runs several of is given.
+            .mirror_tasks(Arc::clone(&tasks[2]))
+            .space(key("data", &billing_dp), billing_dp.clone())
+            .space(key("data", &payments_dp), payments_dp.clone())
+            .space(key("control", &billing), billing.clone())
+            .space(key("control", &payments), payments.clone())
+            .space_members(
+                billing_dp.plane_id(),
+                SpaceMembers {
+                    mirror_tasks: Some(Arc::clone(&tasks[0])),
+                    ..SpaceMembers::default()
+                },
+            )
+            .space_members(
+                payments_dp.plane_id(),
+                SpaceMembers {
+                    mirror_tasks: Some(Arc::clone(&tasks[1])),
+                    ..SpaceMembers::default()
+                },
+            )
+            .space_members(billing.plane_id(), slot())
+            .space_members(payments.plane_id(), slot())
+            .build();
+
+        let data = || Declaration::new("data").uses_task(TaskType::PolicyMirror, 1);
+        let first = host
+            .register_in(key("data", &billing_dp), data())
+            .expect("billing's Data Plane");
+        let second = host
+            .register_in(key("data", &payments_dp), data())
+            .expect("payments' Data Plane");
+        let (first, second) = (
+            first.mirror_tasks().expect("billing's side"),
+            second.mirror_tasks().expect("payments' side"),
+        );
+        assert!(
+            same(&first, &tasks[0]),
+            "billing mirrors through its own side"
+        );
+        assert!(
+            same(&second, &tasks[1]),
+            "payments mirrors through its own side"
+        );
+        assert!(!same(&first, &tasks[2]) && !same(&second, &tasks[2]));
+
+        // Each Control Plane fills its own space's slot, once; the other's stays its own.
+        let control = || Declaration::new("control").handles_task(TaskType::PolicyMirror, 1);
+        let billing = host
+            .register_in(key("control", &billing), control())
+            .expect("billing's Control Plane");
+        let payments = host
+            .register_in(key("control", &payments), control())
+            .expect("payments' Control Plane");
+        assert_eq!(
+            billing.serve_task(TaskType::PolicyMirror, 1, Arc::new(Echo)),
+            Ok(true)
+        );
+        assert!(
+            billing
+                .serve_task(TaskType::PolicyMirror, 1, Arc::new(Echo))
+                .is_err(),
+            "billing's slot is filled once"
+        );
+        assert_eq!(
+            payments.serve_task(TaskType::PolicyMirror, 1, Arc::new(Echo)),
+            Ok(true),
+            "payments' slot is its own"
+        );
+    }
+
+    /// `req1-iam-community.md` Tenants (a fence checked against the resource each call names) and
+    /// Revocation (Host compromised), with Host Space Capabilities (Membership sides): two Control
+    /// Planes of one Host each hold the memberships their space coordinates to their own fences and
+    /// hand the revoked Hosts to their own coordinator. A gate claimed and not filled serves
+    /// nothing; a Data Plane is given neither.
+    #[test]
+    fn sec_018_each_control_plane_holds_its_side_to_its_own_fences_and_revoked_hosts() {
+        use permguard_core::identifier::Tenant;
+
+        struct Fenced(FenceState);
+
+        impl TenantFences for Fenced {
+            fn state(&self, _tenant: Tenant) -> Result<FenceState, String> {
+                Ok(self.0)
+            }
+        }
+
+        struct Coordinator(std::sync::atomic::AtomicUsize);
+
+        impl RevokedHosts for Coordinator {
+            fn revoked(&self, hosts: &std::collections::BTreeSet<[u8; 16]>) -> HostsRevoked {
+                self.0
+                    .fetch_add(hosts.len(), std::sync::atomic::Ordering::SeqCst);
+                HostsRevoked {
+                    hosts: hosts.len(),
+                    memberships: 0,
+                }
+            }
+
+            fn degraded(&self) -> bool {
+                false
+            }
+        }
+
+        let (billing, payments, billing_dp) = (
+            space_of(
+                3,
+                "permguard://acme.com/global/eu-west-1/control-plane/billing",
+            ),
+            space_of(
+                4,
+                "permguard://acme.com/global/eu-west-1/control-plane/payments",
+            ),
+            space_of(
+                1,
+                "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+            ),
+        );
+        let key = |kind: &str, space: &crate::spaces::Space| {
+            crate::spaces::qualified(kind, space.plane_id())
+        };
+        let side = || SpaceMembers {
+            tenant_fences: Some(Arc::new(FenceGate::default())),
+            revoked_hosts: Some(Arc::new(RevocationSlot::default())),
+            ..SpaceMembers::default()
+        };
+        let (billing_side, payments_side) = (side(), side());
+        let (billing_gate, payments_gate) = (
+            billing_side.tenant_fences.clone().expect("a gate"),
+            payments_side.tenant_fences.clone().expect("a gate"),
+        );
+        let billing_slot = billing_side.revoked_hosts.clone().expect("a slot");
+        let host = Host::builder()
+            .space(key("control", &billing), billing.clone())
+            .space(key("control", &payments), payments.clone())
+            .space(key("data", &billing_dp), billing_dp.clone())
+            .space_members(billing.plane_id(), billing_side)
+            .space_members(payments.plane_id(), payments_side)
+            .build();
+
+        let control = || {
+            Declaration::new("control")
+                .fences_tenants()
+                .learns_revoked_hosts()
+        };
+        let billing = host
+            .register_in(key("control", &billing), control())
+            .expect("billing's Control Plane");
+        let payments = host
+            .register_in(key("control", &payments), control())
+            .expect("payments' Control Plane");
+        // Claimed at registration, not filled yet: nothing naming a tenant is served unchecked.
+        assert_eq!(
+            billing_gate
+                .serves(Tenant::Application, "approval")
+                .expect_err("claimed, not filled")
+                .code,
+            permguard_core::codes::common::UNAVAILABLE
+        );
+        assert_eq!(
+            billing.serve_fences(Arc::new(Fenced(FenceState::Suspended))),
+            Ok(true)
+        );
+        assert_eq!(
+            payments.serve_fences(Arc::new(Fenced(FenceState::Open))),
+            Ok(true),
+            "payments' gate is its own, filled once"
+        );
+        assert_eq!(
+            billing_gate
+                .serves(Tenant::Application, "approval")
+                .expect_err("billing's fence")
+                .code,
+            permguard_core::codes::iam::TENANT_FENCED
+        );
+        assert!(
+            payments_gate
+                .serves(Tenant::Application, "approval")
+                .is_ok()
+        );
+
+        // Each hands the revoked Hosts to its own coordinator.
+        let coordinator = Arc::new(Coordinator(std::sync::atomic::AtomicUsize::new(0)));
+        billing_slot
+            .fill(Arc::clone(&coordinator) as Arc<dyn RevokedHosts>)
+            .expect("filled");
+        let revoked = std::collections::BTreeSet::from([[9; 16]]);
+        assert_eq!(
+            billing
+                .revoked_hosts()
+                .expect("billing's slot")
+                .revoked(&revoked)
+                .hosts,
+            1
+        );
+        assert_eq!(
+            payments
+                .revoked_hosts()
+                .expect("payments' slot")
+                .revoked(&revoked),
+            HostsRevoked::default(),
+            "payments' coordinator is not billing's"
+        );
+        assert_eq!(coordinator.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // A Data Plane keeps no fences and learns no revoked Host.
+        let data = host
+            .register_in(key("data", &billing_dp), Declaration::new("data"))
+            .expect("billing's Data Plane");
+        assert!(data.revoked_hosts().is_none());
+        assert_eq!(
+            data.serve_fences(Arc::new(Fenced(FenceState::Open))),
+            Ok(false)
+        );
+    }
+
+    /// Host Space Capabilities, Today and target (`req1-iam-community.md`): several Planes of one
+    /// kind register on one Host, each under its own key and in its own space, told apart by their
+    /// plane id; the "registered twice" refusal holds only for one key twice, a kind that runs in
+    /// no space, and an identifier another space holds; another kind still never claims what this
+    /// one does. Each Plane's handles act in its own space: its mutation domain is journalled
+    /// under the domain's name in its space.
+    #[test]
+    fn sec_018_several_planes_of_one_kind_register_each_in_its_space() {
+        const BILLING: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+        const PAYMENTS: &str = "permguard://acme.com/global/eu-west-1/control-plane/payments";
+        let (billing, payments) = (space_of(1, BILLING), space_of(2, PAYMENTS));
+        let billing_key = crate::spaces::qualified("control", billing.plane_id());
+        let payments_key = crate::spaces::qualified("control", payments.plane_id());
+        let host = Host::builder()
+            .ring(CONTROL_ATTEST, Arc::new(TaggedRing("control")))
+            .space(billing_key, billing.clone())
+            .space(payments_key, payments.clone())
+            .space("again", space_of(3, BILLING))
+            .build();
+        let declared = || {
+            Declaration::new("control")
+                .signs::<HeadStatementV1>()
+                .audits::<CatalogActions>()
+                .mutates("catalog")
+                .owns_scope_schema("zone")
+        };
+
+        let first = host
+            .register_in(billing_key, declared())
+            .expect("the first Control Plane");
+        let second = host
+            .register_in(payments_key, declared())
+            .expect("a second Control Plane, in its own space");
+        assert_eq!(first.space(), Some(&billing));
+        assert_eq!(second.space(), Some(&payments));
+        assert_ne!(
+            billing_key, payments_key,
+            "each under a key of its own space"
+        );
+        assert_eq!(
+            crate::spaces::qualified_space(billing_key),
+            Some(billing.plane_id()),
+            "the key names its space"
+        );
+
+        let refused = host
+            .register_in(billing_key, declared())
+            .expect_err("one key twice");
+        assert!(matches!(refused, CompositionError::AlreadyRegistered(_)));
+        let refused = host
+            .register_in("again", declared())
+            .expect_err("a second space of one identifier");
+        assert!(
+            matches!(&refused, CompositionError::SpaceTaken { identifier, .. } if identifier == BILLING),
+            "{refused}"
+        );
+        let refused = host
+            .register(declared())
+            .expect_err("a Plane of the kind in no space");
+        assert!(matches!(refused, CompositionError::AlreadyRegistered(_)));
+        let refused = host
+            .register(Declaration::new("data").owns_scope_schema("zone"))
+            .expect_err("another kind claims what this one does");
+        assert!(
+            matches!(
+                &refused,
+                CompositionError::Collision {
+                    what: "scope schema",
+                    ..
+                }
+            ),
+            "{refused}"
+        );
+
+        // A kind that runs in no space takes no second Plane.
+        let unspaced = self::host();
+        unspaced.register(declared()).expect("one Plane, no space");
+        let refused = unspaced
+            .register_in("control/other", declared())
+            .expect_err("a second Plane of a kind in no space");
+        assert!(matches!(refused, CompositionError::AlreadyRegistered(_)));
+    }
+
+    /// What an engine was asked to journal and recover, by domain name.
+    #[derive(Default)]
+    struct Journaled(std::sync::Mutex<Vec<String>>);
+
+    impl crate::operations::mutation::Engine for Journaled {
+        fn run_bytes(
+            &self,
+            begin: crate::operations::mutation::Begin,
+            _check: &mut dyn FnMut() -> bool,
+            _apply: &mut dyn FnMut(
+                &crate::operations::mutation::Applying<'_>,
+            ) -> Result<
+                crate::operations::mutation::AppliedBytes,
+                crate::operations::mutation::Declined,
+            >,
+        ) -> Result<crate::operations::mutation::Ended, crate::operations::mutation::Stopped>
+        {
+            self.0.lock().expect("held").push(begin.domain.to_owned());
+            Err(crate::operations::mutation::Stopped::Refused)
+        }
+
+        fn replayed_bytes(
+            &self,
+            _begin: &crate::operations::mutation::Begin,
+        ) -> Result<Option<crate::operations::mutation::Ended>, crate::operations::mutation::Stopped>
+        {
+            Ok(None)
+        }
+
+        fn recover(
+            &self,
+            domain: &dyn crate::operations::mutation::Domain,
+        ) -> Result<crate::operations::mutation::Recovered, String> {
+            self.0.lock().expect("held").push(domain.name().to_owned());
+            Ok(crate::operations::mutation::Recovered::default())
+        }
+
+        fn subsystem(&self, name: &str) -> crate::operations::mutation::Subsystem {
+            let _ = name;
+            crate::operations::mutation::Subsystem::default()
+        }
+
+        fn project(&self, _event: &permguard_core::AuditEvent<'_>) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// A domain that shows nothing applied.
+    struct Catalog;
+
+    impl crate::operations::mutation::Domain for Catalog {
+        fn name(&self) -> &'static str {
+            "catalog"
+        }
+
+        fn observe(
+            &self,
+            _operation_id: &crate::operations::journal::OperationId,
+            _target: Option<&str>,
+        ) -> Result<Option<crate::operations::mutation::Observed>, String> {
+            Ok(None)
+        }
+    }
+
+    /// Host Space Capabilities, Mutations and jobs: the Planes of one kind declare one mutation
+    /// domain, and each runs and recovers it in its own space, under the domain's name there, so
+    /// neither ever recovers an operation the other left open; a Plane in no space keeps the name.
+    #[test]
+    fn sec_018_each_plane_of_a_kind_journals_its_domain_in_its_space() {
+        const BILLING: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
+        const PAYMENTS: &str = "permguard://acme.com/global/eu-west-1/control-plane/payments";
+        let (billing, payments) = (space_of(1, BILLING), space_of(2, PAYMENTS));
+        let engine = Arc::new(Journaled::default());
+        let host = Host::builder()
+            .mutations(Arc::clone(&engine) as Arc<dyn crate::operations::mutation::Engine>)
+            .space("control/billing", billing.clone())
+            .space("control/payments", payments.clone())
+            .build();
+        for key in ["control/billing", "control/payments"] {
+            let handle = host
+                .register_in(key, Declaration::new("control").mutates("catalog"))
+                .expect("registers")
+                .mutations("catalog")
+                .expect("declared")
+                .expect("composed");
+            handle.recover(&Catalog).expect("recovers");
+            let _ = handle.run_checked::<(), String>(
+                crate::operations::mutation::Begin {
+                    domain: "catalog",
+                    operation: "catalog.zone.create",
+                    action: "catalog.zone.created",
+                    initiator: crate::operations::journal::Initiator::System("test".to_owned()),
+                    request: None,
+                    target: None,
+                },
+                || Ok(()),
+                |_| unreachable!("the engine refuses before applying"),
+            );
+        }
+        let in_space = |space: &crate::spaces::Space| {
+            crate::spaces::qualified("catalog", space.plane_id()).to_owned()
+        };
+        assert_eq!(
+            *engine.0.lock().expect("held"),
+            vec![
+                in_space(&billing),
+                in_space(&billing),
+                in_space(&payments),
+                in_space(&payments),
+            ]
+        );
+
+        let unspaced = Arc::new(Journaled::default());
+        Host::builder()
+            .mutations(Arc::clone(&unspaced) as Arc<dyn crate::operations::mutation::Engine>)
+            .build()
+            .register(Declaration::new("control").mutates("catalog"))
+            .expect("registers")
+            .mutations("catalog")
+            .expect("declared")
+            .expect("composed")
+            .recover(&Catalog)
+            .expect("recovers");
+        assert_eq!(
+            *unspaced.0.lock().expect("held"),
+            vec!["catalog".to_owned()]
+        );
     }
 
     fn host() -> Host {
@@ -4320,12 +5974,15 @@ mod tests {
         audit
             .record_event(
                 &AuditEvent::new("zone.created", Subject::System("catalog"))
-                    .in_resource("plane/control/zone/z1"),
+                    .in_resource("plane/control/tenant/application/profile/native/zone/z1"),
             )
             .await
             .expect("narrowed below the Plane's root");
         let narrowed = engine
-            .trail_dir(Class::Security, "plane/control/zone/z1")
+            .trail_dir(
+                Class::Security,
+                "plane/control/tenant/application/profile/native/zone/z1",
+            )
             .expect("its own trail");
         assert_eq!(trail::verify(&narrowed).expect("verifies"), 1);
         let refused = audit
@@ -4475,7 +6132,12 @@ mod tests {
                     oldest_retained: 1,
                 }])
             }
-            fn locate(&self, _: &[u8; 16], _: &[u8; 16]) -> Result<Option<Resource>, String> {
+            fn locate(
+                &self,
+                _: permguard_core::identifier::Tenant,
+                _: &[u8; 16],
+                _: &[u8; 16],
+            ) -> Result<Option<Resource>, String> {
                 Ok(None)
             }
             fn records(
@@ -4518,7 +6180,12 @@ mod tests {
             .expect("composed");
         assert_eq!(
             consumer
-                .runs(&Resource::ledger("data", "z", "l"))
+                .runs(&Resource::ledger(
+                    "data",
+                    permguard_core::identifier::Tenant::Application,
+                    "z",
+                    "l"
+                ))
                 .expect("runs")[0]
                 .acked,
             3
@@ -4546,8 +6213,8 @@ mod tests {
         );
     }
 
-    /// WP-4.7: the Host serves both sides of `audit.checkpoints` and `zone.secrets`; a Plane
-    /// claiming either side is refused, and registers nothing.
+    /// WP-4.7: the Host serves both sides of `zone.secrets`; a Plane claiming either side is
+    /// refused, and registers nothing.
     #[test]
     fn no_plane_claims_a_contract_the_host_serves() {
         use crate::membership::record::TaskType;
@@ -4556,10 +6223,9 @@ mod tests {
         for declaration in [
             Declaration::new("data").uses_task(TaskType::ZoneSecrets, 1),
             Declaration::new("data").handles_task(TaskType::ZoneSecrets, 1),
-            Declaration::new("data").handles_task(TaskType::AuditCheckpoints, 1),
             Declaration::new("data")
                 .handles_task(TaskType::DecisionsShip, 1)
-                .uses_task(TaskType::AuditCheckpoints, 1),
+                .uses_task(TaskType::ZoneSecrets, 1),
         ] {
             let refused = host.register(declaration).expect_err("the Host serves it");
             assert!(
@@ -4570,32 +6236,6 @@ mod tests {
         // Nothing was claimed: the Plane registers its own sides afterwards.
         host.register(Declaration::new("data").handles_task(TaskType::DecisionsShip, 1))
             .expect("the Plane's own side");
-    }
-
-    #[test]
-    fn a_layout_is_answered_only_when_declared() {
-        let host = Host::builder()
-            .layouts([("events-legacy".to_owned(), 2), ("keys".to_owned(), 1)])
-            .build();
-        let data = host
-            .register(
-                Declaration::new("data")
-                    .reads_layout("events-legacy")
-                    .reads_layout("decisions-legacy"),
-            )
-            .expect("registered");
-        assert_eq!(data.layout("events-legacy").expect("declared"), Some(2));
-        // Declared and not laid out on this volume.
-        assert_eq!(data.layout("decisions-legacy").expect("declared"), None);
-        // Laid out, and not this Plane's to read.
-        assert!(matches!(
-            data.layout("keys"),
-            Err(CompositionError::Undeclared { .. })
-        ));
-        let control = host
-            .register(Declaration::new("control"))
-            .expect("registered");
-        assert!(control.layout("events-legacy").is_err());
     }
 
     struct NoJob;
@@ -4617,7 +6257,8 @@ mod tests {
         }
     }
 
-    /// WP-7.11b: a gc job is one the Host serves, declared and provided by one Plane.
+    /// WP-7.11b: a gc job is one the Host serves, declared and provided by the Plane that sweeps
+    /// it, once; two kinds of Plane each provide it for their own Plane's scopes (D-885).
     #[test]
     fn a_gc_job_is_provided_once_by_the_plane_that_declared_it() {
         let jobs = Arc::new(crate::gc::Jobs::default());
@@ -4632,20 +6273,19 @@ mod tests {
         let control = host
             .register(Declaration::new("control").provides_gc_job(crate::gc::OBJECTS))
             .expect("registered");
-        let refused = host
+        let data = host
             .register(Declaration::new("data").provides_gc_job(crate::gc::OBJECTS))
-            .expect_err("one Plane provides a job");
+            .expect("another kind provides it for its own Plane");
         assert!(
-            matches!(&refused, CompositionError::Collision { what: "gc job", .. }),
-            "{refused:?}"
+            jobs.get(crate::gc::OBJECTS, None, None).is_err(),
+            "not provided yet"
         );
-        assert!(jobs.get(crate::gc::OBJECTS).is_none(), "not provided yet");
         assert!(
             control
                 .provide_gc_job(crate::gc::OBJECTS, Arc::new(NoJob))
                 .expect("provided")
         );
-        let (plane, _) = jobs.get(crate::gc::OBJECTS).expect("provided");
+        let (plane, _) = jobs.get(crate::gc::OBJECTS, None, None).expect("provided");
         assert_eq!(plane, "control");
         assert!(
             control
@@ -4653,6 +6293,18 @@ mod tests {
                 .is_err(),
             "provided once"
         );
+        assert!(
+            data.provide_gc_job(crate::gc::OBJECTS, Arc::new(NoJob))
+                .expect("provided")
+        );
+        assert!(
+            jobs.get(crate::gc::OBJECTS, None, None).is_err(),
+            "two Planes provide it: a call names its scope's"
+        );
+        let (plane, _) = jobs
+            .get(crate::gc::OBJECTS, None, Some("data"))
+            .expect("the scope's Plane");
+        assert_eq!(plane, "data");
         // A Plane that did not declare it provides nothing.
         let quiet = host
             .register(Declaration::new("quiet"))
@@ -4999,8 +6651,8 @@ mod tests {
         fn presentation(&self) -> Result<Vec<u8>, String> {
             Ok(b"presentation".to_vec())
         }
-        fn ring_statement(&self, ring: RingId) -> Result<Vec<u8>, String> {
-            Ok(ring.as_str().as_bytes().to_vec())
+        fn ring_statement(&self, ring: &str) -> Result<Vec<u8>, String> {
+            Ok(ring.as_bytes().to_vec())
         }
     }
 

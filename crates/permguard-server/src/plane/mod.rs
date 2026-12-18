@@ -18,7 +18,7 @@
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use axum::Router;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
@@ -39,10 +39,13 @@ use crate::{App, DefaultServerHost};
 
 pub mod admission;
 pub mod discovery;
+pub mod following;
 /// The implementations a deployment's configuration names, built for it: `permguard-offline`'s.
 pub use permguard_offline::factories;
 pub mod health;
+pub mod in_process;
 pub mod listeners;
+pub mod revocations;
 pub mod settings;
 
 pub use discovery::{
@@ -83,6 +86,17 @@ pub trait PlaneModule: Send + Sync + 'static {
     /// reads no section: its listeners read the addresses it was registered with.
     fn section(&self) -> Option<PlaneSection> {
         None
+    }
+
+    /// The settings its section gives, as the file wrote it: its listeners, their TLS and its
+    /// attestation under `keys`, read by the generic reader unless the section is a shape of its
+    /// own, as the Platform Plane's is.
+    fn section_settings(
+        &self,
+        value: &permguard_core::Value,
+        keys: PlaneSettingKeys,
+    ) -> Result<Vec<(String, String)>> {
+        plane_settings(value, keys)
     }
 
     /// Applies what its section holds that a flat setting cannot: a list, a structure. Runs once
@@ -162,10 +176,31 @@ pub trait PlaneModule: Send + Sync + 'static {
     }
 
     /// Paths whose documents anybody may read: served to a caller with neither a certificate nor
-    /// a token on a listener with `client_auth: optional`, which refuses such a caller elsewhere
-    /// (BUG-0487). A path, or a prefix ending in `/`. None by default.
+    /// a token on a listener that asks for a certificate without requiring one, which refuses
+    /// such a caller elsewhere (BUG-0487). A path, or a prefix ending in `/`. None by default.
     fn open_paths(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// What this plane's TLS listeners verify a presented client certificate against, asking for
+    /// one without requiring it (`req1-iam-community.md` Who can use mTLS): the Authority Plane's
+    /// registered authorities, which it rebuilds and swaps on each change. `None`, the default,
+    /// asks for no certificate beyond what `client_auth` says.
+    fn client_trust(
+        &self,
+        context: &PlaneContext<'_>,
+    ) -> Option<Arc<dyn permguard_core::tls::ClientTrust>> {
+        let _ = context;
+
+        None
+    }
+
+    /// A new module of this plane's kind, for another space of it: a Host runs several Planes of a
+    /// kind whose module gives one, each in its own space, its section in the configuration a list
+    /// with one entry per space (`req1-iam-community.md` Host, several Planes of one kind). `None`,
+    /// the default: the kind runs once per Host, its section one mapping.
+    fn another(&self) -> Option<Box<dyn PlaneModule>> {
+        None
     }
 
     /// Whether this plane, though selected, has nothing to serve under `config`: it is then not
@@ -251,6 +286,15 @@ pub struct PlaneService {
     module: std::sync::Arc<dyn PlaneModule>,
     addresses: PlaneAddresses,
     running: Mutex<Vec<Surface>>,
+    /// The Planes of this kind beyond the first, when the Host runs several, each a module of its
+    /// own and its background work, under the key of its space.
+    others: Mutex<Vec<Other>>,
+}
+
+/// A Plane of a kind the Host runs beside the first: its key and its background work.
+struct Other {
+    key: &'static str,
+    tasks: Vec<Box<dyn PlaneTask>>,
 }
 
 impl PlaneService {
@@ -260,6 +304,7 @@ impl PlaneService {
             module: std::sync::Arc::from(module),
             addresses,
             running: Mutex::new(Vec::new()),
+            others: Mutex::new(Vec::new()),
         }
     }
 
@@ -300,98 +345,48 @@ impl Service for PlaneService {
                 return Ok(());
             }
 
-            let plane_context = PlaneContext::new(context, self.module.id());
-            let endpoints = self
-                .addresses
-                .endpoints(context.config(), self.module.description())?;
-            match endpoints.as_slice() {
-                [] => {
-                    info!(
-                        event.name = "plane.disabled",
-                        component = self.module.component(),
-                        plane = self.module.id(),
-                        "no plane address is configured"
-                    );
-                    // Still watched: its background work runs, and its phase is what discovery
-                    // and readiness report.
-                }
-                [http, grpc] => {
-                    // One plane, one role port is the documented shape; two addresses is a
-                    // deliberate override and stays one, but it should never be an accident a
-                    // deployment discovers from a firewall rule.
-                    warn!(
-                        event.name = "plane.split_ports",
-                        component = self.module.component(),
-                        plane = self.module.id(),
-                        http = %http.addr,
-                        grpc = %grpc.addr,
-                        "this plane splits HTTP and gRPC across two addresses; the canonical \
-                         shape is one role port serving both"
-                    );
-                }
-                _ => {}
+            // One Plane of the kind, under its id, unless the Host runs several, each in its
+            // space under its own key (`req1-iam-community.md` Host, several Planes of one kind).
+            let instances = context.plane_instances(self.module.id());
+            if instances.is_empty() {
+                return self
+                    .start_instance(context, self.module.id(), &self.module)
+                    .await;
             }
-            // Every closed route of the plane, as its contract states it, is asked only by a
-            // caller with standing under it, before the route reads anything: the Host's
-            // authorization decides, a closed one for a plane the Host did not register.
-            let admission: Arc<dyn permguard_core::authz::Admission> = plane_context
-                .handles::<permguard_host::composition::Registration>()
-                .map_or_else(
-                    || Arc::new(permguard_host::composition::Authorization::closed()),
-                    |registration| registration.authorization(),
-                );
-            let surfaces: Vec<_> = endpoints
-                .into_iter()
-                .map(|endpoint| {
-                    let router = match endpoint.protocol {
-                        listeners::SHARED => shared_port(
-                            self.module.http_routes(&plane_context),
-                            self.module.grpc_routes(&plane_context),
-                        ),
-                        listeners::HTTP => self.module.http_routes(&plane_context),
-                        _ => self.module.grpc_routes(&plane_context),
-                    };
-                    let router =
-                        admission::admitted(router, self.module.id(), Arc::clone(&admission));
-                    (
-                        endpoint.addr,
-                        endpoint.protocol,
-                        router,
-                        endpoint.tls,
-                        endpoint.terminated_upstream,
-                    )
-                })
-                .collect();
-
-            // Initialize: the listeners bind, and until the plane is Ready every domain route
-            // they serve refuses with the phase. A plane still waiting for a requirement stays in
-            // Load, listed as such, and refuses the same way.
-            let lifecycle = context.health().lifecycle().clone();
-            lifecycle.initialize(self.module.id());
-            for (configured, protocol, router, tls, terminated_upstream) in surfaces {
-                let router = gated(router, lifecycle.clone(), self.module.id());
-                let surface = self
-                    .start_surface(
-                        context,
-                        configured,
-                        protocol,
-                        router,
-                        tls,
-                        terminated_upstream,
-                    )
-                    .await?;
-                self.running
+            for (at, instance) in instances.iter().enumerate() {
+                if at == 0 {
+                    self.start_instance(context, instance.key, &self.module)
+                        .await?;
+                    continue;
+                }
+                let module: std::sync::Arc<dyn PlaneModule> =
+                    std::sync::Arc::from(self.module.another().ok_or_else(|| {
+                        anyhow!(
+                            "the {} runs once per Host: its section is one mapping",
+                            self.module.description()
+                        )
+                    })?);
+                // Its background work first, as the first Plane's: it starts before the
+                // listeners it feeds, and stops after them.
+                let tasks = module.services();
+                let plane_context = PlaneContext::new(context, instance.key);
+                for task in &tasks {
+                    task.start(&plane_context).await?;
+                }
+                self.others
                     .lock()
                     .map_err(|_| {
-                        anyhow!("the {} surface lock is poisoned", self.module.description())
+                        anyhow!(
+                            "the {} instances lock is poisoned",
+                            self.module.description()
+                        )
                     })?
-                    .push(surface);
+                    .push(Other {
+                        key: instance.key,
+                        tasks,
+                    });
+                self.start_instance(context, instance.key, &module).await?;
             }
-
-            // The plane's start is complete: Ready now, or as soon as its services report the last
-            // requirement satisfied. Its services started before this, so what they wait for is
-            // already recorded.
-            lifecycle.settle(self.module.id());
 
             Ok(())
         })
@@ -407,7 +402,7 @@ impl Service for PlaneService {
 
     fn drain<'a>(
         &'a self,
-        _context: &'a ServerContext<'a>,
+        context: &'a ServerContext<'a>,
         deadline: std::time::Instant,
     ) -> BoxFuture<'a, Result<permguard_core::Drained>> {
         let surfaces = match self.running.lock() {
@@ -420,11 +415,36 @@ impl Service for PlaneService {
             }
         };
 
-        Box::pin(crate::host::drain_surfaces(
-            self.module.component(),
-            surfaces,
-            deadline,
-        ))
+        let others = match self.others.lock() {
+            Ok(mut others) => std::mem::take(&mut *others),
+            Err(_) => {
+                return ready(Err(anyhow!(
+                    "the {} instances lock is poisoned",
+                    self.module.description()
+                )));
+            }
+        };
+
+        Box::pin(async move {
+            let mut drained =
+                crate::host::drain_surfaces(self.module.component(), surfaces, deadline).await?;
+            // The background work of the Planes beside the first, once their listeners drained,
+            // kept for their stop.
+            for other in &others {
+                let plane_context = PlaneContext::new(context, other.key);
+                for task in &other.tasks {
+                    if let permguard_core::Drained::Incomplete(why) =
+                        task.drain(&plane_context, deadline).await?
+                    {
+                        drained = permguard_core::Drained::Incomplete(why);
+                    }
+                }
+            }
+            if let Ok(mut held) = self.others.lock() {
+                *held = others;
+            }
+            Ok(drained)
+        })
     }
 
     fn stop<'a>(&'a self, context: &'a ServerContext<'a>) -> BoxFuture<'a, Result<()>> {
@@ -433,6 +453,15 @@ impl Service for PlaneService {
             Err(_) => {
                 return ready(Err(anyhow!(
                     "the {} surface lock is poisoned",
+                    self.module.description()
+                )));
+            }
+        };
+        let others = match self.others.lock() {
+            Ok(mut others) => std::mem::take(&mut *others),
+            Err(_) => {
+                return ready(Err(anyhow!(
+                    "the {} instances lock is poisoned",
                     self.module.description()
                 )));
             }
@@ -458,6 +487,13 @@ impl Service for PlaneService {
                     "stopped listening"
                 );
             }
+            // The background work of the Planes beside the first, after their listeners.
+            for other in others {
+                let plane_context = PlaneContext::new(context, other.key);
+                for task in &other.tasks {
+                    task.stop(&plane_context).await?;
+                }
+            }
 
             Ok(())
         })
@@ -465,44 +501,176 @@ impl Service for PlaneService {
 }
 
 impl PlaneService {
-    async fn start_surface(
+    /// Binds the listeners of the Plane `module` serves under `key`, from that Plane's own
+    /// configuration, and settles its phase once they are up.
+    async fn start_instance(
         &self,
         context: &ServerContext<'_>,
+        key: &'static str,
+        module: &std::sync::Arc<dyn PlaneModule>,
+    ) -> Result<()> {
+        let plane_context = PlaneContext::new(context, key);
+        let config = plane_context.config();
+        let endpoints = self.addresses.endpoints(config, module.description())?;
+        match endpoints.as_slice() {
+            [] => {
+                info!(
+                    event.name = "plane.disabled",
+                    component = module.component(),
+                    plane = key,
+                    "no plane address is configured"
+                );
+                // Still watched: its background work runs, and its phase is what discovery
+                // and readiness report.
+            }
+            [http, grpc] => {
+                // One plane, one role port is the documented shape; two addresses is a
+                // deliberate override and stays one, but it should never be an accident a
+                // deployment discovers from a firewall rule.
+                warn!(
+                    event.name = "plane.split_ports",
+                    component = module.component(),
+                    plane = key,
+                    http = %http.addr,
+                    grpc = %grpc.addr,
+                    "this plane splits HTTP and gRPC across two addresses; the canonical \
+                     shape is one role port serving both"
+                );
+            }
+            _ => {}
+        }
+        // Every closed route of the plane, as its contract states it, is asked only by a
+        // caller with standing under it, before the route reads anything: the Host's
+        // authorization decides, a closed one for a plane the Host did not register.
+        let admission: Arc<dyn permguard_core::authz::Admission> = plane_context
+            .handles::<permguard_host::composition::Registration>()
+            .map_or_else(
+                || Arc::new(permguard_host::composition::Authorization::closed()),
+                |registration| registration.authorization(),
+            );
+        let surfaces: Vec<_> = endpoints
+            .into_iter()
+            .map(|endpoint| {
+                let router = match endpoint.protocol {
+                    listeners::SHARED => shared_port(
+                        module.http_routes(&plane_context),
+                        module.grpc_routes(&plane_context),
+                    ),
+                    listeners::HTTP => module.http_routes(&plane_context),
+                    _ => module.grpc_routes(&plane_context),
+                };
+                let router = admission::admitted(router, module.id(), Arc::clone(&admission));
+                (
+                    endpoint.addr,
+                    endpoint.protocol,
+                    router,
+                    endpoint.tls,
+                    endpoint.terminated_upstream,
+                )
+            })
+            .collect();
+
+        // Initialize: the listeners bind, and until the plane is Ready every domain route
+        // they serve refuses with the phase. A plane still waiting for a requirement stays in
+        // Load, listed as such, and refuses the same way.
+        let lifecycle = context.health().lifecycle().clone();
+        lifecycle.initialize(key);
+        for (configured, protocol, router, tls, terminated_upstream) in surfaces {
+            let router = gated(router, lifecycle.clone(), key);
+            let surface = self
+                .start_surface(
+                    context,
+                    &plane_context,
+                    module,
+                    configured,
+                    protocol,
+                    router,
+                    tls,
+                    terminated_upstream,
+                )
+                .await?;
+            self.running
+                .lock()
+                .map_err(|_| anyhow!("the {} surface lock is poisoned", module.description()))?
+                .push(surface);
+        }
+
+        // The plane's start is complete: Ready now, or as soon as its services report the last
+        // requirement satisfied. Its services started before this, so what they wait for is
+        // already recorded.
+        lifecycle.settle(key);
+
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn start_surface(
+        &self,
+        server: &ServerContext<'_>,
+        context: &PlaneContext<'_>,
+        module: &std::sync::Arc<dyn PlaneModule>,
         configured: String,
         protocol: &'static str,
         router: Router,
         secured: Option<TlsSettings>,
         terminated_upstream: bool,
     ) -> Result<Surface> {
+        let config = context.config();
+        // What a presented client certificate is verified against, on a listener that asks for one
+        // without requiring it: the Authority Plane's own.
+        let client_trust = module.client_trust(context);
+        // A listener whose key the Host's custody holds signs through it: the key of the Plane's
+        // own attestation, which the Host opened at start (D-961).
+        let held_key = secured
+            .as_ref()
+            .and_then(TlsSettings::held_key)
+            .map(|reference| held_listener_key(context, secured.as_ref(), reference))
+            .transpose()
+            .with_context(|| format!("the {} listener's key", module.description()))?;
         if let Some(settings) = &secured {
             settings
                 .validate()
                 .with_context(|| format!("validating TLS for {protocol}"))?;
         }
+        // Where callers reach this listener, what a DPoP proof's `htu` names: its own
+        // `public_url`, the HTTP one for a port both protocols share.
+        let public_url = match protocol {
+            listeners::GRPC => self.addresses.grpc_public_url_setting(),
+            _ => self.addresses.http_public_url_setting(),
+        }
+        .and_then(|setting| config.setting(setting))
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(|url| url.trim_end_matches('/').to_owned());
 
-        let surface = Surface::listener(self.module.component(), configured.as_str(), router)
+        let surface = Surface::listener(module.component(), configured.as_str(), router)
             .tls(secured.as_ref())
-            .limits(self.module.limits(context.config()))
-            .metrics(context.metrics().clone())
-            .authenticator(context.authenticator())
-            .client_authentication(self.module.client_authentication_paths())
-            .readable_by_anyone(self.module.open_paths())
+            .held_key(held_key)
+            .limits(module.limits(config))
+            .metrics(server.metrics().clone())
+            .authenticator(server.authenticator())
+            // A token for this Plane alone: its `aud` the identifier of the Plane's attestation.
+            .serving(context.identifier().cloned().into_iter().collect())
+            .public_url(public_url)
+            .client_authentication(module.client_authentication_paths())
+            .readable_by_anyone(module.open_paths())
+            .client_trust(client_trust)
             // A TLS terminator declared for this listener, in its own block, or for every one
             // (BUG-0322): the bearer rule reads the declaration the start check accepted.
-            .upstream_tls(terminated_upstream || context.config().public_tls_terminated_upstream())
+            .upstream_tls(terminated_upstream || config.public_tls_terminated_upstream())
             // The client a proxy of the deployment names, in place of the proxy (Iteration 06,
             // D12): every Plane listener reads the one list.
-            .trusted_proxies(context.config().public_trusted_proxies().clone())
+            .trusted_proxies(config.public_trusted_proxies().clone())
             .start()
             .await
-            .with_context(|| format!("starting the {} surface", self.module.description()))?;
+            .with_context(|| format!("starting the {} surface", module.description()))?;
 
         let bound = surface.address();
 
         info!(
             event.name = "plane.listening",
-            component = self.module.component(),
-            plane = self.module.id(),
+            component = module.component(),
+            plane = context.plane(),
             protocol,
             address = %bound,
             tls = secured.is_some(),
@@ -521,20 +689,20 @@ impl PlaneService {
         // configuration is still being assembled — before the log subscriber exists, so nobody
         // hears them.
         if protocol.contains("http")
-            && let Some(plane) = context.config().plane(self.module.id())
-            && let Some(published) = discovery::plane_http_base(context.config(), plane.id())
+            && let Some(plane) = config.plane(module.id())
+            && let Some(published) = discovery::plane_http_base(config, plane.id())
             && published
                 .split_once("://")
                 .is_some_and(|(_, rest)| discovery::is_wildcard_address(rest))
         {
             tracing::warn!(
                 event.name = "plane.unroutable_advertisement",
-                component = self.module.component(),
-                plane = self.module.id(),
+                component = module.component(),
+                plane = context.plane(),
                 published = published.as_str(),
                 "this plane publishes an address nothing can dial: it binds every interface and \
                  was told none to advertise, so every client that follows a discovery link goes \
-                 nowhere. Set `public.http.advertised_url` to where clients actually reach it"
+                 nowhere. Set `public.http.public_url` to where clients actually reach it"
             );
         }
 
@@ -622,6 +790,7 @@ impl PlaneServer {
         )
         .with_metrics(Metrics::new(Arc::new(Registry::new())))
         .with_provisioner(permguard_std::provision::prepare)
+        .with_host_attestation_provisioner(permguard_std::provision::prepare_host_attestation)
         .with_secrets_factory(secret_store_for);
         let app = match self.shared_backend {
             Some(open) => app.with_shared_backend(open),
@@ -656,7 +825,6 @@ impl PlaneServer {
             })
             .with_declared_settings(declared_settings_for(&self.planes))
             .with_section_settings("runtime", runtime_settings)
-            .with_section_settings("authority", settings::authority_settings)
             .with_service(Box::new(
                 TelemetryService::new()
                     .with_configuration(server_configuration_document)
@@ -665,18 +833,38 @@ impl PlaneServer {
             .with_service(Box::new(KeyService::new()))
             // The Host listener (WP-2.5): the `admin` section, serving `/host/v1` and
             // `permguard.host.v1` when `admin.addr` is set, and nothing otherwise.
-            .with_service(Box::new(crate::host_api::HostApiService::new()));
+            .with_service(Box::new(crate::host_api::HostApiService::new()))
+            .with_service(Box::new(crate::host_api::PeerApiService::new()));
 
         // Each plane's own section: its listeners and TLS as settings, and what only a structure
         // can say — the data plane's `mirrors` lists, say — attached once the layers are
         // resolved, its shape checked while somebody is watching.
         for (section, module) in sections_of(&self.planes) {
+            let reader = Arc::clone(&module);
+            // A kind whose module gives another for another space takes a list, one entry per
+            // space, each read into a configuration of its own (`req1-iam-community.md` Host,
+            // several Planes of one kind); any other kind's section is one mapping.
+            if module.another().is_some() {
+                app = app.with_instanced_section(section.name, module.id());
+            }
             app = app
                 .with_section_settings(section.name, move |value| {
-                    plane_settings(value, section.keys)
+                    if value.is_sequence() {
+                        anyhow::bail!(
+                            "`{}` is one mapping: a Host runs one {} in this release",
+                            section.name,
+                            reader.description()
+                        );
+                    }
+                    reader.section_settings(value, section.keys)
                 })
                 .with_structured_section(section.name, move |config, value| {
                     module.structured(config, value)
+                })
+                // The plane's own attestation and the Authority Plane's egress rules, as every
+                // layer states them, refused before anything binds (target).
+                .with_startup_check(move |config| {
+                    settings::check_plane_settings(config, section.keys)
                 });
         }
 
@@ -700,19 +888,14 @@ impl PlaneServer {
         // each plane), and a long-lived registry arrives with the stream runtime itself. What
         // this pass buys today is that the first directory collision is a refusal here, at
         // startup, rather than a runtime surprise on a volume.
-        // A nesting between two directories that predate the versioned layout is tolerated and
-        // logged — an existing volume keeps starting — and anything involving a new stream is
-        // refused outright.
         let modules: Vec<std::sync::Arc<dyn PlaneModule>> =
             self.planes.iter().map(PlaneService::module).collect();
         app = app.with_startup_check(move |config| {
             permguard_runtime::planes::register_streams(
-                config,
                 modules
                     .iter()
                     .filter(|module| plane_enabled(config, module.id()))
                     .map(|module| permguard_runtime::planes::DeclaredStreams {
-                        component: module.component(),
                         description: module.description(),
                         streams: module.streams(config),
                     })
@@ -793,9 +976,10 @@ impl Service for SelectedService {
             return Box::pin(std::future::ready(Ok(())));
         }
 
-        // The plane's view of the Host, built here and nowhere a plane can reach (P1).
+        // The plane's view of the Host, built here and nowhere a plane can reach (P1): the first
+        // Plane of its kind, whose module this work is.
         Box::pin(async move {
-            let plane_context = PlaneContext::new(context, self.plane);
+            let plane_context = PlaneContext::new(context, self.key(context));
             self.inner.start(&plane_context).await?;
             // A task that reported its own state keeps it; the rest are running once started.
             if lifecycle.component(self.name()).is_none() {
@@ -821,7 +1005,7 @@ impl Service for SelectedService {
             return Box::pin(std::future::ready(Ok(permguard_core::Drained::Complete)));
         }
         Box::pin(async move {
-            let plane_context = PlaneContext::new(context, self.plane);
+            let plane_context = PlaneContext::new(context, self.key(context));
             self.inner.drain(&plane_context, deadline).await
         })
     }
@@ -830,9 +1014,20 @@ impl Service for SelectedService {
         // Delegated unconditionally: a service that never started has nothing to release and
         // must say so gracefully, and one that did start must always be given its stop.
         Box::pin(async move {
-            let plane_context = PlaneContext::new(context, self.plane);
+            let plane_context = PlaneContext::new(context, self.key(context));
             self.inner.stop(&plane_context).await
         })
+    }
+}
+
+impl SelectedService {
+    /// The key of the Plane this work is the first of its kind's: its kind's id, unless the Host
+    /// runs several, each under the key of its space.
+    fn key(&self, context: &ServerContext<'_>) -> &'static str {
+        context
+            .plane_instances(self.plane)
+            .first()
+            .map_or(self.plane, |instance| instance.key)
     }
 }
 
@@ -885,10 +1080,21 @@ fn gated(
             let phase = lifecycle
                 .phase(plane)
                 .unwrap_or(permguard_core::lifecycle::Phase::Bootstrap);
+            let lifecycle = lifecycle.clone();
             async move {
                 let grpc = is_grpc(request.headers());
                 if !phase.accepts_work() && !always_open(request.uri().path(), grpc) {
-                    not_ready(plane, phase, grpc)
+                    // A Plane a `dr` restore left awaiting `restore reconcile` says so.
+                    let code = if lifecycle
+                        .awaiting(plane)
+                        .iter()
+                        .any(|requirement| requirement == RESTORE_NOT_RECONCILED)
+                    {
+                        RESTORE_NOT_RECONCILED
+                    } else {
+                        permguard_core::codes::common::PLANE_NOT_READY
+                    };
+                    not_ready(plane, phase, code, grpc)
                 } else {
                     next.run(request).await
                 }
@@ -918,12 +1124,18 @@ fn always_open(path: &str, grpc: bool) -> bool {
         return service == services::CONTROL_PLANE
             || service == services::DATA_PLANE
             || service == services::AUTHORITY_PLANE
+            || service == services::AUDIT_PLANE
+            || service == services::INVENTORY_PLANE
             || service == services::HEALTH
             || matches!(
                 (service, method),
                 (
                     services::AUTHORITY_TOKEN_SERVICE,
-                    "GetMetadata" | "GetKeys" | "ListStatusLists" | "GetStatusList"
+                    "GetMetadata"
+                        | "GetKeys"
+                        | "GetAuthorities"
+                        | "ListStatusLists"
+                        | "GetStatusList"
                 )
             )
             || matches!(
@@ -934,7 +1146,7 @@ fn always_open(path: &str, grpc: bool) -> bool {
                     | (services::POLICY_DECISION_POINT, "GetConfiguration")
                     | (
                         services::TEMPORAL_POLICY_DECISION_POINT,
-                        "GetTemporalConfiguration" | "GetSigners"
+                        "GetTemporalConfiguration"
                     )
             );
     }
@@ -943,6 +1155,7 @@ fn always_open(path: &str, grpc: bool) -> bool {
     // or `signers` past the gate (WP-13.1).
     const OPEN: &[&str] = &[
         "/authority/v1/keys",
+        "/authority/v1/authorities",
         "/authority/v1/status-lists",
         "/authority/v1/status-lists/*",
         "/control-plane/v1/keys",
@@ -951,7 +1164,6 @@ fn always_open(path: &str, grpc: bool) -> bool {
         "/server-host/v1/keys",
         "/decisions/v1/streams/*/*/signers",
         "/events/v1alpha1/zones/*/ledgers/*/signers",
-        "/temporal/v1alpha1/zones/*/ledgers/*/signers",
     ];
     let matches = |template: &str| {
         let mut held = path.split('/');
@@ -970,16 +1182,33 @@ fn always_open(path: &str, grpc: bool) -> bool {
         || OPEN.iter().any(|template| matches(template))
 }
 
-/// The refusal for a domain route asked before the plane is ready: class `unavailable`, code
-/// `plane_not_ready`, the phase in the message and beside it — the `Permguard-Phase` header on
-/// HTTP, `permguard-phase` metadata on gRPC — so the closed envelope stays closed.
-fn not_ready(plane: &'static str, phase: permguard_core::lifecycle::Phase, grpc: bool) -> Response {
-    use permguard_core::{ErrorClass, codes::common::PLANE_NOT_READY};
+/// What a Plane restored for disaster recovery waits for, and the code its domain routes answer
+/// until `restore reconcile` has run (`req1-iam-community.md` Restore and clone).
+const RESTORE_NOT_RECONCILED: &str = permguard_core::codes::iam::RESTORE_NOT_RECONCILED;
 
-    let message = format!(
-        "the {plane} plane is in {}, not ready: retry once its health reports it ready",
-        phase.as_str()
-    );
+/// The refusal for a domain route asked before the plane is ready: class `unavailable`, `code`
+/// (`plane_not_ready`, or `restore_not_reconciled` for a Plane awaiting `restore reconcile`), the
+/// phase in the message and beside it — the `Permguard-Phase` header on HTTP, `permguard-phase`
+/// metadata on gRPC — so the closed envelope stays closed.
+fn not_ready(
+    plane: &'static str,
+    phase: permguard_core::lifecycle::Phase,
+    code: &'static str,
+    grpc: bool,
+) -> Response {
+    use permguard_core::ErrorClass;
+
+    let message = if code == RESTORE_NOT_RECONCILED {
+        format!(
+            "the {plane} plane was restored from a snapshot: it serves once `restore reconcile` \
+             has run"
+        )
+    } else {
+        format!(
+            "the {plane} plane is in {}, not ready: retry once its health reports it ready",
+            phase.as_str()
+        )
+    };
     let phase_value = header::HeaderValue::from_static(phase.as_str());
     let class = ErrorClass::Unavailable;
 
@@ -1002,7 +1231,7 @@ fn not_ready(plane: &'static str, phase: permguard_core::lifecycle::Phase, grpc:
         );
         headers.insert(
             permguard_core::GRPC_ERROR_CODE,
-            header::HeaderValue::from_static(PLANE_NOT_READY),
+            header::HeaderValue::from_static(code),
         );
         headers.insert(PHASE_HEADER, phase_value);
 
@@ -1011,7 +1240,7 @@ fn not_ready(plane: &'static str, phase: permguard_core::lifecycle::Phase, grpc:
 
     let body = serde_json::json!({
         "class": class.as_str(),
-        "code": PLANE_NOT_READY,
+        "code": code,
         "message": message,
     });
     let mut response = (
@@ -1063,6 +1292,36 @@ async fn unmatched(headers: HeaderMap) -> Response {
         .into_response()
 }
 
+/// The key the Host's custody holds for the Plane of `context`'s own attestation, which its
+/// listener names by `reference`: the attestation the Host opened at start, the certificate the
+/// listener serves its own. A listener whose key is held serves nothing else (D-961).
+fn held_listener_key(
+    context: &PlaneContext<'_>,
+    secured: Option<&TlsSettings>,
+    reference: &str,
+) -> Result<std::sync::Arc<dyn rustls::sign::SigningKey>> {
+    use permguard_host::attestation::{KeyAt, Source, SpaceAttestations};
+    let identifier = context.identifier().ok_or_else(|| {
+        anyhow!("`{reference}` is held by the custody, and the Plane has no attestation of its own")
+    })?;
+    let attestation = context
+        .extension::<SpaceAttestations>()
+        .and_then(|held| held.of(identifier).cloned())
+        .ok_or_else(|| anyhow!("`{reference}` is held by the custody, and the Host opened no attestation of {identifier}"))?;
+    match &attestation.source {
+        Source::Files {
+            certificate,
+            key: KeyAt::Held(held),
+        } if secured.is_some_and(|settings| settings.certificate() == certificate.as_path()) => {
+            permguard_client::credentials::held_signing_key(held).map_err(anyhow::Error::msg)
+        }
+        _ => bail!(
+            "`{reference}` is held by the custody: the listener serves the attestation of \
+             {identifier}, its certificate and its key held there, and nothing else"
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -1084,6 +1343,7 @@ mod tests {
             "/data-plane/v1/keys",
             "/decisions/v1/streams/p/i/signers",
             "/authority/v1/keys",
+            "/authority/v1/authorities",
             "/authority/v1/status-lists",
             "/authority/v1/status-lists/l0",
         ] {
@@ -1099,6 +1359,8 @@ mod tests {
             "/catalog/v1/zones/keys",
             "/events/v1alpha1/zones/z/ledgers/l/records/signers",
             "/decisions/v1/streams/p/signers",
+            // The Data Plane keeps no journal of its own, and serves no signers of one (S-001).
+            "/temporal/v1alpha1/zones/z/ledgers/l/signers",
         ] {
             assert!(!always_open(path, false), "{path}");
         }
@@ -1106,7 +1368,6 @@ mod tests {
             "/server-host/v1/keys",
             "/control-plane/v1/ring-statement",
             "/events/v1alpha1/zones/z/ledgers/l/signers",
-            "/temporal/v1alpha1/zones/z/ledgers/l/signers",
         ] {
             assert!(always_open(path, false), "{path}");
         }
@@ -1115,6 +1376,12 @@ mod tests {
             "/permguard.control.v1.ControlPlane/GetServerConfiguration",
             true
         ));
+        for document in [
+            "/permguard.audit.v1.AuditPlane/GetServerConfiguration",
+            "/permguard.inventory.v1.InventoryPlane/GetServerConfiguration",
+        ] {
+            assert!(always_open(document, true), "{document}");
+        }
         for open in [
             "/permguard.control.v1.GitLikeStore/GetKeyRing",
             "/permguard.control.v1.GitLikeStore/GetRingStatement",
@@ -1123,7 +1390,6 @@ mod tests {
             "/permguard.control.v1.DecisionLog/GetSigners",
             "/permguard.data.v1.PolicyDecisionPoint/GetConfiguration",
             "/permguard.data.v1.TemporalPolicyDecisionPoint/GetTemporalConfiguration",
-            "/permguard.data.v1.TemporalPolicyDecisionPoint/GetSigners",
             "/grpc.health.v1.Health/Check",
             "/permguard.authority.v1.TokenService/GetKeys",
             "/permguard.authority.v1.TokenService/GetStatusList",
@@ -1135,6 +1401,7 @@ mod tests {
             "/permguard.control.v1.ZoneCatalog/GetKeyRing",
             "/permguard.control.v1.DecisionLog/GetConfiguration",
             "/permguard.control.v1.GitLikeStore/GetRef",
+            "/permguard.data.v1.TemporalPolicyDecisionPoint/GetSigners",
             "/permguard.authority.v1.TokenService/IssueToken",
             "/permguard.authority.v1.ServiceAccountService/ListServiceAccounts",
             "/malformed",
@@ -1168,6 +1435,64 @@ mod tests {
             .await
             .expect("the body reads");
         String::from_utf8(bytes.to_vec()).expect("UTF-8")
+    }
+
+    /// `req1-iam-community.md` Restore and clone: a Plane a `dr` restore left awaiting `restore
+    /// reconcile` serves nothing until it has run, and says so with `restore_not_reconciled`, over
+    /// HTTP and gRPC; its health stays open.
+    #[tokio::test]
+    async fn a_plane_awaiting_reconcile_answers_restore_not_reconciled() {
+        let lifecycle = plane_in(Phase::Bootstrap);
+        lifecycle.wait(
+            "data",
+            RESTORE_NOT_RECONCILED,
+            "restored",
+            std::time::SystemTime::now(),
+        );
+        let router = routes(&lifecycle);
+
+        let refused = router
+            .clone()
+            .oneshot(
+                Request::post("/v1/decide")
+                    .body(Body::empty())
+                    .expect("a request"),
+            )
+            .await
+            .expect("answered");
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body: serde_json::Value =
+            serde_json::from_str(&text(refused).await).expect("the envelope is JSON");
+        assert_eq!(body["code"], "restore_not_reconciled");
+        assert_eq!(body["class"], "unavailable");
+
+        let refused = router
+            .clone()
+            .oneshot(
+                Request::post("/permguard.data.v1.PolicyDecisionPoint/Evaluate")
+                    .header(header::CONTENT_TYPE, "application/grpc")
+                    .body(Body::empty())
+                    .expect("a request"),
+            )
+            .await
+            .expect("answered");
+        assert_eq!(
+            refused
+                .headers()
+                .get(permguard_core::GRPC_ERROR_CODE)
+                .and_then(|value| value.to_str().ok()),
+            Some("restore_not_reconciled")
+        );
+
+        let open = router
+            .oneshot(
+                Request::get("/health")
+                    .body(Body::empty())
+                    .expect("a request"),
+            )
+            .await
+            .expect("answered");
+        assert_eq!(open.status(), StatusCode::OK);
     }
 
     #[tokio::test]

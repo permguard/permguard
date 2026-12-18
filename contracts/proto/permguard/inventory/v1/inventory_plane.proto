@@ -1,0 +1,249 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+// The Inventory Plane's reads, `permguard.inventory.v1` (`req1-iam-community.md`, Inventory
+// reads): what every Host of the partition reports it runs, advisory, read by no authorization.
+// Every RPC has its REST route on the Inventory Plane's public listener, `/inventory/v1/…`, and
+// answers what that route answers; `contracts/openapi/inventory.json` is the REST side.
+//
+// A call carries its access token as every Plane's does, toward the Inventory Plane, under
+// `inventory.read`, a platform operation: on `plane/inventory/*`, or on
+// `plane/inventory/tenant/<tenant>/*` for one tenant. A report arrives by `inventory.report`, a
+// membership task of the Peer API, whose CBOR is frozen with its encoder; here it is read back.
+
+syntax = "proto3";
+
+package permguard.inventory.v1;
+
+// The plane itself, as every Plane answers it: its info, its health and its discovery document,
+// with no token, as `/`, `/health` and `/.well-known/server-configuration` answer over REST.
+service InventoryPlane {
+  rpc GetInfo(GetInfoRequest) returns (GetInfoResponse);
+  rpc GetHealth(GetHealthRequest) returns (GetHealthResponse);
+  // The plane's discovery document: the JSON `/.well-known/server-configuration` answers.
+  rpc GetServerConfiguration(GetServerConfigurationRequest) returns (GetServerConfigurationResponse);
+}
+
+service InventoryService {
+  // `GET /inventory/v1/partition[?region=…]`: the partition by region, cluster, Host and space.
+  rpc GetPartition(GetPartitionRequest) returns (PartitionView);
+  // `GET /inventory/v1/tenants/{tenant}`: the Control and Data Planes that hold or serve the
+  // tenant's zones, their Hosts, and the tenant's usage by space and in all.
+  rpc GetTenant(GetTenantRequest) returns (TenantView);
+  // `GET /inventory/v1/hosts/{host_id}`: one Host's last report, its endpoints, its last contact
+  // and its state.
+  rpc GetHost(GetHostRequest) returns (HostView);
+}
+
+// Counters of one tenant in one space: `bytes`, what its `tenants/<tenant>/` holds in the space;
+// `decisions` and `events`, evaluated and submitted, rising within one `boot_id`.
+message Usage {
+  uint64 bytes = 1;
+  uint64 decisions = 2;
+  uint64 events = 3;
+}
+
+// A tenant a space serves: a Control Plane's, the tenants of the zones it holds; any other's,
+// those its memberships' selectors reach.
+message TenantServed {
+  string tenant = 1;
+  // Only when the space holds zones of the tenant, by id.
+  repeated string zones = 2;
+  Usage usage = 3;
+}
+
+// One membership of a space, as its report states it.
+message MembershipReport {
+  // The coordinator's identifier: a Data Plane's Control Plane.
+  string with = 1;
+  // The membership's status, as the space holds it.
+  string state = 2;
+}
+
+// One space of a Host, as its report states it.
+message SpaceReport {
+  string plane_id = 1;
+  string identifier = 2;
+  // The space's public listener, the `public_url` it is configured with; absent for a listener not
+  // reachable from outside.
+  optional string endpoint = 3;
+  // The space's phase, as its health answers it: `ready` once it serves.
+  string state = 4;
+  repeated TenantServed tenants = 5;
+  repeated MembershipReport memberships = 6;
+}
+
+// A Host's report, as the Inventory Plane last kept it.
+message Report {
+  // `permguard://{org}/{partition}/{region}/host/{host_id}`, the token's `sub`.
+  string host = 1;
+  string host_id = 2;
+  string boot_id = 3;
+  // On a volume.
+  optional uint64 claim_generation = 4;
+  // On a shared Host.
+  optional uint64 lease_generation = 5;
+  // Rises with every report of one boot.
+  uint64 sequence = 6;
+  // Seconds since the epoch.
+  uint64 issued_at = 7;
+  // The Host's Peer API, the `public_url` it is configured with; absent when not reachable from
+  // outside. The Operations API is never reported.
+  optional string peer = 8;
+  repeated SpaceReport spaces = 9;
+  // How the Host stands toward its Platform Plane.
+  PlatformStanding platform = 10;
+}
+
+// How a Host stands toward its Platform Plane, as its report states it: the record it holds, and,
+// when so, the document it does not follow (`platform_changed`) or the Platform Plane not
+// answering.
+message PlatformStanding {
+  // The digest of the platform record the Host holds.
+  string digest = 1;
+  // Why the Host does not follow the document the Platform Plane publishes; absent while it
+  // follows it.
+  optional string changed = 2;
+  // Why the Platform Plane did not answer the Host's last read; absent while it answers.
+  optional string unreachable = 3;
+}
+
+// One Host as the Inventory Plane holds it: its last report and its liveness.
+message HostView {
+  string host_id = 1;
+  // `live`; `stale` after three `inventory.report_interval` without a report or a heartbeat;
+  // `dead` after `inventory.host_dead_after`.
+  string state = 2;
+  // RFC 3339: the last report or heartbeat.
+  string last_contact = 3;
+  Report report = 4;
+}
+
+// A zone list of one tenant.
+message TenantZones {
+  string tenant = 1;
+  repeated string zones = 2;
+}
+
+// One space as the partition view shows it.
+message SpaceView {
+  string identifier = 1;
+  string host_id = 2;
+  string plane_id = 3;
+  optional string endpoint = 4;
+  string state = 5;
+  repeated TenantZones tenants = 6;
+}
+
+// A cluster: a Control Plane and the Data Planes that follow it, read from the memberships each
+// space reports.
+message ClusterView {
+  // The Control Plane's identifier.
+  string control_plane = 1;
+  repeated TenantZones tenants = 2;
+  repeated SpaceView spaces = 3;
+}
+
+// A Plane one per partition, the Authority, Audit or Inventory Plane, shown under its region,
+// never under a tenant.
+message SharedPlaneView {
+  string identifier = 1;
+  // The Hosts whose spaces report it.
+  repeated string hosts = 2;
+}
+
+// One region of the partition: the region segment of the identifiers reported.
+message RegionView {
+  string region = 1;
+  repeated SharedPlaneView shared = 2;
+  repeated ClusterView clusters = 3;
+}
+
+// An identifier whose spaces report memberships with two Control Planes: `cluster_split`,
+// advisory.
+message ClusterSplit {
+  string identifier = 1;
+  repeated string control_planes = 2;
+}
+
+// The partition as its Hosts report it: by region, cluster, Host and space.
+message PartitionView {
+  string partition = 1;
+  repeated RegionView regions = 2;
+  repeated ClusterSplit splits = 3;
+}
+
+// One space that holds or serves a tenant's zones, with the tenant's usage there.
+message TenantSpace {
+  string identifier = 1;
+  string host_id = 2;
+  string plane_id = 3;
+  repeated string zones = 4;
+  Usage usage = 5;
+}
+
+// The infrastructure serving one tenant, with its usage.
+message TenantView {
+  string tenant = 1;
+  repeated TenantSpace spaces = 2;
+  // The sum of the differences between reports, by tenant: advisory.
+  Usage total = 3;
+}
+
+message GetPartitionRequest {
+  // A region: its part of the partition only.
+  optional string region = 1;
+}
+
+message GetTenantRequest {
+  string tenant = 1;
+}
+
+message GetHostRequest {
+  string host_id = 1;
+}
+
+message GetInfoRequest {}
+
+message GetInfoResponse {
+  string plane = 1;
+  string product = 2;
+  string version = 3;
+  string commit = 4;
+}
+
+message GetHealthRequest {}
+
+message GetHealthResponse {
+  bool live = 1;
+  bool ready = 2;
+  // The lifecycle (P2): this plane's phase, what it serves without, and every component.
+  string state = 3;
+  repeated Degraded degraded = 4;
+  repeated Component components = 5;
+}
+
+// One capability that is served and cannot currently do its work.
+message Degraded {
+  string capability = 1;
+  string reason = 2;
+}
+
+// One component of the process, as every Plane's health names it.
+message Component {
+  string component = 1;
+  string kind = 2;
+  string state = 3;
+  bool required = 4;
+  optional string stalled_since = 5;
+  optional string last_success = 6;
+  optional string next_attempt = 7;
+  optional string reason = 8;
+}
+
+message GetServerConfigurationRequest {}
+
+message GetServerConfigurationResponse {
+  // The discovery document, as JSON: byte-identical to the HTTP answer.
+  string document_json = 1;
+}

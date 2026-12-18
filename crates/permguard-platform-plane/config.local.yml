@@ -1,0 +1,71 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+# The Platform Plane on its own: the partition's entry point, the first Plane a partition starts,
+# which every Host and client reads the partition's Authority, Audit and Inventory Plane from. It
+# needs no other Plane, no token and no storage of its own; its one listener is HTTPS, served with
+# its own attestation, the development one `autogenerate` writes.
+development_mode: true
+autogenerate: true
+
+# A developer's machine: every relaxation this file amounts to is permitted and published
+# (WP-2.8). A deployment states nothing here, which means `production`.
+assurance:
+  profile: development
+
+working_dir: .volume/platform-plane
+
+log:
+  level: debug
+  format: terminal
+
+experimental:
+  dogwood:
+    # The Platform Plane serves no ledger; written out, as in every shipped configuration.
+    enabled: "false"
+
+host:
+  addr: 127.0.0.1:5443
+
+runtime:
+  planes:
+    - platform
+
+# This Host reads its own Platform Plane, as every Host does: its attestation proved under the
+# volume's local authority.
+platform:
+  url: "https://localhost:11443"
+  identifier: "permguard://localhost/global/local/platform-plane"
+  anchor: tls/ca.pem
+
+# What the Platform Plane publishes: the partition's Authority, Audit and Inventory Plane, each by
+# its identifier and where it is reached. A change is a deployment: the process restarts with the
+# new file. A new Audit or Inventory Plane takes a name of its own, `…/audit-plane/<name>`, and the
+# one before it moves, unchanged, to the head of `history`.
+platformPlane:
+  public:
+    http:
+      addr: 127.0.0.1:11443
+      public_url: "https://localhost:11443"
+  authority:
+    identifier: "permguard://localhost/global/local/authority-plane"
+    url: "https://localhost:8443"
+  audit:
+    identifier: "permguard://localhost/global/local/audit-plane"
+    peer: "https://audit-plane.localhost:5445"
+    url: "https://audit-plane.localhost:9443"
+    history: []
+  inventory:
+    identifier: "permguard://localhost/global/local/inventory-plane"
+    peer: "https://inventory-plane.localhost:5445"
+    url: "https://inventory-plane.localhost:10443"
+    history: []
+
+operations:
+  keys:
+    enabled: true
+    publish_ahead: 5m
+    rotate_every: 1h
+    retain: 1d
+  audit:
+    retention: 7d

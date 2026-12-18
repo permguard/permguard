@@ -1,23 +1,49 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! `permguard restore plan|run` (WP-7.9, `1-architecture/8-architecture-storage-operations.md`
-//! restore modes, P9): a snapshot restored offline, the server stopped.
+//! `permguard restore plan|run` (WP-7.9; `req1-iam-community.md` Restore and clone): a snapshot
+//! restored offline, the server stopped, every space of the Host with it, on a volume or on
+//! `postgresql-s3` with the same semantics (One semantics on both backends).
 //!
 //! | Step   | Does                                                                                      |
 //! | ------ | ----------------------------------------------------------------------------------------- |
 //! | `plan` | holds the volume, proves the fence, scans it, opens its identity and rings, signs a plan   |
 //! | `run`  | checks the plan against the volume and its claim, scans again, consumes it, transitions    |
 //!
-//! The fence is proven before anything opens the identity, whose open records a new `BOOT`: the
-//! plan binds the snapshot's boot id and the claim generation it proved, and the run requires
-//! that same generation. `dr` first rolls every producer run of the snapshot over (WP-7.7), so the
-//! restored Host never appends to a run a coordinator may hold further, then records the marker;
-//! `forensic` records the marker only; both before the plan is spent;
-//! `clone` spends the plan, runs the offline emergency reset, then records the marker, through
-//! the mutation transaction. Before either step writes anything, the recovery key the configuration
-//! resolves must be the one the snapshot's manifest binds (TS-5). A forensic volume is terminal: no later restore but a forensic one,
-//! and no offline command that writes, works on it.
+//! The scan is the storage library's over every journal and object tree, and the layout's over
+//! `spaces/` and each space's `tenants/` directories. The fence is proven before anything opens
+//! the identity, whose open records a new `BOOT`: the plan binds the snapshot's boot id and the
+//! claim generation it proved, and the run requires that same generation.
+//!
+//! | Mode       | The run, in order                                                                     |
+//! | ---------- | ------------------------------------------------------------------------------------- |
+//! | `dr`       | every space's producer runs rolled over (WP-7.7), the `authority.tokens` keys revoked, the Authority Plane's status lists retired, the marker naming the Authority and Control Planes' spaces awaiting reconcile, the plan spent |
+//! | `forensic` | the marker, the plan spent                                                            |
+//! | `clone`    | the plan spent, the snapshot's spaces retired, the offline emergency reset, the marker |
+//!
+//! Every step of a `dr` or `forensic` run is done again by a run a crash interrupted before the
+//! marker, which refuses a second run. A `clone` run spends its plan first, so it records the
+//! receipt it spent and each step it reaches (`restore::Spent`, D-1166): a run a crash stopped is
+//! completed by `restore run` with the same receipt, which does only the steps left and records
+//! itself as a resumption; until then nothing starts on the Host and no other plan runs on it. Before either step writes anything, the recovery key the configuration resolves must be the
+//! one the snapshot's manifest binds (TS-5). A forensic volume is terminal: no later restore but a
+//! forensic one, and no offline command that writes, works on it.
+//!
+//! On `postgresql-s3` (`--server-config` naming it) the database and the bucket are the snapshot,
+//! restored by their own mechanisms, and the Host is opened from them ([`SharedBackend`]):
+//!
+//! | On a volume                                | On `postgresql-s3`                                 |
+//! | ------------------------------------------ | -------------------------------------------------- |
+//! | `LOCK` held, the claim generation proven   | the Host's lease taken by the plan, free or expired, held to the run's end; its generation bound in the plan |
+//! | the snapshot's `BOOT`, none since the plan | the identity's last start, none since the plan     |
+//! | the files' and the layout's scan           | the registry's and the tenant keys' scan           |
+//! | `dr`: producer runs rolled over            | none: the shared backend keeps no producer run (E6) |
+//! | `clone`: every directory of `spaces/` gone | every row keyed by a copied space and its objects in the bucket gone |
+//!
+//! On both, the recovery key is checked against the manifest of the newest backup still prepared
+//! in the snapshot, the barrier it was taken in: on `postgresql-s3` the row the restored database
+//! keeps of it. A barrier the snapshot holds is lowered by the plan, under the fence: no instance
+//! of the restored Host prepared it, as a volume's barrier goes with its process.
 
 use permguard_core::encoding::hex;
 use std::path::Path;
@@ -28,14 +54,17 @@ use serde::Serialize;
 
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::Mutations;
-use permguard_host::restore::{self, Marker, Mode};
+use permguard_host::restore::{self, Marker, Mode, Spent, Step, VolumeRestore};
+use permguard_host::spaces::SpaceStore as _;
 use permguard_host::storage::volume::Volume;
 
 use super::host::{
     INITIATOR, ResetReport, audit_offline, custodian, emergency, hold, open_identity, open_plans,
-    refusal_text, reset_report, volume_of, write_new,
+    refusal_text, reset_report, resumed_report, volume_of, write_new,
 };
-use super::offline_ops::{config_of, planner};
+use super::offline_ops::{offline_config, planner};
+#[cfg(feature = "shared-backend")]
+use super::shared::SharedBackend;
 use crate::args::{Globals, RestoreAction};
 use crate::failure::{EXIT_READY, Failure};
 use crate::output::Report;
@@ -50,12 +79,23 @@ const NAMED_FINDINGS: usize = 10;
 struct RestorePlan {
     mode: String,
     host_id: String,
-    volume_id: String,
-    /// The claim generation the fence was proven under, which the run requires.
+    /// The volume restored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    volume_id: Option<String>,
+    /// The deployment restored, on `postgresql-s3`: the id its database keeps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deployment: Option<String>,
+    /// The generation the fence was proven under, which the run requires: the volume's claim
+    /// generation, or the Host's lease generation on `postgresql-s3`.
     generation: u64,
     /// The boot id of the snapshot's last start.
     previous_boot_id: String,
-    files_checked: u64,
+    /// The volume's files the scan checked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    files_checked: Option<u64>,
+    /// The spaces the registry holds, `<plane_id> <identifier>`: what a `dr` keeps, a `clone`
+    /// retires and a `forensic` restore never serves.
+    spaces: Vec<String>,
     reason: String,
     plan_id: String,
     plan_digest: String,
@@ -67,10 +107,20 @@ impl Report for RestorePlan {
     fn render_terminal(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
         writeln!(out, "Restore planned ({}, offline)", self.mode)?;
         writeln!(out, "host_id           {}", self.host_id)?;
-        writeln!(out, "volume_id         {}", self.volume_id)?;
+        if let Some(volume_id) = &self.volume_id {
+            writeln!(out, "volume_id         {volume_id}")?;
+        }
+        if let Some(deployment) = &self.deployment {
+            writeln!(out, "deployment        {deployment}")?;
+        }
         writeln!(out, "generation        {}", self.generation)?;
         writeln!(out, "previous boot id  {}", self.previous_boot_id)?;
-        writeln!(out, "files checked     {}", self.files_checked)?;
+        if let Some(files_checked) = self.files_checked {
+            writeln!(out, "files checked     {files_checked}")?;
+        }
+        for space in &self.spaces {
+            writeln!(out, "space             {space}")?;
+        }
         writeln!(out, "reason            {}", self.reason)?;
         writeln!(out, "plan_id           {}", self.plan_id)?;
         writeln!(out, "digest            {}", self.plan_digest)?;
@@ -78,7 +128,7 @@ impl Report for RestorePlan {
         writeln!(out)?;
         writeln!(
             out,
-            "Run it with `restore run --mode {} --confirm-file <file>`, the claim unchanged.",
+            "Run it with `restore run --mode {} --confirm-file <file>`, the fence unchanged.",
             self.mode
         )
     }
@@ -88,6 +138,9 @@ impl Report for RestorePlan {
 #[derive(Serialize)]
 struct RestoreReport {
     mode: String,
+    /// The deployment restored, on `postgresql-s3`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deployment: Option<String>,
     host_id: String,
     generation: u64,
     previous_boot_id: String,
@@ -101,6 +154,19 @@ struct RestoreReport {
     /// The `authority.tokens` keys a `dr` restore revoked (BUG-0400).
     #[serde(skip_serializing_if = "Option::is_none")]
     token_keys_revoked: Option<Vec<String>>,
+    /// The Authority Plane's status lists a `dr` restore retired, so no entry is drawn twice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status_lists_retired: Option<u64>,
+    /// The spaces a `dr` restore leaves awaiting `restore reconcile`, `<plane_id> <identifier>
+    /// after <security_seq>`: their Planes start not ready.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    awaiting_reconcile: Option<Vec<String>>,
+    /// The snapshot's spaces a `clone` restore retired, `<plane_id> <identifier>`: none starts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spaces_retired: Option<Vec<String>>,
+    /// The step a `clone` run a crash stopped had reached, when this run resumed it (D-1166).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resumed_after: Option<String>,
 }
 
 /// The producer runs a `dr` restore rolled over, and the forked streams it left to their operator.
@@ -113,11 +179,17 @@ struct StreamsReport {
 
 impl Report for RestoreReport {
     fn render_terminal(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
-        writeln!(out, "Volume restored ({})", self.mode)?;
+        match &self.deployment {
+            Some(deployment) => writeln!(out, "Deployment {deployment} restored ({})", self.mode)?,
+            None => writeln!(out, "Volume restored ({})", self.mode)?,
+        }
         writeln!(out, "host_id           {}", self.host_id)?;
         writeln!(out, "generation        {}", self.generation)?;
         writeln!(out, "previous boot id  {}", self.previous_boot_id)?;
         writeln!(out, "plan_id           {}", self.plan_id)?;
+        if let Some(step) = &self.resumed_after {
+            writeln!(out, "resumed after     {step}")?;
+        }
         writeln!(out)?;
         if let Some(reset) = &self.reset {
             reset.render_terminal(out)?;
@@ -145,22 +217,33 @@ impl Report for RestoreReport {
             )?;
             writeln!(out)?;
         }
+        if let Some(retired) = self.status_lists_retired {
+            writeln!(out, "status lists      {retired} retired")?;
+        }
+        for space in self.awaiting_reconcile.iter().flatten() {
+            writeln!(out, "awaits reconcile  {space}")?;
+        }
+        for space in self.spaces_retired.iter().flatten() {
+            writeln!(out, "space retired     {space}")?;
+        }
         writeln!(
             out,
             "{}",
             match self.mode.as_str() {
                 "forensic" => {
-                    "The server refuses to start on this volume: read it with the offline tools."
+                    "The server refuses to start on what was restored: read it with the offline \
+                     tools."
                 }
                 "clone" => {
-                    "This volume is a new Host: no membership, lease or producer run of the \
-                     snapshot's Host starts on it."
+                    "What was restored is a new Host: no membership, lease, producer run or space \
+                     of the snapshot's Host starts on it; its Planes start in new spaces."
                 }
                 _ => {
                     "The next start is a new incarnation of the same Host: a new boot id, and \
                      every remote task opens its session for a fresh lease. Before it, fence \
                      this Host's memberships on each coordinator (`host members fence`): the \
-                     Host lost may still hold sessions there."
+                     Host lost may still hold sessions there. An Authority or Control Plane \
+                     serves only once `restore reconcile` has run."
                 }
             }
         )
@@ -174,12 +257,55 @@ pub fn restore_command(
     action: RestoreAction,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
-    // Read before the volume is held: a deployment whose backend keeps no volume is refused
-    // with nothing touched (iteration 03, decision E5).
-    config_of(server_config)?;
+    // Read before the volume is held: a configuration that requires dual control refuses a plan
+    // and a run with nothing touched, while reconcile proves under it and asks a second operator
+    // only to accept a risk (D-890); one on `postgresql-s3` restores its database and its bucket.
+    let config = match &action {
+        RestoreAction::Reconcile { .. } => super::offline_ops::server_config_of(server_config)?,
+        _ => offline_config(server_config)?,
+    };
+    if !config.storage_backend().has_volume() {
+        #[cfg(feature = "shared-backend")]
+        match action {
+            RestoreAction::Plan { mode, reason, out } => {
+                plan_shared(globals, server_config, mode_of(&mode)?, reason, &out, trace)?;
+            }
+            RestoreAction::Reconcile {
+                approve,
+                keys,
+                accept_risk,
+                operator,
+            } => {
+                let settling = reconcile_settling(&config, approve, accept_risk, operator)?;
+                super::reconcile::reconcile_shared(globals, server_config, &keys, settling, trace)?;
+            }
+            RestoreAction::Run { mode, confirm_file } => {
+                run_shared(
+                    globals,
+                    server_config,
+                    mode_of(&mode)?,
+                    confirm_file.as_deref(),
+                    trace,
+                )?;
+            }
+        }
+        #[cfg(not(feature = "shared-backend"))]
+        return Err(super::shared::unsupported(&config));
+        #[cfg(feature = "shared-backend")]
+        return Ok(ExitCode::from(EXIT_READY));
+    }
     match action {
         RestoreAction::Plan { mode, reason, out } => {
             plan(globals, server_config, mode_of(&mode)?, reason, &out, trace)?;
+        }
+        RestoreAction::Reconcile {
+            approve,
+            keys,
+            accept_risk,
+            operator,
+        } => {
+            let settling = reconcile_settling(&config, approve, accept_risk, operator)?;
+            super::reconcile::reconcile_command(globals, server_config, &keys, settling, trace)?;
         }
         RestoreAction::Run { mode, confirm_file } => {
             run(
@@ -231,23 +357,25 @@ fn stored_target(
     )
 }
 
-/// Refuses a volume already restored under its current claim, since a restore runs once per
-/// fence, and a forensic volume to any mode but `forensic`: it is never served, so never made
-/// servable by a later restore.
-fn not_restored(held: &Volume, mode: Mode) -> Result<(), Failure> {
-    let marked = restore::marked(held)
-        .map_err(|error| Failure::unavailable(format!("reading the restore marker: {error}")))?;
+/// Refuses a Host already restored under the fence `generation`, since a restore runs once per
+/// fence, and a forensic one to any mode but `forensic`: it is never served, so never made
+/// servable by a later restore. `again` says how a new fence is raised.
+fn not_restored(
+    marked: Option<Marker>,
+    generation: u64,
+    mode: Mode,
+    again: &str,
+) -> Result<(), Failure> {
     match marked {
         Some(marker) if marker.mode == Mode::Forensic && mode != Mode::Forensic => {
             Err(Failure::usage(format!(
-                "the volume was restored for forensics and is never served: a `{}` restore starts \
+                "the Host was restored for forensics and is never served: a `{}` restore starts \
                  from the snapshot itself",
                 mode.as_str()
             )))
         }
-        Some(marker) if marker.generation >= held.generation() => Err(Failure::usage(format!(
-            "the volume was restored ({}) under the claim generation {}: raise it with \
-             `volume claim` to restore again",
+        Some(marker) if marker.generation >= generation => Err(Failure::usage(format!(
+            "the Host was restored ({}) under the fence generation {}: {again} to restore again",
             marker.mode.as_str(),
             marker.generation
         ))),
@@ -255,13 +383,86 @@ fn not_restored(held: &Volume, mode: Mode) -> Result<(), Failure> {
     }
 }
 
+/// Refuses any plan or run on a Host a `clone` run left under way, but the run of that run's own
+/// receipt, which completes it (D-1166).
+fn no_clone_under_way(store: &dyn restore::RestoreStore) -> Result<(), Failure> {
+    match restore::under_way(store).map_err(Failure::unavailable)? {
+        Some(spent) => Err(under_way_refusal(&spent)),
+        None => Ok(()),
+    }
+}
+
+/// What every restore but the completion of `spent` is answered.
+fn under_way_refusal(spent: &Spent) -> Failure {
+    Failure::usage(format!(
+        "a `clone` restore of this Host stopped after it spent its plan {} at the step `{}`: \
+         only `restore run --mode clone` with that plan's receipt runs on it, and completes it",
+        hex(&spent.plan_id),
+        spent.step.as_str()
+    ))
+}
+
+/// Whether this run, of `mode` with `receipt`, completes the `clone` run `spent`: only the same
+/// receipt does, as `clone`, under a fence that never went back.
+fn resumable(spent: &Spent, mode: Mode, receipt: &[u8], generation: u64) -> Result<(), Failure> {
+    if mode != Mode::Clone || Spent::digest(receipt) != spent.receipt {
+        return Err(under_way_refusal(spent));
+    }
+    if generation < spent.generation {
+        return Err(Failure::usage(format!(
+            "the fence generation {generation} is below the {} the `clone` run began under",
+            spent.generation
+        )));
+    }
+    Ok(())
+}
+
+/// [`not_restored`] for the volume `held`, under its claim.
+fn volume_not_restored(held: &Volume, mode: Mode) -> Result<(), Failure> {
+    no_clone_under_way(&VolumeRestore(held))?;
+    let marked = restore::marked(held)
+        .map_err(|error| Failure::unavailable(format!("reading the restore marker: {error}")))?;
+    not_restored(
+        marked,
+        held.generation(),
+        mode,
+        "raise the claim with `volume claim`",
+    )
+}
+
+/// Refuses a plan whose reason is not printable text of 1 to 256 bytes.
+fn reason_checked(reason: &str) -> Result<(), Failure> {
+    if reason.is_empty() || reason.len() > 256 || reason.chars().any(char::is_control) {
+        return Err(Failure::usage(
+            "--reason is printable text of 1 to 256 bytes",
+        ));
+    }
+    Ok(())
+}
+
+/// The refusal of a scan that found `findings` in `what`, each a damaged `item`, the first of them
+/// named: nothing was restored.
+fn damaged(what: &str, item: &str, findings: &[String]) -> Failure {
+    Failure::unavailable(format!(
+        "{what} holds {} damaged {item}(s); nothing was restored or repaired:\n{}",
+        findings.len(),
+        findings
+            .iter()
+            .take(NAMED_FINDINGS)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    ))
+}
+
 /// The full integrity scan of `held` against its claim: every journal of the storage library and
-/// every object tree the server verifies. Any finding refuses the restore before it writes.
+/// every object tree the server verifies, and the layout of every space and of each space's
+/// tenants. Any finding refuses the restore before it writes.
 fn scan(held: &Volume, trace: &Trace) -> Result<u64, Failure> {
     use permguard_host::storage::verify::{self, Budget, Mode as ScanMode};
     // The trees the composed planes declare: the Control Plane's objects are the only ones.
     let trees = permguard_control_plane::plane::verified_trees();
-    let report = verify::volume(
+    let mut report = verify::volume(
         held.root(),
         Some(held.generation()),
         &trees,
@@ -269,24 +470,34 @@ fn scan(held: &Volume, trace: &Trace) -> Result<u64, Failure> {
         &mut Budget::unbounded(),
     )
     .map_err(|error| Failure::unavailable(format!("scanning the volume: {error}")))?;
+    report
+        .findings
+        .extend(restore::layout_findings(held.root()));
     if !report.findings.is_empty() {
-        let named: Vec<String> = report
+        let found: Vec<String> = report
             .findings
             .iter()
-            .take(NAMED_FINDINGS)
             .map(|finding| format!("{}: {}", finding.path.display(), finding.what))
             .collect();
-        return Err(Failure::unavailable(format!(
-            "the volume holds {} damaged file(s); nothing was restored or repaired:\n{}",
-            report.findings.len(),
-            named.join("\n")
-        )));
+        return Err(damaged("the volume", "file", &found));
     }
     trace.say(format!(
         "{} files and {} bytes scanned, no finding",
         report.files_checked, report.bytes_read
     ));
     Ok(report.files_checked)
+}
+
+/// The spaces the registry of `held` holds, `<plane_id> <identifier>`, in plane id order.
+fn registered(held: &Volume) -> Result<permguard_host::spaces::Spaces, Failure> {
+    permguard_host::spaces::VolumeSpaces::new(held)
+        .load()
+        .map(Option::unwrap_or_default)
+        .map_err(|error| Failure::unavailable(format!("reading the space registry: {error}")))
+}
+
+fn named(space: &permguard_host::spaces::Space) -> String {
+    format!("{} {}", space.plane_id(), space.identifier())
 }
 
 /// The recovery key the configuration resolves, checked against the one the restored snapshot's
@@ -298,29 +509,43 @@ fn recovery_key_checked(
     config: &permguard_core::Config,
     trace: &Trace,
 ) -> Result<(), Failure> {
+    let snapshot =
+        permguard_host::operations::backup::snapshot_manifest(held).map_err(|error| {
+            Failure::unavailable(format!("reading the snapshot's manifest: {error}"))
+        })?;
+    if snapshot.is_none() {
+        trace.say(
+            "no prepared backup on the volume: a crash-consistent snapshot, bound to no recovery key",
+        );
+    }
+    key_bound(snapshot.as_ref(), config, trace)
+}
+
+/// The recovery key the configuration resolves, checked against the one `snapshot`, the restored
+/// manifest when there is one, binds (TS-5): from `production` a restore resolves it whether or
+/// not a manifest binds one.
+fn key_bound(
+    snapshot: Option<&permguard_host::operations::backup::SnapshotManifest>,
+    config: &permguard_core::Config,
+    trace: &Trace,
+) -> Result<(), Failure> {
     use permguard_host::operations::backup;
 
-    let snapshot = backup::snapshot_manifest(held).map_err(|error| {
-        Failure::unavailable(format!("reading the snapshot's manifest: {error}"))
-    })?;
     let configured = permguard_offline::volume::recovery_key_id(config)
         .map_err(|error| Failure::usage(format!("--server-config: {error:#}")))?;
     backup::check_recovery_key(
-        snapshot.as_ref(),
+        snapshot,
         configured.as_deref(),
         config.backup_recovery_key().is_some(),
         config.assurance().profile(),
     )
     .map_err(|refused| Failure::usage(refused.to_string()))?;
-    match snapshot
-        .as_ref()
-        .map(|manifest| manifest.recovery_key_id.as_deref())
-    {
-        Some(Some(id)) => trace.say(format!("the snapshot's recovery key {id} is the configured one")),
+    match snapshot.map(|manifest| manifest.recovery_key_id.as_deref()) {
+        Some(Some(id)) => trace.say(format!(
+            "the snapshot's recovery key {id} is the configured one"
+        )),
         Some(None) => trace.say("the snapshot's manifest binds no recovery key"),
-        None => trace.say(
-            "no prepared backup on the volume: a crash-consistent snapshot, bound to no recovery key",
-        ),
+        None => {}
     }
     Ok(())
 }
@@ -337,19 +562,16 @@ fn plan(
     use permguard_host::operations::mutation::{Applied, Begin, Failure as Refused};
     use permguard_host::operations::plan::{PlanSigner, RESTORE};
 
-    if reason.is_empty() || reason.len() > 256 || reason.chars().any(char::is_control) {
-        return Err(Failure::usage(
-            "--reason is printable text of 1 to 256 bytes",
-        ));
-    }
+    reason_checked(&reason)?;
     let now = permguard_core::time::unix_now();
     let volume = volume_of(globals)?;
     let held = hold(&volume, trace)?;
-    not_restored(&held, mode)?;
+    volume_not_restored(&held, mode)?;
     // The fence first: the identity's open below records a new `BOOT`.
     let boot = restore::fence(&held).map_err(Failure::usage)?;
     let files_checked = scan(&held, trace)?;
-    let config = config_of(server_config)?;
+    let spaces = registered(&held)?.iter().map(named).collect();
+    let config = offline_config(server_config)?;
     recovery_key_checked(&held, &config, trace)?;
 
     // The keys a restore needs before any writable transition: the identity and every ring,
@@ -362,7 +584,7 @@ fn plan(
         )?;
     mutations
         .recover(&permguard_host::identity::Identities(&opened))
-        .and_then(|_| mutations.recover(&restore::Restores(&held)))
+        .and_then(|_| mutations.recover(&restore::Restores(&VolumeRestore(&held))))
         .map_err(|error| Failure::unavailable(format!("recovering: {error}")))?;
     let time = Arc::new(permguard_host::time::TimeGuard::system(
         config.time_max_clock_skew(),
@@ -373,7 +595,7 @@ fn plan(
     let signer = rings
         .iter()
         .find(|ring| ring.id() == permguard_host::keys::ring::HOST_OPERATIONS);
-    let planner = planner()?;
+    let planner = planner();
     let previous_boot_id = hex(&boot.boot_id);
     let issued = sign_plan(
         signer.map(|ring| ring.as_ref() as &dyn PlanSigner),
@@ -437,10 +659,12 @@ fn plan(
         &RestorePlan {
             mode: mode.as_str().to_owned(),
             host_id: opened.host_id_text(),
-            volume_id: held.id_hex(),
+            volume_id: Some(held.id_hex()),
+            deployment: None,
             generation: held.generation(),
             previous_boot_id,
-            files_checked,
+            files_checked: Some(files_checked),
+            spaces,
             reason,
             plan_id: issued.plan.plan_id.clone(),
             plan_digest: issued.plan_digest,
@@ -466,57 +690,52 @@ fn run(
     let now = permguard_core::time::unix_now();
     let volume = volume_of(globals)?;
     let held = hold(&volume, trace)?;
-    not_restored(&held, mode)?;
-    // The scan before anything writes: opening the identity, the journal or the plans store does.
-    scan(&held, trace)?;
-    // The `BOOT` on the volume before this run's open of the identity records its own: the plan's,
-    // unless a start or an offline open came since (BUG-0402).
-    let found_boot = restore::previous_boot(&held).map_err(Failure::unavailable)?;
     let receipt = crate::confirm::read_bytes(
         confirm_file,
         "restore receipt",
         permguard_host::operations::plan::MAX_ENVELOPE_BYTES,
     )?;
-    let config = config_of(server_config)?;
+    // A `clone` run a crash stopped once its receipt was spent: completed by this run, of the same
+    // receipt, or nothing runs (D-1166). The volume was scanned before that run wrote anything,
+    // and since holds only what it wrote, a retirement it stopped inside among them.
+    if let Some(spent) = restore::under_way(&VolumeRestore(&held)).map_err(Failure::unavailable)? {
+        resumable(&spent, mode, &receipt, held.generation())?;
+        let config = offline_config(server_config)?;
+        recovery_key_checked(&held, &config, trace)?;
+        let resumed_after = spent.step.as_str().to_owned();
+        let cloned = resume_clone(&held, server_config, &config, spent, now, trace)?;
+        render(
+            &cloned.report(None, held.generation(), Some(resumed_after)),
+            globals.output,
+            trace,
+        )?;
+        std::mem::forget(held);
+        return Ok(());
+    }
+    volume_not_restored(&held, mode)?;
+    // The scan before anything writes: opening the identity, the journal or the plans store does.
+    scan(&held, trace)?;
+    // The `BOOT` on the volume before this run's open of the identity records its own: the plan's,
+    // unless a start or an offline open came since (BUG-0402).
+    let found_boot = restore::previous_boot(&held).map_err(Failure::unavailable)?;
+    let config = offline_config(server_config)?;
     // Again at the run: the configuration may have changed since the plan.
     recovery_key_checked(&held, &config, trace)?;
     let custodian = custodian(&held, server_config)?;
     let time = Arc::new(permguard_host::time::TimeGuard::system(
         config.time_max_clock_skew(),
     ));
-    let mut opened = open_identity(&held, server_config)?;
-    if let Some(found) = &found_boot {
-        restore::put_back_boot(&held, found).map_err(Failure::unavailable)?;
-    }
-    if mode == Mode::Clone {
-        let suite = permguard_host::identity::suite_of(&held)
-            .map_err(|error| Failure::unavailable(format!("reading the identity: {error}")))?
-            .unwrap_or(permguard_host::identity::Suite::Ed25519Sha256V1);
-        let provisioner = permguard_offline::volume::provisioner(&custodian, &held, suite)
-            .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
-        opened = opened.with_provisioner(provisioner);
-    }
-    let opened = Arc::new(opened);
-    // One audit engine for the mutations and the checkpoints a clone's reset seals.
-    let audit = Arc::new(audit_offline(&held, &opened, Some(&time))?);
-    let mutations = Mutations::open(
-        &held,
-        Arc::clone(&audit) as Arc<dyn permguard_host::operations::mutation::Projection>,
-        Arc::clone(&time),
-    )
-    .map_err(|error| Failure::unavailable(format!("opening the mutation journal: {error}")))?;
-    let store = permguard_host::membership::Store::open(&held)
-        .map_err(|error| Failure::unavailable(format!("opening the memberships: {error}")))?;
-    mutations
-        .recover(&permguard_host::identity::Identities(&opened))
-        .and_then(|_| mutations.recover(&permguard_host::membership::Memberships(&store)))
-        .and_then(|_| mutations.recover(&restore::Restores(&held)))
-        .map_err(|error| Failure::unavailable(format!("recovering: {error}")))?;
+    let RunHost {
+        identity: opened,
+        audit,
+        mutations,
+        sides: store,
+    } = run_host(&held, server_config, &time, None)?;
 
     // The receipt the plan step wrote, held in the plans store, neither run nor expired; the
     // volume and its claim as it bound them.
     let replay = open_plans(&held, &mutations, now)?;
-    let planner = planner()?;
+    let planner = planner();
     let plan = permguard_host::api::plans::held_plan(
         &replay,
         &planner,
@@ -595,19 +814,72 @@ fn run(
 
     let plan_id =
         unhex16(&plan.plan_id).ok_or_else(|| Failure::internal("the plan's id is not 16 bytes"))?;
+    // A `clone` spends its plan before anything changes, the receipt and each step it reaches
+    // recorded, so a run a crash stops is completed by the same receipt (D-1166).
+    if mode == Mode::Clone {
+        let spent = Spent {
+            plan_id,
+            receipt: Spent::digest(&receipt),
+            generation: held.generation(),
+            host_id: opened.host_id(),
+            previous_boot_id,
+            step: Step::Spent,
+            resumed: 0,
+            at: now,
+        };
+        progressed(&mutations, &held, &spent, restore::AUDIT_SPENT)?;
+        permguard_host::api::plans::consume_plan(&mutations, &replay, &planner, &plan)
+            .map_err(|error| Failure::unavailable(format!("consuming the plan: {error}")))?;
+        let (spent, retired) = retire_spent(&held, &mutations, spent)?;
+        // What was opened over the snapshot's spaces ends with them: the rest of the run opens the
+        // Host as the retirement left it.
+        drop((rings, replay, mutations, store, audit, opened));
+        let mut cloned = finish_clone(&held, server_config, &config, spent, false, now, trace)?;
+        cloned.retired = Some(retired);
+        render(
+            &cloned.report(None, held.generation(), None),
+            globals.output,
+            trace,
+        )?;
+        std::mem::forget(held);
+        return Ok(());
+    }
+    let spaces = registered(&held)?;
+    // A `dr` keeps every space and its identifier; its Authority and Control Planes start not
+    // ready, awaiting `restore reconcile` from the last `security_seq` the snapshot holds of each.
+    let awaiting = match mode {
+        Mode::Dr => restore::awaiting(&spaces, |space| mutations.last_security_seq(space)),
+        Mode::Forensic | Mode::Clone => Vec::new(),
+    };
+    let awaiting_reconcile = (mode == Mode::Dr).then(|| {
+        awaiting
+            .iter()
+            .filter_map(|space| {
+                let held = spaces.get(space.plane_id)?;
+                Some(format!(
+                    "{} after {}",
+                    named(held),
+                    space
+                        .last
+                        .map_or_else(|| "none".to_owned(), |last| last.to_string())
+                ))
+            })
+            .collect()
+    });
     let marker = Marker {
         mode,
         at: now,
         generation: held.generation(),
         previous_boot_id,
         plan_id,
+        awaiting,
+        settled: Vec::new(),
+        plans: Vec::new(),
     };
-    // For `clone` the audit engine is the snapshot identity's: the marker's record names the Host
-    // the volume was restored from.
     let record = || {
         restore::record(
             &mutations,
-            &held,
+            &VolumeRestore(&held),
             &marker,
             Initiator::System(INITIATOR.to_owned()),
         )
@@ -630,41 +902,354 @@ fn run(
         Mode::Dr => Some(revoke_token_keys(&mutations, &rings)?),
         Mode::Forensic | Mode::Clone => None,
     };
-    let reset = match mode {
-        // The marker is the rest of the transition, so it comes next: a crash before the plan is
-        // spent leaves the marker, which refuses a second run and, for `forensic`, every start.
-        Mode::Dr | Mode::Forensic => {
-            record()?;
-            consume()?;
-            None
-        }
-        // Spent before the identity changes; the marker records the reset once it is done.
-        Mode::Clone => {
-            consume()?;
-            let done = emergency(&store, &mutations, &opened, &rings, &audit, now, trace)?;
-            record()?;
-            Some(done)
-        }
+    // The status lists too, before the marker: a run again finds them retired and retires none.
+    let status_lists_retired = match mode {
+        Mode::Dr => Some(retire_status_lists(&held, now)?),
+        Mode::Forensic | Mode::Clone => None,
     };
+    // The marker is the rest of the transition, so it comes next: a crash before the plan is
+    // spent leaves the marker, which refuses a second run and, for `forensic`, every start.
+    record()?;
+    consume()?;
     render(
         &RestoreReport {
             mode: mode.as_str().to_owned(),
-            host_id: reset.as_ref().map_or_else(
-                || opened.host_id_text(),
-                |done| permguard_host::identity::record::uuid_text(&done.reset.host_id),
-            ),
+            deployment: None,
+            host_id: opened.host_id_text(),
             generation: held.generation(),
             previous_boot_id: hex(&previous_boot_id),
             plan_id: plan.plan_id.clone(),
-            reset: reset.as_ref().map(|done| reset_report(done, &rings)),
+            reset: None,
             streams,
             token_keys_revoked,
+            status_lists_retired,
+            awaiting_reconcile,
+            spaces_retired: None,
+            resumed_after: None,
         },
         globals.output,
         trace,
     )?;
     std::mem::forget(held);
     Ok(())
+}
+
+/// The Host of `held` opened for a restore's run, which is no incarnation: its identity, the
+/// `BOOT` found before the open put back; one audit engine for the mutations and the checkpoints
+/// a clone's reset seals; the mutation journal; each space's side of its memberships; every
+/// operation a crash left open resolved.
+struct RunHost {
+    identity: Arc<permguard_host::identity::Identity>,
+    audit: Arc<permguard_host::audit::Engine>,
+    mutations: Mutations,
+    sides: permguard_host::membership::Sides,
+}
+
+fn run_host(
+    held: &Volume,
+    server_config: Option<&Path>,
+    time: &Arc<permguard_host::time::TimeGuard>,
+    provisioner: Option<permguard_host::identity::reset::Provisioner>,
+) -> Result<RunHost, Failure> {
+    let found = restore::previous_boot(held).map_err(Failure::unavailable)?;
+    let mut identity = open_identity(held, server_config)?;
+    if let Some(found) = &found {
+        restore::put_back_boot(held, found).map_err(Failure::unavailable)?;
+    }
+    if let Some(provisioner) = provisioner {
+        identity = identity.with_provisioner(provisioner);
+    }
+    let identity = Arc::new(identity);
+    let audit = Arc::new(audit_offline(held, &identity, Some(time))?);
+    let mutations = Mutations::open(
+        held,
+        Arc::clone(&audit) as Arc<dyn permguard_host::operations::mutation::Projection>,
+        Arc::clone(time),
+    )
+    .map_err(|error| Failure::unavailable(format!("opening the mutation journal: {error}")))?;
+    let sides = permguard_host::membership::Sides::open(held)
+        .map_err(|error| Failure::unavailable(format!("opening the memberships: {error}")))?;
+    mutations
+        .recover(&permguard_host::identity::Identities(&identity))
+        .and_then(|_| {
+            sides.stores().into_iter().try_for_each(|side| {
+                mutations
+                    .recover(&permguard_host::membership::Memberships(side))
+                    .map(|_| ())
+            })
+        })
+        .and_then(|_| mutations.recover(&restore::Restores(&VolumeRestore(held))))
+        .map_err(|error| Failure::unavailable(format!("recovering: {error}")))?;
+    Ok(RunHost {
+        identity,
+        audit,
+        mutations,
+        sides,
+    })
+}
+
+/// Records `spent` on `held` as the run's operation, audited `action`.
+fn progressed(
+    mutations: &dyn permguard_host::operations::mutation::Engine,
+    held: &Volume,
+    spent: &Spent,
+    action: &'static str,
+) -> Result<(), Failure> {
+    restore::progress(
+        mutations,
+        &VolumeRestore(held),
+        spent,
+        action,
+        Initiator::System(INITIATOR.to_owned()),
+    )
+    .map_err(|error| Failure::unavailable(format!("recording the `clone` run: {error}")))
+}
+
+/// The first step of a `clone` run once its receipt is spent: every space of the snapshot
+/// retired, then the step recorded. Answers the run advanced and the spaces the registry held.
+fn retire_spent(
+    held: &Volume,
+    mutations: &dyn permguard_host::operations::mutation::Engine,
+    mut spent: Spent,
+) -> Result<(Spent, Vec<String>), Failure> {
+    // No space of the snapshot starts on the new Host: each goes before the identity is reset,
+    // so no state the run stops in holds them under another Host identity.
+    let retired = restore::retire_copied_spaces(held).map_err(|error| {
+        Failure::unavailable(format!("retiring the snapshot's spaces: {error}"))
+    })?;
+    spent.step = Step::SpacesRetired;
+    progressed(mutations, held, &spent, restore::AUDIT_PROGRESSED)?;
+    Ok((spent, retired.iter().map(named).collect()))
+}
+
+/// What a `clone` run did, done or resumed.
+struct Cloned {
+    spent: Spent,
+    host_id: String,
+    reset: Option<ResetReport>,
+    retired: Option<Vec<String>>,
+}
+
+impl Cloned {
+    fn report(
+        self,
+        deployment: Option<String>,
+        generation: u64,
+        resumed_after: Option<String>,
+    ) -> RestoreReport {
+        RestoreReport {
+            mode: Mode::Clone.as_str().to_owned(),
+            deployment,
+            host_id: self.host_id,
+            generation,
+            previous_boot_id: hex(&self.spent.previous_boot_id),
+            plan_id: hex(&self.spent.plan_id),
+            reset: self.reset,
+            streams: None,
+            token_keys_revoked: None,
+            status_lists_retired: None,
+            awaiting_reconcile: None,
+            spaces_retired: Some(self.retired.unwrap_or_default()),
+            resumed_after,
+        }
+    }
+}
+
+/// `restore run` of the receipt a stopped `clone` run spent (D-1166): the steps after the one it
+/// recorded, once each, under the approvals its plan carried, recorded as a resumption.
+fn resume_clone(
+    held: &Volume,
+    server_config: Option<&Path>,
+    config: &permguard_core::Config,
+    mut spent: Spent,
+    now: u64,
+    trace: &Trace,
+) -> Result<Cloned, Failure> {
+    trace.say(format!(
+        "resuming the `clone` run of plan {}, stopped after the step `{}`",
+        hex(&spent.plan_id),
+        spent.step.as_str()
+    ));
+    if spent.step == Step::Spent {
+        // Nothing but the plan changed: the Host opens as the snapshot held it.
+        let time = Arc::new(permguard_host::time::TimeGuard::system(
+            config.time_max_clock_skew(),
+        ));
+        let host = run_host(held, server_config, &time, None)?;
+        // The plans store's operation a crash left open resolved before any other runs.
+        let replay = open_plans(held, &host.mutations, now)?;
+        spent.resumed += 1;
+        progressed(&host.mutations, held, &spent, restore::AUDIT_RESUMED)?;
+        // The plan, spent before anything else unless the run stopped between the two.
+        if let Some((plan, false)) = replay
+            .find(&hex(&spent.plan_id))
+            .map_err(|error| Failure::unavailable(format!("reading the plans: {error}")))?
+        {
+            permguard_host::api::plans::consume_plan(&host.mutations, &replay, &planner(), &plan)
+                .map_err(|error| Failure::unavailable(format!("consuming the plan: {error}")))?;
+        }
+        let (spent, retired) = retire_spent(held, &host.mutations, spent)?;
+        // What was opened over the snapshot's spaces ends with them.
+        drop((replay, host));
+        let mut cloned = finish_clone(held, server_config, config, spent, false, now, trace)?;
+        cloned.retired = Some(retired);
+        return Ok(cloned);
+    }
+    finish_clone(held, server_config, config, spent, true, now, trace)
+}
+
+/// The steps of a `clone` run once the snapshot's spaces are retired (D-1166): the identity reset,
+/// completed when a crash stopped it inside, then the marker. `resumption` records this run as one
+/// that resumed `spent`.
+fn finish_clone(
+    held: &Volume,
+    server_config: Option<&Path>,
+    config: &permguard_core::Config,
+    mut spent: Spent,
+    resumption: bool,
+    now: u64,
+    trace: &Trace,
+) -> Result<Cloned, Failure> {
+    use permguard_host::identity;
+
+    let custodian = custodian(held, server_config)?;
+    let time = Arc::new(permguard_host::time::TimeGuard::system(
+        config.time_max_clock_skew(),
+    ));
+    let suite = identity::suite_of(held)
+        .map_err(|error| Failure::unavailable(format!("reading the identity: {error}")))?
+        .unwrap_or(identity::Suite::Ed25519Sha256V1);
+    let provisioner = permguard_offline::volume::provisioner(&custodian, held, suite)
+        .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
+    // A reset a crash stopped, begun only once the spaces were retired, is completed first: no
+    // identity opens while one is under way.
+    let mut reset = None;
+    if let Some(old) = identity::reset::marked(held)
+        .map_err(|error| Failure::unavailable(format!("reading the identity: {error}")))?
+    {
+        let rings = permguard_offline::volume::rings(
+            config,
+            held,
+            old,
+            None,
+            &custodian,
+            Arc::clone(&time),
+        )
+        .map_err(|error| Failure::unavailable(format!("the key rings: {error:#}")))?;
+        let mutations = Mutations::open_offline_as(held, permguard_core::build::VERSION, None)
+            .map_err(|error| {
+                Failure::unavailable(format!("opening the mutation journal: {error}"))
+            })?;
+        let resumed = identity::reset::resume_run(
+            &mutations,
+            held,
+            &provisioner,
+            &rings,
+            suite,
+            Initiator::System(INITIATOR.to_owned()),
+            now,
+        )
+        .map_err(|error| Failure::unavailable(format!("completing the reset: {error}")))?
+        .ok_or_else(|| Failure::internal("the reset under way was completed meanwhile"))?;
+        trace.say("the identity reset the run stopped inside was completed");
+        reset = Some(resumed_report(resumed, &rings));
+    }
+    let host = run_host(held, server_config, &time, Some(provisioner))?;
+    let rings = permguard_offline::volume::rings(
+        config,
+        held,
+        host.identity.host_id(),
+        Some(Arc::clone(&host.identity) as Arc<dyn permguard_host::keys::ring::Binder>),
+        &custodian,
+        Arc::clone(&time),
+    )
+    .map_err(|error| Failure::unavailable(format!("the key rings: {error:#}")))?;
+    host.mutations
+        .recover(&permguard_host::keys::ring::Rings(&rings))
+        .map_err(|error| Failure::unavailable(format!("recovering: {error}")))?;
+    if resumption {
+        spent.resumed += 1;
+        progressed(&host.mutations, held, &spent, restore::AUDIT_RESUMED)?;
+    }
+    let mut host_id = host.identity.host_id_text();
+    if spent.step < Step::IdentityReset {
+        if host.identity.host_id() == spent.host_id {
+            let done = emergency(
+                &host.sides,
+                &host.mutations,
+                &host.identity,
+                &rings,
+                &host.audit,
+                now,
+                trace,
+            )?;
+            host_id = identity::record::uuid_text(&done.reset.host_id);
+            reset = Some(reset_report(&done, &rings));
+        } else if !host
+            .identity
+            .was_reset()
+            .map_err(|error| Failure::unavailable(format!("reading the identity: {error}")))?
+        {
+            return Err(Failure::unavailable(
+                "the Host identity is neither the one the receipt names nor one a reset made \
+                 from it: nothing was changed",
+            ));
+        }
+        spent.step = Step::IdentityReset;
+        progressed(&host.mutations, held, &spent, restore::AUDIT_PROGRESSED)?;
+    }
+    // The marker last: it ends the run. Its record goes to the trail of the identity the run
+    // opened.
+    restore::record(
+        &host.mutations,
+        &VolumeRestore(held),
+        &Marker {
+            mode: Mode::Clone,
+            at: now,
+            generation: held.generation(),
+            previous_boot_id: spent.previous_boot_id,
+            plan_id: spent.plan_id,
+            awaiting: Vec::new(),
+            settled: Vec::new(),
+            plans: Vec::new(),
+        },
+        Initiator::System(INITIATOR.to_owned()),
+    )
+    .map_err(|error| Failure::unavailable(format!("recording the restore: {error}")))?;
+    Ok(Cloned {
+        spent,
+        host_id,
+        reset,
+        retired: None,
+    })
+}
+
+/// Retires every status list of the Authority Plane the registry of `held` holds, in a `dr` restore
+/// (`req1-iam-community.md` Restore and clone: a `dr` of the Authority Plane opens new status lists,
+/// and no list entry is drawn twice). Answers how many: none on a Host that runs no Authority Plane,
+/// or whose lists a run before this one retired.
+fn retire_status_lists(held: &Volume, now: u64) -> Result<u64, Failure> {
+    use permguard_authority_plane::tokens::TokenStore as _;
+    use permguard_authority_plane::tokens::files::FileTokens;
+    use permguard_host::storage::journal::Options;
+
+    let state = permguard_host::spaces::state_at(
+        held.root(),
+        permguard_core::identifier::Kind::AuthorityPlane,
+    )
+    .map_err(|error| Failure::unavailable(format!("reading the space registry: {error}")))?;
+    let Some(state) = state.filter(|state| state.is_dir()) else {
+        return Ok(0);
+    };
+    let unavailable =
+        |error: &dyn std::fmt::Display| Failure::unavailable(format!("the status lists: {error}"));
+    let dir = permguard_host::storage::Dir::open(&state).map_err(|error| unavailable(&error))?;
+    let (tokens, _) = FileTokens::open(&dir, held.journal_options(Options::default()))
+        .map_err(|error| unavailable(&error))?;
+    tokens
+        .retire_every_list(INITIATOR, now)
+        .map(|retired| retired as u64)
+        .map_err(|error| unavailable(&error))
 }
 
 /// The producer streams a `dr` restore rolls over: the Data Plane's, the descriptors the server
@@ -687,14 +1272,17 @@ fn rolled_over() -> [permguard_stream::engine::Descriptor; 2] {
 /// signed is refused. The prepublished key goes too, which the Host lost may have activated and
 /// signed with; the active one last, replaced by a key generated now. Answers the kids revoked.
 fn revoke_token_keys(
-    mutations: &Mutations,
+    mutations: &dyn permguard_host::operations::mutation::Engine,
     rings: &[Arc<permguard_host::keys::ring::Ring>],
 ) -> Result<Vec<String>, Failure> {
     use permguard_host::keys::record::State;
     use permguard_host::keys::ring::{AUDIT_REVOKED, AUTHORITY_TOKENS, DOMAIN, REVOKE_RUN};
     use permguard_host::operations::mutation::{Applied, Begin, Failure as Refused};
 
-    let Some(ring) = rings.iter().find(|ring| ring.id() == AUTHORITY_TOKENS) else {
+    let Some(ring) = rings
+        .iter()
+        .find(|ring| permguard_host::keys::ring::of_kind(ring.id(), AUTHORITY_TOKENS))
+    else {
         return Ok(Vec::new());
     };
     let view = ring
@@ -750,31 +1338,36 @@ fn roll_over_streams(
 ) -> Result<StreamsReport, Failure> {
     use permguard_stream::engine::{STREAMS, Streams};
 
-    let root = held.root().join("host").join(STREAMS);
+    // Each space's producer spools: `spaces/<plane_id>/streams/<type>/<version>/producer/`.
+    let spaces = held.root().join(permguard_host::spaces::DIRECTORY);
     let mut found = Vec::new();
-    for plane in subdirs(&root)? {
-        for stream_type in subdirs(&root.join(&plane))? {
-            for version in subdirs(&root.join(&plane).join(&stream_type))? {
-                let producers = root
-                    .join(&plane)
-                    .join(&stream_type)
-                    .join(&version)
-                    .join("producer");
+    for space in subdirs(&spaces)? {
+        let root = spaces.join(&space).join(STREAMS);
+        for stream_type in subdirs(&root)? {
+            for version in subdirs(&root.join(&stream_type))? {
+                let producers = root.join(&stream_type).join(&version).join("producer");
                 if subdirs(&producers)?.is_empty() {
                     continue;
                 }
                 let known = rolled_over().iter().any(|descriptor| {
-                    descriptor.plane == plane
-                        && descriptor.stream_type == stream_type
+                    descriptor.stream_type == stream_type
                         && descriptor.version.to_string() == version
                 });
                 if !known {
                     return Err(Failure::unavailable(format!(
-                        "the volume holds producer runs of `{plane}/{stream_type}` version \
-                         {version}, which this restore cannot roll over: nothing was changed"
+                        "the volume holds producer runs of `{stream_type}` version {version} in \
+                         the space {space}, which this restore cannot roll over: nothing was \
+                         changed"
                     )));
                 }
-                found.push(stream_type.clone());
+                let plane_id = permguard_host::secrets::parse_uuid(&space)
+                    .map(permguard_host::spaces::PlaneId::from_bytes)
+                    .ok_or_else(|| {
+                        Failure::unavailable(format!(
+                            "`spaces/{space}` is no space: nothing was changed"
+                        ))
+                    })?;
+                found.push((plane_id, stream_type.clone()));
             }
         }
     }
@@ -791,16 +1384,18 @@ fn roll_over_streams(
     let engine = Streams::open(held, opened, Arc::clone(operations), Arc::clone(time))
         .map_err(|error| Failure::unavailable(format!("opening the streams: {error}")))?;
     let mut restored = Vec::new();
-    for stream_type in found {
+    for (space, stream_type) in found {
         let done = match stream_type.as_str() {
             "decisions" => engine
                 .register_producer(
+                    space,
                     permguard_decisions::stream::descriptor(),
                     permguard_decisions::stream::Codec,
                 )
                 .and_then(|producer| producer.succeed_restored()),
             _ => engine
                 .register_producer(
+                    space,
                     permguard_events::stream::descriptor(),
                     permguard_events::stream::Codec,
                 )
@@ -852,6 +1447,764 @@ fn subdirs(path: &Path) -> Result<Vec<String>, Failure> {
     }
     names.sort();
     Ok(names)
+}
+
+/// The Host's lease a restore plan takes and its run holds: a holder of the restore's own, never
+/// an instance's, drawn at the plan and bound in it.
+#[cfg(feature = "shared-backend")]
+fn restore_holder() -> Result<String, Failure> {
+    use ring::rand::SecureRandom as _;
+
+    let mut drawn = [0_u8; 16];
+    ring::rand::SystemRandom::new()
+        .fill(&mut drawn)
+        .map_err(|_| Failure::internal("the system's random source refused"))?;
+    Ok(format!("restore/{}", hex(&drawn)))
+}
+
+/// What the plan of a restore of `postgresql-s3` stores for the run to read back:
+/// `<mode>\n<deployment>\n<the fence's holder>\n<previous boot id>\n<the plan's boot id>`, the
+/// last the start the plan's own open of the identity recorded, which the run finds when no
+/// instance started since.
+#[cfg(feature = "shared-backend")]
+fn shared_target(
+    mode: Mode,
+    deployment: &str,
+    holder: &str,
+    previous_boot_id: &[u8; 16],
+    planned_boot_id: &[u8; 16],
+) -> String {
+    format!(
+        "{}\n{deployment}\n{holder}\n{}\n{}",
+        mode.as_str(),
+        hex(previous_boot_id),
+        hex(planned_boot_id)
+    )
+}
+
+/// The scan of the shared state before a restore writes (`req1-iam-community.md` Restore and
+/// clone: the scan covers every space and its tenants): the registry, and every tenant a row of a
+/// space's tenant data is keyed by. Any finding refuses the restore.
+#[cfg(feature = "shared-backend")]
+fn shared_scan(backend: &SharedBackend, trace: &Trace) -> Result<(), Failure> {
+    let findings = permguard_s3::restore::layout_findings(&backend.connected)
+        .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
+    if !findings.is_empty() {
+        return Err(damaged("the shared state", "record", &findings));
+    }
+    trace.say("the registry and the tenants' rows scanned, no finding");
+    Ok(())
+}
+
+/// The recovery key the configuration resolves, checked against the one the manifest of the
+/// newest backup still prepared in the restored database binds (TS-5), as a volume's restore
+/// checks its own: a database restored outside a barrier is crash-consistent, bound to no key.
+#[cfg(feature = "shared-backend")]
+fn shared_key_bound(backend: &SharedBackend, trace: &Trace) -> Result<(), Failure> {
+    let snapshot =
+        permguard_s3::backup::snapshot_manifest(&backend.connected).map_err(|error| {
+            Failure::unavailable(format!("reading the snapshot's manifest: {error}"))
+        })?;
+    if snapshot.is_none() {
+        trace.say(
+            "no prepared backup in the database: a crash-consistent snapshot, bound to no recovery key",
+        );
+    }
+    key_bound(snapshot.as_ref(), &backend.config, trace)
+}
+
+/// The fence's refusal: the Host's lease held by another than this restore.
+#[cfg(feature = "shared-backend")]
+fn lease_held(backend: &SharedBackend) -> Failure {
+    Failure::usage(format!(
+        "the Host's lease on `{}` is held: an instance of the Host is running, or a restore was \
+         planned under another fence that has not expired; stop every instance of the Host and \
+         plan again once its lease is free",
+        backend.shared.backend
+    ))
+}
+
+/// `restore plan` on `postgresql-s3`: the Host's lease taken as the fence, refused while an
+/// instance holds it; the snapshot's last start read; the shared state scanned; the Host opened
+/// and its rings; the plan signed and recorded, binding the lease's generation and holder. The
+/// lease stays the restore's until the run, or until the plan expires.
+#[cfg(feature = "shared-backend")]
+fn plan_shared(
+    globals: &Globals,
+    server_config: Option<&Path>,
+    mode: Mode,
+    reason: String,
+    out: &Path,
+    trace: &Trace,
+) -> Result<(), Failure> {
+    use permguard_host::operations::plan::LIFETIME;
+
+    reason_checked(&reason)?;
+    let backend = SharedBackend::connect(server_config, trace)?;
+    no_clone_under_way(backend.shared.restore.as_ref())?;
+    // The fence first: the identity's open below records a start.
+    let holder = restore_holder()?;
+    let fence = permguard_s3::restore::Fence::take(&backend.connected, &holder, LIFETIME)
+        .map_err(|error| Failure::unavailable(format!("{error:#}")))?
+        .ok_or_else(|| lease_held(&backend))?;
+    let guard = fence.guard();
+    let planned = planned_shared(globals, backend, &fence, &holder, mode, reason, out, trace);
+    drop(guard);
+    if planned.is_err() {
+        // No plan binds the fence: the next instance takes the lease at once.
+        let _ = fence.release();
+    }
+    planned
+}
+
+#[cfg(feature = "shared-backend")]
+#[allow(clippy::too_many_arguments)]
+fn planned_shared(
+    globals: &Globals,
+    backend: SharedBackend,
+    fence: &permguard_s3::restore::Fence,
+    holder: &str,
+    mode: Mode,
+    reason: String,
+    out: &Path,
+    trace: &Trace,
+) -> Result<(), Failure> {
+    use permguard_host::api::plans::{Issue, sign_plan};
+    use permguard_host::operations::mutation::{Applied, Begin, Failure as Refused};
+    use permguard_host::operations::plan::{PlanSigner, RESTORE};
+
+    let now = permguard_core::time::unix_now();
+    let marked =
+        backend.shared.restore.load().map_err(|error| {
+            Failure::unavailable(format!("reading the restore marker: {error}"))
+        })?;
+    not_restored(marked, fence.generation(), mode, "plan again")?;
+    trace.say(format!(
+        "the Host's lease held as the fence, generation {}",
+        fence.generation()
+    ));
+    let previous = permguard_s3::restore::last_start(&backend.connected)
+        .map_err(|error| Failure::unavailable(format!("{error:#}")))?
+        .ok_or_else(|| {
+            Failure::usage(format!(
+                "the `{}` backend records no start: there is no Host to restore",
+                backend.shared.backend
+            ))
+        })?;
+    shared_scan(&backend, trace)?;
+    shared_key_bound(&backend, trace)?;
+    // The barrier the snapshot was taken in, held by no instance of the restored Host: lowered
+    // before the plan is recorded, which it would refuse.
+    permguard_s3::restore::lower_barrier(&backend.connected)
+        .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
+    let deployment = hex(&backend.shared.home);
+    let host = backend.open()?;
+    let spaces = host.spaces()?.iter().map(named).collect();
+    // Every ring through the configured custody, before anything is recorded.
+    let rings = host.rings(false)?;
+    let signer = rings
+        .iter()
+        .find(|ring| ring.id() == permguard_host::keys::ring::HOST_OPERATIONS);
+    let planner = planner();
+    let previous_boot_id = hex(&previous.boot_id);
+    let issued = sign_plan(
+        signer.map(|ring| ring.as_ref() as &dyn PlanSigner),
+        Issue {
+            kind: RESTORE,
+            internal: RESTORE,
+            stored_target: shared_target(
+                mode,
+                &deployment,
+                holder,
+                &previous.boot_id,
+                &host.identity.boot_id(),
+            ),
+            target: deployment.clone(),
+            revision: fence.generation(),
+            parameters: &[
+                ("mode", mode.as_str()),
+                ("previous_boot_id", previous_boot_id.as_str()),
+                ("reason", reason.as_str()),
+            ],
+            principal: &planner,
+        },
+        host.identity.host_id(),
+        false,
+        now,
+    )
+    .map_err(|refusal| {
+        Failure::unavailable(format!(
+            "{}: start the server once, which activates the ring's first key and records it",
+            refusal_text(&refusal)
+        ))
+    })?;
+    write_new(out, &issued.envelope)?;
+    let target = Some(format!("restore-plan:{}", mode.as_str()));
+    let recorded = host.mutations.run(
+        Begin {
+            domain: restore::DOMAIN,
+            operation: restore::PLAN,
+            action: restore::AUDIT_PLANNED,
+            initiator: Initiator::System(INITIATOR.to_owned()),
+            request: None,
+            target: target.clone(),
+        },
+        |applying| {
+            host.plans
+                .plan(applying, issued.plan.clone())
+                .map_err(|refusal| Refused::Refused(refusal_text(&refusal)))?;
+            Ok(Applied {
+                revision: fence.generation(),
+                target: target.clone(),
+                value: (),
+            })
+        },
+    );
+    if let Err(error) = recorded {
+        let _ = std::fs::remove_file(out);
+        return Err(Failure::unavailable(format!("recording the plan: {error}")));
+    }
+    trace.say(format!("plan receipt written to {}", out.display()));
+    render(
+        &RestorePlan {
+            mode: mode.as_str().to_owned(),
+            host_id: host.identity.host_id_text(),
+            volume_id: None,
+            deployment: Some(deployment),
+            generation: fence.generation(),
+            previous_boot_id,
+            files_checked: None,
+            spaces,
+            reason,
+            plan_id: issued.plan.plan_id.clone(),
+            plan_digest: issued.plan_digest,
+            expires: permguard_host::api::rfc3339(issued.expires),
+        },
+        globals.output,
+        trace,
+    )
+}
+
+/// `restore run` on `postgresql-s3`: the plan read back; the Host's lease taken again by the plan's
+/// holder at the plan's generation, refused when any other held it since; no start since the plan;
+/// the shared state scanned again; then the mode's transition, every write under the fence, the
+/// marker last but the plan's consumption, and the lease released.
+#[cfg(feature = "shared-backend")]
+fn run_shared(
+    globals: &Globals,
+    server_config: Option<&Path>,
+    mode: Mode,
+    confirm_file: Option<&Path>,
+    trace: &Trace,
+) -> Result<(), Failure> {
+    use permguard_host::operations::plan::{LIFETIME, RESTORE};
+
+    let now = permguard_core::time::unix_now();
+    let backend = SharedBackend::connect(server_config, trace)?;
+    let receipt = crate::confirm::read_bytes(
+        confirm_file,
+        "restore receipt",
+        permguard_host::operations::plan::MAX_ENVELOPE_BYTES,
+    )?;
+    // A `clone` run a crash stopped once its receipt was spent: completed by this run, of the same
+    // receipt, or nothing runs (D-1166). The Host's lease is taken again by the holder the plan
+    // bound while the plans store keeps the plan, so the stopped run's holding goes on; once the
+    // plan is forgotten, that holding has expired, and this run takes one of its own.
+    if let Some(spent) =
+        restore::under_way(backend.shared.restore.as_ref()).map_err(Failure::unavailable)?
+    {
+        resumable(&spent, mode, &receipt, spent.generation)?;
+        let holder = match backend
+            .shared
+            .plans
+            .find(&hex(&spent.plan_id))
+            .map_err(|error| Failure::unavailable(format!("reading the plans: {error}")))?
+        {
+            Some((plan, _)) => plan
+                .target
+                .split('\n')
+                .nth(2)
+                .map(ToOwned::to_owned)
+                .ok_or_else(|| Failure::usage("--confirm-file is not a restore's receipt"))?,
+            None => restore_holder()?,
+        };
+        let fence = permguard_s3::restore::Fence::take(&backend.connected, &holder, LIFETIME)
+            .map_err(|error| Failure::unavailable(format!("{error:#}")))?
+            .ok_or_else(|| lease_held(&backend))?;
+        let guard = fence.guard();
+        let ran = resumable(&spent, mode, &receipt, fence.generation()).and_then(|()| {
+            let resumed_after = spent.step.as_str().to_owned();
+            let deployment = hex(&backend.shared.home);
+            let cloned = resume_shared_clone(server_config, backend, &fence, spent, now, trace)?;
+            render(
+                &cloned.report(Some(deployment), fence.generation(), Some(resumed_after)),
+                globals.output,
+                trace,
+            )
+        });
+        drop(guard);
+        let released = fence.release();
+        ran?;
+        return released.map_err(|error| Failure::unavailable(format!("{error:#}")));
+    }
+    // The plan as the plan step stored it, read before anything is opened: it names the fence.
+    let host_id = permguard_host::identity::provisioned_in(
+        backend.shared.identity.as_ref(),
+        &backend.shared.home,
+    )
+    .map_err(|error| Failure::unavailable(format!("reading the identity: {error}")))?
+    .map(|provisioned| provisioned.host_id)
+    .ok_or_else(|| {
+        Failure::usage("the backend holds no Host identity: there is no Host to restore")
+    })?;
+    let planner = planner();
+    let plan = permguard_host::api::plans::held_plan(
+        &permguard_host::api::Replay::new(std::sync::Arc::clone(&backend.shared.plans)),
+        &planner,
+        &receipt,
+        host_id,
+        now,
+        &permguard_host::api::plans::Standing::offline(),
+    )
+    .map_err(|refusal| {
+        Failure::usage(format!(
+            "--confirm-file {}: {}",
+            confirm_file
+                .map(|path| path.display().to_string())
+                .unwrap_or_default(),
+            refusal_text(&refusal)
+        ))
+    })?;
+    let not_a_receipt = || Failure::usage("--confirm-file is not a restore's receipt");
+    if plan.kind != RESTORE || plan.operation != RESTORE {
+        return Err(not_a_receipt());
+    }
+    let mut bound = plan.target.split('\n');
+    let (Some(planned), Some(deployment), Some(holder), Some(previous), Some(plan_boot), None) = (
+        bound.next(),
+        bound.next(),
+        bound.next(),
+        bound.next(),
+        bound.next(),
+        bound.next(),
+    ) else {
+        return Err(not_a_receipt());
+    };
+    let (Some(previous_boot_id), Some(plan_boot_id)) = (unhex16(previous), unhex16(plan_boot))
+    else {
+        return Err(not_a_receipt());
+    };
+    if planned != mode.as_str() {
+        return Err(Failure::usage(format!(
+            "the plan restores in `{planned}` mode, not `{}`",
+            mode.as_str()
+        )));
+    }
+    if deployment != hex(&backend.shared.home) {
+        return Err(Failure::usage("the plan restores another deployment"));
+    }
+    // The fence the plan took, still the plan's holder's at the plan's generation: any other
+    // holding since, an instance's, raised the generation or holds the lease now.
+    let fence = permguard_s3::restore::Fence::take(&backend.connected, holder, LIFETIME)
+        .map_err(|error| Failure::unavailable(format!("{error:#}")))?
+        .ok_or_else(|| lease_held(&backend))?;
+    if fence.generation() != plan.revision {
+        let _ = fence.release();
+        return Err(Failure::usage(format!(
+            "the plan proved the fence under the lease generation {}, and the Host's lease was \
+             held since, now at {}: stop every instance and plan again",
+            plan.revision,
+            fence.generation()
+        )));
+    }
+    let guard = fence.guard();
+    let ran = ran_shared(
+        globals,
+        server_config,
+        backend,
+        &fence,
+        (&plan, &receipt),
+        mode,
+        (previous_boot_id, plan_boot_id),
+        now,
+        trace,
+    );
+    drop(guard);
+    // The run's end, done or refused: the next start takes the lease at once. A crash keeps it
+    // the restore's until it expires, so the run is done again under the same plan.
+    let released = fence.release();
+    ran?;
+    released.map_err(|error| Failure::unavailable(format!("{error:#}")))
+}
+
+#[cfg(feature = "shared-backend")]
+#[allow(clippy::too_many_arguments)]
+fn ran_shared(
+    globals: &Globals,
+    server_config: Option<&Path>,
+    backend: SharedBackend,
+    fence: &permguard_s3::restore::Fence,
+    (plan, receipt): (&permguard_host::api::replay::Plan, &[u8]),
+    mode: Mode,
+    (previous_boot_id, plan_boot_id): ([u8; 16], [u8; 16]),
+    now: u64,
+    trace: &Trace,
+) -> Result<(), Failure> {
+    let marked =
+        backend.shared.restore.load().map_err(|error| {
+            Failure::unavailable(format!("reading the restore marker: {error}"))
+        })?;
+    not_restored(marked, fence.generation(), mode, "plan again")?;
+    // No instance started since the plan: its start would have recorded another boot.
+    let found = permguard_s3::restore::last_start(&backend.connected)
+        .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
+    if found.map(|boot| boot.boot_id) != Some(plan_boot_id) {
+        return Err(Failure::usage(
+            "an instance of the Host started, or an offline command opened it, since the plan: \
+             stop every instance and plan again",
+        ));
+    }
+    shared_scan(&backend, trace)?;
+    // Again at the run: the configuration may have changed since the plan.
+    shared_key_bound(&backend, trace)?;
+    let deployment = hex(&backend.shared.home);
+    let host = backend.open()?;
+    // The run is not an incarnation: the plan's start stays the last, as a run again checks.
+    host.put_back_start()?;
+    // Every ring through the configured custody before anything changes.
+    let rings = host.rings(true)?;
+    let plan_id =
+        unhex16(&plan.plan_id).ok_or_else(|| Failure::internal("the plan's id is not 16 bytes"))?;
+    // A `clone` spends its plan before anything changes, as on a volume (D-1166).
+    if mode == Mode::Clone {
+        let spent = Spent {
+            plan_id,
+            receipt: Spent::digest(receipt),
+            generation: fence.generation(),
+            host_id: host.identity.host_id(),
+            previous_boot_id,
+            step: Step::Spent,
+            resumed: 0,
+            at: now,
+        };
+        shared_progressed(&host, fence, &spent, restore::AUDIT_SPENT)?;
+        permguard_host::api::plans::consume_plan(
+            host.mutations.as_ref(),
+            &host.plans,
+            &planner(),
+            plan,
+        )
+        .map_err(|error| Failure::unavailable(format!("consuming the plan: {error}")))?;
+        let (spent, retired) = shared_retire_spent(&host, fence, spent, trace)?;
+        drop((rings, host));
+        let mut cloned = finish_shared_clone(server_config, fence, spent, false, now, trace)?;
+        cloned.retired = Some(retired);
+        return render(
+            &cloned.report(Some(deployment), fence.generation(), None),
+            globals.output,
+            trace,
+        );
+    }
+    let spaces = host.spaces()?;
+    let awaiting = match mode {
+        Mode::Dr => {
+            let taken = permguard_s3::restore::security_seqs(&host.connected)
+                .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
+            restore::awaiting(&spaces, |space| taken.get(space).copied())
+        }
+        Mode::Forensic | Mode::Clone => Vec::new(),
+    };
+    let awaiting_reconcile = (mode == Mode::Dr).then(|| {
+        awaiting
+            .iter()
+            .filter_map(|space| {
+                let held = spaces.get(space.plane_id)?;
+                Some(format!(
+                    "{} after {}",
+                    named(held),
+                    space
+                        .last
+                        .map_or_else(|| "none".to_owned(), |last| last.to_string())
+                ))
+            })
+            .collect()
+    });
+    let marker = Marker {
+        mode,
+        at: now,
+        generation: fence.generation(),
+        previous_boot_id,
+        plan_id,
+        awaiting,
+        settled: Vec::new(),
+        plans: Vec::new(),
+    };
+    let store = fence.marker();
+    let record = || {
+        restore::record(
+            host.mutations.as_ref(),
+            store.as_ref(),
+            &marker,
+            Initiator::System(INITIATOR.to_owned()),
+        )
+        .map_err(|error| Failure::unavailable(format!("recording the restore: {error}")))
+    };
+    let planner = planner();
+    let consume = || {
+        permguard_host::api::plans::consume_plan(
+            host.mutations.as_ref(),
+            &host.plans,
+            &planner,
+            plan,
+        )
+        .map_err(|error| Failure::unavailable(format!("consuming the plan: {error}")))
+    };
+    // The token keys and the status lists before the marker, as on a volume; no producer run
+    // to roll over, the shared backend keeping none (E6).
+    let token_keys_revoked = match mode {
+        Mode::Dr => Some(revoke_token_keys(host.mutations.as_ref(), &rings)?),
+        Mode::Forensic | Mode::Clone => None,
+    };
+    let status_lists_retired = match mode {
+        Mode::Dr => Some(retire_shared_status_lists(&host, &spaces, now)?),
+        Mode::Forensic | Mode::Clone => None,
+    };
+    record()?;
+    consume()?;
+    render(
+        &RestoreReport {
+            mode: mode.as_str().to_owned(),
+            deployment: Some(deployment),
+            host_id: host.identity.host_id_text(),
+            generation: fence.generation(),
+            previous_boot_id: hex(&previous_boot_id),
+            plan_id: plan.plan_id.clone(),
+            reset: None,
+            streams: None,
+            token_keys_revoked,
+            status_lists_retired,
+            awaiting_reconcile,
+            spaces_retired: None,
+            resumed_after: None,
+        },
+        globals.output,
+        trace,
+    )
+}
+
+/// Records `spent` in the shared state as the run's operation, audited `action`, under `fence`.
+#[cfg(feature = "shared-backend")]
+fn shared_progressed(
+    host: &super::shared::OfflineHost,
+    fence: &permguard_s3::restore::Fence,
+    spent: &Spent,
+    action: &'static str,
+) -> Result<(), Failure> {
+    restore::progress(
+        host.mutations.as_ref(),
+        fence.marker().as_ref(),
+        spent,
+        action,
+        Initiator::System(INITIATOR.to_owned()),
+    )
+    .map_err(|error| Failure::unavailable(format!("recording the `clone` run: {error}")))
+}
+
+/// The first step of a `clone` run on `postgresql-s3` once its receipt is spent: every row keyed
+/// by a copied space and its objects retired under `fence`, then the step recorded. Answers the
+/// run advanced and the spaces the registry held.
+#[cfg(feature = "shared-backend")]
+fn shared_retire_spent(
+    host: &super::shared::OfflineHost,
+    fence: &permguard_s3::restore::Fence,
+    mut spent: Spent,
+    trace: &Trace,
+) -> Result<(Spent, Vec<String>), Failure> {
+    let spaces = host.spaces()?.iter().map(named).collect();
+    let removed = fence
+        .retire_copied_spaces(&host.connected)
+        .map_err(|error| {
+            Failure::unavailable(format!("retiring the snapshot's spaces: {error:#}"))
+        })?;
+    trace.say(format!("{removed} object(s) of the copied spaces removed"));
+    spent.step = Step::SpacesRetired;
+    shared_progressed(host, fence, &spent, restore::AUDIT_PROGRESSED)?;
+    Ok((spent, spaces))
+}
+
+/// `restore run` of the receipt a stopped `clone` run spent on `postgresql-s3` (D-1166), under the
+/// holding `fence` of this run: the steps after the one recorded, once each, recorded as a
+/// resumption.
+#[cfg(feature = "shared-backend")]
+fn resume_shared_clone(
+    server_config: Option<&Path>,
+    backend: SharedBackend,
+    fence: &permguard_s3::restore::Fence,
+    mut spent: Spent,
+    now: u64,
+    trace: &Trace,
+) -> Result<Cloned, Failure> {
+    trace.say(format!(
+        "resuming the `clone` run of plan {}, stopped after the step `{}`",
+        hex(&spent.plan_id),
+        spent.step.as_str()
+    ));
+    if spent.step != Step::Spent {
+        drop(backend);
+        return finish_shared_clone(server_config, fence, spent, true, now, trace);
+    }
+    // Nothing but the plan changed: the Host opens as the snapshot held it.
+    let host = backend.open()?;
+    host.put_back_start()?;
+    spent.resumed += 1;
+    shared_progressed(&host, fence, &spent, restore::AUDIT_RESUMED)?;
+    // The plan, spent before anything else unless the run stopped between the two.
+    if let Some((plan, false)) = host
+        .plans
+        .find(&hex(&spent.plan_id))
+        .map_err(|error| Failure::unavailable(format!("reading the plans: {error}")))?
+    {
+        permguard_host::api::plans::consume_plan(
+            host.mutations.as_ref(),
+            &host.plans,
+            &planner(),
+            &plan,
+        )
+        .map_err(|error| Failure::unavailable(format!("consuming the plan: {error}")))?;
+    }
+    let (spent, retired) = shared_retire_spent(&host, fence, spent, trace)?;
+    drop(host);
+    let mut cloned = finish_shared_clone(server_config, fence, spent, false, now, trace)?;
+    cloned.retired = Some(retired);
+    Ok(cloned)
+}
+
+/// The steps of a `clone` run on `postgresql-s3` once the snapshot's spaces are retired (D-1166),
+/// the Host opened again as the retirement left it: the identity reset, completed when a crash
+/// stopped it inside, then the marker. `resumption` records this run as one that resumed `spent`.
+#[cfg(feature = "shared-backend")]
+fn finish_shared_clone(
+    server_config: Option<&Path>,
+    fence: &permguard_s3::restore::Fence,
+    mut spent: Spent,
+    resumption: bool,
+    now: u64,
+    trace: &Trace,
+) -> Result<Cloned, Failure> {
+    let backend = SharedBackend::connect(server_config, trace)?;
+    let mut reset = backend
+        .complete_reset(now)?
+        .map(|(resumed, rings)| resumed_report(resumed, &rings));
+    if reset.is_some() {
+        trace.say("the identity reset the run stopped inside was completed");
+    }
+    let host = backend.open()?;
+    // The run is not an incarnation: the plan's start stays the last.
+    host.put_back_start()?;
+    let rings = host.rings(true)?;
+    if resumption {
+        spent.resumed += 1;
+        shared_progressed(&host, fence, &spent, restore::AUDIT_RESUMED)?;
+    }
+    let mut host_id = host.identity.host_id_text();
+    if spent.step < Step::IdentityReset {
+        if host.identity.host_id() == spent.host_id {
+            // The copied spaces are retired, and their memberships with them: none is left to
+            // settle.
+            let done = emergency(
+                &permguard_host::membership::Sides::new(Vec::new()),
+                host.mutations.as_ref(),
+                &host.identity,
+                &rings,
+                &host.audit,
+                now,
+                trace,
+            )?;
+            host_id = permguard_host::identity::record::uuid_text(&done.reset.host_id);
+            reset = Some(reset_report(&done, &rings));
+        } else if !host
+            .identity
+            .was_reset()
+            .map_err(|error| Failure::unavailable(format!("reading the identity: {error}")))?
+        {
+            return Err(Failure::unavailable(
+                "the Host identity is neither the one the receipt names nor one a reset made \
+                 from it: nothing was changed",
+            ));
+        }
+        spent.step = Step::IdentityReset;
+        shared_progressed(&host, fence, &spent, restore::AUDIT_PROGRESSED)?;
+    }
+    restore::record(
+        host.mutations.as_ref(),
+        fence.marker().as_ref(),
+        &Marker {
+            mode: Mode::Clone,
+            at: now,
+            generation: fence.generation(),
+            previous_boot_id: spent.previous_boot_id,
+            plan_id: spent.plan_id,
+            awaiting: Vec::new(),
+            settled: Vec::new(),
+            plans: Vec::new(),
+        },
+        Initiator::System(INITIATOR.to_owned()),
+    )
+    .map_err(|error| Failure::unavailable(format!("recording the restore: {error}")))?;
+    Ok(Cloned {
+        spent,
+        host_id,
+        reset,
+        retired: None,
+    })
+}
+
+/// Retires every status list of each Authority Plane `spaces` holds, on `postgresql-s3`, in a
+/// `dr` restore (D-512): its lists' rows go, and their tokens with them. Answers how many.
+#[cfg(feature = "shared-backend")]
+fn retire_shared_status_lists(
+    host: &super::shared::OfflineHost,
+    spaces: &permguard_host::spaces::Spaces,
+    now: u64,
+) -> Result<u64, Failure> {
+    let authority: Vec<_> = spaces
+        .iter()
+        .filter(|space| space.kind() == permguard_core::identifier::Kind::AuthorityPlane)
+        .collect();
+    if authority.is_empty() {
+        return Ok(0);
+    }
+    let stores = host
+        .shared
+        .handle::<permguard_authority_plane::plane::AuthorityStores>()
+        .ok_or_else(|| Failure::internal("the shared backend keeps no Authority Plane's stores"))?;
+    let mut retired = 0;
+    for space in authority {
+        let opened = (stores.space)(space.plane_id())
+            .map_err(|error| Failure::unavailable(format!("the status lists: {error}")))?;
+        retired += opened
+            .tokens
+            .retire_every_list(INITIATOR, now)
+            .map_err(|error| Failure::unavailable(format!("the status lists: {error}")))?
+            as u64;
+    }
+    Ok(retired)
+}
+
+/// What `restore reconcile` does of a space it cannot prove complete: `approve` a plan, or
+/// `--accept-risk` with `--operator` (D-890).
+fn reconcile_settling(
+    config: &permguard_core::Config,
+    approve: Option<crate::args::ReconcileAction>,
+    accept_risk: Option<String>,
+    operator: Option<String>,
+) -> Result<Option<super::reconcile::Settling>, Failure> {
+    match approve {
+        Some(crate::args::ReconcileAction::Approve { plan, operator }) => {
+            super::reconcile::approving(&plan, operator).map(Some)
+        }
+        None => super::reconcile::settling(config, accept_risk, operator),
+    }
 }
 
 #[cfg(test)]

@@ -548,7 +548,8 @@ mod tests {
                 ring: "data.attest".to_owned(),
                 task: None,
                 resources: vec![ResourceState {
-                    resource: "plane/data/zone/z/ledger/l".to_owned(),
+                    resource: "plane/data/tenant/application/profile/native/zone/z/ledger/l"
+                        .to_owned(),
                     state: "open".to_owned(),
                 }],
             }])
@@ -648,7 +649,7 @@ mod tests {
     /// not serve is `stream_unknown`.
     #[tokio::test]
     async fn the_stream_reads_authorize_first_and_say_what_they_lack() {
-        let ledger = "plane/data/zone/z/ledger/l";
+        let ledger = "plane/data/tenant/application/profile/native/zone/z/ledger/l";
         let bare = with_reader(facade("streams-bare")).await;
         let refused = bare
             .stream_frontier(&reader(), "data", "decisions", &query(ledger))
@@ -662,9 +663,9 @@ mod tests {
         // BUG-0297: a served stream that holds no such ledger, ids swapped or naming nothing,
         // answers `ledger_not_held`, never an empty read of a ledger that seems held.
         for missing in [
-            "plane/data/zone/l/ledger/z",
-            "plane/data/zone/z/ledger/nothing",
-            "plane/data/zone/nosuch/ledger/zone",
+            "plane/data/tenant/application/profile/native/zone/l/ledger/z",
+            "plane/data/tenant/application/profile/native/zone/z/ledger/nothing",
+            "plane/data/tenant/application/profile/native/zone/nosuch/ledger/zone",
         ] {
             let refusal = api
                 .stream_anchors(&reader(), "data", "decisions", &query(missing))
@@ -758,7 +759,7 @@ mod tests {
     /// asked.
     #[tokio::test]
     async fn a_records_read_is_bounded_and_names_a_whole_run() {
-        let ledger = "plane/data/zone/z/ledger/l";
+        let ledger = "plane/data/tenant/application/profile/native/zone/z/ledger/l";
         let asked = Arc::new(Asked::default());
         let api = with_reader(facade("streams-records"))
             .await

@@ -20,6 +20,7 @@ pub mod files;
 #[cfg(any(test, feature = "test-support"))]
 pub mod suite;
 
+use permguard_core::identifier::Tenant;
 use std::sync::Arc;
 
 use permguard_host::operations::journal::OperationId;
@@ -63,16 +64,16 @@ pub const REFS_DOMAIN: &str = "ledger.refs";
 pub const REF_UPDATE: &str = "ledger.ref.update";
 
 /// The refs of every ledger, as the mutation transaction's domain: an operation shows when the
-/// ref its intent targets, `<zone>/<ledger>/<ref>`, was written by it.
+/// ref its intent targets, `<tenant>/<zone>/<ledger>/<ref>`, was written by it.
 #[derive(Clone)]
 pub struct RefDomain {
     pub ledgers: Arc<dyn Ledgers>,
 }
 
 impl RefDomain {
-    /// The intent's target of an update of `name` in the ledger `zone`/`ledger`.
-    pub fn target(zone: &str, ledger: &str, name: &str) -> String {
-        format!("{zone}/{ledger}/{name}")
+    /// The intent's target of an update of `name` in the ledger `zone`/`ledger` of `tenant`.
+    pub fn target(tenant: Tenant, zone: &str, ledger: &str, name: &str) -> String {
+        format!("{tenant}/{zone}/{ledger}/{name}")
     }
 }
 
@@ -86,13 +87,14 @@ impl Domain for RefDomain {
         operation_id: &OperationId,
         target: Option<&str>,
     ) -> std::result::Result<Option<Observed>, String> {
-        let Some((zone, ledger, name)) =
-            target
-                .and_then(|target| target.split_once('/'))
-                .and_then(|(zone, rest)| {
-                    rest.split_once('/')
-                        .map(|(ledger, name)| (zone, ledger, name))
-                })
+        let Some((tenant, zone, ledger, name)) = target
+            .and_then(|target| target.split_once('/'))
+            .and_then(|(tenant, rest)| Some((Tenant::parse(tenant)?, rest)))
+            .and_then(|(tenant, rest)| {
+                let (zone, rest) = rest.split_once('/')?;
+                let (ledger, name) = rest.split_once('/')?;
+                Some((tenant, zone, ledger, name))
+            })
         else {
             return Ok(None);
         };
@@ -103,7 +105,7 @@ impl Domain for RefDomain {
         {
             return Ok(None);
         }
-        let store = self.ledgers.ledger(zone, ledger);
+        let store = self.ledgers.ledger(tenant, zone, ledger);
         // A ref that does not read is not a ref that was never written: the first stops the
         // recovery, the second fails the operation.
         let Some(written) = store
@@ -147,6 +149,9 @@ pub enum StoreError {
     Unavailable { detail: String },
     /// The filesystem failed.
     Backend { detail: String },
+    /// The tenant's fence, read where the ref update commits, does not serve it: nothing was
+    /// written (`req1-iam-community.md`, Tenants).
+    Fenced(permguard_core::fence::Fenced),
 }
 
 impl std::fmt::Display for StoreError {
@@ -162,6 +167,11 @@ impl std::fmt::Display for StoreError {
             ),
             StoreError::Unavailable { detail } => write!(f, "the store does not answer: {detail}"),
             StoreError::Backend { detail } => write!(f, "the object store failed: {detail}"),
+            StoreError::Fenced(fenced) => write!(
+                f,
+                "the tenant `{}` is fenced `{}`: the ref update is not served",
+                fenced.tenant, fenced.state
+            ),
         }
     }
 }
@@ -372,6 +382,11 @@ pub fn copy_objects(from: &dyn LedgerStore, to: &dyn LedgerStore) -> Result<usiz
 /// life of the process, so that everything that reads and writes a ledger does it through the
 /// same one: a push, a collection, an export and a recovery meet in its holds.
 pub trait Ledgers: Send + Sync {
-    /// The store of the ledger `ledger` of the zone `zone`, both catalog ids.
-    fn ledger(&self, zone: &str, ledger: &str) -> Arc<dyn LedgerStore>;
+    /// The store of the ledger `ledger` of `tenant`'s zone `zone`, both catalog ids.
+    fn ledger(&self, tenant: Tenant, zone: &str, ledger: &str) -> Arc<dyn LedgerStore>;
+
+    /// Removes everything the ledgers of `tenant`'s zone `zone` hold, a zone its catalog deleted,
+    /// as its tenant's deletion does (`req1-iam-community.md`, Tenants on the volume, step 6);
+    /// answers whether anything was held.
+    fn remove_zone(&self, tenant: Tenant, zone: &str) -> Result<bool>;
 }

@@ -9,13 +9,17 @@ use std::str::FromStr as _;
 use permguard_core::ErrorClass;
 use permguard_core::authz;
 use permguard_core::catalog::Selector;
+use permguard_core::identifier::{Identifier, Prefix, Reference, Tenant};
 use permguard_objects::Digest;
 use permguard_objects::manifest::HistoryScope;
 use permguard_objects::semver::{Constraint, Version};
 use permguard_stream::name::StreamPosition;
 
 // Every short text token a request can carry: a digest, a version or a range, a history scope,
-// a stream position, a zone or ledger selector, and the error class an answer names.
+// a stream position, a zone or ledger selector, a resource, a selector or a scope of the rights
+// table, a workload identifier, a prefix or a reference, a tenant, a fence's state and an exclusion's
+// barrier, a rights key, an authority's
+// state, and the error class an answer names.
 fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else {
         return;
@@ -28,5 +32,15 @@ fuzz_target!(|data: &[u8]| {
     let _ = Selector::parse(text);
     let _ = authz::Resource::parse(text);
     let _ = authz::Selector::parse(text);
+    let _ = authz::Scope::parse(text);
+    let _ = Identifier::parse(text);
+    let _ = Prefix::parse(text);
+    let _ = Reference::parse(text);
+    let _ = Tenant::parse(text);
+    let _ = permguard_core::fence::FenceState::parse(text);
+    let _ = permguard_core::fence::Barrier::parse(text);
+    let _ = permguard_authority_plane::key::Key::parse(text);
+    let _ = permguard_authority_plane::authorities::State::parse(text);
+    let _ = permguard_authority_plane::authorities::Profile::parse(text);
     let _ = ErrorClass::from_str(text);
 });

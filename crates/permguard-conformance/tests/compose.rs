@@ -11,6 +11,7 @@
 //! | portability   | no fixed host port, no loopback alias, no host network, no Linux-only interface setup       |
 //! | reuse         | the Data Planes of a profile share one static file and each keeps its own volume            |
 //! | identity      | each Host serves under its own service name, the name its certificate is issued to          |
+//! | order         | the lab's authority, then the Platform, Authority, Audit and Inventory Planes, then the Hosts |
 //! | tokens        | no enrollment token in the examples, the chart or the lab's files                           |
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
@@ -113,6 +114,14 @@ fn every_profile_the_blueprint_names_runs_its_hosts_and_the_lab_authority() {
             &["control-plane", "temporal-a", "temporal-b"],
         ),
     ];
+    // The partition's Planes, each on its Host, in every profile but the all-in-one, which runs
+    // them in its one process (`req1-iam-community.md` Platform Plane).
+    let shared = [
+        "platform-plane",
+        "authority-plane",
+        "audit-plane",
+        "inventory-plane",
+    ];
     let hosts = hosts(&all);
     for (profile, members) in expected {
         let started = in_profile(&all, profile);
@@ -121,9 +130,12 @@ fn every_profile_the_blueprint_names_runs_its_hosts_and_the_lab_authority() {
             .filter(|name| hosts.contains_key(*name))
             .cloned()
             .collect();
-        let members: BTreeSet<String> = members.iter().map(|m| (*m).to_owned()).collect();
+        let mut members: BTreeSet<String> = members.iter().map(|m| (*m).to_owned()).collect();
+        if profile != "all-in-one" {
+            members.extend(shared.iter().map(|plane| (*plane).to_owned()));
+        }
         assert_eq!(served, members, "{profile}: the Hosts it starts");
-        for job in ["lab-pki", "lab-catalog"] {
+        for job in ["lab-ca", "lab-rights", "lab-catalog"] {
             assert!(started.contains(job), "{profile}: {job}");
         }
         assert_eq!(
@@ -153,17 +165,31 @@ fn no_profile_depends_on_a_fixed_host_port_a_loopback_alias_or_the_host_network(
                     "{name}: {port}"
                 );
             }
-            for key in [
-                "network_mode",
-                "extra_hosts",
-                "cap_add",
-                "sysctls",
-                "networks",
-            ] {
+            for key in ["network_mode", "extra_hosts", "cap_add", "sysctls"] {
                 assert!(
                     service.get(key).is_none(),
                     "{name}: `{key}` in a lab profile"
                 );
+            }
+            // Only names on the lab's own network: the all-in-one answers to each Plane's DNS
+            // name, as the Platform Plane publishes it, and nothing else.
+            if let Some(networks) = service.get("networks") {
+                let networks = networks.as_mapping().expect("networks by name");
+                assert_eq!(networks.len(), 1, "{name}: one network, the lab's");
+                let default = &networks.get("default").expect("the lab's network");
+                let keys: Vec<&str> = default
+                    .as_mapping()
+                    .expect("its settings")
+                    .keys()
+                    .map(|key| key.as_str().expect("a key"))
+                    .collect();
+                assert_eq!(keys, ["aliases"], "{name}: names only");
+                for alias in strings(&default["aliases"]) {
+                    assert!(
+                        alias.parse::<std::net::IpAddr>().is_err() && !alias.contains('.'),
+                        "{name}: `{alias}` is a service name, not an address"
+                    );
+                }
             }
         }
     }
@@ -253,16 +279,23 @@ fn a_host_only_reads_the_lab_authority_and_the_coordinator_keeps_no_producer_key
             "{name} may write the authority"
         );
     }
-    // The coordinator verifies what members ship under the rings their memberships pinned: no
-    // store that would need a producer key file, and no key file named.
+    // The coordinator verifies what members ship under the keys their spaces registered: its
+    // decision reads name nothing but that they are served, no store and no producer key file,
+    // and it keeps no event store of its own.
     let config: serde_norway::Value = serde_norway::from_str(
         &std::fs::read_to_string(root().join("lab/compose/control-plane.yml")).expect("the file"),
     )
     .expect("YAML");
     let plane = &config["controlPlane"];
-    for key in ["decisions", "events"] {
-        assert!(plane.get(key).is_none(), "controlPlane.{key}");
-    }
+    let decisions: Vec<&str> = plane["decisions"]
+        .as_mapping()
+        .map(|section| section.keys().filter_map(|key| key.as_str()).collect())
+        .unwrap_or_default();
+    assert!(
+        decisions.iter().all(|key| *key == "enabled"),
+        "controlPlane.decisions: {decisions:?}"
+    );
+    assert!(plane.get("events").is_none(), "controlPlane.events");
     for file in lab_files() {
         let text = std::fs::read_to_string(&file).expect("a lab file");
         assert!(!text.contains("producer_keys"), "{}", file.display());
@@ -275,25 +308,80 @@ fn each_host_serves_under_its_own_service_name() {
     let all = services(&compose());
     let script =
         std::fs::read_to_string(root().join("lab/compose/permguard-lab.sh")).expect("the script");
-    // The script's `hosts=(…)`: every name its authority issues a certificate to.
-    let start = script.find("\nhosts=(").expect("the script's hosts") + "\nhosts=(".len();
-    let end = start + script[start..].find(')').expect("the list's end");
-    let issued: BTreeSet<&str> = script[start..end].split_whitespace().collect();
+    // The script's `spaces_of`: the Planes each Host runs, whose certificates it asks the lab's
+    // authority for, every other Host a Data Plane named by its service.
+    let start = script
+        .find("\nspaces_of() {")
+        .expect("the script's spaces_of");
+    let end = start + script[start..].find("\n}\n").expect("its end");
+    let named = &script[start..end];
     for (name, service) in hosts(&all) {
         assert_eq!(
             service["environment"]["LAB_HOST"].as_str(),
             Some(name.as_str()),
-            "{name}: the name its certificate is issued to"
+            "{name}: the name its certificates are issued to"
         );
-        // The lab's authority issues it a certificate.
         assert!(
-            issued.contains(name.as_str()),
-            "{name}: the lab's authority issues it no certificate"
+            named.contains(&format!("\n    {name})"))
+                || strings(&service["command"])[1] == "permguard-data-plane",
+            "{name}: the lab's authority issues its Planes no certificate"
         );
         assert!(
             service["healthcheck"]["test"].as_sequence().is_some(),
             "{name}: no health check for its dependents to wait on"
         );
+    }
+}
+
+/// `req1-iam-community.md` CL Elsewhere (Lab), Platform Plane (Starts alone): the lab's authority
+/// first, then the Platform Plane, the Authority Plane and the rights every Host enrolls under, the
+/// Audit and Inventory Planes, and the Control Plane's Host after them, each waiting on the one
+/// before it; the Data Planes after the catalog, which gives their own rights.
+#[test]
+fn the_partitions_planes_start_in_order_the_platform_plane_first() {
+    let all = services(&compose());
+    let waits = |service: &str| -> BTreeSet<String> {
+        all[service]["depends_on"]
+            .as_mapping()
+            .unwrap_or_else(|| panic!("{service} waits on nothing"))
+            .iter()
+            .map(|(name, _)| name.as_str().expect("a name").to_owned())
+            .collect()
+    };
+    let order: [(&str, &[&str]); 5] = [
+        ("platform-plane", &["lab-ca"]),
+        ("authority-plane", &["lab-ca", "platform-plane"]),
+        ("audit-plane", &["lab-ca", "authority-plane", "lab-rights"]),
+        (
+            "inventory-plane",
+            &["lab-ca", "authority-plane", "lab-rights"],
+        ),
+        (
+            "control-plane",
+            &["lab-ca", "audit-plane", "inventory-plane"],
+        ),
+    ];
+    for (service, before) in order {
+        let before: BTreeSet<String> = before.iter().map(|name| (*name).to_owned()).collect();
+        assert_eq!(waits(service), before, "{service}");
+        for name in &before {
+            // The rights are given once, by a job; every Plane before it is waited on serving.
+            let condition = if name == "lab-rights" {
+                "service_completed_successfully"
+            } else {
+                "service_healthy"
+            };
+            assert_eq!(
+                all[service]["depends_on"][name.as_str()]["condition"].as_str(),
+                Some(condition),
+                "{service} waits on {name}"
+            );
+        }
+    }
+    for (name, service) in hosts(&all) {
+        if strings(&service["command"])[1] == "permguard-data-plane" {
+            assert!(waits(&name).contains("lab-catalog"), "{name}");
+        }
     }
 }
 

@@ -7,8 +7,11 @@ use permguard_core::encoding::hex;
 use std::sync::Arc;
 
 use super::*;
-use crate::api::testing::{Recording, actor, admin, facade_with, reopen_with, scratch};
-use crate::keys::ring::{CONTROL_ATTEST, DATA_ATTEST};
+use crate::api::testing::{
+    CONTROL_PLANE, DATA_PLANE, Recording, actor, admin, admin_toward, facade_with, reopen_with,
+    scratch,
+};
+use crate::keys::ring::testing::{CONTROL_ATTEST, DATA_ATTEST};
 
 fn code(refusal: &Refusal) -> &str {
     refusal.error().expect("a domain refusal").code()
@@ -19,7 +22,7 @@ fn the_ring_is_public_with_its_epoch_digest_and_binding_and_the_list_is_gated() 
     let api = facade_with("keys", vec![DATA_ATTEST]);
     let view = api.ring(DATA_ATTEST).expect("public");
     assert_eq!(view.keys.len(), 1);
-    assert!(view.keys[0].kid.starts_with("data.attest:"));
+    assert!(view.keys[0].kid.starts_with(&format!("{DATA_ATTEST}:")));
     assert_eq!(view.epoch, Some(1));
     assert_eq!(view.cache_max_age, 300);
     assert_eq!(view.digest.len(), 64);
@@ -49,12 +52,12 @@ fn the_ring_is_public_with_its_epoch_digest_and_binding_and_the_list_is_gated() 
     // `keys.read` is public on the test facade too: the list admits anonymous, and never widens
     // a token without it.
     assert!(api.rings(&Actor::Anonymous).is_ok());
-    assert!(api.rings(&actor("sa:other")).is_err());
+    assert!(api.rings(&actor("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/other")).is_err());
 }
 
 fn rotate(request_id: &str, expected_epoch: u64) -> RotateRing {
     RotateRing {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         expected_epoch,
     }
 }
@@ -67,7 +70,7 @@ async fn a_rotation_needs_keys_admin_states_its_epoch_and_is_replayed() {
     std::mem::forget(volume);
     let refused = api
         .rotate_ring(
-            &actor("spiffe://acme/nobody"),
+            &crate::api::testing::toward_ring(&actor("spiffe://acme/nobody"), CONTROL_ATTEST),
             CONTROL_ATTEST,
             rotate("r1", 1),
         )
@@ -80,24 +83,40 @@ async fn a_rotation_needs_keys_admin_states_its_epoch_and_is_replayed() {
         .expect_err("the identity rotates elsewhere");
     assert_eq!(code(&refused), codes::host::RING_NOT_MUTABLE);
     let stale = api
-        .rotate_ring(&admin(), CONTROL_ATTEST, rotate("r0", 5))
+        .rotate_ring(
+            &admin_toward(CONTROL_PLANE),
+            CONTROL_ATTEST,
+            rotate("r0", 5),
+        )
         .await
         .expect_err("a stale epoch");
     assert!(matches!(stale, Refusal::Conflict { revision: 1, .. }));
 
     let rotated = api
-        .rotate_ring(&admin(), CONTROL_ATTEST, rotate("r1", 1))
+        .rotate_ring(
+            &admin_toward(CONTROL_PLANE),
+            CONTROL_ATTEST,
+            rotate("r1", 1),
+        )
         .await
         .expect("rotated");
     assert_eq!(rotated.receipt.revision, 2);
-    assert!(rotated.kid.starts_with("control.attest:"));
+    assert!(rotated.kid.starts_with(&format!("{CONTROL_ATTEST}:")));
     let again = api
-        .rotate_ring(&admin(), CONTROL_ATTEST, rotate("r1", 1))
+        .rotate_ring(
+            &admin_toward(CONTROL_PLANE),
+            CONTROL_ATTEST,
+            rotate("r1", 1),
+        )
         .await
         .expect("replayed");
     assert_eq!(again, rotated, "the stored answer, not a second rotation");
     let pending = api
-        .rotate_ring(&admin(), CONTROL_ATTEST, rotate("r2", 2))
+        .rotate_ring(
+            &admin_toward(CONTROL_PLANE),
+            CONTROL_ATTEST,
+            rotate("r2", 2),
+        )
         .await
         .expect_err("a successor waits");
     assert_eq!(code(&pending), codes::host::KEY_ROTATION_PENDING);
@@ -116,15 +135,82 @@ async fn a_rotation_needs_keys_admin_states_its_epoch_and_is_replayed() {
     assert_eq!(
         phases,
         vec![
-            (Some("control.attest:epoch:2".to_owned()), Some("intent")),
-            (Some("control.attest:epoch:2".to_owned()), Some("applied")),
+            (Some(format!("{CONTROL_ATTEST}:epoch:2")), Some("intent")),
+            (Some(format!("{CONTROL_ATTEST}:epoch:2")), Some("applied")),
         ]
+    );
+}
+
+/// SEC-041: a repeat is authorized again before its first answer is returned. A caller whose
+/// grant is gone is refused, never handed what it was answered under the grant; another caller
+/// under the same key is a request of its own, never the first caller's answer.
+#[tokio::test]
+async fn sec_041_a_repeat_is_authorized_again_before_its_first_answer() {
+    use crate::api::testing::bearer;
+    let (api, _, volume) = reopen_with(
+        &scratch("keys-sec-041"),
+        vec![CONTROL_ATTEST],
+        Arc::new(Recording::default()),
+    );
+    std::mem::forget(volume);
+    let admin_of = |name: &str| {
+        bearer(
+            name,
+            vec![permguard_core::authz::AuthorizationDetail {
+                actions: [permguard_core::authz::operations::KEYS_ADMIN.to_owned()].into(),
+                selector: permguard_core::authz::Selector::under(
+                    permguard_core::authz::Resource::host(),
+                ),
+            }],
+        )
+    };
+    let rotated = api
+        .rotate_ring(
+            &crate::api::testing::toward_ring(&admin_of("keeper"), CONTROL_ATTEST),
+            CONTROL_ATTEST,
+            rotate("k-1", 1),
+        )
+        .await
+        .expect("rotated");
+    assert_eq!(
+        api.rotate_ring(
+            &crate::api::testing::toward_ring(&admin_of("keeper"), CONTROL_ATTEST),
+            CONTROL_ATTEST,
+            rotate("k-1", 1)
+        )
+        .await
+        .expect("replayed under the grant"),
+        rotated
+    );
+    // The grant gone: the repeat is refused before its stored answer is read.
+    let refused = api
+        .rotate_ring(
+            &bearer("keeper", Vec::new()),
+            CONTROL_ATTEST,
+            rotate("k-1", 1),
+        )
+        .await
+        .expect_err("authorized again first");
+    assert!(matches!(refused, Refusal::Denied(_)), "{refused:?}");
+    // Another caller, the same key and body: its own request, which the epoch the first one
+    // moved refuses, never the first caller's answer.
+    let other = api
+        .rotate_ring(
+            &crate::api::testing::toward_ring(&admin_of("other"), CONTROL_ATTEST),
+            CONTROL_ATTEST,
+            rotate("k-1", 1),
+        )
+        .await
+        .expect_err("a request of its own");
+    assert!(
+        matches!(other, Refusal::Conflict { revision: 2, .. }),
+        "{other:?}"
     );
 }
 
 fn plan(request_id: &str, kid: &str, reason: &str) -> PlanKeyRevoke {
     PlanKeyRevoke {
-        request_id: request_id.to_owned(),
+        idempotency: permguard_core::idempotency::Idempotency::keyed(request_id.to_owned()),
         kid: kid.to_owned(),
         reason: reason.to_owned(),
         compromised_at: Some("2026-10-08T10:00:00Z".to_owned()),
@@ -156,19 +242,23 @@ async fn a_revocation_is_planned_then_run_and_the_key_leaves_the_set() {
         ),
     ] {
         let refused = api
-            .plan_key_revoke(&admin(), DATA_ATTEST, bad)
+            .plan_key_revoke(&admin_toward(DATA_PLANE), DATA_ATTEST, bad)
             .await
             .expect_err(name);
         assert_eq!(code(&refused), codes::common::INVALID_ARGUMENT, "{name}");
     }
     let unknown = api
-        .plan_key_revoke(&admin(), DATA_ATTEST, plan("p1", "data.attest:nope", "x"))
+        .plan_key_revoke(
+            &admin_toward(DATA_PLANE),
+            DATA_ATTEST,
+            plan("p1", &format!("{DATA_ATTEST}:nope"), "x"),
+        )
         .await
         .expect_err("no such key");
     assert_eq!(code(&unknown), codes::host::KEY_UNKNOWN);
     assert!(matches!(
         api.plan_key_revoke(
-            &actor("spiffe://acme/nobody"),
+            &crate::api::testing::toward_ring(&actor("spiffe://acme/nobody"), DATA_ATTEST),
             DATA_ATTEST,
             plan("p1", &kid, "x")
         )
@@ -177,16 +267,20 @@ async fn a_revocation_is_planned_then_run_and_the_key_leaves_the_set() {
     ));
 
     let planned = api
-        .plan_key_revoke(&admin(), DATA_ATTEST, plan("p2", &kid, "key-compromise"))
+        .plan_key_revoke(
+            &admin_toward(DATA_PLANE),
+            DATA_ATTEST,
+            plan("p2", &kid, "key-compromise"),
+        )
         .await
         .expect("planned");
     assert_eq!(planned.revision, 1);
     let mismatch = api
         .run_key_revoke(
-            &admin(),
+            &admin_toward(DATA_PLANE),
             DATA_ATTEST,
             RunKeyRevoke {
-                request_id: "x1".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("x1".to_owned()),
                 receipt: crate::api::testing::tampered(&planned.receipt),
             },
         )
@@ -195,10 +289,10 @@ async fn a_revocation_is_planned_then_run_and_the_key_leaves_the_set() {
     assert_eq!(code(&mismatch), codes::host::PLAN_DIGEST_MISMATCH);
     let elsewhere = api
         .run_key_revoke(
-            &admin(),
+            &admin_toward(CONTROL_PLANE),
             CONTROL_ATTEST,
             RunKeyRevoke {
-                request_id: "x2".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("x2".to_owned()),
                 receipt: planned.receipt.clone(),
             },
         )
@@ -206,20 +300,12 @@ async fn a_revocation_is_planned_then_run_and_the_key_leaves_the_set() {
         .expect_err("a ring this process does not compose");
     assert_eq!(code(&elsewhere), codes::host::RING_UNKNOWN);
 
-    let moved = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counting = Arc::clone(&moved);
-    api.on_rings_moved(Arc::new(move || {
-        counting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    }))
-    .expect("the hook");
-    let woken = || moved.load(std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(woken(), 0, "nothing moved yet");
     let revoked = api
         .run_key_revoke(
-            &admin(),
+            &admin_toward(DATA_PLANE),
             DATA_ATTEST,
             RunKeyRevoke {
-                request_id: "x3".to_owned(),
+                idempotency: permguard_core::idempotency::Idempotency::keyed("x3".to_owned()),
                 receipt: planned.receipt.clone(),
             },
         )
@@ -232,7 +318,7 @@ async fn a_revocation_is_planned_then_run_and_the_key_leaves_the_set() {
     assert_eq!(view.epoch, Some(3));
     // BUG-0439: out of the published set, the revoked key is still in its operator's view.
     let states = api
-        .ring_key_states(&admin(), DATA_ATTEST)
+        .ring_key_states(&admin_toward(DATA_PLANE), DATA_ATTEST)
         .expect("the states");
     let revoked_key = states
         .keys
@@ -251,12 +337,11 @@ async fn a_revocation_is_planned_then_run_and_the_key_leaves_the_set() {
         [view.keys[0].kid.as_str()]
     );
     // The receipt names the epoch the ring is left at, the one a following mutation names
-    // (BUG-0091), and the re-pin pass is woken (BUG-0223).
+    // (BUG-0091).
     assert_eq!(revoked.receipt.revision, 3);
-    assert_eq!(woken(), 1, "the re-pin pass is woken by the revocation");
     let rotated = api
         .rotate_ring(
-            &admin(),
+            &admin_toward(DATA_PLANE),
             DATA_ATTEST,
             rotate("x4", revoked.receipt.revision),
         )
@@ -265,7 +350,11 @@ async fn a_revocation_is_planned_then_run_and_the_key_leaves_the_set() {
     assert_eq!(rotated.receipt.revision, 4);
 
     let terminal = api
-        .plan_key_revoke(&admin(), DATA_ATTEST, plan("p3", &kid, "again"))
+        .plan_key_revoke(
+            &admin_toward(DATA_PLANE),
+            DATA_ATTEST,
+            plan("p3", &kid, "again"),
+        )
         .await
         .expect_err("revoked already");
     assert_eq!(code(&terminal), codes::host::KEY_REVOKED);
@@ -275,7 +364,7 @@ async fn a_revocation_is_planned_then_run_and_the_key_leaves_the_set() {
 fn a_revocation_target_reads_back_as_planned() {
     let held = Revocation {
         ring: DATA_ATTEST.to_owned(),
-        kid: "data.attest:k".to_owned(),
+        kid: format!("{DATA_ATTEST}:k"),
         reason: "key-compromise".to_owned(),
         compromised_at: Some(7),
     };
@@ -368,17 +457,17 @@ async fn the_bundle_pages_keep_one_signed_frontier_and_verify_offline() {
     let revoked_kid = api.ring(DATA_ATTEST).expect("public").keys[0].kid.clone();
     let planned = api
         .plan_key_revoke(
-            &admin(),
+            &admin_toward(DATA_PLANE),
             DATA_ATTEST,
             plan("bp", &revoked_kid, "compromise"),
         )
         .await
         .expect("planned");
     api.run_key_revoke(
-        &admin(),
+        &admin_toward(DATA_PLANE),
         DATA_ATTEST,
         RunKeyRevoke {
-            request_id: "br".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("br".to_owned()),
             receipt: planned.receipt,
         },
     )
@@ -471,7 +560,7 @@ async fn a_frontier_is_the_hosts_signed_manifest_and_a_superseded_identity_key_b
     api.rotate_identity(
         &admin(),
         crate::api::RotateIdentity {
-            request_id: "i1".to_owned(),
+            idempotency: permguard_core::idempotency::Idempotency::keyed("i1".to_owned()),
             expected_epoch: identity_epoch,
         },
     )
@@ -549,26 +638,13 @@ fn the_bundle_needs_the_operations_ring_and_keys_read_on_the_resource() {
     assert!(matches!(refused, Refusal::Denied(_)), "{refused:?}");
 }
 
-/// A gate answering what it is told: shut, it names one membership.
-struct Gate(std::sync::atomic::AtomicBool);
-
-impl crate::keys::ring::ActivationGate for Gate {
-    fn waiting_for(&self, _ring: &str, _epoch: u64) -> Vec<String> {
-        if self.0.load(std::sync::atomic::Ordering::SeqCst) {
-            Vec::new()
-        } else {
-            vec!["0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".to_owned()]
-        }
-    }
-}
-
 /// BUG-0439: where each key of a ring stands is read under `keys.read`, beside the published set,
-/// which carries no state: a prepublished key past its window that the gate holds back is named
-/// with the memberships it waits for, until it takes over and retires its predecessor.
+/// which carries no state: a prepublished key is named with when it falls due, until it takes
+/// over and retires its predecessor.
 #[test]
-fn each_keys_state_and_a_held_activation_are_read_beside_the_published_set() {
+fn each_keys_state_is_read_beside_the_published_set() {
     let mut api = facade_with("keys-states", vec![CONTROL_ATTEST]);
-    // A ring whose next key falls due at once, behind a shut gate.
+    // A ring whose next key falls due at once.
     let host = crate::membership::tests::Host::new("keys-states-ring");
     let ring = Arc::new(
         crate::keys::ring::Ring::open(
@@ -584,15 +660,13 @@ fn each_keys_state_and_a_held_activation_are_read_beside_the_published_set() {
         )
         .expect("the ring opens"),
     );
-    let gate = Arc::new(Gate(std::sync::atomic::AtomicBool::new(false)));
-    ring.set_gate(Arc::clone(&gate) as Arc<dyn crate::keys::ring::ActivationGate>);
     ring.maintain_now().expect("the first key");
     api.keys = Arc::new(crate::keys::registry::Registry::new(
         api.keys.identity().cloned(),
         vec![Arc::clone(&ring)],
     ));
     let states = |api: &HostApi| {
-        api.ring_key_states(&admin(), CONTROL_ATTEST)
+        api.ring_key_states(&admin_toward(CONTROL_PLANE), CONTROL_ATTEST)
             .expect("the states")
     };
     let published_kids = |api: &HostApi| {
@@ -618,14 +692,13 @@ fn each_keys_state_and_a_held_activation_are_read_beside_the_published_set() {
     assert_eq!(read.epoch, ring.epoch());
     assert_eq!(shown(&read), [(first.clone(), "active".to_owned())]);
     assert!(read.keys[0].activated_at.is_some() && read.keys[0].due_at.is_none());
-    assert_eq!((read.archived, read.held_activation), (0, None));
+    assert_eq!(read.archived, 0);
 
     ring.rotate(
         &crate::operations::mutation::Applying::for_tests(93),
         ring.epoch(),
     )
     .expect("rotated");
-    ring.maintain_now().expect("held by the gate");
     let read = states(&api);
     let next = read
         .keys
@@ -641,28 +714,7 @@ fn each_keys_state_and_a_held_activation_are_read_beside_the_published_set() {
         ]
     );
     assert_eq!(next.due_at, next.prepublished_at, "due at once");
-    let held = read.held_activation.expect("held back");
-    assert_eq!(held.epoch, ring.epoch());
-    assert_eq!(held.waiting, ["0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"]);
-    assert_eq!(Some(held.due_at), next.due_at);
-    // And `host status` reports it under `degraded`, naming the ring, the epoch and the
-    // membership.
-    let degraded = |api: &HostApi| {
-        api.status(&admin())
-            .expect("the status")
-            .degraded
-            .into_iter()
-            .find(|entry| entry.capability == "keys.control.attest.activation")
-    };
-    let entry = degraded(&api).expect("the held activation is reported");
-    for part in [
-        format!("epoch {}", ring.epoch()),
-        "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".to_owned(),
-    ] {
-        assert!(entry.reason.contains(&part), "{part} in {}", entry.reason);
-    }
-
-    // The published set a peer pins is the one it was: its JWKs, its digest, no state.
+    // The published set a peer verifies is the one it was: its JWKs, its digest, no state.
     let published = api.ring(CONTROL_ATTEST).expect("public");
     let statement = ring.statement().expect("the statement");
     assert_eq!(published.digest, hex(&statement.key_set_digest));
@@ -686,11 +738,11 @@ fn each_keys_state_and_a_held_activation_are_read_beside_the_published_set() {
             .is_ok()
     );
     assert!(matches!(
-        api.ring_key_states(&actor("sa:other"), CONTROL_ATTEST),
+        api.ring_key_states(&crate::api::testing::toward_ring(&actor("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/other"), CONTROL_ATTEST), CONTROL_ATTEST),
         Err(Refusal::Denied(_))
     ));
     let unknown = api
-        .ring_key_states(&admin(), DATA_ATTEST)
+        .ring_key_states(&admin_toward(DATA_PLANE), DATA_ATTEST)
         .expect_err("not composed");
     assert_eq!(code(&unknown), codes::host::RING_UNKNOWN);
     let identity = api
@@ -699,8 +751,7 @@ fn each_keys_state_and_a_held_activation_are_read_beside_the_published_set() {
     assert_eq!(identity.keys.len(), 1);
     assert_eq!(identity.keys[0].state, "active");
 
-    // The gate opens: the key takes over, its predecessor retires, nothing is held back.
-    gate.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    // Due: the key takes over at the next pass, its predecessor retires.
     ring.maintain_now().expect("activated");
     let read = states(&api);
     assert_eq!(
@@ -711,6 +762,42 @@ fn each_keys_state_and_a_held_activation_are_read_beside_the_published_set() {
         ]
     );
     assert!(read.keys[0].retired_at.is_some());
-    assert_eq!(read.held_activation, None);
-    assert!(degraded(&api).is_none(), "cleared once it took over");
+}
+
+/// SEC-018, Instances (`req1-iam-community.md`; D-292, D-319): each space's key set is acted on
+/// with a token for that space or for the Host whose keys they are, and the Host's own routes with
+/// the Host's token alone. A token for another space of the same Host is refused before anything
+/// is read, so one space's operator never reaches another's keys.
+#[test]
+fn sec_018_a_token_for_one_space_reaches_no_other_spaces_key_set() {
+    let api = facade_with(
+        "keys-toward",
+        vec![
+            CONTROL_ATTEST,
+            DATA_ATTEST,
+            crate::keys::ring::HOST_OPERATIONS,
+        ],
+    );
+    api.ring_key_states(&admin_toward(DATA_PLANE), DATA_ATTEST)
+        .expect("the space's own token");
+    api.ring_key_states(&admin(), DATA_ATTEST)
+        .expect("the Host's token");
+    let forbidden = |refused: Refusal| matches!(&refused, Refusal::Denied(denial) if denial.http_status() == 403);
+    assert!(forbidden(
+        api.ring_key_states(&admin_toward(CONTROL_PLANE), DATA_ATTEST)
+            .expect_err("another space's token")
+    ));
+    assert!(forbidden(
+        api.ring_key_states(
+            &admin_toward(DATA_PLANE),
+            crate::keys::ring::HOST_OPERATIONS
+        )
+        .expect_err("a space's token on the Host's own set")
+    ));
+    assert!(forbidden(
+        api.rings(&admin_toward(DATA_PLANE))
+            .expect_err("a space's token on the Host's list")
+    ));
+    api.rings(&admin())
+        .expect("the Host's token lists every set");
 }

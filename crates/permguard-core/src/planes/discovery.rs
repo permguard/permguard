@@ -49,6 +49,12 @@ impl PlaneId {
     pub const DATA: Self = Self::new("data", "data-plane");
     /// The Authority Plane.
     pub const AUTHORITY: Self = Self::new("authority", "authority-plane");
+    /// The Platform Plane, which publishes the partition's Planes at its own document alone.
+    pub const PLATFORM: Self = Self::new("platform", "platform-plane");
+    /// The Audit Plane, which keeps the trails every Host of the partition ships.
+    pub const AUDIT: Self = Self::new("audit", "audit-plane");
+    /// The Inventory Plane, where every Host of the partition reports what it runs.
+    pub const INVENTORY: Self = Self::new("inventory", "inventory-plane");
 
     /// A plane named `id` in configuration and `public_name` in documents and logs.
     pub const fn new(id: &'static str, public_name: &'static str) -> Self {
@@ -116,29 +122,32 @@ impl PlaneDescriptor {
 ///
 /// The **scheme** comes from that endpoint's own TLS settings, never from a global one: a plane
 /// serving HTTPS while its document says `http://` is a document that cannot be followed either.
+///
+/// A kind the Host runs several Planes of publishes each, from the configuration of its space.
 pub fn discovered_planes(config: &Config) -> Vec<DiscoveredPlane> {
-    let mut planes = Vec::new();
-    for plane in config.planes() {
-        if !plane_enabled(config, plane.id().as_str()) {
-            continue;
-        }
-        let addresses = plane.addresses();
-        let Ok(Some(addr)) = addresses.http().resolve(config) else {
-            continue;
-        };
-        let scheme = match addresses.http_tls().resolve(config) {
-            Ok(Some(_)) => "https",
-            _ => "http",
-        };
-        let advertised =
-            advertised_url(config, plane).unwrap_or_else(|| format!("{scheme}://{addr}"));
+    served(config)
+        .into_iter()
+        .filter_map(|(plane, config)| {
+            advertised(config, plane).map(|advertised| DiscoveredPlane {
+                id: plane.id().public_name(),
+                http_base: advertised,
+            })
+        })
+        .collect()
+}
 
-        planes.push(DiscoveredPlane {
-            id: plane.id().public_name(),
-            http_base: advertised,
-        });
-    }
-    planes
+/// Where the HTTP listener of `plane`, configured by `config`, is reached: what it was told to
+/// advertise, else its scheme and the address it binds; `None` without an HTTP listener.
+pub fn advertised(config: &Config, plane: &PlaneDescriptor) -> Option<String> {
+    let addresses = plane.addresses();
+    let Ok(Some(addr)) = addresses.http().resolve(config) else {
+        return None;
+    };
+    let scheme = match addresses.http_tls().resolve(config) {
+        Ok(Some(_)) => "https",
+        _ => "http",
+    };
+    Some(public_url(config, plane).unwrap_or_else(|| format!("{scheme}://{addr}")))
 }
 
 /// The planes this process serves over gRPC, with or without HTTP beside it: enabled, a gRPC
@@ -148,10 +157,7 @@ pub fn discovered_planes(config: &Config) -> Vec<DiscoveredPlane> {
 /// The endpoint's scheme follows its own TLS settings, like every published address here.
 pub fn grpc_planes(config: &Config) -> Vec<(&'static str, String)> {
     let mut planes = Vec::new();
-    for plane in config.planes() {
-        if !plane_enabled(config, plane.id().as_str()) {
-            continue;
-        }
+    for (plane, config) in served(config) {
         let addresses = plane.addresses();
         let Ok(Some(addr)) = addresses.grpc().resolve(config) else {
             continue;
@@ -165,12 +171,12 @@ pub fn grpc_planes(config: &Config) -> Vec<(&'static str, String)> {
         // advertises, the same port behind the same name; else where it binds.
         let shared = matches!(addresses.http().resolve(config), Ok(Some(http)) if http == addr);
         let advertised = addresses
-            .grpc_advertised_setting()
+            .grpc_public_url_setting()
             .and_then(|setting| config.setting(setting))
             .map(str::trim)
             .filter(|url| !url.is_empty())
             .map(|url| url.trim_end_matches('/').to_owned())
-            .or_else(|| shared.then(|| advertised_url(config, plane)).flatten());
+            .or_else(|| shared.then(|| public_url(config, plane)).flatten());
 
         planes.push((
             plane.id().public_name(),
@@ -181,14 +187,29 @@ pub fn grpc_planes(config: &Config) -> Vec<(&'static str, String)> {
     planes
 }
 
+/// Every Plane this process serves, each with the configuration of its own space: one per kind,
+/// or one per entry of a kind whose section is a list (`req1-iam-community.md` Host, several Planes
+/// of one kind).
+fn served(config: &Config) -> Vec<(&PlaneDescriptor, &Config)> {
+    config
+        .planes()
+        .iter()
+        .filter(|plane| plane_enabled(config, plane.id().as_str()))
+        .flat_map(|plane| match config.plane_instances(plane.id().as_str()) {
+            [] => vec![(plane, config)],
+            instances => instances.iter().map(|instance| (plane, instance)).collect(),
+        })
+        .collect()
+}
+
 /// What this plane was told to advertise, when it was told anything.
 ///
 /// A trailing slash is trimmed: every caller of this appends a path, and `…//catalog/v1/zones` is not the
 /// address anybody meant.
-pub fn advertised_url(config: &Config, plane: &PlaneDescriptor) -> Option<String> {
+pub fn public_url(config: &Config, plane: &PlaneDescriptor) -> Option<String> {
     plane
         .addresses()
-        .http_advertised_setting()
+        .http_public_url_setting()
         .and_then(|setting| config.setting(setting))
         .map(str::trim)
         .filter(|url| !url.is_empty())
@@ -247,7 +268,7 @@ pub fn unroutable_planes(config: &Config) -> Vec<&'static str> {
 /// own TLS settings imply — exactly the rule the planes follow, because a link that cannot be
 /// followed is the same mistake on any surface.
 pub fn host_http_base(config: &Config) -> Option<String> {
-    if let Some(advertised) = config.telemetry_advertised_url() {
+    if let Some(advertised) = config.telemetry_public_url() {
         return Some(advertised.to_owned());
     }
 
@@ -261,13 +282,13 @@ pub fn host_http_base(config: &Config) -> Option<String> {
 }
 
 /// The base URL of the Host listener (WP-2.5), when `admin.addr` is set: what the deployment
-/// advertises (`admin.advertised_url`) wins, the bound address is the fallback, always `https`
+/// advertises (`admin.public_url`) wins, the bound address is the fallback, always `https`
 /// since the listener is refused without TLS.
 pub fn host_api_base(config: &Config) -> Option<String> {
     let bound = config.admin_addr()?;
     Some(
         config
-            .admin_advertised_url()
+            .admin_public_url()
             .map_or_else(|| format!("https://{bound}"), str::to_owned),
     )
 }
@@ -290,15 +311,8 @@ pub fn plane_required(config: &Config, id: &str) -> bool {
 }
 
 /// Whether `id` serves in this process: selected by `runtime.planes`, every Plane when it is left
-/// out. The Authority Plane trusted elsewhere (HX-4) stays dormant whatever the selection says:
-/// it binds no listener, is not published and runs nothing, as a Plane not selected (BUG-0463);
-/// the start refuses `authority` named in `runtime.planes` beside it.
+/// out.
 pub fn plane_enabled(config: &Config, id: &str) -> bool {
-    if id == PlaneId::AUTHORITY.as_str()
-        && super::settings::authority_external(config).unwrap_or(false)
-    {
-        return false;
-    }
     config
         .setting(SETTING_RUNTIME_PLANES)
         .map(|value| {

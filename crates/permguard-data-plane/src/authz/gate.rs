@@ -8,26 +8,39 @@
 //! The request names its store by zone and ledger, by name or by id (the native contract); the
 //! grant names the ledger by id. So the check runs in two stages (owner decision, 2026-10-06):
 //! a caller with nothing for `decision.evaluate` under this plane is refused before any mirror
-//! is looked for; the mirror the names resolve to is then authorized exactly; and names that
-//! resolve to no mirror are answered as out of scope unless the caller's grants cover the whole
-//! plane, in which case the decision path answers its own not-found as before.
+//! is looked for. Then the mirror the call names is found, by its ids or by its names, and the
+//! call's resource is built in the native form ([`ledger_resource`]) from those ids and the
+//! tenant its coordinator listed the zone under (`req1-iam-community.md` Resource profile, Routes
+//! unchanged; Partitions and tenants, Data has a tenant), and checked. Names or ids that answer to
+//! no mirror are out of scope unless the caller's grants cover the whole plane, in which case the
+//! decision path answers its own not-found as before.
+//!
+//! Once authorized, the tenant's fence is read, as this plane holds it of the mirror's
+//! coordinator (Tenants): a plane back from an absence serves none of the tenant's zones until a
+//! round confirms its fences again, and a fence that does not serve the call refuses it
+//! `tenant_fenced`, whatever the token's selector covers.
 
 use std::path::Path;
 
-use permguard_core::AccessDenial;
 use permguard_core::authz::{Actor, Resource, operations};
+use permguard_core::fence::FencedCall;
+use permguard_core::identifier::Tenant;
+use permguard_core::{AccessDenial, ApiError, ErrorClass, codes};
 use permguard_host::composition::Authorization;
 
 use super::store;
 use crate::PLANE;
 
-/// Whether `actor` may ask for a decision against the store `zone`/`ledger` names. `Ok` carries
-/// the ids that were authorized, when the names resolved: the decision path checks the mirror it
-/// evaluates is that one, so a mirror replaced between the two never widens the grant.
+/// Whether `actor` may ask for a decision against the store `zone`/`ledger` names in `tenant`.
+/// `Ok` carries the ids that were authorized, the ones named or the ones the names resolved to
+/// among that tenant's mirrors alone: the decision path checks the mirror it evaluates is that
+/// one, so a mirror replaced between the two never widens the grant.
 pub(crate) fn evaluation(
     authorization: &Authorization,
     actor: &Actor,
-    root: &Path,
+    root: Option<&Path>,
+    ack_timeout: std::time::Duration,
+    tenant: Tenant,
     zone: Option<&str>,
     ledger: Option<&str>,
 ) -> Result<Option<(String, String)>, AccessDenial> {
@@ -36,18 +49,22 @@ pub(crate) fn evaluation(
         operations::DECISION_EVALUATE,
         actor,
         root,
+        ack_timeout,
+        tenant,
         zone,
         ledger,
     )
 }
 
 #[cfg(feature = "event-evidence")]
-/// Whether `actor` may submit an occurrence to the store `zone`/`ledger` names: [`evaluation`]'s
-/// two stages under `event.submit` (WP-6.2a).
+/// Whether `actor` may submit an occurrence to the store `zone`/`ledger` names in `tenant`:
+/// [`evaluation`]'s two stages under `event.submit` (WP-6.2a).
 pub(crate) fn submission(
     authorization: &Authorization,
     actor: &Actor,
-    root: &Path,
+    root: Option<&Path>,
+    ack_timeout: std::time::Duration,
+    tenant: Tenant,
     zone: Option<&str>,
     ledger: Option<&str>,
 ) -> Result<Option<(String, String)>, AccessDenial> {
@@ -56,18 +73,31 @@ pub(crate) fn submission(
         operations::EVENT_SUBMIT,
         actor,
         root,
+        ack_timeout,
+        tenant,
         zone,
         ledger,
     )
 }
 
-/// The two stages under `operation`: anything under the plane, then the exact ledger the names
-/// resolve to.
+/// A ledger of a zone of `tenant` on this Plane, in the native form: the one resource a call, a
+/// decision record and a stream run of this Plane name a ledger by.
+pub fn ledger_resource(tenant: Tenant, zone_id: &str, ledger_id: &str) -> Resource {
+    Resource::ledger(PLANE, tenant, zone_id, ledger_id)
+}
+
+/// The two stages under `operation`: anything under the plane, then the exact ledger the call
+/// names, by the ids of the mirror it answers to, under its zone's tenant; then the tenant's
+/// fence. The call finds the mirror among the tenant's it names alone, so a zone of another
+/// tenant is, to it, one this plane does not hold.
+#[allow(clippy::too_many_arguments)]
 fn gated(
     authorization: &Authorization,
     operation: &str,
     actor: &Actor,
-    root: &Path,
+    root: Option<&Path>,
+    ack_timeout: std::time::Duration,
+    tenant: Tenant,
     zone: Option<&str>,
     ledger: Option<&str>,
 ) -> Result<Option<(String, String)>, AccessDenial> {
@@ -78,39 +108,138 @@ fn gated(
         // which is not a lookup and discloses nothing.
         return Ok(None);
     };
-    match located(root, zone, ledger) {
-        Some((zone_id, ledger_id)) => {
-            authorization.authorize(
-                actor,
-                operation,
-                &Resource::ledger(PLANE, &zone_id, &ledger_id),
-            )?;
-            Ok(Some((zone_id, ledger_id)))
-        }
-        None => authorization
+    let Some((root, found)) =
+        root.and_then(|root| located(root, tenant, zone, ledger).map(|found| (root, found)))
+    else {
+        return authorization
             .not_found_or_forbidden(actor, operation, &plane)
-            .map(|()| None),
+            .map(|()| None);
+    };
+    authorization.authorize(
+        actor,
+        operation,
+        &ledger_resource(found.tenant, &found.zone_id, &found.ledger_id),
+    )?;
+    // A mirror its coordinator fences: served only as the fence it holds of it serves the call.
+    if let Some(authority) = &found.authority {
+        let now = permguard_core::time::unix_now();
+        let call = FencedCall::of(operation, actor.tenant_type());
+        match permguard_mirror::fences::serves(
+            root,
+            authority,
+            found.tenant,
+            call,
+            ack_timeout,
+            now,
+        ) {
+            Ok(()) => {}
+            Err(permguard_mirror::fences::Unserved::Fenced(fenced)) => {
+                return Err(fenced.refusal());
+            }
+            Err(permguard_mirror::fences::Unserved::Absent) => {
+                return Err(AccessDenial::Unavailable {
+                    code: codes::common::UNAVAILABLE,
+                    message: "this Data Plane is back from an absence without the latest \
+                              generation of its coordinator's fences: none confirmed since it \
+                              started, or none for tenants.fence.ack_timeout while its \
+                              coordinator answered; it serves none of the tenant's zones until a \
+                              mirror round confirms them"
+                        .to_owned(),
+                });
+            }
+        }
+    }
+    Ok(Some((found.zone_id, found.ledger_id)))
+}
+
+/// Refuses a call on the ledger `ids` names whose mirror was last confirmed longer ago than
+/// `expire_after`: every call that reads a zone's mirrors or keys, not only a decision, past
+/// the bound of a partitioned Data Plane (Revocation bounds, Tenants), `ledger_expired`.
+pub(crate) fn unexpired(
+    root: Option<&Path>,
+    tenant: Tenant,
+    ids: &(String, String),
+    expire_after: Option<std::time::Duration>,
+) -> Result<(), ApiError> {
+    let Some(bound) = expire_after else {
+        return Ok(());
+    };
+    let Some(mirror) = root.and_then(|root| store::find_in(root, Some(tenant), &ids.0, &ids.1))
+    else {
+        return Ok(());
+    };
+    match expiry(&mirror, bound) {
+        Some(why) => Err(ApiError::new(
+            ErrorClass::Unavailable,
+            codes::pdp_native::LEDGER_EXPIRED,
+            format!("{why}: refusing every call on its zone until a mirror round succeeds"),
+        )),
+        None => Ok(()),
     }
 }
 
-/// How long a resolved name is remembered before the volume is asked again.
+/// Why `mirror` is past `bound`, when it is: last confirmed `bound` or longer ago, or with no
+/// `SYNCED` marker that dates its confirmation, which is never read as fresh (Revocation bounds:
+/// a mirror's freshness that cannot be dated keeps no bound, so it is taken as expired).
+pub(crate) fn expiry(mirror: &store::Mirror, bound: std::time::Duration) -> Option<String> {
+    match store::synced_age(&mirror.path) {
+        Some(age) if age < bound => None,
+        Some(age) => Some(format!(
+            "`{}` was last confirmed {}s ago, which is past this deployment's expiry bound of {}s",
+            mirror.display_name(),
+            age.as_secs(),
+            bound.as_secs()
+        )),
+        None => Some(format!(
+            "`{}` holds no confirmation this plane can date, so it is taken as past this \
+             deployment's expiry bound of {}s",
+            mirror.display_name(),
+            bound.as_secs()
+        )),
+    }
+}
+
+/// How long a mirror found is remembered before the volume is asked again.
 const LOCATED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// A mirror's zone id and ledger id.
-type Found = (String, String);
+/// A mirror as the gate finds it: its zone id and ledger id, the tenant its coordinator listed
+/// the zone under, and that coordinator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Found {
+    zone_id: String,
+    ledger_id: String,
+    tenant: Tenant,
+    authority: Option<String>,
+}
 
-type Located = std::collections::HashMap<(String, String), (std::time::Instant, Option<Found>)>;
+type Located = std::collections::HashMap<(String, Tenant, String), (std::time::Instant, Found)>;
 
-/// The ids the store names resolve to, remembered briefly: the decision path reads the volume
-/// for the same names moments later, and a hot path must not walk the mirror directory twice per
-/// request. Grants name ids, and the decision path refuses a mirror whose ids are not the ones
-/// authorized, so a stale answer within the window costs a retry, never a widened grant. The
+/// The mirror the store names, by ids or by names, remembered briefly once found: the decision
+/// path reads the volume for the same names moments later, and a hot path must not walk the mirror
+/// directory twice per request. Grants name ids, and the decision path refuses a mirror whose ids
+/// are not the ones authorized, so a stale answer within the window costs a retry, never a widened
+/// grant. A miss is never remembered: a ledger first served is found at once, not refused for the
+/// rest of a window a lookup before it opened, and names nobody holds never fill the memo. The
 /// directory walk runs outside the lock.
-fn located(root: &Path, zone: &str, ledger: &str) -> Option<Found> {
+fn located(root: &Path, tenant: Tenant, zone: &str, ledger: &str) -> Option<Found> {
+    located_at(root, tenant, zone, ledger, std::time::Instant::now())
+}
+
+/// [`located`] at the monotonic instant `now`, which a test holds.
+fn located_at(
+    root: &Path,
+    tenant: Tenant,
+    zone: &str,
+    ledger: &str,
+    now: std::time::Instant,
+) -> Option<Found> {
     static LOCATED: std::sync::OnceLock<std::sync::Mutex<Located>> = std::sync::OnceLock::new();
     let memo = LOCATED.get_or_init(|| std::sync::Mutex::new(Located::new()));
-    let key = (format!("{}\0{zone}", root.display()), ledger.to_owned());
-    let now = std::time::Instant::now();
+    let key = (
+        format!("{}\0{zone}", root.display()),
+        tenant,
+        ledger.to_owned(),
+    );
     {
         let remembered = memo
             .lock()
@@ -118,11 +247,15 @@ fn located(root: &Path, zone: &str, ledger: &str) -> Option<Found> {
         if let Some((at, found)) = remembered.get(&key)
             && now.duration_since(*at) < LOCATED_FOR
         {
-            return found.clone();
+            return Some(found.clone());
         }
     }
-    let found = store::find(root, zone, ledger)
-        .map(|mirror| (mirror.identity.zone_id, mirror.identity.ledger_id));
+    let found = store::find_in(root, Some(tenant), zone, ledger).map(|mirror| Found {
+        zone_id: mirror.identity.zone_id,
+        ledger_id: mirror.identity.ledger_id,
+        tenant: mirror.identity.tenant,
+        authority: mirror.identity.authority,
+    })?;
     let mut remembered = memo
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -130,7 +263,7 @@ fn located(root: &Path, zone: &str, ledger: &str) -> Option<Found> {
         remembered.clear();
     }
     remembered.insert(key, (now, found.clone()));
-    found
+    Some(found)
 }
 
 #[cfg(test)]
@@ -138,8 +271,11 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use permguard_core::authz::{ActorContext, Principal, Selector, TokenGrant, TokenScope};
+    use permguard_core::authz::{
+        ActorContext, AuthorizationDetail, Principal, Selector, TokenGrant,
+    };
     use permguard_host::authz::PublicGrant;
+    use std::sync::Arc;
 
     fn scratch(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -152,16 +288,28 @@ mod tests {
         dir
     }
 
+    /// Where the mirror of `zone_id`/`ledger_id` of `tenant` lives under `root`.
+    fn at(root: &Path, tenant: Tenant, zone_id: &str, ledger_id: &str) -> std::path::PathBuf {
+        permguard_mirror::layout::Mirror {
+            tenant,
+            zone_id: zone_id.to_owned(),
+            ledger_id: ledger_id.to_owned(),
+        }
+        .path(root)
+    }
+
     fn mirror(root: &Path, zone: &str, ledger: &str) {
-        // A mirror lives under its authority (WP-7.2a); one in the URL shape is never served.
-        let path = root
-            .join("11111111111111111111111111111111")
-            .join(format!("{zone}-id"))
-            .join(format!("{ledger}-id"));
+        let path = at(
+            root,
+            Tenant::Application,
+            &format!("{zone}-id"),
+            &format!("{ledger}-id"),
+        );
         std::fs::create_dir_all(&path).expect("created");
         store::record(
             &path,
             &store::Identity {
+                tenant: permguard_core::identifier::Tenant::Application,
                 task: Some("00000000-0000-0000-0000-000000000000/local".to_owned()),
                 authority: Some(AUTHORITY.to_owned()),
                 zone_id: format!("{zone}-id"),
@@ -172,15 +320,26 @@ mod tests {
             },
         )
         .expect("recorded");
+        // Its coordinator confirmed its fences in a round of this boot.
+        confirmed(root, Vec::new());
     }
 
     /// An access token's bearer `sa:<account>`, holding `operation` on `selector`.
     fn token(account: &str, operation: &str, selector: &str) -> Actor {
         Actor::Authenticated(ActorContext::of_token(
-            Principal::new(format!("sa:{account}")).expect("a principal"),
+            Principal::of_subject(
+                "https://authority.test",
+                &format!("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{account}"),
+            )
+            .expect("a principal"),
             TokenGrant {
-                scopes: vec![TokenScope {
-                    operations: std::iter::once(operation.to_owned()).collect(),
+                tenant: None,
+                expires_at: u64::MAX,
+                degraded: false,
+                audience: "permguard".to_owned(),
+                confirmation: permguard_core::authz::Confirmation::Bearer,
+                details: vec![AuthorizationDetail {
+                    actions: std::iter::once(operation.to_owned()).collect(),
                     selector: Selector::parse(selector).expect("a selector"),
                 }],
                 jti: "j".to_owned(),
@@ -192,31 +351,301 @@ mod tests {
         ))
     }
 
-    /// The authority every mirror of these tests lives under.
+    /// The coordinator every mirror of these tests comes from.
     const AUTHORITY: &str = "11111111111111111111111111111111";
+
+    /// `tenants.fence.ack_timeout`, its default.
+    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+    fn evaluation_at(
+        authorization: &Authorization,
+        actor: &Actor,
+        root: &Path,
+        zone: Option<&str>,
+        ledger: Option<&str>,
+    ) -> Result<Option<(String, String)>, AccessDenial> {
+        evaluation(
+            authorization,
+            actor,
+            Some(root),
+            TIMEOUT,
+            Tenant::Application,
+            zone,
+            ledger,
+        )
+    }
+
+    #[cfg(feature = "event-evidence")]
+    fn submission_at(
+        authorization: &Authorization,
+        actor: &Actor,
+        root: &Path,
+        zone: Option<&str>,
+        ledger: Option<&str>,
+    ) -> Result<Option<(String, String)>, AccessDenial> {
+        submission(
+            authorization,
+            actor,
+            Some(root),
+            TIMEOUT,
+            Tenant::Application,
+            zone,
+            ledger,
+        )
+    }
+
+    /// What [`located_at`] answers at the held instant `at`.
+    fn located_ids(
+        root: &Path,
+        zone: &str,
+        ledger: &str,
+        at: std::time::Instant,
+    ) -> Option<(String, String)> {
+        located_at(root, Tenant::Application, zone, ledger, at)
+            .map(|found| (found.zone_id, found.ledger_id))
+    }
+
+    #[cfg(feature = "event-evidence")]
+    fn decider(root: &Path) -> crate::authz::decide::Decider {
+        crate::authz::decide::Decider::new(
+            root.to_path_buf(),
+            Arc::new(crate::authz::cache::Cache::new(8, 1024 * 1024)),
+            permguard_core::Metrics::none(),
+            None,
+            1,
+        )
+    }
+
+    /// What the coordinator `AUTHORITY` confirmed of its fences in a round of this boot just now.
+    fn confirmed(root: &Path, fences: Vec<permguard_mirror::fences::HeldFence>) {
+        permguard_mirror::fences::write(
+            root,
+            AUTHORITY,
+            &permguard_mirror::fences::Held::confirmed(fences, permguard_core::time::unix_now()),
+        )
+        .expect("kept");
+    }
+
+    /// A mirror of `tenant` answering to `acme`/`main`, its ids `<tag>-zone`/`<tag>-ledger`.
+    fn mirror_of(root: &Path, tenant: Tenant, tag: &str) {
+        let path = at(
+            root,
+            tenant,
+            &format!("{tag}-zone"),
+            &format!("{tag}-ledger"),
+        );
+        std::fs::create_dir_all(&path).expect("created");
+        store::record(
+            &path,
+            &store::Identity {
+                tenant,
+                task: Some("00000000-0000-0000-0000-000000000000/local".to_owned()),
+                authority: Some(AUTHORITY.to_owned()),
+                zone_id: format!("{tag}-zone"),
+                zone_name: "acme".to_owned(),
+                ledger_id: format!("{tag}-ledger"),
+                ledger_name: "main".to_owned(),
+                server: format!("host:{AUTHORITY}"),
+            },
+        )
+        .expect("recorded");
+    }
+
+    /// CL CLI (`check`: `--tenant` beside `--zone`; `decision.evaluate` on
+    /// `plane/data/tenant/<tenant>/profile/native/zone/<zone id>/*`), SEC-022, SEC-023: a decision
+    /// request finds the zone it names among the mirrors of the tenant it names alone. Two tenants
+    /// holding a zone of one name are told apart by the tenant, never contested; a grant on one
+    /// tenant's ledger admits no request naming the other's.
+    #[test]
+    fn sec_022_a_decision_request_finds_its_zone_in_the_tenant_it_names() {
+        let root = scratch("tenant-named");
+        let theirs = Tenant::parse("0198f2aa-0000-7000-8000-000000000077").expect("a tenant");
+        mirror_of(&root, Tenant::Application, "app");
+        mirror_of(&root, theirs, "their");
+        confirmed(&root, Vec::new());
+        let everywhere = Authorization::public_only(&[PublicGrant::new(
+            &[operations::DECISION_EVALUATE],
+            Selector::parse("plane/data/*").expect("a selector"),
+        )]);
+        let ask = |authorization: &Authorization, tenant: Tenant| {
+            evaluation(
+                authorization,
+                &Actor::Anonymous,
+                Some(&root),
+                TIMEOUT,
+                tenant,
+                Some("acme"),
+                Some("main"),
+            )
+        };
+        assert_eq!(
+            ask(&everywhere, Tenant::Application).expect("authorized"),
+            Some(("app-zone".to_owned(), "app-ledger".to_owned()))
+        );
+        assert_eq!(
+            ask(&everywhere, theirs).expect("authorized"),
+            Some(("their-zone".to_owned(), "their-ledger".to_owned()))
+        );
+        assert!(
+            store::find(&root, "acme", "main").is_none(),
+            "a route naming no tenant finds the names contested across tenants"
+        );
+        let on_application = Authorization::public_only(&[PublicGrant::new(
+            &[operations::DECISION_EVALUATE],
+            Selector::parse("plane/data/tenant/application/profile/native/*").expect("a selector"),
+        )]);
+        assert!(ask(&on_application, Tenant::Application).is_ok());
+        // Refused, as a ledger the grant does not cover is: `401` to an anonymous caller.
+        assert_eq!(
+            ask(&on_application, theirs)
+                .expect_err("another tenant's ledger")
+                .http_status(),
+            401
+        );
+        // A tenant that holds no such zone: one this plane does not hold, to that request.
+        let none = Tenant::parse("0198f2aa-0000-7000-8000-000000000078").expect("a tenant");
+        assert_eq!(ask(&everywhere, none).expect("a whole-plane grant"), None);
+        assert!(ask(&on_application, none).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// D-WP41b-5, SEC-022, SEC-023: a submission names its tenant beside its zone, as a decision
+    /// request does, and finds the zone among the mirrors of that tenant alone; `event.submit` on
+    /// one tenant's ledger admits no submission naming the other's.
+    #[cfg(feature = "event-evidence")]
+    #[test]
+    fn sec_022_a_submission_finds_its_zone_in_the_tenant_it_names() {
+        let root = scratch("tenant-submitted");
+        let theirs = Tenant::parse("0198f2aa-0000-7000-8000-000000000077").expect("a tenant");
+        mirror_of(&root, Tenant::Application, "app");
+        mirror_of(&root, theirs, "their");
+        confirmed(&root, Vec::new());
+        let everywhere = Authorization::public_only(&[PublicGrant::new(
+            &[operations::EVENT_SUBMIT],
+            Selector::parse("plane/data/*").expect("a selector"),
+        )]);
+        let ask = |authorization: &Authorization, tenant: Tenant| {
+            submission(
+                authorization,
+                &Actor::Anonymous,
+                Some(&root),
+                TIMEOUT,
+                tenant,
+                Some("acme"),
+                Some("main"),
+            )
+        };
+        assert_eq!(
+            ask(&everywhere, Tenant::Application).expect("authorized"),
+            Some(("app-zone".to_owned(), "app-ledger".to_owned()))
+        );
+        assert_eq!(
+            ask(&everywhere, theirs).expect("authorized"),
+            Some(("their-zone".to_owned(), "their-ledger".to_owned()))
+        );
+        let on_application = Authorization::public_only(&[PublicGrant::new(
+            &[operations::EVENT_SUBMIT],
+            Selector::parse("plane/data/tenant/application/profile/native/*").expect("a selector"),
+        )]);
+        assert!(ask(&on_application, Tenant::Application).is_ok());
+        assert_eq!(
+            ask(&on_application, theirs)
+                .expect_err("another tenant's ledger")
+                .http_status(),
+            401
+        );
+        let none = Tenant::parse("0198f2aa-0000-7000-8000-000000000078").expect("a tenant");
+        assert_eq!(ask(&everywhere, none).expect("a whole-plane grant"), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The tenant a decision request names is read in its canonical form, `application` when it
+    /// names none (`Tenant::named`, shared with the Control Plane's reads).
+    #[test]
+    fn a_decision_requests_tenant_is_read_in_its_canonical_form() {
+        assert_eq!(Tenant::named(None).expect("absent"), Tenant::Application);
+        assert_eq!(Tenant::named(Some("")).expect("empty"), Tenant::Application);
+        assert_eq!(
+            Tenant::named(Some("administration")).expect("named"),
+            Tenant::Administration
+        );
+        for refused in [
+            "Application",
+            "tenant",
+            "0198F2AA-0000-7000-8000-000000000077",
+        ] {
+            let error = Tenant::named(Some(refused)).expect_err("no tenant");
+            assert_eq!(
+                (error.code(), error.http_status()),
+                (codes::common::INVALID_ARGUMENT, 400),
+                "{refused}"
+            );
+        }
+    }
 
     #[test]
     fn the_memo_remembers_a_name_briefly_and_keeps_roots_apart() {
         let root = scratch("memo");
         let other = scratch("memo-other");
+        // The monotonic clock is held: however slow the machine, the window is the one asserted.
+        let at = std::time::Instant::now();
         mirror(&root, "acme", "main");
         assert_eq!(
-            located(&root, "acme", "main"),
+            located_ids(&root, "acme", "main", at),
             Some(("acme-id".to_owned(), "main-id".to_owned()))
         );
         assert_eq!(
-            located(&other, "acme", "main"),
+            located_ids(&other, "acme", "main", at),
             None,
             "another root, another answer"
         );
-        // Within the window the volume is not asked again: a mirror added now is not yet seen.
-        mirror(&other, "acme", "main");
-        assert_eq!(located(&other, "acme", "main"), None);
-        std::thread::sleep(LOCATED_FOR + std::time::Duration::from_millis(50));
+        // Within the window the volume is not asked again for a mirror found: one gone now is
+        // still answered.
+        std::fs::remove_dir_all(&root).expect("removed");
         assert_eq!(
-            located(&other, "acme", "main"),
+            located_ids(&root, "acme", "main", at + LOCATED_FOR / 2),
             Some(("acme-id".to_owned(), "main-id".to_owned()))
         );
+        // Once the window has passed, the volume is asked again.
+        assert_eq!(located_ids(&root, "acme", "main", at + LOCATED_FOR), None);
+    }
+
+    /// A miss is never remembered: a mirror that appears right after a lookup found nothing is
+    /// found at once, within the window, as a ledger first served is.
+    #[test]
+    fn a_miss_is_not_remembered_and_a_mirror_that_appears_is_found_at_once() {
+        let root = scratch("memo-miss");
+        let at = std::time::Instant::now();
+        assert_eq!(located_ids(&root, "acme", "main", at), None);
+        mirror(&root, "acme", "main");
+        assert_eq!(
+            located_ids(&root, "acme", "main", at + LOCATED_FOR / 4),
+            Some(("acme-id".to_owned(), "main-id".to_owned()))
+        );
+    }
+
+    /// A ledger first served is decided at once for a caller whose grant covers it by its ledger
+    /// tree: the asks before its mirror arrived leave nothing that refuses the ask after it
+    /// (`forbidden` for up to the memo's window, before).
+    #[test]
+    fn a_ledger_scoped_caller_is_admitted_as_soon_as_the_ledger_is_first_served() {
+        let root = scratch("first-served");
+        confirmed(&root, Vec::new());
+        let caller = token(
+            "billing",
+            operations::DECISION_EVALUATE,
+            "plane/data/tenant/application/profile/native/*",
+        );
+        let closed = Authorization::closed();
+        let ask = || evaluation_at(&closed, &caller, &root, Some("acme"), Some("main"));
+        let before = ask().expect_err("no ledger is served yet");
+        assert_eq!(before.code(), codes::common::FORBIDDEN);
+        mirror(&root, "acme", "main");
+        assert_eq!(
+            ask().expect("decided at once"),
+            Some(("acme-id".to_owned(), "main-id".to_owned()))
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// F-17 (WP-7.2d): two coordinators name a ledger alike; the gate resolves the names as the
@@ -229,14 +658,17 @@ mod tests {
             let root = scratch(tag);
             for authority in ["a", "b"] {
                 let hex = authority.repeat(32);
-                let path = root
-                    .join(&hex)
-                    .join(format!("{authority}-zone"))
-                    .join(format!("{authority}-ledger"));
+                let path = at(
+                    &root,
+                    Tenant::Application,
+                    &format!("{authority}-zone"),
+                    &format!("{authority}-ledger"),
+                );
                 std::fs::create_dir_all(&path).expect("created");
                 store::record(
                     &path,
                     &store::Identity {
+                        tenant: permguard_core::identifier::Tenant::Application,
                         task: Some(format!("m/{authority}")),
                         authority: Some(hex.clone()),
                         zone_id: format!("{authority}-zone"),
@@ -247,6 +679,15 @@ mod tests {
                     },
                 )
                 .expect("recorded");
+                permguard_mirror::fences::write(
+                    &root,
+                    &hex,
+                    &permguard_mirror::fences::Held::confirmed(
+                        Vec::new(),
+                        permguard_core::time::unix_now(),
+                    ),
+                )
+                .expect("kept");
             }
             store::assign_aliases(
                 &root,
@@ -263,13 +704,21 @@ mod tests {
         };
         let on_b = Authorization::public_only(&[PublicGrant::new(
             &[operations::DECISION_EVALUATE],
-            Selector::parse("plane/data/zone/b-zone/ledger/b-ledger").expect("a selector"),
+            Selector::parse(
+                "plane/data/tenant/application/profile/native/zone/b-zone/ledger/b-ledger",
+            )
+            .expect("a selector"),
         )]);
         let ask =
-            |root: &Path| evaluation(&on_b, &Actor::Anonymous, root, Some("acme"), Some("main"));
+            |root: &Path| evaluation_at(&on_b, &Actor::Anonymous, root, Some("acme"), Some("main"));
 
         assert_eq!(
-            located(&held("alias-none", None), "acme", "main"),
+            located_ids(
+                &held("alias-none", None),
+                "acme",
+                "main",
+                std::time::Instant::now()
+            ),
             None,
             "contested"
         );
@@ -283,12 +732,253 @@ mod tests {
         );
     }
 
+    /// Routes unchanged, Data has a tenant: the call's resource is the ledger the request names, by
+    /// the ids of the mirror that answers to it, under the tenant its coordinator listed the zone
+    /// under, in the native form; a grant on another ledger or of another tenant refuses it, and
+    /// ids no mirror answers to are out of scope unless the grant covers the whole plane.
+    #[test]
+    fn sec_048_a_call_is_authorized_under_its_mirrors_tenant_and_ids() {
+        const ZONE: &str = "0198f2aa-0000-7000-8000-000000000010";
+        const LEDGER: &str = "0198f2aa-0000-7000-8000-000000000020";
+        let tenant = Tenant::parse("0198f2aa-0000-7000-8000-0000000000aa").expect("a tenant");
+        let root = scratch("ids");
+        let path = at(&root, tenant, ZONE, LEDGER);
+        std::fs::create_dir_all(&path).expect("created");
+        store::record(
+            &path,
+            &store::Identity {
+                tenant,
+                task: Some("00000000-0000-0000-0000-000000000000/local".to_owned()),
+                authority: Some(AUTHORITY.to_owned()),
+                zone_id: ZONE.to_owned(),
+                zone_name: "payroll".to_owned(),
+                ledger_id: LEDGER.to_owned(),
+                ledger_name: "main".to_owned(),
+                server: format!("host:{AUTHORITY}"),
+            },
+        )
+        .expect("recorded");
+        confirmed(&root, Vec::new());
+        let closed = Authorization::closed();
+        // The request names the zone's tenant, as `check --tenant` does.
+        let ask_in = |named: Tenant, selector: &str, zone: &str| {
+            evaluation(
+                &closed,
+                &token("billing", operations::DECISION_EVALUATE, selector),
+                Some(&root),
+                TIMEOUT,
+                named,
+                Some(zone),
+                Some(LEDGER),
+            )
+        };
+        let ask = |selector: &str, zone: &str| ask_in(tenant, selector, zone);
+        // Named under `application`, the zone is one this plane does not hold, even to a grant
+        // on its ids there.
+        assert_eq!(
+            ask_in(
+                Tenant::Application,
+                &format!(
+                    "plane/data/tenant/application/profile/native/zone/{ZONE}/ledger/{LEDGER}"
+                ),
+                ZONE
+            )
+            .expect_err("not held in application")
+            .http_status(),
+            403
+        );
+        assert_eq!(
+            ledger_resource(tenant, ZONE, LEDGER).to_string(),
+            format!("plane/data/tenant/{tenant}/profile/native/zone/{ZONE}/ledger/{LEDGER}")
+        );
+        assert_eq!(
+            ask(
+                &format!("plane/data/tenant/{tenant}/profile/native/zone/{ZONE}/ledger/{LEDGER}"),
+                ZONE
+            )
+            .expect("the ledger named"),
+            Some((ZONE.to_owned(), LEDGER.to_owned()))
+        );
+        for elsewhere in [
+            format!(
+                "plane/data/tenant/{tenant}/profile/native/zone/{ZONE}/ledger/0198f2aa-0000-7000-8000-000000000021"
+            ),
+            // `application`'s grant on these very ids: another tenant's zone.
+            format!("plane/data/tenant/application/profile/native/zone/{ZONE}/ledger/{LEDGER}"),
+        ] {
+            assert_eq!(
+                ask(&elsewhere, ZONE).expect_err(&elsewhere).http_status(),
+                403,
+                "{elsewhere}"
+            );
+        }
+        // Ids no mirror answers to: the same refusal as another's ledger, unless the whole plane.
+        let unknown = "0198f2aa-0000-7000-8000-0000000000ff";
+        assert_eq!(
+            ask(
+                &format!("plane/data/tenant/{tenant}/profile/native/*"),
+                unknown
+            )
+            .expect_err("out of scope")
+            .http_status(),
+            403
+        );
+        assert_eq!(
+            ask("plane/data/*", unknown).expect("its own not found"),
+            None
+        );
+    }
+
+    /// SEC-038: a Data Plane serves a tenant's zones only as the fence it holds of their
+    /// coordinator serves the call, whatever the token's selector covers; back from an absence,
+    /// with no fence confirmed by a round of this boot, it serves none of them.
+    #[test]
+    fn sec_038_a_data_plane_serves_a_fenced_tenant_only_as_its_fence_serves() {
+        let root = scratch("fenced");
+        mirror(&root, "acme", "main");
+        let everywhere = token("billing", operations::DECISION_EVALUATE, "plane/data/*");
+        let closed = Authorization::closed();
+        let ask = || evaluation_at(&closed, &everywhere, &root, Some("acme"), Some("main"));
+        assert!(ask().is_ok(), "open");
+        confirmed(
+            &root,
+            vec![permguard_mirror::fences::HeldFence {
+                tenant: Tenant::Application,
+                state: permguard_core::fence::FenceState::Suspended,
+                generation: 1,
+            }],
+        );
+        let refused = ask().expect_err("suspended");
+        assert_eq!(
+            (refused.code(), refused.http_status()),
+            (permguard_core::codes::iam::TENANT_FENCED, 403)
+        );
+        // A round of an earlier boot confirms nothing: the plane is back from an absence.
+        permguard_mirror::fences::write(
+            &root,
+            AUTHORITY,
+            &permguard_mirror::fences::Held {
+                boot: "an-earlier-boot".to_owned(),
+                ..permguard_mirror::fences::Held::confirmed(
+                    Vec::new(),
+                    permguard_core::time::unix_now(),
+                )
+            },
+        )
+        .expect("kept");
+        assert_eq!(ask().expect_err("absent").http_status(), 503);
+    }
+
+    /// SEC-038, the bound of a partitioned Data Plane: cut off from its coordinator, no round
+    /// succeeds; it keeps serving the tenant's zones under the fences it holds however late its
+    /// rounds, past `tenants.fence.ack_timeout`, and refuses every call on them, `ledger_expired`,
+    /// once its mirrors pass `dataPlane.mirrors.expire_after`; never `503` because a round is
+    /// late.
+    #[test]
+    fn sec_038_a_partitioned_data_plane_serves_until_its_mirrors_expire() {
+        let root = scratch("partitioned");
+        mirror(&root, "acme", "main");
+        let path = at(&root, Tenant::Application, "acme-id", "main-id");
+        let ids = ("acme-id".to_owned(), "main-id".to_owned());
+        let hour = std::time::Duration::from_secs(3_600);
+        let an_hour_ago = std::time::SystemTime::now() - hour;
+        // The last round that succeeded, an hour ago: fences and mirrors confirmed then.
+        permguard_mirror::fences::write(
+            &root,
+            AUTHORITY,
+            &permguard_mirror::fences::Held::confirmed(
+                Vec::new(),
+                permguard_core::time::unix_now() - hour.as_secs(),
+            ),
+        )
+        .expect("kept");
+        store::touch_synced(&path, an_hour_ago);
+        let everywhere = token("billing", operations::DECISION_EVALUATE, "plane/data/*");
+        let closed = Authorization::closed();
+        assert!(
+            TIMEOUT < hour,
+            "the last round is past tenants.fence.ack_timeout"
+        );
+        assert_eq!(
+            evaluation_at(&closed, &everywhere, &root, Some("acme"), Some("main"))
+                .expect("served under the fences it holds"),
+            Some(ids.clone())
+        );
+        assert!(
+            unexpired(Some(&root), Tenant::Application, &ids, Some(2 * hour)).is_ok(),
+            "within expire_after"
+        );
+        let refused = unexpired(Some(&root), Tenant::Application, &ids, Some(hour / 2))
+            .expect_err("past expire_after");
+        assert_eq!(
+            (refused.code(), refused.http_status()),
+            (permguard_core::codes::pdp_native::LEDGER_EXPIRED, 503)
+        );
+    }
+
+    /// SEC-012: no call is served on a mirror whose freshness cannot be dated: with no `SYNCED`
+    /// marker it is taken as past `expire_after`, never as unbounded.
+    #[test]
+    fn sec_012_a_mirror_whose_freshness_cannot_be_dated_is_expired() {
+        let root = scratch("undated");
+        mirror(&root, "acme", "main");
+        let ids = ("acme-id".to_owned(), "main-id".to_owned());
+        let bound = Some(std::time::Duration::from_secs(86_400));
+        let refused =
+            unexpired(Some(&root), Tenant::Application, &ids, bound).expect_err("no marker");
+        assert_eq!(
+            refused.code(),
+            permguard_core::codes::pdp_native::LEDGER_EXPIRED
+        );
+        assert!(
+            unexpired(Some(&root), Tenant::Application, &ids, None).is_ok(),
+            "no bound set: nothing to date"
+        );
+        let path = at(&root, Tenant::Application, "acme-id", "main-id");
+        store::touch_synced(&path, std::time::SystemTime::now());
+        assert!(
+            unexpired(Some(&root), Tenant::Application, &ids, bound).is_ok(),
+            "dated now"
+        );
+    }
+
+    /// SEC-038: past `expire_after` every call that reads the zone's mirrors or keys is refused
+    /// `ledger_expired`, not only a decision; a mirror's age counts from the start of the round that
+    /// confirmed it.
+    #[test]
+    fn sec_038_past_expire_after_every_call_on_the_zone_is_refused() {
+        let root = scratch("expired");
+        mirror(&root, "acme", "main");
+        let path = at(&root, Tenant::Application, "acme-id", "main-id");
+        let ids = ("acme-id".to_owned(), "main-id".to_owned());
+        let bound = Some(std::time::Duration::from_secs(60));
+        let started = std::time::SystemTime::now() - std::time::Duration::from_secs(30);
+        store::touch_synced(&path, started);
+        assert!(
+            unexpired(Some(&root), Tenant::Application, &ids, bound).is_ok(),
+            "30s old, within 60s"
+        );
+        // The answer came late, the round started long ago: its age is the round's.
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
+        store::touch_synced(&path, long_ago);
+        let refused =
+            unexpired(Some(&root), Tenant::Application, &ids, bound).expect_err("expired");
+        assert_eq!(
+            refused.code(),
+            permguard_core::codes::pdp_native::LEDGER_EXPIRED
+        );
+        assert!(
+            unexpired(Some(&root), Tenant::Application, &ids, None).is_ok(),
+            "no bound set"
+        );
+    }
+
     #[test]
     fn f21_nobody_is_401_and_a_public_grant_on_the_exact_ledger_admits_anonymous() {
         let root = scratch("f21");
         mirror(&root, "acme", "main");
         let closed = Authorization::closed();
-        let denied = evaluation(
+        let denied = evaluation_at(
             &closed,
             &Actor::Anonymous,
             &root,
@@ -299,10 +989,13 @@ mod tests {
         assert_eq!(denied.http_status(), 401);
         let public = Authorization::public_only(&[PublicGrant::new(
             &[operations::DECISION_EVALUATE],
-            Selector::parse("plane/data/zone/acme-id/ledger/main-id").expect("a selector"),
+            Selector::parse(
+                "plane/data/tenant/application/profile/native/zone/acme-id/ledger/main-id",
+            )
+            .expect("a selector"),
         )]);
         assert!(
-            evaluation(
+            evaluation_at(
                 &public,
                 &Actor::Anonymous,
                 &root,
@@ -312,7 +1005,7 @@ mod tests {
             .is_ok()
         );
         assert!(
-            evaluation(
+            evaluation_at(
                 &public,
                 &Actor::Anonymous,
                 &root,
@@ -337,9 +1030,9 @@ mod tests {
         };
         let deciding = grant(
             operations::DECISION_EVALUATE,
-            "plane/data/zone/acme-id/ledger/main-id",
+            "plane/data/tenant/application/profile/native/zone/acme-id/ledger/main-id",
         );
-        let denied = submission(
+        let denied = submission_at(
             &deciding,
             &Actor::Anonymous,
             &root,
@@ -350,10 +1043,10 @@ mod tests {
         assert_eq!(denied.http_status(), 401);
         let submitting = grant(
             operations::EVENT_SUBMIT,
-            "plane/data/zone/acme-id/ledger/main-id",
+            "plane/data/tenant/application/profile/native/zone/acme-id/ledger/main-id",
         );
         assert_eq!(
-            submission(
+            submission_at(
                 &submitting,
                 &Actor::Anonymous,
                 &root,
@@ -364,7 +1057,7 @@ mod tests {
             Some(("acme-id".to_owned(), "main-id".to_owned()))
         );
         assert!(
-            evaluation(
+            evaluation_at(
                 &submitting,
                 &Actor::Anonymous,
                 &root,
@@ -375,7 +1068,7 @@ mod tests {
             "submitting is not deciding"
         );
         assert!(
-            submission(
+            submission_at(
                 &submitting,
                 &Actor::Anonymous,
                 &root,
@@ -393,9 +1086,14 @@ mod tests {
             }),
             ..Default::default()
         };
-        let (source, authorized) =
-            crate::temporal::gate(&submitting, &Actor::Anonymous, &root, &request)
-                .expect("admitted");
+        let (source, authorized) = crate::temporal::gate(
+            &submitting,
+            &Actor::Anonymous,
+            &decider(&root),
+            Tenant::Application,
+            &request,
+        )
+        .expect("admitted");
         assert_eq!(source, "anonymous");
         assert_eq!(
             authorized,
@@ -403,10 +1101,17 @@ mod tests {
         );
         let permissive = Authorization::permissive();
         let sensor = token("sensor", operations::EVENT_SUBMIT, "plane/data/*");
-        let (source, _) =
-            crate::temporal::gate(&permissive, &sensor, &root, &request).expect("admitted");
+        let (source, _) = crate::temporal::gate(
+            &permissive,
+            &sensor,
+            &decider(&root),
+            Tenant::Application,
+            &request,
+        )
+        .expect("admitted");
         assert_eq!(
-            source, "sa:sensor",
+            source,
+            "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/sensor",
             "the principal, never the caller's word"
         );
         assert!(
@@ -415,7 +1120,8 @@ mod tests {
                 &Actor::Unmapped {
                     reason: "test".to_owned()
                 },
-                &root,
+                &decider(&root),
+                Tenant::Application,
                 &request,
             )
             .is_err(),
@@ -432,10 +1138,10 @@ mod tests {
         let billing = token(
             "billing",
             operations::DECISION_EVALUATE,
-            "plane/data/zone/billing-id/*",
+            "plane/data/tenant/application/profile/native/zone/billing-id/*",
         );
         assert!(
-            evaluation(
+            evaluation_at(
                 &authorization,
                 &billing,
                 &root,
@@ -444,7 +1150,7 @@ mod tests {
             )
             .is_ok()
         );
-        let foreign = evaluation(
+        let foreign = evaluation_at(
             &authorization,
             &billing,
             &root,
@@ -453,7 +1159,7 @@ mod tests {
         )
         .expect_err("F-22: billing cannot read people");
         assert_eq!(foreign.http_status(), 403);
-        let unknown = evaluation(
+        let unknown = evaluation_at(
             &authorization,
             &billing,
             &root,
@@ -462,7 +1168,7 @@ mod tests {
         )
         .expect_err("an unknown name is not disclosed");
         assert_eq!(unknown, foreign, "the same denial, byte for byte");
-        let stranger = evaluation(
+        let stranger = evaluation_at(
             &authorization,
             &token("other", operations::DECISION_EVALUATE, "plane/control/*"),
             &root,

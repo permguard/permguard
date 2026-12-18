@@ -9,6 +9,7 @@
 //! | a journal's older segments   | the header and the first frame           | every frame, in full     |
 //! | index continuity, claims     | across first frames and the last segment | across every frame       |
 //! | content-addressed objects    | no                                       | every file, or a sample  |
+//! | whole files: views, snapshots, tombstones | each read by its owner when it needs it | every file, or a sample: header, length, checksum |
 //!
 //! Verification is read-only: a finding is reported, never repaired — a repair here would decide,
 //! without the operator, which of two disagreeing copies of the truth is the right one. A [`Mode`]
@@ -19,7 +20,8 @@
 //! each report to its caller, which logs the findings. A sample is drawn from each file's path:
 //! relative to the tree for objects, as the journal's directory names it for segments. [`volume`] is the forensic entry point the
 //! server binary's `volume verify` and the command line call: every journal below a volume root,
-//! found by its segments, and every object tree its owner names.
+//! found by its segments, every object tree its owner names, and every file the library wrote
+//! whole, whichever store it belongs to.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -293,8 +295,8 @@ pub fn objects(
 }
 
 /// The forensic check of a volume: every journal of the storage library below `root`, found by its
-/// segments and judged against the volume's `claim`, and every object tree in `trees`, `(path
-/// relative to root, its owner's check)`.
+/// segments and judged against the volume's `claim`, every object tree in `trees`, `(path
+/// relative to root, its owner's check)`, and every other file the library wrote whole.
 pub fn volume(
     root: &Path,
     claim: Option<u64>,
@@ -310,8 +312,8 @@ pub fn volume(
         // A segment name no journal writes: a journal that cannot even be listed is a finding.
         Err(error) => report.found(dir.path().to_path_buf(), error.to_string()),
     })?;
-    for path in journals {
-        journal(&Dir::open(&path)?, claim, mode, budget, &mut report)?;
+    for path in &journals {
+        journal(&Dir::open(path)?, claim, mode, budget, &mut report)?;
     }
     for (tree, check) in trees {
         let path = root.join(tree);
@@ -319,8 +321,109 @@ pub fn volume(
             objects(&path, check.as_ref(), mode, budget, &mut report)?;
         }
     }
+    if report.complete {
+        whole_files(root, &journals, trees, mode, budget, &mut report)?;
+    }
 
     Ok(report)
+}
+
+/// The formats the library writes a whole file at a time, replaced by one rename: each carries its
+/// length and the checksum of its bytes, so a whole file that does not decode was damaged after it
+/// was written, never torn by a crash.
+const WHOLE_FILES: [super::format::Format; 3] = [
+    super::format::VIEW,
+    super::format::SNAPSHOT,
+    super::format::TOMBSTONE,
+];
+
+/// The whole-file format the file at `path` begins as, from its magic; `None` for a file of
+/// another format, too short for a header, or gone.
+fn whole_file_format(path: &Path) -> std::io::Result<Option<super::format::Format>> {
+    use std::io::Read as _;
+
+    let mut magic = [0_u8; 8];
+    match std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut magic)) {
+        Ok(()) => Ok(WHOLE_FILES.into_iter().find(|format| format.magic == magic)),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::UnexpectedEof
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Checks every file below `root` that `mode` selects and that the library wrote whole, a view, a
+/// snapshot cache or a tombstone of any store: its header, length and checksum. Neither checked
+/// nor counted: a file of another format, one of the `journals` (judged with its journal), an
+/// object of the `trees` (judged with its tree), the volume's `LOCK`, and a temporary a write a
+/// crash interrupted left, which the next open sweeps.
+pub fn whole_files(
+    root: &Path,
+    journals: &[PathBuf],
+    trees: &[(PathBuf, Arc<ObjectCheck>)],
+    mode: Mode,
+    budget: &mut Budget,
+    report: &mut Report,
+) -> Result<()> {
+    walk(root, &mut |path| {
+        let Ok(relative) = path.strip_prefix(root) else {
+            return true;
+        };
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_default();
+        if !mode.selects(relative)
+            || name == super::volume::LOCK
+            || name.starts_with(super::dir::TEMP_PREFIX)
+            || path
+                .parent()
+                .is_some_and(|parent| journals.iter().any(|journal| journal == parent))
+        {
+            return true;
+        }
+        let format = match whole_file_format(path) {
+            Ok(Some(format)) => format,
+            Ok(None) => return true,
+            Err(error) => {
+                report.files_checked += 1;
+                report.found(path.to_path_buf(), format!("unreadable: {error}"));
+                return true;
+            }
+        };
+        let Some(read) = report.read(path, budget) else {
+            return false;
+        };
+        match read {
+            Ok(bytes) => {
+                let an_object = trees.iter().any(|(tree, check)| {
+                    path.strip_prefix(root.join(tree))
+                        .is_ok_and(|below| check(below, &bytes).is_some())
+                });
+                if an_object {
+                    return true;
+                }
+                report.files_checked += 1;
+                if let Err(error) = super::format::decode_file(&bytes, format) {
+                    report.found(
+                        path.to_path_buf(),
+                        format!("a {} that does not hold: {error}", format.name()),
+                    );
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                report.files_checked += 1;
+                report.found(path.to_path_buf(), format!("unreadable: {error}"));
+            }
+        }
+        true
+    })
 }
 
 /// Calls `visit` on every regular file below `root`, without following links, until it answers
@@ -716,6 +819,75 @@ mod tests {
         runner.stop();
         let seeds = passes.lock().expect("lock").clone();
         assert_eq!(&seeds[..3], &[0, 1, 2], "a new seed each pass");
+    }
+
+    /// Restore and clone (the scan covers every space): every file the library wrote whole, a
+    /// view of any store, is checked by its length and checksum, a damaged one found and left as
+    /// it is; a journal's own `BASE`, an object of a tree, the `LOCK` and a temporary are not
+    /// judged here, nor counted.
+    #[test]
+    fn a_damaged_whole_file_is_found_and_left_as_it_is() {
+        let root = scratch("whole");
+        let space =
+            Dir::create_root(&root.join("spaces/0198f2aa-0000-7000-8000-000000000001/data"))
+                .expect("a space");
+        for name in ["TRAIL", "report"] {
+            crate::storage::write::replace_view(&space, name, super::super::format::VIEW, b"held")
+                .expect("a view");
+        }
+        std::fs::write(space.child_path("raw"), b"a file of another format").expect("written");
+        std::fs::write(space.child_path(super::super::volume::LOCK), b"").expect("a lock");
+        std::fs::write(
+            space.child_path(&format!("{}0001", super::super::dir::TEMP_PREFIX)),
+            &super::super::format::encode_file(super::super::format::VIEW, 0, b"torn")[..20],
+        )
+        .expect("a temporary a crash left");
+        let (mut journal, _) =
+            Journal::open(space.subdir("journal", true).expect("dir"), small()).expect("opens");
+        for index in 0..10u8 {
+            journal.append(1, &[index; 60]).expect("appended");
+        }
+        assert_eq!(journal.drop_prefix(5, None).expect("dropped"), 4);
+        drop(journal);
+        let run =
+            || volume(&root, None, &[], Mode::Full, &mut Budget::unbounded()).expect("verified");
+        let clean = run();
+        assert!(clean.findings.is_empty(), "{:?}", clean.findings);
+
+        let report = space.child_path("report");
+        let mut bytes = std::fs::read(&report).expect("read");
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 0xff;
+        std::fs::write(&report, &bytes).expect("damaged");
+        let damaged = run();
+        assert_eq!(damaged.files_checked, clean.files_checked);
+        assert_eq!(damaged.findings.len(), 1, "{:?}", damaged.findings);
+        assert_eq!(damaged.findings[0].path, report);
+        assert_eq!(
+            std::fs::read(&report).expect("read"),
+            bytes,
+            "never repaired"
+        );
+
+        // Sampled passes cover every whole file in time.
+        let sampled: u64 = (0..10)
+            .map(|seed| {
+                volume(
+                    &root,
+                    None,
+                    &[],
+                    Mode::Sample {
+                        per_mille: 100,
+                        seed,
+                    },
+                    &mut Budget::unbounded(),
+                )
+                .expect("verified")
+                .findings
+                .len() as u64
+            })
+            .sum();
+        assert_eq!(sampled, 1, "the damaged view is found by exactly one pass");
     }
 
     /// WP-5.6a: verification counts continuity from `BASE`, ignores segments a crash left below

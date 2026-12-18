@@ -14,7 +14,10 @@ import { useRoute, withBase } from 'vitepress'
 const props = defineProps<{ screenMenu?: boolean }>()
 
 const planes = [
+  { slug: 'platform-plane', name: 'Platform Plane' },
   { slug: 'authority-plane', name: 'Authority Plane' },
+  { slug: 'audit-plane', name: 'Audit Plane' },
+  { slug: 'inventory-plane', name: 'Inventory Plane' },
   { slug: 'control-plane', name: 'Control Plane' },
   { slug: 'data-plane', name: 'Data Plane' }
 ]

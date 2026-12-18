@@ -177,7 +177,6 @@ pub mod pdp_temporal {
     pub const PARTITION_POISONED: &str = "partition_poisoned";
     pub const CLOCK_UNUSABLE: &str = "clock_unusable";
     pub const DECISION_ID_NOT_DURABLE: &str = "decision_id_not_durable";
-    pub const EVENT_JOURNAL_AMBIGUOUS: &str = "event_journal_ambiguous";
     pub const EVENT_OUTCOME_UNREADABLE: &str = "event_outcome_unreadable";
     pub const EVENT_OUTCOME_UNRENDERABLE: &str = "event_outcome_unrenderable";
     pub const EVENT_RECORD_INVALID: &str = "event_record_invalid";
@@ -463,8 +462,6 @@ pub mod storage {
 /// The Host API, `/host/v1` and `permguard.host.v1` (WP-2.5): what the common envelope refuses
 /// beyond the shared codes.
 pub mod host {
-    /// A mutation arrived without a request id, or with one outside its bounds.
-    pub const REQUEST_ID_REQUIRED: &str = "request_id_required";
     /// A request id a principal already used for a different mutation inside the replay window.
     pub const REQUEST_ID_REUSED: &str = "request_id_reused";
     /// The same request id is in flight: retry once it has answered (BUG-0169).
@@ -520,13 +517,11 @@ pub mod host {
     /// since it was fixed, or it names a ring or an entry the Host does not hold (WP-3.4). A
     /// bundle asked again without a frontier starts at a new one.
     pub const FRONTIER_UNREPRODUCIBLE: &str = "frontier_unreproducible";
-    /// No invitation of that id is held (WP-4.1).
-    pub const INVITE_UNKNOWN: &str = "invite_unknown";
     /// No membership of that id is held, or it names another peer (WP-4.1).
     pub const MEMBERSHIP_UNKNOWN: &str = "membership_unknown";
     /// The membership's status does not move to the one asked: the state table, or a terminal status (WP-4.1).
     pub const MEMBERSHIP_TRANSITION_REFUSED: &str = "membership_transition_refused";
-    /// An approval asked for more than the request or the invitation offered: it may narrow, never widen (WP-4.1).
+    /// An approval asked for more than the request or its grant offered: it may narrow, never widen (WP-4.1).
     pub const MEMBERSHIP_WIDENED: &str = "membership_widened";
     /// No Plane of this Host acts in the task's role: the capability check at approval (WP-4.1, WP-4.4).
     pub const TASK_UNSERVED: &str = "task_unserved";
@@ -569,28 +564,134 @@ pub mod host {
     pub const REPORT_OUT_OF_ORDER: &str = "report_out_of_order";
     /// A watch whose queue overflowed: the session ends, and the member runs an ordinary round (WP-4.4).
     pub const WATCH_OVERFLOW: &str = "watch_overflow";
-    /// An enrollment is refused: the invitation, its proof, the expected member or the request; the peer is told no more (WP-4.1).
+    /// A join is refused: no grant admits the member, its Host is revoked, or its presentation is not the identity its session proved; the peer is told no more (WP-4.1).
     pub const ENROLLMENT_REFUSED: &str = "enrollment_refused";
     /// A membership manifest with the epoch held and another digest: equivocation (WP-4.1).
     pub const MANIFEST_EQUIVOCATION: &str = "manifest_equivocation";
     /// A membership manifest that is not the exact successor of the one held (WP-4.1).
     pub const MANIFEST_NOT_SUCCESSOR: &str = "manifest_not_successor";
-    /// This Host cannot reach a coordinator: its Host listener has no TLS certificate or no client CA (WP-4.1).
+    /// This Host cannot reach a coordinator: its Host listener has no TLS certificate or demands no client certificate, `client_auth: attestation` (WP-4.1).
     pub const PEER_CLIENT_UNCONFIGURED: &str = "peer_client_unconfigured";
     /// A coordinator did not acknowledge the revocation: a normal identity reset does not complete; an emergency one marks those memberships orphaned (WP-4.1).
     pub const IDENTITY_RESET_INCOMPLETE: &str = "identity_reset_incomplete";
-    /// A retried invitation: its token was shown once and is held nowhere (WP-4.1).
-    pub const INVITE_TOKEN_SHOWN: &str = "invite_token_shown";
     /// The route exists in the contract and a later package serves it.
     pub const NOT_SERVED_YET: &str = "not_served_yet";
-    /// This listener cannot serve peer Host sessions (WP-2.3): `admin.peer_sessions` is
-    /// `disabled`, the listener demands no client certificate, the connection is not TLS 1.3 or
-    /// carries no channel binding, or the session was asked of a transport other than the
-    /// `PeerChannel` stream.
+    /// This Host cannot serve a peer session: it has no Peer API listener (`peer.addr`), the
+    /// connection shows no client certificate, is not TLS 1.3 or carries no channel binding, or
+    /// the session was asked of a transport other than the `PeerChannel` stream.
     pub const PEER_SESSIONS_UNSERVEABLE: &str = "peer_sessions_unserveable";
-    /// A peer Host session was refused (WP-2.3): the peer is not pinned, its identity or epoch
-    /// does not verify, or its `hello` or proof does not; nothing more is said to the peer.
+    /// A membership session was refused: its `open` does not read or comes out of order, or, at the
+    /// member, the coordinator's proof does not prove the Control Plane expected or binds another
+    /// Host than the membership names; nothing more is said to the peer.
     pub const SESSION_REFUSED: &str = "session_refused";
+}
+
+/// Identity and access management, memberships and the shared Planes of the target
+/// (`req1-iam-community.md`, Change list, Contracts): rights, roles, attestations, tenants and their
+/// fences, the management APIs, key registrations, the Platform Plane and restore. Each answers the
+/// HTTP status and gRPC code the specification's table gives it.
+pub mod iam {
+    /// A principal of type `application` reaches outside its tenant, is given a role the role
+    /// policy refuses, an application's entry a role that is not a zone role, or a key covers a
+    /// tenant's identifiers from above its branch; `zones create --tenant administration`. `403`.
+    pub const TENANT_FORBIDDEN: &str = "tenant_forbidden";
+    /// A tenant the Authority Plane's tenant directory does not hold, in a principal's identifier,
+    /// at `rights set` or at `/token`; a Plane never answers it. `400`.
+    pub const TENANT_UNKNOWN: &str = "tenant_unknown";
+    /// A role or an operation the Authority Plane does not define, in a scope given to `rights set`
+    /// or `apply`, or asked of `roles get`. `400`.
+    pub const ROLE_UNKNOWN: &str = "role_unknown";
+    /// An entry that covers a Host or a Plane given a role other than a member role, or
+    /// `key-reporter` toward another Plane than its Authority Plane; the management entry of
+    /// `…/tenant-plane` given a role or a selector outside its bounds. `403`.
+    pub const ROLE_FORBIDDEN: &str = "role_forbidden";
+    /// A change of rights or of authorities that would leave no attested administrator identity
+    /// with `rights.write` on `plane/authority`. `409`.
+    pub const RIGHTS_LOCKOUT: &str = "rights_lockout";
+    /// Removing an entry or a destination would let a shorter one give an operation the removed
+    /// one did not, and `allow_widen` was not given. `409`.
+    pub const RIGHTS_WIDENING: &str = "rights_widening";
+    /// A gift beyond the giver's ceiling, read from its entry as it stood before the change. `403`.
+    pub const RIGHTS_CEILING: &str = "rights_ceiling";
+    /// A rights change on an entry of an owner the giver does not manage. `403`.
+    pub const OWNER_FORBIDDEN: &str = "owner_forbidden";
+    /// `rights set` or `apply` toward a second Control Plane destination for an entry that covers a
+    /// Data Plane, a prefix one, or a swap in one `apply`. `409`.
+    pub const CLUSTER_CONFLICT: &str = "cluster_conflict";
+    /// `rights set` toward a Control Plane for a Data Plane whose move is recorded, `apply` toward
+    /// a Control Plane for such a Data Plane, or `tenants fence exclude` for a replica, without a
+    /// barrier that holds. `409`.
+    pub const BARRIER_UNMET: &str = "barrier_unmet";
+    /// A tenant's authority given a prefix outside `…/authority-plane/tenants/<t>/` and
+    /// `…/application/tenants/<t>/`, or a Host's, a Plane's or a platform application's. `403`.
+    pub const AUTHORITY_FORBIDDEN: &str = "authority_forbidden";
+    /// Retiring or narrowing an authority would let a shorter one attest what it covered, and
+    /// `allow_widen` was not given or the caller may not manage that one. `409`.
+    pub const TRUST_WIDENING: &str = "trust_widening";
+    /// A rights destination of a shared Plane's kind other than the one the Platform Plane names;
+    /// an Audit or Inventory Plane that is not the named one, or one in its `history` asked to
+    /// write. `400`.
+    pub const INFRASTRUCTURE_MISMATCH: &str = "infrastructure_mismatch";
+    /// A `resource` that is not a destination of the caller's entry at `/token` (RFC 8707). `400`.
+    pub const INVALID_TARGET: &str = "invalid_target";
+    /// A token request whose `authorization_details` is malformed, of another `type` than the
+    /// scope type, or asks a selector or an operation its rights do not give (RFC 9396). `400`.
+    pub const INVALID_AUTHORIZATION_DETAILS: &str = "invalid_authorization_details";
+    /// A credential `/token` cannot prove: no verifier reads it, or the one that reads it refuses
+    /// it, an access key of no live account, a certificate no `active` authority attests, a Host
+    /// revoked or a key denied; it names no authority, account or key (RFC 6749, section 5.2).
+    /// `401`.
+    pub const INVALID_CLIENT: &str = "invalid_client";
+    /// A token request that asks an operation its rights do not give toward the destination, or
+    /// whose token would allow nothing (RFC 6749, section 5.2). `400`.
+    pub const INVALID_SCOPE: &str = "invalid_scope";
+    /// A token a Plane refuses: its signature, issuer, audience, times or status, a claim of
+    /// `permguard_crit` it does not know, or a scope element with a field it does not define. The
+    /// `error` of the `401`'s `WWW-Authenticate` challenge (RFC 6750, section 3.1; RFC 9449,
+    /// section 7.1), [`crate::api::BEARER_CHALLENGE`] and [`crate::api::DPOP_TOKEN_CHALLENGE`],
+    /// beside the body's `unauthenticated`, on which clients renew the token. `401`.
+    pub const INVALID_TOKEN: &str = "invalid_token";
+    /// An idempotency key used again by the same caller with another request: another method,
+    /// path, query or canonical body. `409`.
+    pub const IDEMPOTENCY_CONFLICT: &str = "idempotency_conflict";
+    /// A call about a tenant its fence does not serve. `403`.
+    pub const TENANT_FENCED: &str = "tenant_fenced";
+    /// A fence change other than `open` and `suspended` to each other, or either to `deleting`.
+    /// `409`.
+    pub const FENCE_TRANSITION: &str = "fence_transition";
+    /// `zones create` under a tenant whose tombstone the Control Plane holds. `409`.
+    pub const TENANT_DELETED: &str = "tenant_deleted";
+    /// `gc tenant run` before the tenant is fenced `deleting` with its fence in force, every
+    /// participant replica cleaned or excluded, and no zone or hold left. `409`.
+    pub const DELETION_INCOMPLETE: &str = "deletion_incomplete";
+    /// At start, an instance whose configuration names other spaces than the Host's registry,
+    /// without the lease or with a space removed or changed: the process stops, no API answers it.
+    pub const SPACES_MISMATCH: &str = "spaces_mismatch";
+    /// A Host whose Platform Plane publishes a document it does not follow, another Authority
+    /// Plane or no succession of the record it holds: it keeps that record and reports this in its
+    /// health and to the Inventory; no API answers it.
+    pub const PLATFORM_CHANGED: &str = "platform_changed";
+    /// A DPoP proof whose `jti` this replica has seen while its nonce is valid. `401`.
+    pub const DPOP_PROOF_REPLAYED: &str = "dpop_proof_replayed";
+    /// A DPoP proof without the replica's current nonce (RFC 9449, section 8): answered with
+    /// `WWW-Authenticate: DPoP error="use_dpop_nonce"` and a fresh `DPoP-Nonce`; the client signs
+    /// again with it, once. `401`.
+    pub const USE_DPOP_NONCE: &str = "use_dpop_nonce";
+    /// A DPoP proof that does not verify: its header, signature, `htm`, `htu`, `iat` or `ath`, or a
+    /// key whose thumbprint is not the token's `cnf.jkt` (RFC 9449, section 7.1). `401`.
+    pub const INVALID_DPOP_PROOF: &str = "invalid_dpop_proof";
+    /// A key registration under another `boot_id` beside a live session of the registration held:
+    /// two copies of one volume running at once. `409`.
+    pub const REGISTRATION_CLONE: &str = "registration_clone";
+    /// A key registration that does not continue the one held: a `previous` that skips or forks
+    /// the history, a challenge used before, or a generation lower than the one held. `409`.
+    pub const REGISTRATION_STALE: &str = "registration_stale";
+    /// A grant or a request outside its parent on a dimension: operations, task types, selector,
+    /// prefix, expiry, approval, assurance, limits or depth. `400`.
+    pub const GRANT_OUTSIDE_LINEAGE: &str = "grant_outside_lineage";
+    /// A restored Plane asked to serve before `restore reconcile` proved its security mutations, or
+    /// an operator accepted the risk. `503`.
+    pub const RESTORE_NOT_RECONCILED: &str = "restore_not_reconciled";
 }
 
 /// Codes in use that no contract document names yet.
@@ -711,7 +812,6 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         pdp_temporal::PARTITION_POISONED,
         pdp_temporal::CLOCK_UNUSABLE,
         pdp_temporal::DECISION_ID_NOT_DURABLE,
-        pdp_temporal::EVENT_JOURNAL_AMBIGUOUS,
         pdp_temporal::EVENT_OUTCOME_UNREADABLE,
         pdp_temporal::EVENT_OUTCOME_UNRENDERABLE,
         pdp_temporal::EVENT_RECORD_INVALID,
@@ -901,7 +1001,6 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         storage::OBJECTIVES_INCONSISTENT,
         storage::OBJECTIVE_MARGIN,
         storage::BACKEND_UNSUPPORTED,
-        host::REQUEST_ID_REQUIRED,
         host::REQUEST_ID_REUSED,
         host::REQUEST_IN_FLIGHT,
         host::REVISION_MISMATCH,
@@ -926,7 +1025,6 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         host::KEY_REVOKED,
         host::KEY_ROTATION_PENDING,
         host::FRONTIER_UNREPRODUCIBLE,
-        host::INVITE_UNKNOWN,
         host::MEMBERSHIP_UNKNOWN,
         host::MEMBERSHIP_TRANSITION_REFUSED,
         host::MEMBERSHIP_WIDENED,
@@ -953,10 +1051,41 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         host::MANIFEST_NOT_SUCCESSOR,
         host::PEER_CLIENT_UNCONFIGURED,
         host::IDENTITY_RESET_INCOMPLETE,
-        host::INVITE_TOKEN_SHOWN,
         host::NOT_SERVED_YET,
         host::PEER_SESSIONS_UNSERVEABLE,
         host::SESSION_REFUSED,
+        iam::TENANT_FORBIDDEN,
+        iam::TENANT_UNKNOWN,
+        iam::ROLE_UNKNOWN,
+        iam::ROLE_FORBIDDEN,
+        iam::RIGHTS_LOCKOUT,
+        iam::RIGHTS_WIDENING,
+        iam::RIGHTS_CEILING,
+        iam::OWNER_FORBIDDEN,
+        iam::CLUSTER_CONFLICT,
+        iam::BARRIER_UNMET,
+        iam::AUTHORITY_FORBIDDEN,
+        iam::TRUST_WIDENING,
+        iam::INFRASTRUCTURE_MISMATCH,
+        iam::INVALID_TARGET,
+        iam::INVALID_AUTHORIZATION_DETAILS,
+        iam::INVALID_CLIENT,
+        iam::INVALID_SCOPE,
+        iam::INVALID_TOKEN,
+        iam::IDEMPOTENCY_CONFLICT,
+        iam::TENANT_FENCED,
+        iam::FENCE_TRANSITION,
+        iam::TENANT_DELETED,
+        iam::DELETION_INCOMPLETE,
+        iam::SPACES_MISMATCH,
+        iam::PLATFORM_CHANGED,
+        iam::DPOP_PROOF_REPLAYED,
+        iam::USE_DPOP_NONCE,
+        iam::INVALID_DPOP_PROOF,
+        iam::REGISTRATION_CLONE,
+        iam::REGISTRATION_STALE,
+        iam::GRANT_OUTSIDE_LINEAGE,
+        iam::RESTORE_NOT_RECONCILED,
         legacy::REJECTED,
     ]
 }

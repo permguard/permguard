@@ -3,7 +3,7 @@
 
 //! The `host-batch-v1` entries of a read's `proof[]` (WP-6.2b, owner decision of 2026-10-19): the
 //! batch the producing Host's stream engine sealed, `{format, signature}`. `decisions` and `events`
-//! both read them when they verify a page, beside the legacy store's JWS entries.
+//! both read them, and only them, when they verify a page.
 
 use permguard_core::Jwk;
 use permguard_stream::engine::batch::{Jws, envelope_of, verify_signature};

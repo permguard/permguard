@@ -1,11 +1,11 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 #
-# The Compose lab's Data Plane Host (TD-3): ONE static file for every data plane of every profile.
-# Two replicas started from it are two Hosts: each generates its own identity on its own volume, and
-# enrollment — not this file — gives it its coordinator, its tasks and the ledgers it serves. What
-# varies per container comes from the environment `permguard-lab serve` sets: the listeners'
-# certificates, issued by the lab's own authority to the service's DNS name.
+# The Compose lab's Data Plane Host (TD-3): ONE static file for every Data Plane of every profile.
+# Each container started from it is a Host of its own: it makes its identity and its keys on its own
+# volume, and the lab's authority signs its attestations, the Host's, `…/host/<host_id>`, and the
+# Data Plane's, `…/data-plane/<service>`; its Control Plane, its tasks and the ledgers it serves come
+# from its memberships, never from this file.
 #
 # A lab, on its own network: the development profile and a test authority. Never a template for a
 # deployment.
@@ -18,17 +18,26 @@ log: { level: info, format: json }
 
 # The Server Host: discovery, health and metrics, in the clear, for the lab's health checks.
 host: { addr: 0.0.0.0:5443 }
+# The Operations API, mutual TLS: memberships, keys and streams, under a server certificate of the lab's
+# authority, its DNS name the service's.
+admin:
+  addr: 0.0.0.0:5444
+  tls: { cert: /var/lib/permguard/attestation/admin.crt, key: /var/lib/permguard/attestation/admin.key, client_auth: attestation }
 
-# The Host listener: membership, keys and streams, mutual TLS under the lab's authority.
-admin: { addr: 0.0.0.0:5444 }
-
-# Where the tokens this Data Plane decides by come from: the coordinator's Authority Plane, whose
-# keys and status lists it fetches under the lab's authority.
-authority: { url: "https://control-plane:8443" }
+# The partition's Platform Plane: where this Host reads which Authority, Audit and Inventory Plane
+# the partition uses, proving its attestation under the lab's authority.
+platform:
+  url: "https://platform-plane:11443"
+  identifier: "permguard://permguard.lab/global/local/platform-plane"
+  anchor: /lab/pki/ca.crt
+attestation:
+  cert: /var/lib/permguard/attestation/host.crt
+  key: /var/lib/permguard/attestation/host.key
+  chain: /lab/pki/ca.crt
 
 operations:
   keys: { enabled: "true", publish_ahead: 5m, rotate_every: 1h, retain: 1d }
-  secrets: { provider: directory, coordinator_root_ref: zone-root }
+  secrets: { provider: directory }
   audit: { pseudonym: { enabled: true, key_ref: audit-pseudonym, key_version: "v1" } }
   # The backups' recovery key (TS-5): generated here, as every lab secret is, and kept on the
   # volume beside what it protects — a lab's concession; a deployment keeps it apart. Every snapshot
@@ -36,10 +45,27 @@ operations:
   backup: { recovery_key: backup-recovery, encryption_profile: lab-volume-copy, retention: 30d, destruction: LAB-DESTROY }
 
 dataPlane:
-  # The decision interface, mutual TLS.
+  # The Data Plane's attestation: its identifier, `…/data-plane/<service>`, is the one URI SAN of
+  # the certificate the lab's authority signed for this container's key.
+  attestation:
+    cert: /var/lib/permguard/attestation/data-plane.crt
+    key: /var/lib/permguard/attestation/data-plane.key
+    chain: /lab/pki/ca.crt
+  # The Control Plane it follows, named twice: where to connect, and who must answer there. Its
+  # Host joins it at start, inside the grants the lab's administrator made there.
+  control:
+    url: "https://control-plane:5445"
+    identifier: "permguard://permguard.lab/global/local/control-plane/main"
+  # The decision interface, TLS, under the Data Plane's attestation: an application's access-key
+  # token as a bearer, or a certificate's token with a DPoP proof. Its public URL is the service's
+  # name, which `permguard-lab serve` sets.
   public:
-    http: { addr: 0.0.0.0:7443 }
-    grpc: { addr: 0.0.0.0:7443 }
+    http:
+      addr: 0.0.0.0:7443
+      tls: { cert: /var/lib/permguard/attestation/data-plane.crt, key: /var/lib/permguard/attestation/data-plane.key }
+    grpc:
+      addr: 0.0.0.0:7443
+      tls: { cert: /var/lib/permguard/attestation/data-plane.crt, key: /var/lib/permguard/attestation/data-plane.key }
   # The ledgers the membership's `policy.mirror` task names, and nothing else.
   mirrors: { enabled: "true", interval: 5s }
   # Every answered decision has a durable record, shipped over the `decisions.ship` task.

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The decision log as the Host's stream engine registers it (WP-5.1; owner decision of
-//! 2026-10-13): its descriptor and its record codec. The spool keeps writing until WP-6.1 adopts
-//! the engine.
+//! 2026-10-13): its descriptor and its record codec. The Data Plane records every decision on this
+//! engine (WP-6.1).
 
 use permguard_core::domains::{digest, protected};
 use permguard_host::keys::ring::DATA_ATTEST;

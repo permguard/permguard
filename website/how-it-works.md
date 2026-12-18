@@ -323,7 +323,7 @@ permit (
 
   <section class="pgx-section pgx-section--tint">
     <div class="pgx-section-head"><div><div class="pgx-kicker">The structure</div><h2>Govern centrally. Decide close.</h2></div><p>One Permguard Server: a Host and the planes you choose, together or apart.</p></div>
-    <div class="pgx-system-map" role="img" aria-label="A Permguard Server Host provides identity, authorization, keys, audit, membership and streams to the Authority, Control and Data planes. Identities stay with your Identity Provider; decisions and audit become signed, chained records; one URL discovers the rest.">
+    <div class="pgx-system-map" role="img" aria-label="A Permguard Server Host provides identity, authorization, keys, audit, membership and streams to the Control and Data Planes and to the shared Planes of the partition: the Platform, Authority, Audit and Inventory Planes. Identities stay with your Identity Provider; decisions and audit become signed, chained records; every Host and client starts at the Platform Plane.">
       <div class="pgx-system-map__frame">
         <div class="pgx-system-map__label"><strong>Permguard Server</strong><span>one Host · the planes you deploy</span></div>
         <div class="pgx-system-map__host"><small>SERVER HOST</small><strong>Identity · Authorization · Keys · Audit · Membership · Streams</strong></div>
@@ -331,16 +331,16 @@ permit (
         <div class="pgx-system-map__planes">
           <article><small>CONTROL PLANE</small><strong>Govern</strong><span>policies · decision logs · events</span></article>
           <article><small>DATA PLANE</small><strong>Decide</strong><span>sidecar · remote · embedded</span></article>
-          <article><small>AUTHORITY PLANE</small><strong>Admit</strong><span>identities · access tokens</span></article>
+          <article><small>SHARED PLANES</small><strong>Name · Admit · Record</strong><span>platform · authority · audit · inventory</span></article>
         </div>
       </div>
       <div class="pgx-system-map__protocols">
         <article><small>IDENTITY</small><strong>Your Identity Provider</strong><span>identities stay where they are</span></article>
         <article><small>EVIDENCE</small><strong>Signed records</strong><span>decisions · events · audit</span></article>
-        <article><small>DISCOVERY</small><strong>One URL</strong><span>server → plane → interface</span></article>
+        <article><small>DISCOVERY</small><strong>One Platform Plane</strong><span>where every Host and client starts</span></article>
       </div>
     </div>
-    <p class="pgx-system-map__truth">Policies are written once, in the Control Plane: versioned, signed and distributed. The Data Plane decides beside the workload, as a sidecar or a remote service, or inside the process through the engine libraries.</p>
+    <p class="pgx-system-map__truth">Policies are written once, in the Control Plane: versioned, signed and distributed. The Data Plane decides beside the workload, as a sidecar or a remote service, or inside the process through the engine libraries. The Platform Plane names the shared Planes of the partition: every caller gets its token from the Authority Plane, every Host ships its audit trails to the Audit Plane and reports what it runs to the Inventory Plane.</p>
   </section>
 
 
@@ -397,7 +397,7 @@ permit (
       <details><summary>Does Permguard replace my Identity Provider?</summary><p>No. Your IdP says who the user is; your code passes that subject to Permguard, which decides what it may do. The Authority Plane only issues the tokens that callers of Permguard itself present.</p></details>
       <details><summary>Which language are policies written in?</summary><p>Cedar or Rego, side by side in the same ledger. Dogwood, for decisions that depend on history, is experimental. See <a :href="withBase('/how-it-works/policy-languages')">Policy as Code</a>.</p></details>
       <details><summary>Can I test a policy without a server?</summary><p>Yes: <code>permguard test</code> runs the same engine and decision algebra as the Data Plane, offline. See <a :href="withBase('/how-it-works/getting-started')">Getting Started</a>.</p></details>
-      <details><summary>Can anyone call my PDP?</summary><p>Only in development, where the configuration grants it publicly. In production every caller presents an access token of the Authority Plane, and each plane checks it itself. See <a :href="withBase('/authority-plane')">the Authority Plane</a>.</p></details>
+      <details><summary>Can anyone call my PDP?</summary><p>Only in development, where the configuration grants it publicly. In production every caller presents a token the Authority Plane issued for that one Plane, bound to the caller's own key, and each Plane checks it itself. See <a :href="withBase('/authority-plane')">the Authority Plane</a>.</p></details>
       <details><summary>Is it worth it for a small application?</summary><p>Yes: any application that decides who may do what gains from rules out of the code, tested offline and kept on record. The value grows with the stakes: enterprise and complex applications, AI agents acting on someone's behalf, rules that change without a redeploy, and the need to show who was allowed what, and why.</p></details>
     </div>
   </section>

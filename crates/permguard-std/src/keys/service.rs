@@ -24,16 +24,14 @@ use tracing::{debug, info, warn};
 use permguard_core::metrics::{Metric, labels};
 use permguard_core::{BoxFuture, KeyManager, Metrics, ServerContext, Service, ready};
 
-/// Whether an issuer currently has a key that will sign — 1 or 0, labelled by realm and role.
+/// Whether a ring currently has a key that will sign — 1 or 0, labelled by its role.
 ///
-/// The one number worth alerting on per issuer: a ring sitting at 0 publishes a key set nothing can
-/// verify a signature against. `realm=server` is the control plane's own ring. `role` separates the
-/// `operations` ring (seals the trail) from the `tokens` ring (signs issued tokens), so a realm with
-/// both does not collapse into one gauge. The label set is the configured realms times two roles,
-/// which is bounded, so this cannot grow without bound the way a path label would.
+/// The one number worth alerting on per ring: a ring sitting at 0 publishes a key set nothing can
+/// verify a signature against. `role` names the ring: `operations` seals the trail, each Plane
+/// signing ring its own; the set is the rings this build composes, so it is bounded.
 const KEYS_ACTIVE: Metric = Metric::gauge(
     "permguard_keys_active",
-    "Whether an issuer has an active signing key (1) or not (0), by issuer (server or realm) and role.",
+    "Whether a ring has an active signing key (1) or not (0), by role.",
 );
 
 // The manager is taken from the context rather than from a constructor, because which manager
@@ -86,8 +84,8 @@ impl KeyService {
     ///
     /// Silence when nothing happened is the point: a rotation is rare and worth noticing, and a
     /// record every minute saying that nothing rotated is how the one that mattered gets missed. Every
-    /// record names the ring — `server`, or the realm — so one process maintaining many issuers stays
-    /// readable in the log.
+    /// record names the ring's role, so one process maintaining several rings stays readable in the
+    /// log.
     /// [`Self::pass`] as the single job of `ring` (WP-28.2): run by the instance that holds the
     /// job's lease for `every`, so of several instances one advances a ring's lifecycle. Among
     /// instances the ring is read again first: its holder maintains what the store holds, and
@@ -100,11 +98,7 @@ impl KeyService {
                 .with_context(|| format!("reading {} again", ring.label()))?;
         }
         let mut passed = Ok(());
-        let job = format!(
-            "keys/{}/{}",
-            ring.realm.as_deref().unwrap_or("server"),
-            ring.role
-        );
+        let job = format!("keys/server/{}", ring.role);
         let ran = jobs.run(&job, every, &mut || {
             passed = Self::pass(ring);
             passed.is_ok()
@@ -149,7 +143,6 @@ impl KeyService {
         info!(
             event.name = "keys.maintained",
             component = COMPONENT,
-            realm = ring.realm.as_deref(),
             keys.role = ring.role,
             keys.published = report.published,
             keys.activated = report.activated,
@@ -162,33 +155,18 @@ impl KeyService {
         Ok(())
     }
 
-    /// Publishes whether a ring currently has a key that will sign, labelled by its issuer.
+    /// Publishes whether a ring currently has a key that will sign, labelled by its role.
     fn record_active(metrics: &Metrics, ring: &Ring) {
-        // The issuer's kind, not its name: a realm name is configuration, and a label whose values
-        // come from configuration has no fixed vocabulary.
-        let issuer = if ring.realm.is_some() {
-            "realm"
-        } else {
-            "server"
-        };
         let active = f64::from(u8::from(ring.keys.active_key_id().is_ok()));
 
-        metrics.set(
-            &KEYS_ACTIVE,
-            &[(labels::ISSUER, issuer), (labels::ROLE, ring.role)],
-            active,
-        );
+        metrics.set(&KEYS_ACTIVE, &[(labels::ROLE, ring.role)], active);
     }
 }
 
-/// One key ring this service maintains, which issuer it belongs to, and what it is for.
-///
-/// `realm` is `None` for the server's own ring and the realm name otherwise. `role` is `operations`
-/// for the ring that seals a trail or `tokens` for the ring that signs issued tokens — a realm has
-/// both, so the two must be told apart. Together they let a single sequential loop maintain every
-/// ring without a task apiece, and name each one in the log.
+/// One key ring this service maintains, and what it is for: `operations` for the ring that seals
+/// the trail, each Plane signing ring by its role. A single sequential loop maintains every ring
+/// without a task apiece, and names each one in the log.
 struct Ring {
-    realm: Option<String>,
     role: &'static str,
     keys: Arc<dyn KeyManager>,
 }
@@ -196,10 +174,7 @@ struct Ring {
 impl Ring {
     /// How this ring is named in a record and an error.
     fn label(&self) -> String {
-        match &self.realm {
-            Some(name) => format!("the {} ring of the realm `{name}`", self.role),
-            None => format!("the {} ring of the server", self.role),
-        }
+        format!("the {} ring of the server", self.role)
     }
 }
 
@@ -210,13 +185,12 @@ impl Service for KeyService {
 
     fn start<'a>(&'a self, context: &'a ServerContext<'a>) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            // Every ring this deployment maintains, in one list: the server's first, then each
-            // realm's. One list is what makes the loop below a single sequential pass rather than a
-            // task per issuer — the whole reason many realms cost a loop and not many threads.
+            // Every ring this deployment maintains, in one list: the operations ring first, then
+            // the Planes'. One list is what makes the loop below a single sequential pass rather
+            // than a task per ring.
             let mut rings: Vec<Ring> = Vec::new();
             if let Some(keys) = context.keys() {
                 rings.push(Ring {
-                    realm: None,
                     role: "operations",
                     keys: Arc::clone(keys),
                 });
@@ -227,31 +201,10 @@ impl Service for KeyService {
             // Planes sign through their handles; only this pass reads the rings.
             for (role, keys) in context.maintained_rings() {
                 rings.push(Ring {
-                    realm: None,
                     role,
                     keys: Arc::clone(keys),
                 });
             }
-            // Each realm brings up to two rings, maintained the same way in this one loop: its
-            // operations ring, which seals its trail, and its token ring, which signs the tokens it
-            // issues. A realm may have either, both, or neither.
-            for realm in context.realms().all() {
-                if let Some(keys) = realm.operations_keys() {
-                    rings.push(Ring {
-                        realm: Some(realm.name().to_owned()),
-                        role: "operations",
-                        keys: Arc::clone(keys),
-                    });
-                }
-                if let Some(keys) = realm.token_keys() {
-                    rings.push(Ring {
-                        realm: Some(realm.name().to_owned()),
-                        role: "tokens",
-                        keys: Arc::clone(keys),
-                    });
-                }
-            }
-
             if rings.is_empty() {
                 info!(
                     event.name = "keys.disabled",
@@ -270,34 +223,16 @@ impl Service for KeyService {
             let tick = self
                 .tick
                 .unwrap_or_else(|| context.config().keys_maintenance_interval());
-            // The startup pass. The server's ring failing is fatal — it is this server's identity and
-            // it signs the system trail, so a deployment that cannot prepare it should fail while
-            // somebody is watching. A realm's ring failing is loud but not fatal: a broken realm must
-            // not keep the server and the other realms from starting.
+            // The startup pass. A ring failing is fatal: it signs the system trail or what a Plane
+            // serves, so a deployment that cannot prepare it should fail while somebody is watching.
             for ring in &rings {
-                if let Err(error) = Self::prepared(&jobs, ring, tick).await {
-                    match &ring.realm {
-                        None => {
-                            return Err(error).context("the server key ring could not be prepared");
-                        }
-                        Some(name) => warn!(
-                            event.name = "keys.realm_unavailable",
-                            component = COMPONENT,
-                            realm = name.as_str(),
-                            keys.role = ring.role,
-                            error = %format!("{error:#}"),
-                            "this realm's key ring could not be prepared; it will not sign until it can"
-                        ),
-                    }
-
-                    Self::record_active(context.metrics(), ring);
-                    continue;
-                }
+                Self::prepared(&jobs, ring, tick)
+                    .await
+                    .context("the server key ring could not be prepared")?;
 
                 info!(
                     event.name = "keys.ready",
                     component = COMPONENT,
-                    realm = ring.realm.as_deref(),
                     keys.role = ring.role,
                     keys.manager = ring.keys.name(),
                     keys.active = ring
@@ -331,8 +266,7 @@ impl Service for KeyService {
                                     warn!(
                                         event.name = "keys.maintenance_failed",
                                         component = COMPONENT,
-                                        realm = ring.realm.as_deref(),
-                                        keys.role = ring.role,
+                                                            keys.role = ring.role,
                                         error = %format!("{error:#}"),
                                         "the key lifecycle did not advance"
                                     );

@@ -113,7 +113,7 @@
           "category": "policy (notp)",
           "credential": "access token",
           "operation": "catalog.read",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -226,7 +226,7 @@
           "category": "policy (notp)",
           "credential": "access token",
           "operation": "policy.push",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -339,7 +339,7 @@
           "category": "policy (notp)",
           "credential": "access token",
           "operation": "policy.push",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -452,7 +452,7 @@
           "category": "policy (notp)",
           "credential": "access token",
           "operation": "policy.push",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -565,7 +565,7 @@
           "category": "policy (notp)",
           "credential": "access token",
           "operation": "catalog.read",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -678,7 +678,7 @@
           "category": "policy (notp)",
           "credential": "access token",
           "operation": "catalog.read",
-          "target": "plane/control/zone/<zone_id>/ledger/<ledger_id>"
+          "target": "plane/control/tenant/<tenant>/profile/native/zone/<zone_id>/ledger/<ledger_id>"
         }
       }
     },
@@ -686,7 +686,19 @@
       "get": {
         "operationId": "getRingStatement",
         "summary": "The Host's presentation and its control.attest ring statement",
-        "description": "Open, as the key ring is: public keys and their signatures. A caller that pins the Host identity verifies the presentation from its first fingerprint and the statement under that identity, then trusts the key ring only as the statement binds it (iteration 06, D9).",
+        "description": "Open, as the key ring is: public keys and their signatures. A caller that pins the Host identity verifies the presentation from its first fingerprint and the statement under that identity, then trusts the key ring only as the statement binds it (iteration 06, D9). With a challenge it is a workspace's first contact (req1-iam-community.md, Workspace remotes): the answer adds the proof that binds the presentation and the statement to the Control Plane's identifier.",
+        "parameters": [
+          {
+            "name": "challenge",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "At a workspace's first contact, the caller's challenge: unpadded base64url of 16 to 64 bytes. The answer then carries `proof`; a malformed challenge is `400 invalid_argument`, and a Control Plane with no attestation answers `503 identity_unavailable`.",
+            "x-grpc-field": "challenge"
+          }
+        ],
         "responses": {
           "200": {
             "description": "The presentation and the statement, never cached.",
@@ -706,8 +718,18 @@
               }
             }
           },
+          "400": {
+            "description": "The challenge is not unpadded base64url of 16 to 64 bytes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
           "503": {
-            "description": "No Host identity presents the ring, or the ring holds no identity-signed binding of its epoch yet.",
+            "description": "No Host identity presents the ring, or the ring holds no identity-signed binding of its epoch yet. At a first contact, also a Control Plane with no attestation, which proves no identifier.",
             "content": {
               "application/json": {
                 "schema": {
@@ -745,6 +767,11 @@
             "type": "string",
             "description": "The `control.attest` ring statement, canonical CBOR, base64url without padding: the ring, its epoch, its suite, its keys and their identity-signed binding.",
             "x-grpc-field": "statement"
+          },
+          "proof": {
+            "type": "string",
+            "description": "Only with a challenge: the first-contact proof, a compact JWS of type `permguard-first-contact+jwt` whose `x5c` carries the Control Plane's attestation, signed by its key over the challenge, the identifier, the Host identity's fingerprint and the ring statement's digest.",
+            "x-grpc-field": "proof"
           }
         },
         "x-grpc-message": "permguard.control.v1.GetRingStatementResponse"
@@ -763,11 +790,6 @@
       "fields": [
         "jwks"
       ]
-    },
-    {
-      "message": "permguard.control.v1.GetRingStatementRequest",
-      "note": "an empty request",
-      "fields": []
     }
   ]
 }

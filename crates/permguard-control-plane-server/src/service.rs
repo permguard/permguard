@@ -91,6 +91,13 @@ impl PlaneModule for ControlPlaneModule {
         "control plane"
     }
 
+    /// Another Control Plane, for another space of this Host: each keeps its catalog, ledgers and
+    /// fences in its own space, composed by a module of its own (`req1-iam-community.md` Host:
+    /// `control-plane/billing` and `control-plane/payments` share a Host).
+    fn another(&self) -> Option<Box<dyn PlaneModule>> {
+        Some(module())
+    }
+
     fn section(&self) -> Option<permguard_server::plane::PlaneSection> {
         Some(permguard_server::plane::PlaneSection {
             name: "controlPlane",
@@ -123,7 +130,10 @@ impl PlaneModule for ControlPlaneModule {
     }
 
     fn services(&self) -> Vec<Box<dyn permguard_core::PlaneTask>> {
-        permguard_control_plane::plane::services(&self.composition)
+        let mut services = permguard_control_plane::plane::services(&self.composition);
+        // The Hosts the Authority Plane revoked, their memberships here suspended.
+        services.push(Box::new(crate::revocations::Revocations::default()));
+        services
     }
 
     fn streams(&self, config: &permguard_core::Config) -> Vec<permguard_stream::StreamDescriptor> {
@@ -136,6 +146,8 @@ impl PlaneModule for ControlPlaneModule {
 
     fn http_routes(&self, context: &PlaneContext<'_>) -> Router {
         self.composition.serve_import(context);
+        self.composition.serve_tenants(context);
+        self.composition.serve_registrations(context);
         let state = plane_state(context)
             .serving_events(self.composition.event_trust(), context.config())
             .serving_decisions(self.composition.decision_state(), context.config());
@@ -156,10 +168,13 @@ impl PlaneModule for ControlPlaneModule {
                 Some(facade) => {
                     // The holdings gauges start truthful, not at zero.
                     facade.refresh_holdings();
-                    routes.merge(crate::catalog::http::routes(
-                        facade,
-                        context.config().limits().body_bytes(),
-                    ))
+                    let body_bytes = context.config().limits().body_bytes();
+                    routes
+                        .merge(permguard_transport::bound_body(
+                            crate::catalog::fences::routes(facade.clone()),
+                            body_bytes,
+                        ))
+                        .merge(crate::catalog::http::routes(facade, body_bytes))
                 }
                 None => routes,
             };
@@ -197,6 +212,8 @@ impl PlaneModule for ControlPlaneModule {
 
     fn grpc_routes(&self, context: &PlaneContext<'_>) -> Router {
         self.composition.serve_import(context);
+        self.composition.serve_tenants(context);
+        self.composition.serve_registrations(context);
         let state = plane_state(context)
             .serving_events(self.composition.event_trust(), context.config())
             .serving_decisions(self.composition.decision_state(), context.config());
@@ -220,6 +237,11 @@ impl PlaneModule for ControlPlaneModule {
         if let Some(facade) =
             permguard_control_plane::plane::catalog_facade(&self.composition, context)
         {
+            grpc.add_service(
+                crate::v1::tenant_fence_service_server::TenantFenceServiceServer::new(
+                    crate::served::Served(facade.clone()),
+                ),
+            );
             grpc.add_service(ZoneCatalogServer::new(crate::served::Served(facade)));
         }
 
@@ -568,8 +590,7 @@ mod tests {
     use super::*;
     use permguard_core::ProductIdentity;
     use permguard_core::config::{
-        SETTING_EVENT_STORE_DIRECTORY, SETTING_EVENT_STORE_ENABLED, SETTING_EXPERIMENTAL_DOGWOOD,
-        SETTING_WORKING_DIR,
+        SETTING_EVENT_STORE_ENABLED, SETTING_EXPERIMENTAL_DOGWOOD, SETTING_WORKING_DIR,
     };
     use permguard_std::audit::RecordingAuditSink;
     use permguard_std::storage::MemoryStorage;
@@ -606,10 +627,6 @@ mod tests {
             (SETTING_WORKING_DIR.to_owned(), root.display().to_string()),
             (SETTING_EVENT_STORE_ENABLED.to_owned(), "true".to_owned()),
             (SETTING_EXPERIMENTAL_DOGWOOD.to_owned(), "true".to_owned()),
-            (
-                SETTING_EVENT_STORE_DIRECTORY.to_owned(),
-                "events".to_owned(),
-            ),
         ];
 
         permguard_core::Config::from_layers(
@@ -630,31 +647,40 @@ mod tests {
     /// stores' cursor keys (WP-3.3).
     fn registered<'a>(
         server: permguard_core::ServerContext<'a>,
-        _config: &permguard_core::Config,
+        config: &permguard_core::Config,
     ) -> permguard_core::ServerContext<'a> {
+        // The Control Plane keeps its fences in its space, on the volume its Host claimed.
+        let volume = permguard_host::storage::volume::Volume::claim(
+            &config.working_dir().join("host-volume"),
+            permguard_core::assurance::AssuranceProfile::Development,
+        )
+        .expect("the volume is claimed");
+        let space = permguard_host::spaces::Space::new(
+            permguard_host::spaces::PlaneId::from_bytes([0x01; 16]),
+            permguard_core::identifier::Identifier::parse(
+                "permguard://localhost/global/local/control-plane/test",
+            )
+            .expect("an identifier"),
+        )
+        .expect("a Plane's space");
         let registration = permguard_host::composition::Host::builder()
             .host_id([1; 16])
+            .volume(&volume)
+            .space(PLANE, space)
             .build()
             .register(crate::handles::declaration())
             .expect("the control plane registers");
+        std::mem::forget(volume);
         server.with_plane_handles(PLANE, std::sync::Arc::new(registration))
     }
 
-    fn stream() -> permguard_events::Stream {
-        permguard_events::Stream::new(
-            permguard_events::Producer::data_plane("plane-a", "instance-1"),
-            "zone-1",
-            "ledger-1",
-        )
-    }
-
-    /// One store per directory, however many surfaces ask for it.
+    /// One event index per space, however many surfaces ask for it.
     ///
-    /// The failure this pins down is not "two objects exist": it is that the per-stream write gate
-    /// lives *inside* the store, so a second store is a second lock, and the HTTP and gRPC surfaces
-    /// of one plane would serialise ingest against different mutexes — which is not serialising it.
+    /// The failure this pins down is not "two objects exist": the gates that serialise an index's
+    /// catch-up live *inside* it, so a second index over one directory is a second lock, and the
+    /// HTTP and gRPC surfaces of one plane would append the same run's positions twice.
     #[test]
-    fn both_surfaces_share_one_event_store_and_therefore_one_write_gate() {
+    fn both_surfaces_share_one_event_index_and_therefore_one_gate() {
         let config = receiving("event-store");
         let storage = MemoryStorage::new();
         let audit = RecordingAuditSink::new();
@@ -668,29 +694,24 @@ mod tests {
         let http = module
             .composition
             .event_facade(&context)
-            .expect("the store opens");
+            .expect("the facade composes");
         let grpc = module
             .composition
             .event_facade(&context)
-            .expect("the store opens");
-
-        let (http, grpc) = (
-            http.store.expect("a legacy store on files"),
-            grpc.store.expect("a legacy store on files"),
-        );
+            .expect("the facade composes");
         assert!(
-            std::sync::Arc::ptr_eq(&http, &grpc),
-            "the two surfaces composed two stores over one directory"
-        );
-        assert!(
-            std::sync::Arc::ptr_eq(&http.gate(&stream()), &grpc.gate(&stream())),
-            "one stream's write gate is not shared, so the two surfaces do not exclude each other"
+            std::sync::Arc::ptr_eq(
+                &http.index.expect("an index on a volume"),
+                &grpc.index.expect("an index on a volume")
+            ),
+            "the two surfaces composed two indexes over one space"
         );
     }
 
-    /// The decision log is composed the same way, and was broken the same way.
+    /// The decision log is composed once too: a tail on either surface waits on one list of
+    /// arrivals.
     #[test]
-    fn both_surfaces_share_one_decision_store() {
+    fn both_surfaces_share_one_decision_facade() {
         let config = receiving("decision-store");
         let storage = MemoryStorage::new();
         let audit = RecordingAuditSink::new();
@@ -706,11 +727,8 @@ mod tests {
             module.composition.decision_facade(&context),
         ) {
             (Some(http), Some(grpc)) => assert!(
-                std::sync::Arc::ptr_eq(
-                    &http.store.expect("a legacy store on files"),
-                    &grpc.store.expect("a legacy store on files")
-                ),
-                "the two surfaces composed two decision stores over one directory"
+                std::sync::Arc::ptr_eq(&http.arrivals, &grpc.arrivals),
+                "the two surfaces composed two decision facades over one space"
             ),
             (None, None) => {
                 // This deployment does not serve the decision log; the refusal is shared too.
@@ -719,7 +737,7 @@ mod tests {
         }
     }
 
-    /// The store is composed with the ceiling the configuration declares
+    /// The facade is composed with the ceiling the configuration declares
     /// (`controlPlane.decisions.accept`), and with none where it declares none.
     #[test]
     fn the_decision_store_is_composed_with_its_ceiling() {
@@ -985,10 +1003,10 @@ mod tests {
                     [permguard_core::assurance::Control::Tls13Only],
                 )
                 .report(&[permguard_core::assurance::Relaxation::CustodyPlaintext]),
-                // Served with a limit: both members present.
+                // Not served: both members present.
                 peer_sessions: permguard_core::PeerSessionsReport {
-                    served: true,
-                    reason: Some(permguard_core::PeerSessionsReport::TLS_1_2_REFUSED),
+                    served: false,
+                    reason: Some(permguard_core::PeerSessionsReport::NO_LISTENER),
                 },
                 // Every class and authentication, a TLS minimum present and absent (WP-2.11).
                 listeners: vec![
@@ -997,27 +1015,26 @@ mod tests {
                         permguard_core::ListenerClass::PlanePublic,
                         None,
                         true,
-                        false,
                     ),
                     permguard_core::ListenerReport::of(
                         "data-http",
                         permguard_core::ListenerClass::PlanePublic,
                         Some(&permguard_core::TlsSettings::new("c", "k")),
                         false,
-                        false,
                     ),
                     permguard_core::ListenerReport::of(
                         "host-api",
                         permguard_core::ListenerClass::Host,
-                        Some(&permguard_core::TlsSettings::new("c", "k").with_client_ca("ca")),
+                        Some(
+                            &permguard_core::TlsSettings::new("c", "k")
+                                .with_client_auth(permguard_core::ClientAuth::Attestation),
+                        ),
                         false,
-                        true,
                     ),
                     permguard_core::ListenerReport::of(
                         "telemetry",
                         permguard_core::ListenerClass::Telemetry,
                         None,
-                        false,
                         false,
                     ),
                 ],
@@ -1062,7 +1079,9 @@ mod tests {
                         evidence_shipping_lag: Some(std::time::Duration::from_secs(900)),
                         evidence_freshness: Some(std::time::Duration::from_secs(2)),
                         spool_headroom: Some(20),
-                        checkpoint_export_lag: Some(std::time::Duration::from_secs(3_600)),
+                        audit_ingestion_lag: Some(std::time::Duration::from_secs(3_600)),
+                        audit_acknowledgement_lag: Some(std::time::Duration::from_secs(3_600)),
+                        audit_silence: Some(std::time::Duration::from_secs(3_600)),
                         backup_interval: Some(std::time::Duration::from_secs(86_400)),
                         restore_test_interval: Some(std::time::Duration::from_secs(2_592_000)),
                         key_recovery_owner: Some("security-team".to_owned()),
@@ -1084,7 +1103,6 @@ mod tests {
                 role,
                 record_type: "permguard.event.record.v1".to_owned(),
                 directory: std::path::PathBuf::from("streams/never-published"),
-                legacy: false,
                 enabled,
             };
             let view = descriptor.public_view();

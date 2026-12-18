@@ -9,6 +9,7 @@
 
 mod api;
 mod members;
+mod revocations;
 mod served;
 mod service;
 #[cfg(test)]
@@ -20,6 +21,7 @@ mod wire;
 mod catalog {
     pub use permguard_control_plane::catalog::*;
 
+    pub mod fences;
     pub mod grpc;
     pub mod http;
     mod parity;

@@ -21,15 +21,13 @@ pub use permguard_runtime::banner;
 /// The services a Host runs for itself are `permguard-runtime`'s (RD-15), named here where the
 /// composition starts them.
 pub use permguard_runtime::{
-    checkpoints, dormancy, objectives, repin, shipping, stream_gc, time, witness, zone,
+    checkpoints, dormancy, memberships, objectives, shipping, stream_gc, time, witness, zone,
 };
 #[cfg(feature = "cli")]
 pub mod command;
 pub use permguard_offline::custody;
 pub mod host;
 pub mod host_api;
-pub use permguard_offline::legacy_events;
-pub use permguard_offline::legacy_spool;
 pub mod logging;
 /// Offline volume administration: `permguard-offline`'s, named here where the server uses it.
 pub use permguard_offline::volume as offline;
@@ -38,6 +36,9 @@ pub mod plane;
 pub mod prestop;
 #[cfg(feature = "signals")]
 pub mod signal;
+/// A space's X.509-SVID and the published authorities that name it, read by the client library.
+#[cfg(feature = "authority-refresh")]
+pub mod svid;
 
 pub use app::{App, VerifiedTree};
 pub use banner::Banner;
@@ -46,5 +47,5 @@ pub use command::{
     Action, AuditCommand, Cli, Command, KeysCommand, MigrateCommand, ServeArgs, VolumeCommand,
 };
 pub use host::{DefaultServerHost, LAST_START_KEY};
-pub use host_api::HostApiService;
+pub use host_api::{HostApiService, PeerApiService};
 pub use plane::{PlaneModule, PlaneServer, addresses_for_plane, build_settings};
