@@ -27,11 +27,19 @@ decision-evidence = ["permguard-embedded/decision-evidence"]
 event-evidence = ["permguard-embedded/event-evidence"]
 
 [dependencies]
-# The one Permguard package the application names.
-permguard-embedded = { path = "../../crates/permguard-embedded", default-features = false }
+# The one Permguard package the application names, with the client every Host reads its Platform
+# Plane with (`authority-refresh`), and the one it ships to and reports at the partition's Audit
+# and Inventory Plane with (`shared-planes`): an embedded Host is refused at start without the
+# first, and without the second once its platform record names them in another process.
+permguard-embedded = { path = "../../crates/permguard-embedded", default-features = false, features = ["authority-refresh", "shared-planes"] }
 
 [dev-dependencies]
+# The Host's attestation, provisioned once its identity is open, as a server's start provisions it.
+anyhow = "1"
 permguard-core = { path = "../../crates/permguard-core" }
+# A test's own attestations and the anchor they chain to, which every start needs, and the Data
+# Plane's space its mirrors live in (`test-support`).
+permguard-host = { path = "../../crates/permguard-host", features = ["test-support"] }
 # The repository's examples as verified mirrors, read by the Data Plane's own test support. No
 # language is named here: the tests decide with what the profile selected, and no more.
 permguard-data-plane = { path = "../../crates/permguard-data-plane", default-features = false, features = ["local-ledger"] }
