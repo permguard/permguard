@@ -6,12 +6,16 @@
 # prove that its successor writes only after the old writer is gone and that recovery finds no
 # stale-writer frame.
 #
-#   scripts/chart-takeover.sh [image] [record]
+#   scripts/chart-takeover.sh [image] [record] [platform image]
 #
 # `image` is a data plane image (default `permguard/data-plane:e2e`); `record` is where the
 # qualification record is written (default `takeover-qualification.json`), the `evidence` a group's
-# `persistence.takeover` names. On a disposable kind cluster by default; with KUBECONFIG and
-# NO_KIND=1 against the cluster and the STORAGE_CLASS being qualified.
+# `persistence.takeover` names; `platform image` the Platform Plane's (default
+# `permguard/platform-plane:e2e`): every Host reads its platform record there, so the release runs
+# the partition's Platform Plane, its attestation signed by an authority the run makes
+# (`scripts/chart-pki.sh`), naming an Authority, Audit and Inventory Plane this run does not start.
+# On a disposable kind cluster by default; with KUBECONFIG and NO_KIND=1 against the cluster and the
+# STORAGE_CLASS being qualified.
 #
 # Each round force-deletes the replica's Pod while its server is starting — opening its identity,
 # its key rings, its audit trail and its streams, writing all of them — and waits for the successor:
@@ -32,6 +36,7 @@ set -euo pipefail
 
 image="${1:-permguard/data-plane:e2e}"
 record="${2:-takeover-qualification.json}"
+platform_image="${3:-permguard/platform-plane:e2e}"
 rounds="${ROUNDS:-6}"
 cluster="${CLUSTER:-permguard-takeover}"
 namespace=permguard
@@ -40,10 +45,12 @@ group=takeover
 workload="${release}-permguard-data-plane-${group}"
 storage_class="${STORAGE_CLASS:-standard}"
 
-for tool in kubectl helm jq; do
+for tool in kubectl helm jq openssl; do
     command -v "${tool}" >/dev/null || { echo "chart-takeover: ${tool} is required" >&2; exit 2; }
 done
 cd "$(git rev-parse --show-toplevel)"
+# shellcheck source=scripts/chart-pki.sh
+source scripts/chart-pki.sh
 
 step() { printf '\n== %s\n' "$*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -59,8 +66,18 @@ if [ "${NO_KIND:-0}" != "1" ]; then
     kind delete cluster --name "${cluster}" >/dev/null 2>&1 || true
     kind create cluster --name "${cluster}" --wait 120s
     kind load docker-image "${image}" --name "${cluster}"
+    kind load docker-image "${platform_image}" --name "${cluster}"
 fi
 kubectl create namespace "${namespace}" 2>/dev/null || true
+
+step "the partition's Platform Plane, attested by the run's authority"
+pki="$(mktemp -d)"
+pki_init "${pki}"
+pki_issue "${pki}" platform-plane \
+    "URI:permguard://localhost/global/local/platform-plane,DNS:${release}-permguard-platform-plane" \
+    serverAuth,clientAuth
+pki_anchor "${namespace}" platform-anchor "${pki}"
+pki_secret "${namespace}" platform-plane "${pki}" platform-plane
 
 values="$(mktemp)"
 cat >"${values}" <<EOF
@@ -68,6 +85,19 @@ developmentMode: true
 autogenerate: true
 controlPlane: { enabled: false }
 image: { registry: "", pullPolicy: IfNotPresent, tag: "${image##*:}" }
+# The development partition's Platform Plane, served by this release; what it names is not
+# started here, the replica only holds the record.
+platform:
+  identifier: permguard://localhost/global/local/platform-plane
+  anchor: { secretName: platform-anchor }
+platformPlane:
+  enabled: true
+  repository: "${platform_image%:*}"
+  assurance: { profile: development }
+  attestations: { platform: { secretName: platform-plane } }
+  authority: { url: "https://authority.permguard-takeover.invalid:8443" }
+  audit: { peer: "https://audit.permguard-takeover.invalid:5445", url: "https://audit.permguard-takeover.invalid:9443" }
+  inventory: { peer: "https://inventory.permguard-takeover.invalid:5445", url: "https://inventory.permguard-takeover.invalid:10443" }
 dataPlane:
   repository: "${image%:*}"
   groups:
