@@ -553,6 +553,44 @@ impl Composition {
         Ok(opened)
     }
 
+    /// Opens the rings of their own the selected Planes of a kind the workspace does not know
+    /// declare a signer on (HX-3): such a Plane, one a build assembles from the kit beside the
+    /// open-source ones, runs in no space, since a space is one of the partition's kinds, so each
+    /// of its rings is the Host's, under the ring's own name, as every Plane's was before spaces.
+    fn spaceless_plane_rings(
+        &self,
+        config: &Config,
+        opener: &permguard_host::keys::registry::Opener<'_>,
+    ) -> Result<
+        Vec<(
+            permguard_host::composition::RingId,
+            Arc<permguard_host::keys::ring::Ring>,
+        )>,
+    > {
+        let mut rings: Vec<permguard_host::composition::RingId> = self
+            .plane_declarations
+            .iter()
+            .filter_map(|declare| declare(config))
+            .filter(|(plane, _, _)| permguard_host::attestation::Space::of_plane(plane).is_none())
+            .flat_map(|(_, _, declaration)| declaration.own_rings())
+            .collect();
+        rings.sort();
+        rings.dedup();
+        rings
+            .into_iter()
+            .map(|ring| {
+                let opened = opener
+                    .open(
+                        ring.as_str(),
+                        permguard_host::identity::Suite::Ed25519Sha256V1,
+                        permguard_offline::factories::ring_policy(config),
+                    )
+                    .with_context(|| format!("opening the {} key ring", ring.as_str()))?;
+                Ok((ring, opened))
+            })
+            .collect()
+    }
+
     /// The audit actions the selected Planes register themselves (HX-5), which the audit trails
     /// open with beside the Host's registry.
     fn plane_actions(&self, config: &Config) -> Vec<permguard_host::audit::ActionSchema> {
@@ -2622,6 +2660,10 @@ impl Composition {
             self.plane_rings(config, &opener, spaces.as_ref())
                 .context("opening the Planes' own key rings")?,
         );
+        // Those of the Planes that run in no space, the Host's under their own names.
+        let spaceless_rings = self
+            .spaceless_plane_rings(config, &opener)
+            .context("opening the Planes' own key rings")?;
         // The ring of the set `id` of the one space of `kind`: what the Host's streams and a
         // process running both Planes sign and verify with.
         let ring_of_kind = |kind: permguard_core::identifier::Kind,
@@ -2651,6 +2693,7 @@ impl Composition {
             keys.iter()
                 .cloned()
                 .chain(space_rings.iter().map(|(_, _, ring)| Arc::clone(ring)))
+                .chain(spaceless_rings.iter().map(|(_, ring)| Arc::clone(ring)))
                 .collect(),
         ));
         mutations
@@ -4346,6 +4389,13 @@ impl Composition {
                 Arc::clone(&keys),
             );
             host = host.space_ring(plane_id, ring, keys);
+        }
+        // A Plane in no space signs under the Host's ring of its own name, which rotates with
+        // the others.
+        for (ring, keys) in spaceless_rings {
+            let keys: Arc<dyn KeyManager> = keys;
+            context = context.with_maintained_ring(ring.as_str(), Arc::clone(&keys));
+            host = host.ring(ring, keys);
         }
         // Each space its own side of the memberships (Host Space Capabilities, Membership sides):
         // a Control Plane's space serves its members through its own slots, its own receipts and
