@@ -687,8 +687,6 @@ fn sec_007_a_clone_retires_every_copied_space_on_postgresql_and_s3() {
 /// identity reset once.
 #[test]
 fn d_1166_a_clone_stopped_after_its_receipt_is_spent_is_completed_by_it_on_postgresql_and_s3() {
-    use std::os::unix::process::ExitStatusExt as _;
-
     let mut crashed = 0;
     for hit in 1..=8 {
         let test = format!("d_1166_a_clone_stopped_{hit}");
@@ -715,7 +713,7 @@ fn d_1166_a_clone_stopped_after_its_receipt_is_spent_is_completed_by_it_on_postg
             .env(permguard_host::storage::crash::CRASH_HIT, hit.to_string())
             .output()
             .expect("the binary runs");
-        if stopped.status.signal() != Some(6) {
+        if !aborted(stopped.status) {
             json(&stopped);
             break;
         }
@@ -1025,4 +1023,18 @@ fn d_884_a_space_is_removed_offline_under_the_hosts_lease_on_postgresql_and_s3()
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Whether a child ended at its crash point: the abort the crash points call.
+#[cfg(unix)]
+fn aborted(status: std::process::ExitStatus) -> bool {
+    use std::os::unix::process::ExitStatusExt as _;
+    status.signal() == Some(6)
+}
+
+#[cfg(not(unix))]
+fn aborted(status: std::process::ExitStatus) -> bool {
+    // `abort` ends a Windows process with `STATUS_STACK_BUFFER_OVERRUN` (the `__fastfail` it
+    // uses), or with exit code 3 where the C runtime's own `abort` runs.
+    matches!(status.code(), Some(3) | Some(-1_073_740_791))
 }
