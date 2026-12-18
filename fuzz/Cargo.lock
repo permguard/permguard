@@ -696,6 +696,7 @@ dependencies = [
  "permguard-core",
  "permguard-host",
  "permguard-objects",
+ "permguard-owner-only",
  "permguard-postgres",
  "ring",
  "serde",
