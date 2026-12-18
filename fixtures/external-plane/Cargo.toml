@@ -21,7 +21,7 @@ publish = false
 
 [dependencies]
 # The server kit, with no feature: no command line, no signal handler, no exporter.
-permguard-server = { path = "../../crates/permguard-server", default-features = false }
+permguard-server = { path = "../../crates/permguard-server", default-features = false, features = ["authority-refresh"] }
 # An open-source Plane, reused as it is: its module, without the binary's own selections.
 permguard-data-plane-server = { path = "../../crates/permguard-data-plane-server", default-features = false }
 # The contracts a Plane is written against.

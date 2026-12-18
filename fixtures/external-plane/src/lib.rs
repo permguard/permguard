@@ -142,4 +142,6 @@ pub fn edition(working: Arc<AtomicBool>) -> App {
         )
         .compose()
         .with_config_section::<FixtureSettings>()
+        // The Platform Plane's client every Host reads its document with.
+        .with_authority_client()
 }

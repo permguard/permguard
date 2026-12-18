@@ -68,7 +68,10 @@ async fn call(address: &str, method: &str, path: &str) -> (String, String) {
 const RECEIPTS_PUBLIC: &str = "  authz:\n    public:\n      - operations: [fixture.receipt.issue]\n        selector: plane/fixture\n";
 
 /// A fresh directory for one test, and its configuration file holding `body` after the
-/// development profile, the volume and the `host` section with `host` beside its address.
+/// development profile, the volume and the `host` section with `host` beside its address. In
+/// development the material every start needs is generated, the attestations of the Host and of
+/// each Plane and the authority they chain to, `tls/ca.pem`, and the Platform Plane every Host
+/// reads is named; it does not answer here.
 fn workspace(name: &str, host: &str, body: &str) -> (PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!(
         "permguard-external-plane-{name}-{}",
@@ -80,7 +83,10 @@ fn workspace(name: &str, host: &str, body: &str) -> (PathBuf, PathBuf) {
     std::fs::write(
         &file,
         format!(
-            "assurance:\n  profile: development\nworking_dir: {}\nhost:\n  addr: \"off\"\n{host}{body}",
+            "assurance:\n  profile: development\ndevelopment_mode: true\nautogenerate: true\n\
+             working_dir: {}\nplatform:\n  url: https://localhost:1\n  \
+             identifier: permguard://localhost/global/local/platform-plane\n  anchor: tls/ca.pem\n\
+             host:\n  addr: \"off\"\n{host}{body}",
             dir.join("volume").to_str().expect("a UTF-8 path")
         ),
     )

@@ -125,10 +125,12 @@ async fn receipt(State(routes): State<Routes>, ActorOf(actor): ActorOf) -> Respo
     })
     .to_string();
 
+    // The principal as the trail names it: its typed form written out.
+    let named = principal.to_string();
     let subject = if principal.is_anonymous() {
         Subject::Anonymous
     } else {
-        Subject::Principal(principal.as_str())
+        Subject::Principal(&named)
     };
     if let Err(error) = audit.record(RECEIPT_ISSUED, subject).await {
         tracing::warn!(error = %error, "the receipt could not be audited");
