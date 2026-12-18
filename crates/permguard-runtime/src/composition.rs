@@ -1884,6 +1884,17 @@ impl Composition {
         config_file: &Path,
         out: &mut dyn Write,
     ) -> Result<()> {
+        // On the heap: a binary awaits this on its first thread, whose stack is a megabyte on
+        // Windows, and the whole start held on that stack overflowed it there.
+        Box::pin(self.serve_composed(config, config_file, out)).await
+    }
+
+    async fn serve_composed(
+        &self,
+        config: &Config,
+        config_file: &Path,
+        out: &mut dyn Write,
+    ) -> Result<()> {
         // The backend is chosen here, per process (iteration 03, decision E7). A build that
         // registered no adapter for the other backend serves from files alone: a configuration
         // that names it is refused before anything is opened, never served from a volume it did
