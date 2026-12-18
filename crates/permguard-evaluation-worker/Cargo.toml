@@ -37,7 +37,9 @@ serde_json.workspace = true
 permguard-core.workspace = true
 permguard-data-plane = { workspace = true, features = ["cedar", "dogwood", "rego", "sync", "decision-evidence", "event-evidence"] }
 permguard-events = { workspace = true, features = ["stream"] }
-permguard-host.workspace = true
+# `test-support`: the zone keys a test knows in advance (`secrets::suite`), which the Data Plane's
+# test support composes the Host with.
+permguard-host = { workspace = true, features = ["test-support"] }
 permguard-mirror.workspace = true
 permguard-objects.workspace = true
 permguard-std = { workspace = true, features = ["audit", "storage"] }
