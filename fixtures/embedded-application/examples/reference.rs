@@ -100,7 +100,7 @@ async fn run(one_worker: bool) {
         &[]
     };
     let config = config(&working, bounds);
-    let mirrors = config.mirrors_directory();
+    let mirrors = composed::mirrors(config.working_dir());
 
     let runtime = match embed(capabilities(config, Arc::new(Recording::default()))).await {
         Ok(runtime) => runtime,

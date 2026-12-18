@@ -152,7 +152,7 @@ mod one_language {
         let working = scratch("one-language");
         let config = config(&working, &[]);
         examples::provision_manifest(
-            &config.mirrors_directory(),
+            &composed::mirrors(config.working_dir()),
             "basics",
             examples::manifest_narrowed_to("basics", LANGUAGE),
             ZONE_ID,
@@ -235,7 +235,7 @@ async fn test_a_build_with_dogwood_alone_decides_the_temporal_example_in_order()
         ],
     );
     examples::provision_named(
-        &config.mirrors_directory(),
+        &composed::mirrors(config.working_dir()),
         EXAMPLE,
         examples::manifest(EXAMPLE),
         ("01a3185c-5000-7000-8000-000000000a01", "acme"),
@@ -288,7 +288,7 @@ async fn test_a_build_with_every_language_decides_the_example_as_published() {
     let working = scratch("every-language");
     let config = config(&working, &[]);
     examples::provision_as(
-        &config.mirrors_directory(),
+        &composed::mirrors(config.working_dir()),
         "basics",
         "01a1a166-5743-7014-b7bf-197ed0437363",
         "01a1a166-5747-7d8c-a96a-6e17f5281a37",
@@ -332,7 +332,7 @@ async fn test_an_engine_the_application_registers_decides_as_the_feature_would()
     let config = config(&working, &[]);
     // Provisioned once the Plane started: reading a manifest reads the catalogue, and the
     // registration comes first.
-    let mirrors = config.mirrors_directory();
+    let mirrors = composed::mirrors(config.working_dir());
 
     let runtime = embed(capabilities(config, Arc::new(Recording::default())))
         .await

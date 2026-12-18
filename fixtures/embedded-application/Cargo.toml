@@ -38,7 +38,9 @@ permguard-language-cedar = { path = "../../crates/permguard-language-cedar", fea
 # What the application composes for the Plane: the Host, its configuration, a store and a sink.
 # The default implementations stand in for the application's own here, in the tests alone.
 permguard-core = { path = "../../crates/permguard-core" }
-permguard-host = { path = "../../crates/permguard-host" }
+# `test-support`: the zone keys a test knows in advance (`secrets::suite`), which the Data Plane's
+# test support composes the Host with.
+permguard-host = { path = "../../crates/permguard-host", features = ["test-support"] }
 permguard-std = { path = "../../crates/permguard-std", default-features = false, features = ["audit", "storage"] }
 # The repository's examples as verified mirrors, read by the Data Plane's own test support.
 # No language is named here: the tests decide with what the profile selected, and no more.
