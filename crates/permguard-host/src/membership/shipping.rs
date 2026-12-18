@@ -219,6 +219,39 @@ pub enum Taken {
     Free(Option<Box<Held>>),
 }
 
+/// A stream taken for a round, given back when it is dropped: a round ended before it put its
+/// session back, as a drain's or a resume's budget ends one mid-flight, leaves the stream free for
+/// the next round rather than busy for good.
+pub struct Taking<'a> {
+    sessions: &'a ShipSessions,
+    key: Option<StreamKey>,
+}
+
+impl<'a> Taking<'a> {
+    /// The round on `key`, which [`ShipSessions::take`] answered free.
+    pub fn new(sessions: &'a ShipSessions, key: StreamKey) -> Self {
+        Self {
+            sessions,
+            key: Some(key),
+        }
+    }
+
+    /// Ends the round, keeping `held` when it is still good.
+    pub fn put(mut self, held: Option<Box<Held>>) {
+        if let Some(key) = self.key.take() {
+            self.sessions.put(&key, held);
+        }
+    }
+}
+
+impl Drop for Taking<'_> {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            self.sessions.put(&key, None);
+        }
+    }
+}
+
 impl ShipSessions {
     fn kept(&self) -> std::sync::MutexGuard<'_, Kept> {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
@@ -449,6 +482,23 @@ mod tests {
         assert!(matches!(sessions.take(&key, 0), Taken::Free(None)));
         assert!(matches!(sessions.take(&key, 0), Taken::Busy));
         sessions.put(&key, None);
+        assert!(matches!(sessions.take(&key, 0), Taken::Free(None)));
+    }
+
+    /// A round dropped before it put its session back, as a budget's timeout drops one, frees its
+    /// stream: the next round takes it.
+    #[test]
+    fn a_round_dropped_mid_flight_leaves_its_stream_free() {
+        let sessions = ShipSessions::default();
+        let key: StreamKey = (
+            [1; 16],
+            "decisions".to_owned(),
+            "plane/data/tenant/application/profile/native/zone/z".to_owned(),
+        );
+        assert!(matches!(sessions.take(&key, 0), Taken::Free(None)));
+        let taking = Taking::new(&sessions, key.clone());
+        assert!(matches!(sessions.take(&key, 0), Taken::Busy));
+        drop(taking);
         assert!(matches!(sessions.take(&key, 0), Taken::Free(None)));
     }
 

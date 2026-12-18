@@ -1185,17 +1185,19 @@ impl Member<'_> {
             super::shipping::Taken::Busy => return Ok(StreamRound::default()),
             super::shipping::Taken::Free(held) => held,
         };
+        // Given back however this round ends, a timeout dropping it mid-flight included.
+        let taking = super::shipping::Taking::new(kept, key);
         match self
             .ship_on(initiator, subscription, task, resource, engine, kept, held)
             .await
         {
             Ok((stream, held)) => {
-                kept.put(&key, held);
+                taking.put(held);
                 Ok(stream)
             }
             Err(error) => {
                 // A session that failed is closed: the next round opens another.
-                kept.put(&key, None);
+                taking.put(None);
                 // Ended by the membership's state: adopted at once, never shipped under a
                 // membership its coordinator suspended or revoked (`1-architecture/3`).
                 if let MembershipError::Remote { code, .. } = &error
