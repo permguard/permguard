@@ -5,10 +5,12 @@
 # mode, measure, ceiling. Written from the measures the profiles job of the run 44063256630 kept,
 # on `c8dde537`, 2026-11-17, one run on a GitHub-hosted runner: the stripped size with a tenth to
 # spare, the resident memory with a half, the threads of the one-worker profile at the gate's
-# bound, an idle shutdown within a second.
+# bound, an idle shutdown within a second. The sizes settled again, the same way, from the run
+# 50320081822 on `4f1b6d9f`, 2026-12-18: IAM Community's attestations (`x509-parser`) in every
+# profile and jsonschema 0.66 under Rego took Rego past its tenth; every other measure held.
 # Held by `scripts/measure-embedded-fixture.sh --check` in the profiles job.
-none	-	size_bytes	9914380
-cedar	-	size_bytes	17170050
+none	-	size_bytes	10541616
+cedar	-	size_bytes	17868144
 cedar	default	rss_idle_kb	12396
 cedar	default	rss_loaded_kb	22818
 cedar	default	shutdown_ms	1000
@@ -16,7 +18,7 @@ cedar	one-worker	rss_idle_kb	11922
 cedar	one-worker	rss_loaded_kb	22374
 cedar	one-worker	threads	6
 cedar	one-worker	shutdown_ms	1000
-rego	-	size_bytes	22311450
+rego	-	size_bytes	24626923
 rego	default	rss_idle_kb	14940
 rego	default	rss_loaded_kb	20964
 rego	default	shutdown_ms	1000
@@ -24,7 +26,7 @@ rego	one-worker	rss_idle_kb	14676
 rego	one-worker	rss_loaded_kb	20598
 rego	one-worker	threads	6
 rego	one-worker	shutdown_ms	1000
-dogwood	-	size_bytes	24777967
+dogwood	-	size_bytes	25615788
 dogwood	default	rss_idle_kb	12636
 dogwood	default	rss_loaded_kb	12636
 dogwood	default	shutdown_ms	1000
@@ -32,7 +34,7 @@ dogwood	one-worker	rss_idle_kb	12060
 dogwood	one-worker	rss_loaded_kb	12060
 dogwood	one-worker	threads	6
 dogwood	one-worker	shutdown_ms	1000
-cedar,rego,dogwood	-	size_bytes	37485695
+cedar,rego,dogwood	-	size_bytes	40009481
 cedar,rego,dogwood	default	rss_idle_kb	16140
 cedar,rego,dogwood	default	rss_loaded_kb	31542
 cedar,rego,dogwood	default	shutdown_ms	1000
