@@ -41,6 +41,22 @@ impl SecretStore for StubSecrets {
     }
 }
 
+/// A secret store answering every reference with one value: a key-encryption key.
+struct OneSecret(&'static [u8]);
+
+impl SecretStore for OneSecret {
+    fn name(&self) -> &'static str {
+        "one-secret"
+    }
+
+    fn resolve(
+        &self,
+        _reference: &SecretRef,
+    ) -> std::result::Result<Secret, permguard_core::SecretError> {
+        Ok(Secret::new(self.0.to_vec()))
+    }
+}
+
 /// What the services of a test observed, in the order they observed it.
 #[derive(Clone, Default)]
 struct Journal(Arc<Mutex<Vec<String>>>);
@@ -226,6 +242,12 @@ async fn output_of(app: &App, action: &Action) -> String {
 /// none, instead of running on the directory it names.
 #[tokio::test]
 async fn test_a_backend_with_no_volume_serves_nothing_here_and_refuses_volume_commands() {
+    // A named command reads no configuration file: its backend comes from the process's
+    // environment, which a test sets only in a process of its own, this test run again there.
+    if let Ok(volume) = env::var(NAMED_COMMAND_VOLUME) {
+        a_migration_is_refused_where_the_environment_names_no_volume(Path::new(&volume)).await;
+        return;
+    }
     let path = config_file(
         "no-volume",
         &format!(
@@ -242,22 +264,44 @@ async fn test_a_backend_with_no_volume_serves_nothing_here_and_refuses_volume_co
         "{refused:#}"
     );
 
-    // A named command reads no configuration file: the backend comes from the environment.
-    // SAFETY of the test: nextest runs each test in a process of its own.
-    for (key, value) in [
-        ("PERMGUARD_STORAGE_BACKEND", "postgresql-s3"),
-        ("PERMGUARD_STORAGE_POSTGRESQL_HOST", "db.internal"),
-        ("PERMGUARD_STORAGE_POSTGRESQL_DATABASE", "permguard"),
-        ("PERMGUARD_STORAGE_POSTGRESQL_USER", "permguard"),
-        ("PERMGUARD_STORAGE_S3_ENDPOINT", "https://s3.internal:9000"),
-        ("PERMGUARD_STORAGE_S3_REGION", "eu-west-1"),
-        ("PERMGUARD_STORAGE_S3_BUCKET", "permguard"),
-        ("PERMGUARD_STORAGE_S3_ACCESS_KEY", "AKIA"),
-        ("PERMGUARD_STORAGE_S3_SECRET_REF", "s3-secret"),
-    ] {
-        unsafe { std::env::set_var(key, value) };
-    }
     let volume = path.with_file_name("no-volume-volume");
+    let child = std::process::Command::new(env::current_exe().expect("the test binary is known"))
+        .args([
+            "--exact",
+            "test_a_backend_with_no_volume_serves_nothing_here_and_refuses_volume_commands",
+            "--nocapture",
+        ])
+        .env(NAMED_COMMAND_VOLUME, &volume)
+        .envs([
+            ("PERMGUARD_STORAGE_BACKEND", "postgresql-s3"),
+            ("PERMGUARD_STORAGE_POSTGRESQL_HOST", "db.internal"),
+            ("PERMGUARD_STORAGE_POSTGRESQL_DATABASE", "permguard"),
+            ("PERMGUARD_STORAGE_POSTGRESQL_USER", "permguard"),
+            ("PERMGUARD_STORAGE_S3_ENDPOINT", "https://s3.internal:9000"),
+            ("PERMGUARD_STORAGE_S3_REGION", "eu-west-1"),
+            ("PERMGUARD_STORAGE_S3_BUCKET", "permguard"),
+            ("PERMGUARD_STORAGE_S3_ACCESS_KEY", "AKIA"),
+            ("PERMGUARD_STORAGE_S3_SECRET_REF", "s3-secret"),
+        ])
+        .output()
+        .expect("the test binary runs");
+    let said = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && said.contains("1 passed"),
+        "{said}{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    assert!(!volume.exists(), "nothing was claimed or created");
+}
+
+/// Where the child of [`test_a_backend_with_no_volume_serves_nothing_here_and_refuses_volume_commands`]
+/// is told the volume its migration names: set only in that child, whose environment names the
+/// backend. Outside `PERMGUARD_`, so the configuration never reads it.
+const NAMED_COMMAND_VOLUME: &str = "APP_TEST_NAMED_COMMAND_VOLUME";
+
+/// `migrate status --volume <volume>` in a process whose environment names `postgresql-s3`: refused
+/// `storage_backend_unsupported`, nothing claimed or created.
+async fn a_migration_is_refused_where_the_environment_names_no_volume(volume: &Path) {
     let migrate = Cli::try_parse_from([
         "demo-x",
         "migrate",
@@ -269,7 +313,7 @@ async fn test_a_backend_with_no_volume_serves_nothing_here_and_refuses_volume_co
     .action()
     .expect("the invocation resolves to an action");
     let refused = app()
-        .dispatch_to(&migrate, &mut sink)
+        .dispatch_to(&migrate, &mut Vec::new())
         .await
         .expect_err("a migration acts on a volume");
     let said = format!("{refused:#}");
@@ -2019,21 +2063,18 @@ async fn test_the_witness_is_read_from_its_file() {
 /// secret store holds, and the Host opens with it at the next start.
 #[tokio::test]
 async fn test_the_file_custody_seals_the_identity_key_under_the_kek() {
-    // SAFETY of the test: nextest runs each test in a process of its own.
-    unsafe { std::env::set_var("KEKTEST_HOST_KEK", "0123456789abcdef0123456789abcdef") };
     let path = config_file(
         "custody-file",
         "public:\n  http: 0.0.0.0:5556\noperations:\n  secrets:\n    provider: environment\n    env_prefix: KEKTEST\n  keys:\n    custody: file\n    kek_ref: host-kek\n",
     );
     let volume = volume_of(&path);
     let _ = fs::remove_dir_all(&volume);
-    let custodied = || {
-        app().with_secrets(Box::new(
-            permguard_std::secrets::EnvironmentSecretStore::new("KEKTEST"),
-        ))
-    };
+    // The store the configuration names, holding `host-kek`: given whole, so no test sets the
+    // process's environment another reads.
+    let custodied =
+        |kek: &'static [u8]| app().with_secrets(Box::new(OneSecret(kek)) as Box<dyn SecretStore>);
     for _ in 0..2 {
-        custodied()
+        custodied(b"0123456789abcdef0123456789abcdef")
             .dispatch_to(&serve_action(&path), &mut Vec::new())
             .await
             .expect("the server serves under the file custody");
@@ -2043,8 +2084,7 @@ async fn test_the_file_custody_seals_the_identity_key_under_the_kek() {
     permguard_host::keys::custody::Sealed::decode(&key).expect("a sealed key");
 
     // Another KEK under the same version is refused by its witness, and nothing is replaced.
-    unsafe { std::env::set_var("KEKTEST_HOST_KEK", "fedcba9876543210fedcba9876543210") };
-    let refused = custodied()
+    let refused = custodied(b"fedcba9876543210fedcba9876543210")
         .dispatch_to(&serve_action(&path), &mut Vec::new())
         .await
         .expect_err("another KEK under v1");

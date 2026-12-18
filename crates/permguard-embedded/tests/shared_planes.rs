@@ -31,10 +31,12 @@ const AUDIT_PLANE: &str = "permguard://localhost/global/local/audit-plane";
 const INVENTORY_PLANE: &str = "permguard://localhost/global/local/inventory-plane";
 
 /// A configuration file naming the attestation of the Data Plane, the Audit Plane and the
-/// Inventory Plane, with the public grants of a read of each, and the volume it names.
-fn fixture() -> (PathBuf, PathBuf) {
+/// Inventory Plane, with the public grants of a read of each, and the volume it names: the test
+/// `tag`'s own, since a Host holds its volume's lock while it serves and the tests of this binary
+/// may run at once in one process.
+fn fixture(tag: &str) -> (PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!(
-        "permguard-embedded-shared-test-{}",
+        "permguard-embedded-shared-test-{tag}-{}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&dir);
@@ -103,7 +105,7 @@ fn ready(health: &Health, plane: &str) -> bool {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_an_embedded_host_with_their_sections_composes_and_serves_the_audit_and_inventory_planes()
  {
-    let (file, volume) = fixture();
+    let (file, volume) = fixture("local");
     let (embedded, started) = Embedded::builder(
         ProductIdentity::new("an-application", "An Application", "", "", ""),
         BuildSettings::new("9.9.9", "2026", "Test Holder"),
@@ -198,7 +200,7 @@ async fn test_an_embedded_host_with_their_sections_composes_and_serves_the_audit
 /// naming the feature, rather than leaving its trails silently unshipped.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_an_embedded_host_whose_record_names_remote_shared_planes_needs_the_client() {
-    let (file, _volume) = fixture();
+    let (file, _volume) = fixture("remote");
     // The Data Plane alone: the shared Planes' sections go.
     let text = std::fs::read_to_string(&file).expect("the configuration");
     let alone = text
