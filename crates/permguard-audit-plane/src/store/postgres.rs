@@ -540,7 +540,9 @@ impl Store for PostgresStore {
     }
 
     fn open_session(&self, session: &Session, now: u64) -> Result<(), StoreError> {
-        let expires_at = signed(session.expires_at)?;
+        // A token's `exp` past the column's range stands as long as the column can say, as it
+        // stands on a volume: no session is refused for the size of its token's `exp` (SEC-042).
+        let expires_at = i64::try_from(session.expires_at).unwrap_or(i64::MAX);
         // A token stands until `exp` and the tolerance every Plane gives it: a session is
         // forgotten only past both.
         let expired_by =
