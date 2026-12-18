@@ -2031,9 +2031,10 @@ pub fn key_set_digest(
     thumbprint::key_set_digest(ring, epoch, suite, thumbprints).map_err(|error| error.to_string())
 }
 
-/// Whether `entries` are a history the ring `ring` allows: what a migration checks before it
-/// writes a journal.
-pub fn check_history(ring: &str, entries: &[Entry]) -> Result<(), String> {
+/// Whether `entries` are a history the ring `ring` allows, by the rules its journal is read under:
+/// what the tests of those rules ask, no migration writing a journal any more (S-001).
+#[cfg(test)]
+pub(crate) fn check_history(ring: &str, entries: &[Entry]) -> Result<(), String> {
     let mut state = Materialized::default();
     for entry in entries {
         state.apply(ring, entry)?;

@@ -31,8 +31,6 @@ use permguard_runtime::Composition;
 mod cli;
 #[cfg(feature = "cli")]
 pub use cli::exit_code_of;
-#[cfg(feature = "cli")]
-pub use permguard_offline::{migrate, migrate_on};
 
 #[cfg(feature = "cli")]
 /// Checks an audit trail and returns what it found, in one line a human reads.
@@ -379,18 +377,6 @@ impl App {
             + 'static,
     {
         self.composition = self.composition.with_plane_declaration(declare);
-
-        self
-    }
-
-    /// Names the subsystems this build lays out through the storage library, with the layout
-    /// versions it reads for each (WP-1.9). A volume laying out anything else, or a version
-    /// outside the set, is refused at start.
-    pub fn with_layouts(
-        mut self,
-        layouts: Vec<(&'static str, permguard_host::storage::migrate::Reads)>,
-    ) -> Self {
-        self.composition = self.composition.with_layouts(layouts);
 
         self
     }

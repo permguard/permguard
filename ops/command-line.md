@@ -290,10 +290,6 @@ What every Host of the partition reports it runs, read at the Inventory Plane th
 | `restore run`               | recovery operator | present |     |
 | `restore reconcile`         | recovery operator | present |     |
 | `restore reconcile approve` | recovery operator | present |     |
-| `migrate plan`              | recovery operator | present |     |
-| `migrate run`               | recovery operator | present |     |
-| `migrate status`            | recovery operator | present |     |
-| `migrate rollback`          | recovery operator | present |     |
 | `migrate import`            | recovery operator | present |     |
 | `ledgers export`            | `catalog.read`    | present |     |
 | `ledgers import`            | `policy.push`     | present |     |

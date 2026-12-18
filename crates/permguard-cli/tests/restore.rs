@@ -1515,8 +1515,8 @@ fn a_restore_of_a_backend_with_no_volume_goes_to_its_database() {
 }
 
 /// BUG-0347: with the configuration of a server that keeps its state in its database and its
-/// bucket, no offline command acts on the volume it is also given. The holds, an identity reset
-/// and a migration's status are refused `storage_backend_unsupported`; a provisioning and a
+/// bucket, no offline command acts on the volume it is also given. The holds and an identity reset
+/// are refused `storage_backend_unsupported`; a provisioning and a
 /// bootstrap go to the database, which does not answer here; the import, whose work is to move a
 /// volume into that backend, is not refused for it. The volume is as it was.
 #[test]
@@ -1528,7 +1528,7 @@ fn a_backend_with_no_volume_leaves_the_volume_it_is_given_alone() {
     let before = tree(&snapshot.volume);
     let plan = snapshot.dir.join("reset.plan");
     let plan_path = plan.to_str().expect("a path");
-    let unsupported: [&[&str]; 5] = [
+    let unsupported: [&[&str]; 4] = [
         &[
             "host",
             "holds",
@@ -1547,7 +1547,6 @@ fn a_backend_with_no_volume_leaves_the_volume_it_is_given_alone() {
         &[
             "host", "identity", "reset", "plan", "--reason", "lost", "--out", plan_path,
         ],
-        &["migrate", "status"],
     ];
     for args in unsupported {
         let refused = snapshot.run(args);

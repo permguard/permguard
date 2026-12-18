@@ -90,7 +90,7 @@ rustix = { workspace = true, optional = true }
 # (`11-refactoring/1-dependencies.md`, The server kit and other editions).
 [features]
 # The command line: the parser, the commands that run with no server, and `drain`.
-cli = ["dep:clap", "dep:rustix", "permguard-offline/cli"]
+cli = ["dep:clap", "dep:rustix"]
 # The process's signals: the server stops on them and reloads on a hangup.
 signals = ["tokio/signal"]
 # The Authority Plane's key set and status lists, fetched by the client library.

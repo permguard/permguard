@@ -263,9 +263,6 @@ pub struct Composition {
     data_signing_keys_factory: Option<SpaceRingFactory>,
     audit_factory: Option<AuditSinkFactory>,
     checkpoint_witness: Option<Arc<dyn permguard_host::audit::checkpoint::CheckpointWitness>>,
-    /// Every subsystem laid out by the storage library this build reads, and at which versions
-    /// (WP-1.9): what a volume's manifests are checked against before the server serves.
-    layouts: Vec<(&'static str, permguard_host::storage::migrate::Reads)>,
     plane_declarations: Vec<PlaneDeclarationFactory>,
     reload_handler: Option<ReloadHandler>,
     provisioner: Option<Provisioner>,
@@ -320,7 +317,6 @@ impl Composition {
             data_signing_keys_factory: None,
             audit_factory: None,
             checkpoint_witness: None,
-            layouts: Vec::new(),
             plane_declarations: Vec::new(),
             reload_handler: None,
             provisioner: None,
@@ -595,17 +591,6 @@ impl Composition {
     {
         self.plane_declarations.push(Box::new(declare));
 
-        self
-    }
-
-    /// Names the subsystems this build lays out through the storage library, with the layout
-    /// versions it reads for each (WP-1.9). A volume laying out anything else, or a version
-    /// outside the set, is refused at start.
-    pub fn with_layouts(
-        mut self,
-        layouts: Vec<(&'static str, permguard_host::storage::migrate::Reads)>,
-    ) -> Self {
-        self.layouts = layouts;
         self
     }
 
@@ -1104,15 +1089,13 @@ impl Composition {
         // on, whichever crate writes (BUG-0062).
         permguard_host::storage::gate::install(volume.root(), host_quota.clone());
 
-        // No subsystem is served while a migration is between two sides, and no layout this build
-        // does not read is served at all (WP-1.9): an interrupted migration is landed by its
-        // command, a downgrade is possible only where every active layout is understood.
-        // The rings' own layouts are always read here: this build lays them out (WP-3.1).
-        let mut layouts = self.layouts.clone();
-        layouts.extend(permguard_host::keys::home::layouts());
-        permguard_host::storage::migrate::check_servable(volume, &layouts).with_context(|| {
-            format!("checking the layouts on {}", config.working_dir().display())
-        })?;
+        // No layout this build does not read is served at all (WP-1.9): the rings' own, which
+        // this build lays out (WP-3.1), at the one version it reads, and no other subsystem.
+        permguard_host::storage::layout::check_servable(
+            volume,
+            &permguard_host::keys::home::layouts(),
+        )
+        .with_context(|| format!("checking the layouts on {}", config.working_dir().display()))?;
         Ok((time, standing, host_quota))
     }
 

@@ -217,7 +217,6 @@ pub fn authority_tokens_custody_advice(config: &Config) -> Option<String> {
 }
 
 /// The Host's operations ring, `host.operations`, under `host/keys`: no Plane is handed it.
-/// Its legacy directory is migrated once.
 pub fn key_manager_for(config: &Config, rings: &Opener<'_>) -> anyhow::Result<Option<Arc<Ring>>> {
     Ok(Some(rings.open(
         HOST_OPERATIONS,

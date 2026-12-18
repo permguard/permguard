@@ -135,12 +135,6 @@ pub enum Command {
         #[command(subcommand)]
         what: VolumeCommand,
     },
-    /// Work with the layout migrations of the volume's subsystems.
-    Migrate {
-        /// What to do with them.
-        #[command(subcommand)]
-        what: MigrateCommand,
-    },
     /// Ask the server in this container to drain: what a `preStop` hook runs, so the drain
     /// starts inside the one grace budget (TD-1).
     Drain {
@@ -158,8 +152,6 @@ pub enum Command {
         wait: u64,
     },
 }
-
-pub use permguard_offline::MigrateCommand;
 
 /// What can be asked of a volume's ownership from the command line.
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
@@ -522,30 +514,46 @@ mod tests {
         }
     }
 
-    /// `req1-iam-community.md` A structural change (S-001): nothing of before is read or
-    /// converted. The Data Plane's legacy decision spool and event journals are gone with their
-    /// archives, and the key rings and the JSON-lines audit chain of before with their migrations:
-    /// `migrate decisions`, `migrate events`, `migrate keys` and `migrate audit` are refused as
-    /// commands this build does not have, never run.
+    /// `req1-iam-community.md` A structural change (S-001): nothing migrates, so the server
+    /// binary has no `migrate` command: neither the layout lifecycle (`status`, `recover`,
+    /// `rollback`, `finalize`) nor the stores of before (`decisions`, `events`, `keys`, `audit`).
+    /// Each invocation is refused by the parser, never run: `migrate` is no subcommand, so it reads
+    /// as the configuration file of a start, which takes no subcommand after it.
     #[test]
-    fn the_legacy_archives_are_no_migrate_command() {
-        for (archive, flags) in [
-            ("decisions", ["--legacy", "custom/spool"]),
-            ("events", ["--config", "/etc/permguard/server.yml"]),
-            ("keys", ["--legacy", "host.operations=operations/keys"]),
-            ("audit", ["--legacy", "operations/audit"]),
+    fn s_001_the_server_binary_has_no_migrate_command() {
+        use clap::CommandFactory as _;
+
+        assert!(Cli::command().find_subcommand("migrate").is_none());
+        for what in [
+            "status",
+            "recover",
+            "rollback",
+            "finalize",
+            "decisions",
+            "events",
+            "keys",
+            "audit",
         ] {
-            let refused = Cli::try_parse_from(
-                ["permguard", "migrate", archive, "--volume", "/volume"]
-                    .into_iter()
-                    .chain(["--backup", "snapshot-1"])
-                    .chain(flags),
-            )
-            .expect_err(archive);
+            let refused = Cli::try_parse_from([
+                "permguard",
+                "migrate",
+                what,
+                "--volume",
+                "/volume",
+                "--subsystem",
+                "keys-host-operations",
+            ])
+            .expect_err(what);
             assert_eq!(
                 refused.kind(),
-                clap::error::ErrorKind::InvalidSubcommand,
-                "{archive}: {refused}"
+                clap::error::ErrorKind::ArgumentConflict,
+                "{what}: {refused}"
+            );
+            assert!(
+                refused.to_string().contains(&format!(
+                    "the subcommand '{what}' cannot be used with '<CONFIG_FILE>'"
+                )),
+                "{what}: {refused}"
             );
         }
     }

@@ -758,19 +758,19 @@ fn the_runtime_is_headless_and_a_server_composes_its_adapters() {
     }
     if features_of("permguard-runtime")
         .get("permguard-offline")
-        .is_some_and(|enabled| {
-            enabled.contains("kms") || enabled.contains("pkcs11") || enabled.contains("cli")
-        })
+        .is_some_and(|enabled| enabled.contains("kms") || enabled.contains("pkcs11"))
     {
-        problems.push("permguard-runtime selects a remote custody or a command line".to_owned());
+        problems.push("permguard-runtime selects a remote custody".to_owned());
     }
     // Nor does the server kit, by itself (phase 6): a remote custody and a command line are what
     // a binary selects, and every Permguard binary does.
-    if features_of("permguard-server")
+    let server = features_of("permguard-server");
+    if server
         .get("permguard-offline")
-        .is_some_and(|enabled| {
-            enabled.contains("kms") || enabled.contains("pkcs11") || enabled.contains("cli")
-        })
+        .is_some_and(|enabled| enabled.contains("kms") || enabled.contains("pkcs11"))
+        || server
+            .get("permguard-server")
+            .is_some_and(|enabled| enabled.contains("cli"))
     {
         problems.push("permguard-server selects a remote custody or a command line".to_owned());
     }
@@ -780,9 +780,13 @@ fn the_runtime_is_headless_and_a_server_composes_its_adapters() {
         "permguard-control-plane-server",
         "permguard-data-plane-server",
     ] {
-        if !features_of(binary)
+        let composed = features_of(binary);
+        if !composed
             .get("permguard-offline")
-            .is_some_and(|enabled| enabled.contains("kms") && enabled.contains("cli"))
+            .is_some_and(|enabled| enabled.contains("kms"))
+            || !composed
+                .get("permguard-server")
+                .is_some_and(|enabled| enabled.contains("cli"))
         {
             problems.push(format!(
                 "{binary} does not compose the KMS custody and the command line"

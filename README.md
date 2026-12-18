@@ -971,7 +971,7 @@ permguard evidence --help        # a ledger's retained evidence anchors, through
 permguard backup verify --help   # a snapshot checked offline against its signed manifest
 permguard restore plan --help    # restore a stopped Host's volume from a snapshot: plan, then run
 permguard restore reconcile --help     # replay the security mutations past a dr snapshot from the Audit Plane
-permguard migrate --help         # a stopped volume's layout migrations: plan, run, status, rollback
+permguard migrate import --help  # a stopped volume moved into PostgreSQL and S3
 ```
 
 A tenant is deleted in steps, never by one call: fenced `deleting` on each Control Plane that holds its zones, its rights removed, its ledgers and zones deleted, each Data Plane replica cleaning up and acknowledging (`tenants fence status`), its grants revoked, then `gc tenant` on the Authority Plane's space and on each Control Plane's, which leaves a tombstone; its audit trails stay.
@@ -1087,7 +1087,7 @@ The Host never depends on a concrete plane.
 | `permguard-data-plane`             | planes      | Data Plane domain: the evaluator, and as features the local ledger, the round, each evidence log.           |
 | `permguard-data-plane-server`      | planes      | Data Plane served: its HTTP and gRPC routes, its module and the `permguard-data-plane` binary.              |
 | `permguard-client`                 | clients     | Client-side access to endpoints, trust material, catalogs, NOTP, decisions, events and tokens.              |
-| `permguard-offline`                | composition | Offline volume administration the server and the command line share: configuration, keys, migrations.       |
+| `permguard-offline`                | composition | Offline volume administration the server and the command line share: configuration, keys, custody.          |
 | `permguard-runtime`                | composition | The Host's headless runtime: its composition and its own services.                                          |
 | `permguard-evaluation-worker`      | composition | The dedicated supervised evaluation worker an embedded Data Plane may name.                                 |
 | `permguard-embedded`               | composition | The Data Plane embedded over a Host the headless runtime composes for it, with the capabilities named.      |

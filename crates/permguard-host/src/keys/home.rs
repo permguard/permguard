@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Where a Host's rings are kept on a volume (WP-3.1): the Host's own `host.operations` set below
-//! `host/keys/<set>`, laid out under the WP-1.9 framework at its layout version, and each space's
-//! sets below `spaces/<plane_id>/keys/<set>`, made where they are kept with no layout to declare.
+//! `host/keys/<set>`, its layout version stamped where it is made (`storage::layout`), and each
+//! space's sets below `spaces/<plane_id>/keys/<set>`, made where they are kept with no layout to
+//! declare.
 //!
 //! A first setup reads no ring of before (`req1-iam-community.md` A structural change): the
 //! version is declared where the ring is made, and a volume holding another version is refused at
@@ -11,7 +12,7 @@
 
 use std::sync::Arc;
 
-use crate::storage::migrate::{Layout, Reads};
+use crate::storage::layout::Layout;
 use crate::storage::volume::Volume;
 use crate::storage::{Result, StorageError};
 use crate::time::TimeGuard;
@@ -28,20 +29,15 @@ pub fn subsystem(ring: &str) -> String {
 
 /// The layouts a Host's rings are laid out under, each at the one version this build reads: only
 /// the Host's own operations ring has one, a Plane's space laying its key sets out in it at once.
-pub fn layouts() -> Vec<(&'static str, Reads)> {
-    vec![("keys-host-operations", Reads::only(LAYOUT_VERSION))]
-}
-
-/// Where `ring` lives, relative to the volume root.
-pub fn target(ring: &str) -> String {
-    super::ring::files::relative(ring)
+pub fn layouts() -> Vec<(&'static str, u16)> {
+    vec![("keys-host-operations", LAYOUT_VERSION)]
 }
 
 /// Declares the layout of `ring` the first time it is opened.
 fn lay_out(volume: &Volume, ring: &str, now: u64) -> Result<()> {
     let layout = Layout::open(volume, &subsystem(ring))?;
     if layout.manifest()?.is_none() {
-        layout.declare(LAYOUT_VERSION, &target(ring), now)?;
+        layout.declare(LAYOUT_VERSION, now)?;
     }
     Ok(())
 }

@@ -58,8 +58,6 @@ pub const GC_OBJECTS: &str = "gc.objects";
 /// An operator's deletion of a tenant's data on a Control Plane (`req1-iam-community.md`, Tenants
 /// on the volume: `gc tenant run`).
 pub const GC_TENANT: &str = "gc.tenant";
-/// A subsystem's layout migration of a stopped server's volume, offline (TC-3).
-pub const MIGRATE: &str = "migrate";
 /// An operator's confirmation of the Authority Plane's Host identity this Host trusts
 /// (`req1-iam-community.md` Who the server is: `permguard host authority trust`).
 pub const AUTHORITY_TRUST: &str = "authority.trust";
@@ -71,7 +69,6 @@ pub const OPERATIONS: &[&str] = &[
     RESTORE,
     GC_OBJECTS,
     GC_TENANT,
-    MIGRATE,
     AUTHORITY_TRUST,
 ];
 

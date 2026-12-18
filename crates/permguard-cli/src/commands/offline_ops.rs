@@ -1,22 +1,15 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! `permguard backup verify` and `permguard migrate …` (TC-3): a snapshot checked against its
-//! signed manifest, and the layout migrations of a stopped server's volume, offline.
+//! `permguard backup verify` and `permguard migrate import` (TC-3): a snapshot checked against its
+//! signed manifest, and a stopped server's volume moved into the `postgresql-s3` backend, offline.
 //!
-//! | Command            | Does                                                                     |
-//! | ------------------ | ------------------------------------------------------------------------ |
-//! | `backup verify`    | the snapshot's files against the manifest, under the exported bundle     |
-//! | `migrate plan`     | holds the volume, signs a plan naming the subsystem and the backup       |
-//! | `migrate run`      | checks the plan against the volume and its claim, spends it, migrates    |
-//! | `migrate status`   | every subsystem laid out, its version, generation and phase              |
-//! | `migrate rollback` | a committed migration back to its old generation                         |
-//! | `migrate import`   | the volume into the `postgresql-s3` backend, store by store              |
+//! | Command          | Does                                                                 |
+//! | ---------------- | -------------------------------------------------------------------- |
+//! | `backup verify`  | the snapshot's files against the manifest, under the exported bundle |
+//! | `migrate import` | the volume into the `postgresql-s3` backend, store by store          |
 //!
-//! The migrations are the server binary's own (`permguard_offline::migrate`): one implementation,
-//! reached from both. Every subsystem is refused at plan and at run, saying why: this release is a
-//! first setup, it reads nothing of before, the key rings and the audit chain of before, the Data
-//! Plane's version 1 decision spool and its legacy event journals, and a volume starts empty
+//! Nothing converts a volume's layout: this release is a first setup and reads nothing of before
 //! (`req1-iam-community.md` A structural change, S-001).
 
 use permguard_core::encoding::hex;
@@ -28,14 +21,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Serialize;
 
 use permguard_host::operations::backup::{self, Consistency};
-use permguard_host::operations::journal::Initiator;
-use permguard_host::operations::mutation::Mutations;
-use permguard_offline::MigrateCommand;
 
-use super::host::{
-    INITIATOR, Reserved, claim, custodian, hold, open_identity, open_plans, refusal_text,
-    rooted_file, volume_of,
-};
+use super::host::{rooted_file, volume_of};
 use super::host_ops::BundleFile;
 use crate::args::{BackupVerifyAction, Globals, MigrateAction};
 use crate::failure::Failure;
@@ -194,396 +181,18 @@ pub fn backup_command(
     }
 }
 
-/// What a migrate command printed, line by line, as the server binary prints it.
-#[derive(Debug, Serialize)]
-struct Migrated {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    subsystem: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    plan_id: Option<String>,
-    lines: Vec<String>,
-}
-
-impl Report for Migrated {
-    fn render_terminal(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
-        for line in &self.lines {
-            writeln!(out, "{line}")?;
-        }
-        Ok(())
-    }
-}
-
-/// What `migrate plan` answers.
-#[derive(Debug, Serialize)]
-struct MigratePlan {
-    subsystem: String,
-    backup: String,
-    volume_id: String,
-    generation: u64,
-    plan_id: String,
-    plan_digest: String,
-    /// RFC 3339.
-    expires: String,
-}
-
-impl Report for MigratePlan {
-    fn render_terminal(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
-        writeln!(out, "Migration planned ({}, offline)", self.subsystem)?;
-        writeln!(out, "backup      {}", self.backup)?;
-        writeln!(out, "volume_id   {}", self.volume_id)?;
-        writeln!(out, "generation  {}", self.generation)?;
-        writeln!(out, "plan_id     {}", self.plan_id)?;
-        writeln!(out, "digest      {}", self.plan_digest)?;
-        writeln!(out, "expires     {}", self.expires)?;
-        writeln!(out)?;
-        writeln!(
-            out,
-            "Run it with `migrate run --confirm-file <file>`, the claim unchanged."
-        )
-    }
-}
-
-/// What a migration plan stores for its run: the subsystem, the volume and the backup, one per
-/// line. None of them may hold a line break.
-fn stored_target(subsystem: &str, volume_id: &str, backup: &str) -> String {
-    [subsystem, volume_id, backup].join("\n")
-}
-
-/// A printable value of 1 to 256 bytes, kept in a plan.
-fn printable(value: &str, what: &str) -> Result<(), Failure> {
-    if value.trim().is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
-        return Err(Failure::usage(format!(
-            "{what} is printable text of 1 to 256 bytes"
-        )));
-    }
-    Ok(())
-}
-
-/// Runs `permguard migrate …`.
+/// Runs `permguard migrate import`: the stopped volume into the `postgresql-s3` backend its
+/// configuration names.
 pub fn migrate_command(
     globals: &Globals,
     server_config: Option<&Path>,
     action: MigrateAction,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
-    // A migration acts on a volume: a server that keeps none has nothing here to show (BUG-0347),
-    // but for the import, which moves the volume into the backend that configuration names.
-    if !matches!(action, MigrateAction::Import) {
-        super::shared::on_volume(server_config, "`migrate` on a volume")?;
-    }
-    let volume = volume_of(globals)?;
-    match action {
-        MigrateAction::Status => {
-            // A read: a forensic volume is shown too.
-            let held = hold(&volume, trace)?;
-            let lines = migrate_held(&held, &MigrateCommand::Status { volume })
-                .map_err(Failure::unavailable)?;
-            render(
-                &Migrated {
-                    subsystem: None,
-                    plan_id: None,
-                    lines,
-                },
-                globals.output,
-                trace,
-            )?;
-        }
-        MigrateAction::Rollback { subsystem } => {
-            // A write: a volume restored for forensics is refused.
-            let held = claim(&volume, trace)?;
-            let lines = migrate_held(
-                &held,
-                &MigrateCommand::Rollback {
-                    volume,
-                    subsystem: subsystem.clone(),
-                },
-            )
-            .map_err(Failure::unavailable)?;
-            render(
-                &Migrated {
-                    subsystem: Some(subsystem),
-                    plan_id: None,
-                    lines,
-                },
-                globals.output,
-                trace,
-            )?;
-        }
-        MigrateAction::Plan {
-            subsystem,
-            backup,
-            out,
-        } => plan(
-            globals,
-            server_config,
-            &volume,
-            &subsystem,
-            &backup,
-            &rooted_file(globals, &out),
-            trace,
-        )?,
-        MigrateAction::Import => {
-            let imported = super::shared::import(&volume, server_config, trace)?;
-            render(&imported, globals.output, trace)?;
-        }
-        MigrateAction::Run { confirm_file } => {
-            run(
-                globals,
-                server_config,
-                &volume,
-                confirm_file.as_deref(),
-                trace,
-            )?;
-        }
-    }
+    let MigrateAction::Import = action;
+    let imported = super::shared::import(&volume_of(globals)?, server_config, trace)?;
+    render(&imported, globals.output, trace)?;
     Ok(ExitCode::SUCCESS)
-}
-
-/// The server binary's migration `what` on `held`, its lines kept.
-fn migrate_held(
-    held: &permguard_host::storage::volume::Volume,
-    what: &MigrateCommand,
-) -> Result<Vec<String>, String> {
-    let mut out = Vec::new();
-    permguard_offline::migrate_on(held, what, &mut out).map_err(|error| format!("{error:#}"))?;
-    Ok(lines_of(&out))
-}
-
-fn lines_of(out: &[u8]) -> Vec<String> {
-    String::from_utf8_lossy(out)
-        .lines()
-        .map(str::to_owned)
-        .collect()
-}
-
-/// Why `subsystem` has nothing to migrate: each one held a store of before, which this release, a
-/// first setup, does not read (`req1-iam-community.md` A structural change, S-001). Refused at plan
-/// and at run alike, before a plan is signed or spent.
-fn retired_subsystem(subsystem: &str) -> Option<String> {
-    let store = match subsystem {
-        "keys" => "the key ring of before, `ring.json` below `operations/keys`,",
-        "audit" => "the JSON-lines audit chain of before, below `operations/audit`,",
-        "decisions" => "the Data Plane's version 1 decision spool (`data/decisions/spool`)",
-        "events" => "the Data Plane's legacy event journals (`data/events`)",
-        _ => return None,
-    };
-    Some(format!(
-        "`{subsystem}` has nothing to migrate: {store} is gone, with its migration; this release \
-         is a first setup, it reads nothing of before, and a volume starts empty"
-    ))
-}
-
-/// Refuses a subsystem with no migration, before a plan is signed or spent.
-fn checked(subsystem: &str) -> Result<(), Failure> {
-    retired_subsystem(subsystem).map_or(Ok(()), |gone| Err(Failure::usage(gone)))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn plan(
-    globals: &Globals,
-    server_config: Option<&Path>,
-    volume: &Path,
-    subsystem: &str,
-    backup: &str,
-    out: &Path,
-    trace: &Trace,
-) -> Result<(), Failure> {
-    use permguard_host::api::plans::{Issue, sign_plan};
-    use permguard_host::operations::mutation::{Applied, Begin, Failure as Refused};
-    use permguard_host::operations::plan::{MIGRATE, PlanSigner};
-
-    printable(backup, "--backup")?;
-    checked(subsystem)?;
-    let now = permguard_core::time::unix_now();
-    let config = config_of(server_config)?;
-    // Claimed before anything is signed: an `--out` already there plans nothing.
-    let reserved = Reserved::claim(out)?;
-    let held = claim(volume, trace)?;
-    let custodian = custodian(&held, server_config)?;
-    let opened = open_identity(&held, server_config)?;
-    let mutations =
-        Mutations::open_offline_as(&held, permguard_core::build::VERSION, Some(&opened)).map_err(
-            |error| Failure::unavailable(format!("opening the mutation journal: {error}")),
-        )?;
-    mutations
-        .recover(&permguard_host::identity::Identities(&opened))
-        .map_err(|error| Failure::unavailable(format!("recovering: {error}")))?;
-    let time = std::sync::Arc::new(permguard_host::time::TimeGuard::system(
-        config.time_max_clock_skew(),
-    ));
-    let rings =
-        permguard_offline::volume::rings(&config, &held, opened.host_id(), None, &custodian, time)
-            .map_err(|error| Failure::unavailable(format!("the key rings: {error:#}")))?;
-    let signer = rings
-        .iter()
-        .find(|ring| ring.id() == permguard_host::keys::ring::HOST_OPERATIONS);
-    let planner = planner();
-    let parameters: Vec<(&str, &str)> = vec![("subsystem", subsystem), ("backup", backup)];
-    let issued = sign_plan(
-        signer.map(|ring| ring.as_ref() as &dyn PlanSigner),
-        Issue {
-            kind: MIGRATE,
-            internal: MIGRATE,
-            stored_target: stored_target(subsystem, &held.id_hex(), backup),
-            target: held.id_hex(),
-            revision: held.generation(),
-            parameters: &parameters,
-            principal: &planner,
-        },
-        opened.host_id(),
-        false,
-        now,
-    )
-    .map_err(|refusal| {
-        Failure::unavailable(format!(
-            "{}: configure `operations.keys` in the server's configuration, `--server-config \
-             <file>`, and start the server once",
-            refusal_text(&refusal)
-        ))
-    })?;
-    // The receipt's file first, then the plan: a plan held is never without its file.
-    reserved.fill(&issued.envelope)?;
-    let replay = open_plans(&held, &mutations, now)?;
-    let target = Some(format!("migrate-plan:{subsystem}:{}", issued.plan.plan_id));
-    let recorded = mutations.run(
-        Begin {
-            domain: permguard_host::api::replay::DOMAIN,
-            operation: "migrate.plan",
-            action: "host.migrate.planned",
-            initiator: Initiator::System(INITIATOR.to_owned()),
-            request: None,
-            target: target.clone(),
-        },
-        |applying| {
-            replay
-                .plan(applying, issued.plan.clone())
-                .map_err(|refusal| Refused::Refused(refusal_text(&refusal)))?;
-            Ok(Applied {
-                revision: held.generation(),
-                target: target.clone(),
-                value: (),
-            })
-        },
-    );
-    if let Err(error) = recorded {
-        let _ = std::fs::remove_file(out);
-        return Err(Failure::unavailable(format!("recording the plan: {error}")));
-    }
-    trace.say(format!("plan receipt written to {}", out.display()));
-    render(
-        &MigratePlan {
-            subsystem: subsystem.to_owned(),
-            backup: backup.to_owned(),
-            volume_id: held.id_hex(),
-            generation: held.generation(),
-            plan_id: issued.plan.plan_id.clone(),
-            plan_digest: issued.plan_digest,
-            expires: permguard_host::api::rfc3339(issued.expires),
-        },
-        globals.output,
-        trace,
-    )
-}
-
-fn run(
-    globals: &Globals,
-    server_config: Option<&Path>,
-    volume: &Path,
-    confirm_file: Option<&Path>,
-    trace: &Trace,
-) -> Result<(), Failure> {
-    use permguard_host::operations::plan::MIGRATE;
-
-    let not_a_receipt = || Failure::usage("--confirm-file is not a migration's receipt");
-    let now = permguard_core::time::unix_now();
-    let receipt = crate::confirm::read_bytes(
-        confirm_file,
-        "migration receipt",
-        permguard_host::operations::plan::MAX_ENVELOPE_BYTES,
-    )?;
-    // Refused before the volume is held when the configuration allows no offline migration.
-    config_of(server_config)?;
-    // Held from the plan's check to the migration's end: no new claim slips between them.
-    let held = claim(volume, trace)?;
-    let (plan_id, migration) = {
-        let opened = open_identity(&held, server_config)?;
-        let mutations =
-            Mutations::open_offline_as(&held, permguard_core::build::VERSION, Some(&opened))
-                .map_err(|error| {
-                    Failure::unavailable(format!("opening the mutation journal: {error}"))
-                })?;
-        mutations
-            .recover(&permguard_host::identity::Identities(&opened))
-            .map_err(|error| Failure::unavailable(format!("recovering: {error}")))?;
-        let replay = open_plans(&held, &mutations, now)?;
-        let planner = planner();
-        let plan = permguard_host::api::plans::held_plan(
-            &replay,
-            &planner,
-            &receipt,
-            opened.host_id(),
-            now,
-            &permguard_host::api::plans::Standing::offline(),
-        )
-        .map_err(|refusal| Failure::usage(format!("--confirm-file: {}", refusal_text(&refusal))))?;
-        if plan.kind != MIGRATE || plan.operation != MIGRATE {
-            return Err(not_a_receipt());
-        }
-        let mut lines = plan.target.split('\n');
-        let (Some(subsystem), Some(volume_id), Some(_backup), None) =
-            (lines.next(), lines.next(), lines.next(), lines.next())
-        else {
-            return Err(not_a_receipt());
-        };
-        if volume_id != held.id_hex() {
-            return Err(Failure::usage("the plan migrates another volume"));
-        }
-        if plan.revision != held.generation() {
-            return Err(Failure::usage(format!(
-                "the plan was made under the claim generation {}, the volume is held under {}: \
-                 plan again",
-                plan.revision,
-                held.generation()
-            )));
-        }
-        let migration = migration_of(subsystem)?;
-        // Spent before the migration: whatever happens to it, the receipt runs once.
-        permguard_host::api::plans::consume_plan(&mutations, &replay, &planner, &plan)
-            .map_err(|error| Failure::unavailable(format!("consuming the plan: {error}")))?;
-        (plan.plan_id, migration)
-    };
-    let (subsystem, what) = &migration;
-    let migrated = migrate_held(&held, what);
-    // After the plan is spent a failure says so: a run again is refused, the cause fixed and
-    // planned again (after the TC-3 review).
-    let lines = migrated.map_err(|error| {
-        Failure::unavailable(format!(
-            "the plan {plan_id} is spent and the migration did not complete: {error}; fix the \
-             cause, then `migrate plan` again"
-        ))
-    })?;
-    render(
-        &Migrated {
-            subsystem: Some(subsystem.clone()),
-            plan_id: Some(plan_id),
-            lines,
-        },
-        globals.output,
-        trace,
-    )
-}
-
-/// The migration a plan names: its subsystem, and the server binary's command.
-type Migration = (String, MigrateCommand);
-
-/// The migration a plan names, refused before the plan is spent: no subsystem has one in a first
-/// setup.
-fn migration_of(subsystem: &str) -> Result<Migration, Failure> {
-    checked(subsystem)
-        .map_err(|error| Failure::usage(format!("the plan cannot run: {}", error.message)))?;
-    Err(Failure::usage(format!(
-        "the plan names `{subsystem}`, which is not a migration"
-    )))
 }
 
 /// The server's configuration as an offline command reads it: `--server-config` and the
@@ -604,26 +213,8 @@ pub(super) fn server_config_of(
     )
 }
 
-/// The configuration a migration reads, refused when it requires dual control ([`offline_config`]):
-/// a migration acts on a volume, so a deployment whose backend keeps none has nothing for it to act
-/// on (iteration 03, decisions E5 and E19).
-pub(super) fn config_of(server_config: Option<&Path>) -> Result<permguard_core::Config, Failure> {
-    let config = offline_config(server_config)?;
-    if !config.storage_backend().has_volume() {
-        return Err(Failure::usage(permguard_core::volume::unsupported(
-            config.storage_backend(),
-            "an offline migration",
-        ))
-        .named(
-            "conflict",
-            permguard_core::codes::storage::BACKEND_UNSUPPORTED,
-        ));
-    }
-    Ok(config)
-}
-
-/// The configuration a restore or a migration reads, refused when it requires dual control: an
-/// offline plan then needs an approval, which an offline command cannot collect.
+/// The configuration a restore reads, refused when it requires dual control: an offline plan
+/// then needs an approval, which an offline command cannot collect.
 pub(super) fn offline_config(
     server_config: Option<&Path>,
 ) -> Result<permguard_core::Config, Failure> {
@@ -633,9 +224,8 @@ pub(super) fn offline_config(
         .requires(permguard_core::assurance::Control::OperationsDualControl)
     {
         return Err(Failure::usage(
-            "the assurance profile requires dual control, under which an offline restore or \
-             migration needs an approval that no offline volume can collect yet: nothing was \
-             planned",
+            "the assurance profile requires dual control, under which an offline restore needs \
+             an approval that no offline volume can collect yet: nothing was planned",
         ));
     }
     Ok(config)
@@ -657,48 +247,5 @@ mod tests {
         assert_eq!(manifest_bytes(raw.clone()), raw);
         let text = format!("{}\n", URL_SAFE_NO_PAD.encode(&raw)).into_bytes();
         assert_eq!(manifest_bytes(text), raw);
-    }
-
-    /// `req1-iam-community.md` A structural change (S-001): every subsystem held a store of before,
-    /// the key rings, the audit chain, the Data Plane's decision spool and event journals, which
-    /// this release does not read; each is refused at plan and at run, saying why, and never
-    /// reaches the server binary's migration.
-    #[test]
-    fn s_001_a_subsystem_whose_store_is_gone_is_refused_saying_why() {
-        for (subsystem, store) in [
-            ("keys", "key ring"),
-            ("audit", "audit chain"),
-            ("decisions", "decision spool"),
-            ("events", "event journals"),
-        ] {
-            let refused = checked(subsystem).expect_err(subsystem);
-            assert!(
-                refused.message.contains("nothing to migrate")
-                    && refused.message.contains(store)
-                    && refused.message.contains("first setup"),
-                "{}",
-                refused.message
-            );
-            let refused = migration_of(subsystem).expect_err(subsystem);
-            assert!(
-                refused.message.contains("the plan cannot run")
-                    && refused.message.contains("nothing to migrate"),
-                "{}",
-                refused.message
-            );
-        }
-        assert!(
-            migration_of("other").is_err_and(|refused| refused.message.contains("not a migration"))
-        );
-    }
-
-    /// TC-3: a plan keeps the subsystem, the volume and the backup, and refuses a value that would
-    /// break its lines.
-    #[test]
-    fn a_plan_binds_its_values_one_per_line() {
-        assert_eq!(stored_target("keys", "ab", "snap-1"), "keys\nab\nsnap-1");
-        assert!(printable("snap\n2", "--backup").is_err());
-        assert!(printable("", "--backup").is_err());
-        assert!(printable("snap-2026-10-25", "--backup").is_ok());
     }
 }

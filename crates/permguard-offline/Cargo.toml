@@ -3,7 +3,7 @@
 
 [package]
 name = "permguard-offline"
-description = "Offline volume administration the server and the command line share: the configuration as serve reads it, key rings, custody, provisioning and the migrations of a volume. No listener, no transport."
+description = "Offline volume administration the server and the command line share: the configuration as serve reads it, key rings, custody and provisioning. No listener, no transport."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -19,8 +19,6 @@ publish = false
 #
 # A hardware token's custody, through PKCS#11.
 pkcs11 = ["dep:cryptoki"]
-# The migrate commands parsed from a command line: a binary's, never a library's.
-cli = ["dep:clap"]
 # A KMS's custody, a Vault Transit engine: the one network client of this package.
 kms = [
     "dep:base64",
@@ -37,8 +35,6 @@ kms = [
 
 [dependencies]
 anyhow.workspace = true
-# The migrate commands as a `clap` subcommand, for a binary that parses them (`cli`).
-clap = { workspace = true, optional = true }
 permguard-core.workspace = true
 permguard-host.workspace = true
 # The implementations a configuration may name offline: the catalog and the secret stores.

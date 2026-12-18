@@ -243,8 +243,8 @@ What cannot be undone happens in two steps.
   <article class="pgx-cli-steps__accent"><b>03</b><strong>Run</strong><span><code>… run --confirm-file &lt;file&gt;</code></span></article>
 </div>
 
-`host identity reset`, `host members revoke`, `host keys revoke`, `restore`, `migrate`, `gc objects` and `gc tenant` work this way.
-The plan is written to a new file only its owner reads, and `restore`, `migrate` and `host identity reset` refuse a run when the volume moved since its plan.
+`host identity reset`, `host members revoke`, `host keys revoke`, `restore`, `gc objects` and `gc tenant` work this way.
+The plan is written to a new file only its owner reads, and `restore` and `host identity reset` refuse a run when the volume moved since its plan.
 A principal never approves its own plan.
 
 ## PostgreSQL and S3
@@ -297,7 +297,7 @@ The commands that work on a stopped server take its configuration, `--server-con
 | verify a restored database and bucket    | `backup verify --manifest <FILE> --bundle <FILE> --pin <PIN>`                       |
 
 Given with `--volume` too, they still act on the database: the server reads no volume.
-`migrate`, `host holds`, `host identity reset` and the other commands that read or write a volume answer `storage_backend_unsupported`, and leave the volume they are given as it was.
+`host holds`, `host identity reset` and the other commands that read or write a volume answer `storage_backend_unsupported`, and leave the volume they are given as it was.
 `host backup` works on every instance alike: its barrier holds the changes of every instance, and its manifest binds every row of the database and every object of the bucket, and the recovery key.
 The database's and the bucket's own mechanisms take the snapshot between `prepare` and `finalize`, and a restore checks the recovery key the backup bound.
 After a `forensic` restore, the commands that write refuse the backend.
@@ -918,32 +918,18 @@ A captured answer under `-o json`, after a `dr` of a Host with a change past the
 
 ## migrate
 
-Migrates a stopped server's volume to the current layout, offline, one subsystem at a time.
-This release is a first setup: it reads nothing of before, so `plan` refuses every subsystem, saying it has nothing to migrate, and `status` shows the layouts the server declared.
+Moves a stopped server's volume into the PostgreSQL and S3 backend its `--server-config` names, offline.
+Nothing converts a volume's layout: this release is a first setup and reads nothing of before, so a volume laid out by a version the server does not read is refused at its start.
 
 ```sh
-permguard migrate plan [OPTIONS] --subsystem <SUBSYSTEM> --backup <BACKUP> --out <FILE>
-permguard migrate run [OPTIONS]
-permguard migrate status [OPTIONS]
-permguard migrate rollback [OPTIONS] --subsystem <SUBSYSTEM>
 permguard migrate import [OPTIONS]
 ```
 
-| Command    | What it does                                                                                   |
-| ---------- | ---------------------------------------------------------------------------------------------- |
-| `plan`     | plans one subsystem's migration with the external backup taken before it                       |
-| `run`      | runs the migration the plan in `--confirm-file` describes                                      |
-| `status`   | lists every subsystem on the volume: its version, generation and where its migration stands    |
-| `rollback` | returns a committed migration to its old generation, when the new one is as the commit left it |
-| `import`   | moves a stopped server's volume into the PostgreSQL and S3 backend its `--server-config` names |
-
-| Flag                      | Meaning                                                                                                                        |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `--subsystem <SUBSYSTEM>` | `plan`: `keys`, `audit`, `decisions` or `events`, each refused, their stores of before not read; `rollback`: as `status` names |
-| `--backup <BACKUP>`       | the external backup taken before the migration, as the operator names it                                                       |
+| Command  | What it does                                                                                   |
+| -------- | ---------------------------------------------------------------------------------------------- |
+| `import` | moves a stopped server's volume into the PostgreSQL and S3 backend its `--server-config` names |
 
 ```sh
-permguard migrate status --volume /var/lib/permguard
 permguard migrate import --volume /var/lib/permguard --server-config /etc/permguard/server.yaml
 ```
 

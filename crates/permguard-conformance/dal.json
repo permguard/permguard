@@ -210,10 +210,6 @@
       "reason": "the Inventory Plane's composition: opens its file store in its space, or the shared backend's by its plane id"
     },
     {
-      "path": "crates/permguard-offline/src/migrate.rs",
-      "reason": "the layout migrations of a volume: commands of the file backend"
-    },
-    {
       "path": "crates/permguard-offline/src/volume.rs",
       "reason": "a composition root of the file backend: the volume opened offline for a command"
     },

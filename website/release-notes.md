@@ -58,6 +58,7 @@ Every form below is refused with the form that replaces it in the message; none 
 | Selectors `plane/<plane>/zone/…`                                               | `plane/<plane>/tenant/<tenant>/profile/native/zone/…`                                      |
 | Tokens with `sub` `sa:<name>`, `aud` `permguard` and `permguard_scopes`        | `sub` an identifier, `aud` one Plane, `authorization_details`                              |
 | A volume laid out by Plane kind, `data/` and `planes/`                         | A volume by space, `spaces/<plane_id>/`, started empty                                     |
+| `migrate plan`, `run`, `status`, `rollback`; the server binary's `migrate`     | Nothing: nothing migrates in a first setup; `migrate import` stays                         |
 
 ## Before you install
 

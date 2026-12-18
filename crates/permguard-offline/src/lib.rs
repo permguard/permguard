@@ -11,17 +11,14 @@
 //! | [`volume`]            | the configuration read as `serve` reads it, the rings and their provisioner |
 //! | [`factories`]         | the implementations a configuration names: secrets, keys, signing rings     |
 //! | [`custody`], [`keys`] | the custody the Host's keys are opened through: file, token or KMS          |
-//! | [`migrate`]           | the migrations of the subsystem layouts, under the volume's lock            |
 //!
 //! No listener, no transport, no telemetry: the command line links this and the domain libraries,
-//! and runs the same code as the server for every proof, migration and restore.
+//! and runs the same code as the server for every proof and restore.
 
 pub mod custody;
 pub mod factories;
 pub mod keys;
-pub mod migrate;
 pub mod volume;
 
 pub use factories::build_settings;
 pub use keys::custodian_for;
-pub use migrate::{MigrateCommand, migrate, migrate_on};

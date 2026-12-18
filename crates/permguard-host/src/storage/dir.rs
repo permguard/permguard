@@ -1264,4 +1264,29 @@ mod tests {
         assert_eq!(dir.sweep_temps().expect("swept"), 1);
         assert!(!root.join(&temp).exists());
     }
+
+    /// Where free space cannot be read (Windows), it is not measured; every other failure stays one.
+    #[test]
+    fn free_space_a_platform_cannot_read_is_not_measured_and_nothing_else_is_forgiven() {
+        let unsupported = |kind| {
+            Err(StorageError::Io {
+                what: "measuring the volume".to_owned(),
+                source: std::io::Error::from(kind),
+            })
+        };
+        assert_eq!(
+            measured(unsupported(std::io::ErrorKind::Unsupported)).expect("not measured"),
+            None
+        );
+        assert!(measured(unsupported(std::io::ErrorKind::PermissionDenied)).is_err());
+        assert_eq!(
+            measured(Ok(FreeSpace {
+                bytes: 7,
+                inodes: None
+            }))
+            .expect("measured")
+            .map(|space| space.bytes),
+            Some(7)
+        );
+    }
 }

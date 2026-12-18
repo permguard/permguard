@@ -35,7 +35,7 @@ pub mod dir;
 pub mod format;
 pub mod gate;
 pub mod journal;
-pub mod migrate;
+pub mod layout;
 pub mod private;
 pub mod probe;
 pub mod qualify;

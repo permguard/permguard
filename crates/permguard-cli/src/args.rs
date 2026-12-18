@@ -489,13 +489,10 @@ pub enum Command {
         #[command(subcommand)]
         action: BackupVerifyAction,
     },
-    /// Migrate a stopped server's volume to the current layout, offline.
-    ///
-    /// Migrations are planned, then run from the plan; `status` shows them, and a committed one
-    /// can be rolled back.
+    /// Move a stopped server's volume into the `postgresql-s3` backend, offline.
     Migrate {
         /// The server's configuration file, read with the environment as the server reads them:
-        /// where the volume's keys are kept, and where the event history is.
+        /// the database and the bucket the volume is imported into.
         #[arg(long, global = true, value_name = "FILE")]
         server_config: Option<PathBuf>,
         #[command(subcommand)]
@@ -3325,41 +3322,9 @@ Examples:\n  permguard backup verify --volume /mnt/snapshot --manifest manifest.
     },
 }
 
-/// `permguard migrate …` (TC-3), offline on a stopped server's `--volume`.
+/// `permguard migrate …`, offline on a stopped server's `--volume`.
 #[derive(Debug, Subcommand)]
 pub enum MigrateAction {
-    /// Plan one subsystem's migration and write the plan to `--out` for the run to confirm.
-    #[command(after_help = "The plan names the external backup taken before it.
-
-Examples:\n  permguard migrate plan --volume /var/lib/permguard --subsystem audit --backup snap-2026-10-25 --out migrate.plan\n  permguard migrate plan --volume ./volume --subsystem keys --backup snap-1 --out migrate.plan -o json")]
-    Plan {
-        /// `keys`, `audit`, `decisions` or `events`; each is refused, saying why: this release is a
-        /// first setup and reads none of the stores of before they migrated.
-        #[arg(long, value_parser = ["keys", "audit", "decisions", "events"])]
-        subsystem: String,
-        /// The external backup taken before the migration, as the operator names it.
-        #[arg(long)]
-        backup: String,
-        /// Where the plan is written: a new file, readable by its owner only.
-        #[arg(long, value_name = "FILE")]
-        out: PathBuf,
-    },
-    /// Run the migration the plan in `--confirm-file` describes, refused when the volume or its
-    /// claim moved since.
-    #[command(
-        after_help = "Examples:\n  permguard migrate run --volume /var/lib/permguard --confirm-file migrate.plan\n  permguard migrate run --volume ./volume --confirm-file migrate.plan -o json"
-    )]
-    Run {
-        /// The plan `migrate plan` wrote.
-        #[arg(long, value_name = "FILE")]
-        confirm_file: Option<PathBuf>,
-    },
-    /// List every subsystem laid out on the volume: its version, generation and where its
-    /// migration stands.
-    #[command(
-        after_help = "Examples:\n  permguard migrate status --volume /var/lib/permguard\n  permguard migrate status --volume ./volume -o json"
-    )]
-    Status,
     /// Import a stopped server's volume into the `postgresql-s3` backend its configuration names.
     ///
     /// Every store a Control Plane or an Authority Plane keeps, as the volume kept it.
@@ -3369,16 +3334,6 @@ Examples:\n  permguard migrate plan --volume /var/lib/permguard --subsystem audi
 Examples:\n  permguard migrate import --volume /var/lib/permguard --server-config /etc/permguard/server.yaml\n  permguard migrate import --volume ./volume --server-config server.yaml -o json"
     )]
     Import,
-    /// Return a committed migration to its old generation, when the new one is as the commit
-    /// left it.
-    #[command(
-        after_help = "Examples:\n  permguard migrate rollback --volume /var/lib/permguard --subsystem keys-host-operations\n  permguard migrate rollback --volume ./volume --subsystem keys-host-operations -o json"
-    )]
-    Rollback {
-        /// The subsystem, as `migrate status` names it.
-        #[arg(long)]
-        subsystem: String,
-    },
 }
 
 /// `permguard evidence …` (TC-5), under `streams.read` on the ledger.

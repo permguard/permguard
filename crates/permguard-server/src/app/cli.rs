@@ -13,7 +13,6 @@ use anyhow::{Context, Result, bail};
 use clap::{Command as ClapCommand, CommandFactory, FromArgMatches};
 
 use permguard_core::Config;
-use permguard_offline::migrate;
 
 use super::{App, VerifiedTree};
 use crate::banner::Banner;
@@ -208,7 +207,6 @@ impl App {
             Action::Named(Command::Volume {
                 what: VolumeCommand::Verify { volume, sample },
             }) => verify_volume(volume, *sample, &self.verified_trees, out),
-            Action::Named(Command::Migrate { what }) => migrate(what, out),
             Action::Named(Command::Drain { pid, wait }) => {
                 crate::prestop::drain(*pid, std::time::Duration::from_secs(*wait), out).await
             }
@@ -275,8 +273,8 @@ impl App {
     }
 }
 
-/// What `action` is, when it is a command that acts on a volume: a claim, a verification, a
-/// migration. On a backend that keeps no volume these have nothing to act on (decision E19).
+/// What `action` is, when it is a command that acts on a volume: a claim or a verification. On a
+/// backend that keeps no volume these have nothing to act on (decision E19).
 fn acts_on_a_volume(action: &Action) -> Option<&'static str> {
     match action {
         Action::Named(Command::Volume {
@@ -285,7 +283,6 @@ fn acts_on_a_volume(action: &Action) -> Option<&'static str> {
         Action::Named(Command::Volume {
             what: VolumeCommand::Verify { .. },
         }) => Some("a volume verification"),
-        Action::Named(Command::Migrate { .. }) => Some("a migration"),
         _ => None,
     }
 }
@@ -499,7 +496,7 @@ mod tests {
             .expect("an action")
     }
 
-    /// Decision E19: a claim, a verification and a migration act on a volume; the offline
+    /// Decision E19: a claim and a verification act on a volume; the offline
     /// verifications of evidence an operator names do not.
     #[test]
     fn the_commands_that_act_on_a_volume_are_named() {
@@ -511,10 +508,6 @@ mod tests {
             (
                 &["permguard", "volume", "verify", "--volume", "v"][..],
                 Some("a volume verification"),
-            ),
-            (
-                &["permguard", "migrate", "status", "--volume", "v"][..],
-                Some("a migration"),
             ),
             (&["permguard", "version"][..], None),
             (
