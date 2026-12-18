@@ -108,12 +108,17 @@ done
 run "permguard-client, every surface over both transports" -p permguard-client
 
 # The evidence models: the normative record, chain and envelope with no feature, then each runtime
-# half alone. Their tests run with both halves.
+# half alone: the registration with the Host's stream engine and, for the event history, what the
+# temporal path keeps beside it (the decision log keeps no storage of its own). Their tests run
+# with every half.
+for build in permguard-decisions: permguard-decisions:stream \
+    permguard-events: permguard-events:storage permguard-events:stream; do
+    package="${build%%:*}"
+    selection="${build#*:}"
+    printf '==> %s built with `%s`\n' "${package}" "${selection}"
+    cargo check --locked -p "${package}" --no-default-features --features "${selection}"
+done
 for package in permguard-decisions permguard-events; do
-    for selection in "" storage stream; do
-        printf '==> %s built with `%s`\n' "${package}" "${selection}"
-        cargo check --locked -p "${package}" --no-default-features --features "${selection}"
-    done
     run "${package}, the model with its storage and its registration" -p "${package}"
 done
 # A decision record's answer from an evaluator's, with the model and no Host.
