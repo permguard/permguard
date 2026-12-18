@@ -44,6 +44,9 @@ use permguard_core::security::SecuritySeq;
 use permguard_host::restore::RestoreStore as _;
 use permguard_host::spaces::PlaneId;
 
+#[path = "support/ports.rs"]
+mod ports;
+
 const PREFIX: &str = "permguard://localhost/global/local";
 const PLATFORM_PLANE: &str = "permguard://localhost/global/local/platform-plane";
 const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
@@ -65,29 +68,9 @@ fn binary() -> Command {
     command
 }
 
-/// A loopback port nothing listens on now, kept out of the ephemeral range.
-///
-/// A port the kernel hands out for `127.0.0.1:0` is an ephemeral one, which it also gives the
-/// client side of any connection. These tests choose every port before the Hosts that bind them
-/// start, stop and start again, and a connection of a test running beside them took one in
-/// between: "Address already in use". So each process takes its ports from a block of its own,
-/// by its process id, below every platform's ephemeral range (Linux from 32768, macOS and Windows
-/// from 49152), each one checked free when it is handed out.
+/// A loopback port nothing listens on now, kept out of the ephemeral range (`support/ports.rs`).
 fn free_port() -> u16 {
-    use std::sync::atomic::{AtomicU16, Ordering};
-
-    const FIRST: u16 = 10_000;
-    const BLOCK: u16 = 100;
-    const BLOCKS: u32 = 200;
-    static NEXT: AtomicU16 = AtomicU16::new(0);
-    let base = FIRST + (std::process::id() % BLOCKS) as u16 * BLOCK;
-    for _ in 0..BLOCK {
-        let port = base + NEXT.fetch_add(1, Ordering::Relaxed) % BLOCK;
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            return port;
-        }
-    }
-    panic!("no free loopback port in {base}..{}", base + BLOCK)
+    ports::free_port()
 }
 
 /// The scratch directory of the three volumes, removed at the end.

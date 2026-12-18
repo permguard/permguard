@@ -93,11 +93,7 @@ fn binary() -> Command {
 }
 
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("a port")
-        .local_addr()
-        .expect("an address")
-        .port()
+    support::ports::free_port()
 }
 
 fn exchange(port: u16, request: &str) -> (u16, String) {

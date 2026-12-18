@@ -6,6 +6,7 @@
 //! processes of their own ([`hosts`]).
 
 pub mod hosts;
+pub mod ports;
 
 /// The identifier of the Platform Plane the tests run.
 pub const PLATFORM_PLANE: &str = "permguard://localhost/global/local/platform-plane";

@@ -35,10 +35,7 @@ fn binary() -> Command {
 }
 
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .map(|address| address.port())
-        .expect("a free port")
+    support::ports::free_port()
 }
 
 /// A running all-in-one, stopped and its directory removed when dropped.

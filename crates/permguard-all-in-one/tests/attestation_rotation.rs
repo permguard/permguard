@@ -49,11 +49,7 @@ fn binary() -> Command {
 }
 
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("a free port")
-        .local_addr()
-        .expect("its address")
-        .port()
+    support::ports::free_port()
 }
 
 /// The scratch directory, the volume, removed at the end.

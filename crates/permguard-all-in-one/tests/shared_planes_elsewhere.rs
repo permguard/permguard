@@ -34,6 +34,9 @@ use permguard_audit_plane::store::Store as _;
 use permguard_core::identifier::Kind;
 use permguard_inventory_plane::hosts::HostStore as _;
 
+#[path = "support/ports.rs"]
+mod ports;
+
 const PREFIX: &str = "permguard://localhost/global/local";
 const PLATFORM_PLANE: &str = "permguard://localhost/global/local/platform-plane";
 const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
@@ -51,11 +54,7 @@ fn binary() -> Command {
 }
 
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("a free port")
-        .local_addr()
-        .expect("its address")
-        .port()
+    ports::free_port()
 }
 
 /// The scratch directory of the three volumes, removed at the end.

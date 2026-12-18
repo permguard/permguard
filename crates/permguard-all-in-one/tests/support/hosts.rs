@@ -33,11 +33,7 @@ pub fn binary() -> Command {
 }
 
 pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("a free port")
-        .local_addr()
-        .expect("its address")
-        .port()
+    super::ports::free_port()
 }
 
 /// A scratch directory, removed at the end.

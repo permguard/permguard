@@ -50,10 +50,7 @@ fn curl(method: &str, url: &str, extra: &[&str]) -> (u16, String) {
 
 /// A loopback port nothing listens on now.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .map(|address| address.port())
-        .expect("a free port")
+    support::ports::free_port()
 }
 
 /// What a server says when an address it was configured with is taken: the operating system's

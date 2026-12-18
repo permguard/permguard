@@ -23,11 +23,7 @@ use x509_parser::prelude::{FromDer as _, GeneralName, X509Certificate};
 const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/local";
 
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("a free port")
-        .local_addr()
-        .expect("its address")
-        .port()
+    support::ports::free_port()
 }
 
 struct Scratch(PathBuf);
