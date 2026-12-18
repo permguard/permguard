@@ -84,6 +84,24 @@ A selector of every tenant, `plane/<plane>/tenant/*`, reads here; which rights e
 `selectors.py` reads every input with a parser of its own, written from the specification with Python's standard library alone, and stops when it disagrees with the outcome written by hand beside the input.
 `crates/permguard-conformance/tests/selector_vectors.rs` reads them with `permguard_core::authz::Resource` and `Selector` and writes every accepted text back unchanged; the SDKs read the same file.
 
+`dpop.json` freezes the DPoP profile of the Planes (iteration 1, WP-78; D-781, D-1167): RFC 9449 on HTTP, and its gRPC profile, a proof as `dpop` metadata whose `htu` is `https://<host>:<port>/<service>/<method>`.
+
+| Section       | Holds                                                                                                                                            |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `keys`        | the test keys, ES256, ES384, EdDSA and RSA (RS256, PS256), each with its private JWK, public JWK and thumbprint                                  |
+| `thumbprints` | RFC 7638 thumbprints: each key type a proof may carry, RFC 7638's own example, and none for a symmetric key                                      |
+| `ath`         | the SHA-256 of given access tokens, unpadded base64url                                                                                           |
+| `htu.url_of`  | the URL a listener expects: its public URL joined to the operation's path                                                                        |
+| `htu.compare` | a proof's `htu` against that URL: the query, the fragment and a default port left out, scheme and host in any case, the path exact               |
+| `proofs`      | signed proofs at `now`, the replica's nonce `nonce`, each with the request, token and `cnf.jkt` it goes with and the answer of each presentation |
+
+Each proof names its Plane: `data-plane`, a request of a Data Plane with its access token and that token's `cnf.jkt`, or `authority-plane`, a token request at the Authority Plane's token endpoint, with neither.
+Its `outcomes` hold one answer a presentation to one replica: accepted, with the thumbprint of the key it proved, or refused with its code, `invalid_dpop_proof`, `use_dpop_nonce` or `dpop_proof_replayed`, and the check that refused it.
+Each proof shows its decoded `header` and `claims`, so an SDK compares the proof it builds for the same key, request and claims with them, and verifies its signature with the public JWK: its own ECDSA and RSASSA-PSS signatures may differ from these bytes, while Ed25519 and RSASSA-PKCS1-v1_5 give the same.
+The private keys are test keys, derived in `dpop.py` from fixed labels or, for Ed25519, the RFC 8032 section 7.1 test 1 key: they sign these vectors and nothing else.
+`dpop.py` computes every value with the standard library and the `cryptography` package (version 43 or later, for deterministic ECDSA), and judges every proof with a verifier of its own, written from the specification's table, stopping when it disagrees with the outcome written by hand.
+`crates/permguard-conformance/tests/dpop_vectors.rs` runs every vector through the Planes' verifier, `permguard_host::authz::dpop`, as the Data Plane judges a request and the Authority Plane's token endpoint a token request; the SDKs read the same file.
+
 ## How the values were computed
 
 `generate.py` computes every value with Python's standard library and the `cryptography` package, from the published rules, without calling the Rust codecs.

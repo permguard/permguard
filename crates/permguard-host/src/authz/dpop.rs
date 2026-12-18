@@ -472,6 +472,20 @@ impl Replica {
         }
     }
 
+    /// A replica whose nonce in force at `now` is `nonce`: what the shared DPoP vectors
+    /// (`contracts/vectors/dpop.json`) are judged by, since a proof names the nonce it was given.
+    /// Tests only.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_nonce(settings: Settings, metrics: Metrics, now: u64, nonce: &str) -> Self {
+        let replica = Self::new(settings, metrics, now);
+        replica
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .nonce = Some(nonce.to_owned());
+        replica
+    }
+
     /// The nonce in force at `now`, a new one once the last has lived `dpop.nonce_lifetime`: what
     /// `DPoP-Nonce` answers.
     pub fn nonce(&self, now: u64) -> Option<String> {

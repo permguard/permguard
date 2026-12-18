@@ -206,6 +206,7 @@ tasks:
       - python3 contracts/vectors/host_cli.py | diff - contracts/vectors/host-cli.json
       - python3 contracts/vectors/identifiers.py | diff - contracts/vectors/identifiers.json
       - python3 contracts/vectors/selectors.py | diff - contracts/vectors/selectors.json
+      - python3 contracts/vectors/dpop.py | diff - contracts/vectors/dpop.json
 
   check:traceability:
     desc: Check that every section and finding of the blueprint is traced to code and tests (WP-7.13); the report is target/traceability.json.

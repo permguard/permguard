@@ -47,6 +47,9 @@ tonic-prost.workspace = true
 
 
 [dev-dependencies]
+# The DPoP vectors (`dpop_vectors`): proofs decoded, and signed with the vectors' Ed25519 test key
+# where a case names only a URL.
+base64.workspace = true
 permguard-authority-plane.workspace = true
 permguard-decisions = { workspace = true, features = ["stream"] }
 permguard-events = { workspace = true, features = ["storage", "stream"] }
@@ -55,3 +58,4 @@ permguard-notp.workspace = true
 permguard-objects.workspace = true
 # The legacy stream engines the structural check allows (WP-5.1).
 permguard-stream.workspace = true
+ring.workspace = true

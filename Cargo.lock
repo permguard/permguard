@@ -2740,6 +2740,7 @@ name = "permguard-conformance"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "bytes",
  "clap",
  "http",
@@ -2760,6 +2761,7 @@ dependencies = [
  "proc-macro2",
  "prost",
  "prost-types",
+ "ring",
  "serde",
  "serde_json",
  "serde_norway",
