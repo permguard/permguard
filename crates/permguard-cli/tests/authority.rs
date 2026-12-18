@@ -1782,7 +1782,11 @@ fn rights_bootstrap_gives_the_first_administrator_offline_inside_its_namespace()
             } else if path
                 .extension()
                 .is_some_and(|extension| extension == "cborseq")
-                && path.to_string_lossy().contains("/audit/trails/")
+                && path
+                    .components()
+                    .collect::<Vec<_>>()
+                    .windows(2)
+                    .any(|pair| pair[0].as_os_str() == "audit" && pair[1].as_os_str() == "trails")
             {
                 trails.push(std::fs::read(&path).expect("a trail's day"));
             }

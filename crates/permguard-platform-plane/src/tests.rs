@@ -19,8 +19,8 @@ fn scratch(tag: &str) -> std::path::PathBuf {
 fn section(dir: &std::path::Path) -> permguard_core::Value {
     serde_norway::from_str(&format!(
         "attestation:
-  cert: {dir}/platform-plane.pem
-  key: {dir}/platform-plane.key
+  cert: {cert}
+  key: {key}
 public:
   http: {{ addr: 0.0.0.0:11443, public_url: \"https://platform.acme.com:11443\" }}
 authority:
@@ -36,7 +36,9 @@ inventory:
   peer: https://inventory.acme.internal:5445
   url: https://inventory.acme.com:10443
 ",
-        dir = dir.display()
+        // Joined by the platform, as the assertions name them: on Windows with its own separator.
+        cert = dir.join("platform-plane.pem").display(),
+        key = dir.join("platform-plane.key").display(),
     ))
     .expect("YAML")
 }

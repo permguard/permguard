@@ -505,9 +505,10 @@ fn the_dogwood_variants_are_the_only_shipped_configurations_that_turn_it_on() {
     for path in shipped() {
         let name = path.to_string_lossy().into_owned();
         let dogwood = setting(&path, SETTING_EXPERIMENTAL_DOGWOOD);
-        // The Control and Data Planes' own, and the all-in-one's over TLS (D-1076).
-        let is_variant = name.ends_with("config.local-experimental.yml")
-            || name.ends_with("permguard-all-in-one/config.local-experimental-tls.yml");
+        // The Control and Data Planes' own, and the all-in-one's over TLS (D-1076). Matched by
+        // path components, which a `/` names on every platform, Windows included.
+        let is_variant = path.ends_with("config.local-experimental.yml")
+            || path.ends_with("permguard-all-in-one/config.local-experimental-tls.yml");
 
         assert_eq!(
             dogwood.as_deref(),

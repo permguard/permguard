@@ -1783,32 +1783,34 @@ mod tests {
         std::fs::create_dir_all(root.join("spaces/not-a-plane")).expect("laid out");
         std::fs::create_dir_all(root.join(format!("spaces/{}", PlaneId::HOST))).expect("laid out");
         std::fs::write(root.join("spaces/stray"), b"a file").expect("written");
-        let mut found: Vec<String> = layout_findings(&root)
+        // Compared as paths, component by component: a finding names a path of the platform's own
+        // separator, which on Windows is not the `/` these are written with.
+        let mut found: Vec<std::path::PathBuf> = layout_findings(&root)
             .into_iter()
             .map(|finding| {
                 finding
                     .path
                     .strip_prefix(&root)
                     .expect("below the volume")
-                    .display()
-                    .to_string()
+                    .to_path_buf()
             })
             .collect();
         found.sort();
+        let relative = |path: &str| path.split('/').collect::<std::path::PathBuf>();
         let at = |rest: &str| {
-            format!(
-                "{}/{rest}",
-                space.strip_prefix(&root).expect("below").display()
-            )
+            space
+                .strip_prefix(&root)
+                .expect("below")
+                .join(relative(rest))
         };
         let mut expected = vec![
             at("data/tenants/acme"),
             at("data/tenants/stray"),
             at("secrets/tenants/0198F2AA-0000-7000-8000-0000000000A1"),
             at("streams/events/1/consumer/tenants/nobody"),
-            "spaces/not-a-plane".to_owned(),
-            format!("spaces/{}", PlaneId::HOST),
-            "spaces/stray".to_owned(),
+            relative("spaces/not-a-plane"),
+            relative(&format!("spaces/{}", PlaneId::HOST)),
+            relative("spaces/stray"),
         ];
         expected.sort();
         assert_eq!(found, expected);
