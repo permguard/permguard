@@ -49,15 +49,19 @@ engines_of() {
     esac
 }
 
-# The most packages a profile may link, the application counted: measured on 2026-11-16 at 80,
-# 153, 183, 181 and 260, where the Data Plane of the release before the refactoring linked 418.
+# The most packages a profile may link, the application counted: measured on 2026-12-18 at 106,
+# 175, 200, 202 and 276, where the Data Plane of the release before the refactoring linked 418.
+# IAM Community grew each profile by the X.509 parser every Host reads its attestations with,
+# `x509-parser` and its ASN.1 and time crates, 25 packages with no language, and jsonschema 0.66
+# a profile with Rego by one more, `jsonschema-graph`; on 2026-11-16 they were 80, 153, 183, 181
+# and 260.
 budget_of() {
     case "$1" in
-        ("") printf '85\n' ;;
-        (cedar | registered-cedar | cedar,registered-cedar) printf '160\n' ;;
-        (rego) printf '192\n' ;;
-        (dogwood) printf '190\n' ;;
-        (cedar,rego,dogwood) printf '273\n' ;;
+        ("") printf '111\n' ;;
+        (cedar | registered-cedar | cedar,registered-cedar) printf '184\n' ;;
+        (rego) printf '210\n' ;;
+        (dogwood) printf '212\n' ;;
+        (cedar,rego,dogwood) printf '290\n' ;;
     esac
 }
 
