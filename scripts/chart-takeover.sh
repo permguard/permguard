@@ -24,6 +24,11 @@
 #     writer released the volume (an attempt beside it fails on the volume's lock and is retried)
 #   the successor starts, so recovery refused nothing: no stale-writer frame, no claim behind data
 #
+# Started, not ready: a replica that keeps evidence and holds no membership has no zone keys to
+# record a decision with, so it holds its readiness, as it must (fail closed), and this run gives it
+# none, as `scripts/chart-reclaim-e2e.sh` does. Its server's start, after recovery, is what is
+# waited for: the `server.started` record in its log.
+#
 # After the rounds the replica is stopped and `volume verify` checks every journal of the volume
 # frame by frame, offline.
 #
@@ -54,6 +59,19 @@ source scripts/chart-pki.sh
 
 step() { printf '\n== %s\n' "$*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# What the namespace's Pods are and said, for a step that waited and did not get there.
+diagnose() {
+    kubectl --namespace "${namespace}" get pods -o wide >&2 || true
+    local pod container
+    for pod in $(kubectl --namespace "${namespace}" get pods -o name 2>/dev/null); do
+        kubectl --namespace "${namespace}" describe "${pod}" 2>/dev/null | tail -25 >&2 || true
+        for container in $(kubectl --namespace "${namespace}" get "${pod}" \
+            -o jsonpath='{.spec.initContainers[*].name} {.spec.containers[*].name}' 2>/dev/null); do
+            printf -- '--- %s %s\n' "${pod}" "${container}" >&2
+            kubectl --namespace "${namespace}" logs "${pod}" -c "${container}" --tail 40 >&2 2>/dev/null || true
+        done
+    done
+}
 
 if [ "${NO_KIND:-0}" != "1" ]; then
     command -v kind >/dev/null || { echo "chart-takeover: kind is required" >&2; exit 2; }
@@ -115,9 +133,31 @@ dataPlane:
           audit: { pseudonym: { enabled: true, key_ref: audit-pseudonym, key_version: "v1" } }
 EOF
 
+# Until the server in the replica's current Pod, not the Pod `$1` names by its uid, has started on
+# its volume.
+started() { # step, uid of a Pod that no longer counts
+    local deadline=$((SECONDS + 300)) uid log
+    while [ "${SECONDS}" -lt "${deadline}" ]; do
+        uid="$(kubectl --namespace "${namespace}" get pod "${workload}-0" -o jsonpath='{.metadata.uid}' 2>/dev/null || true)"
+        if [ -n "${uid}" ] && [ "${uid}" != "${2:-}" ]; then
+            # Read whole before it is searched: `grep -q` on the pipe would end `kubectl logs`
+            # early, and under `pipefail` a match would read as a failure.
+            log="$(kubectl --namespace "${namespace}" logs "${workload}-0" -c data-plane 2>/dev/null || true)"
+            if grep -q '"event.name":"server.started"' <<<"${log}"; then
+                return 0
+            fi
+        fi
+        sleep 2
+    done
+    diagnose
+    fail "$1: the replica's server did not start"
+}
+
 step "one replica that keeps evidence"
-helm install "${release}" charts/permguard --namespace "${namespace}" --values "${values}" --wait --timeout 5m
-kubectl --namespace "${namespace}" rollout status "statefulset/${workload}" --timeout 300s
+helm install "${release}" charts/permguard --namespace "${namespace}" --values "${values}" --timeout 5m
+kubectl --namespace "${namespace}" rollout status "deployment/${release}-permguard-platform-plane" --timeout 300s ||
+    { diagnose; fail "the Platform Plane did not become ready"; }
+started "the first start"
 
 generation() {
     kubectl --namespace "${namespace}" logs "${workload}-0" -c claim |
@@ -135,9 +175,9 @@ for round in $(seq "${rounds}"); do
     kubectl --namespace "${namespace}" delete pod "${workload}-0" --wait=false >/dev/null
     kubectl --namespace "${namespace}" wait --for=condition=Initialized "pod/${workload}-0" --timeout 180s >/dev/null 2>&1 || true
     sleep "0.$((RANDOM % 9 + 1))"
+    killed="$(kubectl --namespace "${namespace}" get pod "${workload}-0" -o jsonpath='{.metadata.uid}' 2>/dev/null || true)"
     kubectl --namespace "${namespace}" delete pod "${workload}-0" --grace-period=0 --force >/dev/null 2>&1 || true
-    kubectl --namespace "${namespace}" rollout status "statefulset/${workload}" --timeout 300s >/dev/null
-    kubectl --namespace "${namespace}" wait --for=condition=Ready "pod/${workload}-0" --timeout 300s >/dev/null
+    started "round ${round}" "${killed}"
     now="$(generation)"
     [ -n "${now}" ] && [ "${now}" -gt "${last}" ] ||
         fail "round ${round}: the successor's claim ${now:-none} did not move past ${last}"
