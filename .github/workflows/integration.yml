@@ -222,8 +222,14 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: e2e-images
+      # The operator's shell, a pod of the cluster every CLI call starts from: the lab image.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: compose-lab-image
       - name: the images, built once by the `images` job
-        run: gunzip -c e2e-images.tar.gz | docker load
+        run: |
+          gunzip -c e2e-images.tar.gz | docker load
+          gunzip -c lab-image.tar.gz | docker load
       # A forced timeout never deletes an evidence claim; the fenced drain Job prints its receipt
       # (TD-2).
       - name: the drain controller
