@@ -133,14 +133,141 @@ pub const OTHER: &str = "other";
 pub struct LabelSpec {
     name: &'static str,
     values: &'static [&'static str],
+    /// Declared by a build outside this workspace, [`LabelName::extension`], rather than by
+    /// [`labels`].
+    extension: bool,
 }
 
-/// A registered label name. The only way to obtain one is a constant of [`labels`], so a metric
-/// cannot carry a label the registry does not list: that is a compile error, not a review comment.
+impl LabelSpec {
+    /// A label of a build's own, `name` with its closed vocabulary `values`, for
+    /// [`LabelName::extension`]: [`crate::metric_label!`] writes both.
+    pub const fn new(name: &'static str, values: &'static [&'static str]) -> Self {
+        Self {
+            name,
+            values,
+            extension: true,
+        }
+    }
+}
+
+/// A registered label name. The only ways to obtain one are a constant of [`labels`] and
+/// [`LabelName::extension`], so a metric cannot carry a label nobody declared with its
+/// vocabulary: that is a compile error, not a review comment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LabelName(&'static LabelSpec);
 
+/// The names P10 forbids as labels: each would hold an identifier, one series per tenant,
+/// resource, principal or request.
+pub const FORBIDDEN_LABEL_NAMES: &[&str] = &[
+    "zone",
+    "ledger",
+    "tenant",
+    "resource",
+    "principal",
+    "subject",
+    "request",
+    "request_id",
+    "stream",
+    "policy",
+    "partition",
+    "pdp",
+    "instance",
+    "realm",
+    "user",
+    "id",
+    "path",
+    "event_id",
+    "producer",
+];
+
+const fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const fn listed(names: &[&str], name: &str) -> bool {
+    let mut i = 0;
+    while i < names.len() {
+        if same(names[i], name) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 impl LabelName {
+    /// A label a build outside this workspace declares for its own metrics, such as the name of
+    /// a background worker, with the same guarantees as [`labels`]: its vocabulary is closed, a
+    /// value outside it is recorded as [`OTHER`] and counted, so the series stay bounded.
+    ///
+    /// Checked where the constant is evaluated, at compile time: the name is a Prometheus label
+    /// name, neither one of [`labels::ALL`] nor one [`FORBIDDEN_LABEL_NAMES`] lists, and the
+    /// vocabulary is not empty, repeats no value and never lists [`OTHER`], which is implied.
+    /// The vocabulary is part of the build's own telemetry schema, not of [`TELEMETRY_SCHEMA`].
+    pub const fn extension(spec: &'static LabelSpec) -> Self {
+        let name = spec.name.as_bytes();
+        assert!(!name.is_empty(), "a label needs a name");
+        assert!(
+            name[0].is_ascii_lowercase(),
+            "a label name starts with a lowercase letter"
+        );
+        let mut i = 0;
+        while i < name.len() {
+            assert!(
+                name[i].is_ascii_lowercase() || name[i].is_ascii_digit() || name[i] == b'_',
+                "a label name is lowercase letters, digits and `_`"
+            );
+            i += 1;
+        }
+        let mut k = 0;
+        while k < labels::ALL.len() {
+            assert!(
+                !same(labels::ALL[k].0.name, spec.name),
+                "the label is Permguard's own: use its constant in `labels`"
+            );
+            k += 1;
+        }
+        assert!(
+            !listed(FORBIDDEN_LABEL_NAMES, spec.name),
+            "P10 forbids this label: it would hold an identifier"
+        );
+        assert!(!spec.values.is_empty(), "a label's vocabulary is not empty");
+        let mut v = 0;
+        while v < spec.values.len() {
+            assert!(!spec.values[v].is_empty(), "a label value is not empty");
+            assert!(
+                !same(spec.values[v], OTHER),
+                "`other` is implied, never listed"
+            );
+            let mut w = v + 1;
+            while w < spec.values.len() {
+                assert!(
+                    !same(spec.values[v], spec.values[w]),
+                    "a label's vocabulary repeats a value"
+                );
+                w += 1;
+            }
+            v += 1;
+        }
+        Self(spec)
+    }
+
+    /// Whether a build outside this workspace declared it, [`LabelName::extension`].
+    pub fn is_extension(self) -> bool {
+        self.0.extension
+    }
+
     /// The name as the exposition writes it.
     pub fn as_str(self) -> &'static str {
         self.0.name
@@ -173,8 +300,11 @@ pub mod labels {
     macro_rules! label {
         ($(#[$doc:meta])* $constant:ident, $name:literal, [$($value:literal),* $(,)?]) => {
             $(#[$doc])*
-            pub const $constant: LabelName =
-                LabelName(&LabelSpec { name: $name, values: &[$($value),*] });
+            pub const $constant: LabelName = LabelName(&LabelSpec {
+                name: $name,
+                values: &[$($value),*],
+                extension: false,
+            });
         };
     }
 
@@ -561,9 +691,16 @@ impl Metrics {
                 if name.admits(held) {
                     (*name, *held)
                 } else {
+                    // A build's own label is not in `label`'s vocabulary, which is
+                    // Permguard's schema: its refusals are counted under `other`.
+                    let refused = if name.is_extension() {
+                        OTHER
+                    } else {
+                        name.as_str()
+                    };
                     recorder.record(
                         &LABEL_VALUES_REFUSED,
-                        &[(self::labels::LABEL, name.as_str())],
+                        &[(self::labels::LABEL, refused)],
                         1.0,
                     );
                     (*name, OTHER)
@@ -580,6 +717,37 @@ impl Metrics {
             None => Vec::new(),
         }
     }
+}
+
+/// Declares a label of a build's own, with its closed vocabulary, as a constant: what
+/// [`LabelName::extension`] checks is checked when the build compiles a use of it.
+///
+/// ```
+/// permguard_core::metric_label!(
+///     /// Which background worker recorded.
+///     pub WORKER, "worker", ["registrations", "provisioning"]
+/// );
+/// assert_eq!(WORKER.as_str(), "worker");
+/// assert!(WORKER.admits("registrations"));
+/// assert!(!WORKER.admits("acme"));
+/// ```
+///
+/// A label P10 forbids, or one of Permguard's own, does not compile where it is used:
+///
+/// ```compile_fail
+/// permguard_core::metric_label!(TENANT, "tenant", ["acme"]);
+/// let _ = TENANT.as_str();
+/// ```
+#[macro_export]
+macro_rules! metric_label {
+    ($(#[$doc:meta])* $vis:vis $constant:ident, $name:literal, [$($value:literal),+ $(,)?]) => {
+        $(#[$doc])*
+        $vis const $constant: $crate::metrics::LabelName = {
+            const SPEC: $crate::metrics::LabelSpec =
+                $crate::metrics::LabelSpec::new($name, &[$($value),+]);
+            $crate::metrics::LabelName::extension(&SPEC)
+        };
+    };
 }
 
 #[cfg(test)]
@@ -694,27 +862,7 @@ mod tests {
 
     #[test]
     fn test_the_registry_holds_no_identifier_and_no_duplicate() {
-        let forbidden = [
-            "zone",
-            "ledger",
-            "tenant",
-            "resource",
-            "principal",
-            "subject",
-            "request",
-            "request_id",
-            "stream",
-            "policy",
-            "partition",
-            "pdp",
-            "instance",
-            "realm",
-            "user",
-            "id",
-            "path",
-            "event_id",
-            "producer",
-        ];
+        let forbidden = FORBIDDEN_LABEL_NAMES;
         let mut names = std::collections::BTreeSet::new();
         for label in labels::ALL {
             assert!(
@@ -750,6 +898,88 @@ mod tests {
             listed, named,
             "`label` names exactly the other registered labels"
         );
+    }
+
+    crate::metric_label!(
+        /// A build's own label, as a worker crate declares it.
+        WORKER, "worker", ["registrations", "provisioning"]
+    );
+
+    fn spec(name: &'static str, values: &'static [&'static str]) -> &'static LabelSpec {
+        Box::leak(Box::new(LabelSpec::new(name, values)))
+    }
+
+    #[test]
+    fn test_an_extension_label_records_its_vocabulary_and_refuses_the_rest_as_other() {
+        let (recorder, metrics) = labelled();
+        metrics.count(&REQUESTS, &[(WORKER, "registrations")]);
+        metrics.count(&REQUESTS, &[(WORKER, "acme-tenant-42")]);
+
+        let recorded = recorder.0.lock().expect("the recorder is not poisoned");
+        assert_eq!(
+            recorded[0],
+            (
+                REQUESTS.name().to_owned(),
+                vec![("worker".to_owned(), "registrations".to_owned())],
+                1.0
+            )
+        );
+        assert_eq!(
+            recorded[1],
+            (
+                LABEL_VALUES_REFUSED.name().to_owned(),
+                vec![("label".to_owned(), OTHER.to_owned())],
+                1.0
+            ),
+            "a build's own label is counted under `other`, outside Permguard's schema"
+        );
+        assert_eq!(
+            recorded[2],
+            (
+                REQUESTS.name().to_owned(),
+                vec![("worker".to_owned(), OTHER.to_owned())],
+                1.0
+            ),
+            "the identifier never became a series"
+        );
+        assert!(WORKER.is_extension());
+        assert!(!labels::OUTCOME.is_extension());
+    }
+
+    #[test]
+    #[should_panic(expected = "Permguard's own")]
+    fn test_an_extension_cannot_take_a_registered_name() {
+        let _ = LabelName::extension(spec("outcome", &["ok"]));
+    }
+
+    #[test]
+    #[should_panic(expected = "P10 forbids")]
+    fn test_an_extension_cannot_be_an_identifier() {
+        let _ = LabelName::extension(spec("tenant", &["acme"]));
+    }
+
+    #[test]
+    #[should_panic(expected = "repeats a value")]
+    fn test_an_extension_repeats_no_value() {
+        let _ = LabelName::extension(spec("worker", &["a", "a"]));
+    }
+
+    #[test]
+    #[should_panic(expected = "`other` is implied")]
+    fn test_an_extension_never_lists_other() {
+        let _ = LabelName::extension(spec("worker", &["a", "other"]));
+    }
+
+    #[test]
+    #[should_panic(expected = "not empty")]
+    fn test_an_extension_has_a_vocabulary() {
+        let _ = LabelName::extension(spec("worker", &[]));
+    }
+
+    #[test]
+    #[should_panic(expected = "lowercase letters, digits")]
+    fn test_an_extension_is_a_prometheus_label_name() {
+        let _ = LabelName::extension(spec("worker-name", &["a"]));
     }
 
     #[test]

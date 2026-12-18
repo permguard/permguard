@@ -23,6 +23,13 @@ Nothing of an earlier installation is read, converted or kept as a fallback: ins
 The Platform Plane names the partition's Authority, Audit and Inventory Plane; every caller has an identifier, proved by a certificate or a SPIFFE SVID, or an access key for a service account; rights are a table by identifier and destination, changed at runtime; every token is for one Plane and bound to its caller's key; Hosts enroll, their spaces register their keys, Data Planes join at start inside a grant, and every Host ships its trails to the Audit Plane and reports to the Inventory Plane.
 The documentation's [release notes](https://docs.permguard.com/release-notes) say what to prepare before installing it.
 
+### Added
+
+- **A build that embeds the server kit can label its own metrics.**
+  `permguard_core::metric_label!` declares a label with its closed vocabulary, as Permguard's own labels are declared: a value outside it is recorded as `other` and counted in `permguard_metric_label_values_refused_total` under `label="other"`.
+  The label is checked when the build compiles: one of Permguard's own names, a name P10 forbids because it would hold an identifier, an empty vocabulary, a repeated value or `other` listed does not compile.
+  Permguard's telemetry schema, `permguard_telemetry_schema_info`, is unchanged.
+
 ### Removed
 
 Every form below is refused, with the form that replaces it in the message; none stays as an alias.
