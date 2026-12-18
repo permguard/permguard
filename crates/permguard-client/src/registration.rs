@@ -144,7 +144,17 @@ impl SpaceSources {
                 certificate,
                 key: KeyAt::Held(key),
             } => AttestationFiles::held(certificate.clone(), Arc::clone(key)),
+            #[cfg(feature = "grpc")]
             Source::Svid { socket, id } => AttestationFiles::svid(socket, Some(id))?,
+            // The Workload API answers over gRPC: a build without that transport refuses the
+            // source by name rather than show no attestation.
+            #[cfg(not(feature = "grpc"))]
+            Source::Svid { .. } => {
+                return Err(
+                    "the space's attestation is an X.509-SVID of the Workload API, which needs permguard-client's `grpc` feature"
+                        .to_owned(),
+                );
+            }
         };
         let tls = TlsOptions {
             server_trust: Some(ServerTrusted(Arc::new(UnderAnchor::new(

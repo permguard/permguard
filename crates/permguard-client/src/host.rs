@@ -1574,6 +1574,7 @@ impl GrantChangeKind {
     }
 }
 
+#[cfg(feature = "grpc")]
 fn grant_in(grant: proto::Grant) -> GrantView {
     GrantView {
         grant_id: grant.grant_id,
@@ -1616,6 +1617,7 @@ pub fn every_member(host: &dyn Host, status: Option<&str>) -> Result<Members, Fa
     }
 }
 
+#[cfg(feature = "grpc")]
 fn grant_changed_in(answer: proto::GrantResponse) -> GrantChanged {
     GrantChanged {
         answer: map::answer_in(answer.answer),
