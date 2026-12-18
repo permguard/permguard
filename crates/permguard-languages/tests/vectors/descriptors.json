@@ -120,7 +120,7 @@
         "language_version": "1.0.0",
         "engine_name": "regorus",
         "engine_version": "0.12.0",
-        "engine_build": "sha256:24e9daae7a693b30d4c82ac312549c670bafa3f8dd619a4a412873c503dc3736",
+        "engine_build": "sha256:60f456577ffd6aa388a18d7c36eb9f091a06446108fe768a06547b182ec7b101",
         "experimental": false,
         "evaluation_interfaces": [
           {
@@ -184,7 +184,7 @@
           "reason": "one decreasing deadline bounds each partition's work; memory is not bounded in-process (LANG-04), so from production upward every partition compiles and evaluates in the supervised worker, or is refused"
         }
       },
-      "digest": "sha256:3ec56915ba362cd17050ea01637069c2d56d5bd3da8a45fc1ba121c01b0c6c82"
+      "digest": "sha256:4cbdccfe8c7f955c706e6edfe0e2eb3e3498309fa2f94515eae440ab7b8d6b83"
     }
   ]
 }

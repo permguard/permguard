@@ -144,7 +144,6 @@ says so and its repository is the authority.
 | `foldhash` | 0.2.0 | Zlib | https://github.com/orlp/foldhash |
 | `form_urlencoded` | 1.2.3 | MIT OR Apache-2.0 | https://github.com/servo/rust-url |
 | `fraction` | 0.15.4 | MIT OR Apache-2.0 | https://github.com/dnsl48/fraction.git |
-| `fraction` | 0.17.0 | MIT OR Apache-2.0 | https://github.com/dnsl48/fraction.git |
 | `fs-err` | 3.3.1 | MIT OR Apache-2.0 | https://github.com/andrewhickman/fs-err |
 | `futures-channel` | 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs |
 | `futures-core` | 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs |
@@ -171,9 +170,9 @@ says so and its repository is the authority.
 | `httparse` | 1.10.1 | MIT OR Apache-2.0 | https://github.com/seanmonstar/httparse |
 | `httpdate` | 1.0.3 | MIT OR Apache-2.0 | https://github.com/pyfisch/httpdate |
 | `hybrid-array` | 0.4.15 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hybrid-array |
-| `hyper` | 1.13.0 | MIT | https://github.com/hyperium/hyper |
+| `hyper` | 1.13.1 | MIT | https://github.com/hyperium/hyper |
 | `hyper-timeout` | 0.5.2 | MIT OR Apache-2.0 | https://github.com/hjr3/hyper-timeout |
-| `hyper-util` | 0.1.21 | MIT | https://github.com/hyperium/hyper-util |
+| `hyper-util` | 0.1.22 | MIT | https://github.com/hyperium/hyper-util |
 | `iana-time-zone` | 0.1.65 | MIT OR Apache-2.0 | https://github.com/strawlab/iana-time-zone |
 | `iana-time-zone-haiku` | 0.1.2 | MIT OR Apache-2.0 | https://github.com/strawlab/iana-time-zone |
 | `icu_collections` | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
@@ -200,11 +199,12 @@ says so and its repository is the authority.
 | `jiff-tzdb-platform` | 0.1.3 | Unlicense OR MIT | https://github.com/BurntSushi/jiff |
 | `js-sys` | 0.3.106 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys |
 | `jsonschema` | 0.49.9 | MIT | https://github.com/Stranger6667/jsonschema |
-| `jsonschema` | 0.61.2 | MIT | https://github.com/Stranger6667/jsonschema |
+| `jsonschema` | 0.65.0 | MIT | https://github.com/Stranger6667/jsonschema |
+| `jsonschema-graph` | 0.65.0 | MIT | https://github.com/Stranger6667/jsonschema |
 | `jsonschema-regex` | 0.49.9 | MIT | https://github.com/Stranger6667/jsonschema |
-| `jsonschema-regex` | 0.61.2 | MIT | https://github.com/Stranger6667/jsonschema |
+| `jsonschema-regex` | 0.65.0 | MIT | https://github.com/Stranger6667/jsonschema |
 | `jsonschema-value` | 0.49.9 | MIT | https://github.com/Stranger6667/jsonschema |
-| `jsonschema-value` | 0.61.2 | MIT | https://github.com/Stranger6667/jsonschema |
+| `jsonschema-value` | 0.65.0 | MIT | https://github.com/Stranger6667/jsonschema |
 | `keccak` | 0.1.6 | Apache-2.0 OR MIT | https://github.com/RustCrypto/sponges/tree/master/keccak |
 | `lalrpop` | 0.22.2 | Apache-2.0 OR MIT | https://github.com/lalrpop/lalrpop |
 | `lalrpop-util` | 0.22.2 | Apache-2.0 OR MIT | https://github.com/lalrpop/lalrpop |
@@ -317,12 +317,12 @@ says so and its repository is the authority.
 | `rand_core` | 0.10.1 | MIT OR Apache-2.0 | https://github.com/rust-random/rand_core |
 | `rand_core` | 0.6.4 | MIT OR Apache-2.0 | https://github.com/rust-random/rand |
 | `rand_core` | 0.9.5 | MIT OR Apache-2.0 | https://github.com/rust-random/rand |
-| `rcgen` | 0.14.10 | MIT OR Apache-2.0 | https://github.com/rustls/rcgen |
+| `rcgen` | 0.14.12 | MIT OR Apache-2.0 | https://github.com/rustls/rcgen |
 | `redox_syscall` | 0.5.18 | MIT | https://gitlab.redox-os.org/redox-os/syscall |
 | `ref-cast` | 1.0.27 | MIT OR Apache-2.0 | https://github.com/dtolnay/ref-cast |
 | `ref-cast-impl` | 1.0.27 | MIT OR Apache-2.0 | https://github.com/dtolnay/ref-cast |
 | `referencing` | 0.49.9 | MIT | https://github.com/Stranger6667/jsonschema |
-| `referencing` | 0.61.2 | MIT | https://github.com/Stranger6667/jsonschema |
+| `referencing` | 0.65.0 | MIT | https://github.com/Stranger6667/jsonschema |
 | `regex` | 1.13.2 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
 | `regex-automata` | 0.4.19 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
 | `regex-syntax` | 0.8.12 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
@@ -334,7 +334,7 @@ says so and its repository is the authority.
 | `rustc-literal-escaper` | 0.0.7 | Apache-2.0 OR MIT | https://github.com/rust-lang/literal-escaper |
 | `rusticata-macros` | 4.1.0 | MIT/Apache-2.0 | https://github.com/rusticata/rusticata-macros.git |
 | `rustix` | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/rustix |
-| `rustls` | 0.23.48 | Apache-2.0 OR ISC OR MIT | https://github.com/rustls/rustls |
+| `rustls` | 0.23.49 | Apache-2.0 OR ISC OR MIT | https://github.com/rustls/rustls |
 | `rustls-native-certs` | 0.8.5 | Apache-2.0 OR ISC OR MIT | https://github.com/rustls/rustls-native-certs |
 | `rustls-pki-types` | 1.15.1 | MIT OR Apache-2.0 | https://github.com/rustls/pki-types |
 | `rustls-webpki` | 0.103.16 | ISC | https://github.com/rustls/webpki |
@@ -395,8 +395,8 @@ says so and its repository is the authority.
 | `thiserror-impl` | 1.0.69 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
 | `thiserror-impl` | 2.0.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
 | `thread_local` | 1.1.10 | MIT OR Apache-2.0 | https://github.com/Amanieu/thread_local-rs |
-| `tikv-jemalloc-sys` | 0.7.1+5.3.1-0-g81034ce1f1373e37dc865038e1bc8eeecf559ce8 | MIT/Apache-2.0 | https://github.com/tikv/jemallocator |
-| `tikv-jemallocator` | 0.7.0 | MIT/Apache-2.0 | https://github.com/tikv/jemallocator |
+| `tikv-jemalloc-sys` | 0.8.0+5.4.0-1-g27ab18cd0c6e61b78bd38b900d106509f257fd72 | MIT/Apache-2.0 | https://github.com/tikv/jemallocator |
+| `tikv-jemallocator` | 0.8.0 | MIT/Apache-2.0 | https://github.com/tikv/jemallocator |
 | `time` | 0.3.55 | MIT OR Apache-2.0 | https://github.com/time-rs/time |
 | `time-core` | 0.1.9 | MIT OR Apache-2.0 | https://github.com/time-rs/time |
 | `time-macros` | 0.2.32 | MIT OR Apache-2.0 | https://github.com/time-rs/time |
@@ -417,10 +417,10 @@ says so and its repository is the authority.
 | `toml_edit` | 0.25.15+spec-1.1.0 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
 | `toml_parser` | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
 | `toml_writer` | 1.1.2+spec-1.1.0 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
-| `tonic` | 0.14.9 | MIT | https://github.com/grpc/grpc-rust |
-| `tonic-build` | 0.14.9 | MIT | https://github.com/grpc/grpc-rust |
-| `tonic-prost` | 0.14.9 | MIT | https://github.com/grpc/grpc-rust |
-| `tonic-prost-build` | 0.14.9 | MIT | https://github.com/grpc/grpc-rust |
+| `tonic` | 0.14.11 | MIT | https://github.com/grpc/grpc-rust |
+| `tonic-build` | 0.14.11 | MIT | https://github.com/grpc/grpc-rust |
+| `tonic-prost` | 0.14.11 | MIT | https://github.com/grpc/grpc-rust |
+| `tonic-prost-build` | 0.14.11 | MIT | https://github.com/grpc/grpc-rust |
 | `tonic-types` | 0.14.6 | MIT | https://github.com/hyperium/tonic |
 | `tower` | 0.5.3 | MIT | https://github.com/tower-rs/tower |
 | `tower-http` | 0.7.1 | MIT | https://github.com/tower-rs/tower-http |

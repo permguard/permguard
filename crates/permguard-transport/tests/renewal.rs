@@ -114,7 +114,12 @@ struct Answer {
 /// The fingerprint is the assertion that matters: a counter saying a reload happened proves nothing
 /// about what the listener is now serving.
 async fn speak_tls(address: SocketAddr, authority: &Path) -> Result<Answer, String> {
-    let config = rustls::ClientConfig::builder()
+    // rustls 0.23.48 deprecates the ring provider; kept until a provider is chosen again.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|error| error.to_string())?
         .with_root_certificates(roots_of(authority))
         .with_no_client_auth();
 

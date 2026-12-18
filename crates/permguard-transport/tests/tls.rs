@@ -311,9 +311,22 @@ impl permguard_core::authz::Authenticator for Recording {
     }
 }
 
+/// A client configuration on the `ring` provider, the one `ClientConfig::builder()` resolved to
+/// until rustls 0.23.49 deprecated it, offering `versions`.
+fn client_builder(
+    versions: &[&'static rustls::SupportedProtocolVersion],
+) -> rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier> {
+    // rustls 0.23.48 deprecates the ring provider; kept until a provider is chosen again.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(versions)
+        .expect("the ring provider offers these versions")
+}
+
 /// A client that trusts `roots` and presents `identity`, its certificate and key, when given.
 fn client(roots: RootCertStore, identity: Option<(&Path, &Path)>) -> rustls::ClientConfig {
-    let builder = rustls::ClientConfig::builder().with_root_certificates(roots);
+    let builder = client_builder(rustls::DEFAULT_VERSIONS).with_root_certificates(roots);
     match identity {
         Some((certificate, key)) => builder
             .with_client_auth_cert(
@@ -557,7 +570,7 @@ async fn test_a_tls_listener_serves_a_client_that_trusts_it() {
         .expect("the listener binds");
     let address = surface.address();
 
-    let client = rustls::ClientConfig::builder()
+    let client = client_builder(rustls::DEFAULT_VERSIONS)
         .with_root_certificates(roots_of(&certificate))
         .with_no_client_auth();
 
@@ -626,7 +639,7 @@ async fn test_a_tls_1_3_connection_carries_its_channel_binding_and_a_1_2_one_non
         .expect("the listener binds");
     let address = surface.address();
     let client = || {
-        rustls::ClientConfig::builder()
+        client_builder(rustls::DEFAULT_VERSIONS)
             .with_root_certificates(roots_of(&certificate))
             .with_no_client_auth()
     };
@@ -647,7 +660,7 @@ async fn test_a_tls_1_3_connection_carries_its_channel_binding_and_a_1_2_one_non
     );
     assert!(!again.contains(&hex), "{again}");
 
-    let old = rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS12])
+    let old = client_builder(&[&rustls::version::TLS12])
         .with_root_certificates(roots_of(&certificate))
         .with_no_client_auth();
     let (said, mine) = bound(address, old).await;
@@ -683,7 +696,7 @@ async fn test_a_tls_request_carries_the_address_it_came_from() {
         .start()
         .await
         .expect("the listener binds");
-    let client = rustls::ClientConfig::builder()
+    let client = client_builder(rustls::DEFAULT_VERSIONS)
         .with_root_certificates(roots_of(&certificate))
         .with_no_client_auth();
     let said = speak_tls(surface.address(), client)
@@ -835,7 +848,7 @@ async fn test_a_tls_listener_with_a_token_authenticator_can_authenticate_a_calle
             .start()
             .await
             .expect("the listener binds");
-        let client = rustls::ClientConfig::builder()
+        let client = client_builder(rustls::DEFAULT_VERSIONS)
             .with_root_certificates(roots_of(&certificate))
             .with_no_client_auth();
         let said = speak_tls(surface.address(), client)
@@ -940,7 +953,7 @@ async fn test_a_listener_signs_through_a_key_the_custody_holds() {
         roots.add(trusted).expect("a root");
     }
     let connector = TlsConnector::from(Arc::new(
-        rustls::ClientConfig::builder()
+        client_builder(rustls::DEFAULT_VERSIONS)
             .with_root_certificates(roots)
             .with_no_client_auth(),
     ));

@@ -997,14 +997,23 @@ impl Database {
         if let Some(schema) = &config.schema {
             settings.options(&format!("-c search_path={schema}"));
         }
-        let client = apart(|| match &config.tls {
-            Tls::Disabled => settings.connect(postgres::NoTls),
+        let tls = match &config.tls {
+            Tls::Disabled => None,
             Tls::Verified(roots) => {
-                let tls = rustls::ClientConfig::builder()
+                // rustls 0.23.48 deprecates the ring provider; kept until a provider is chosen again.
+                #[allow(deprecated)]
+                let provider = Arc::new(rustls::crypto::ring::default_provider());
+                let tls = rustls::ClientConfig::builder_with_provider(provider)
+                    .with_safe_default_protocol_versions()
+                    .map_err(|error| DbError::Unavailable(format!("the TLS versions: {error}")))?
                     .with_root_certificates(Arc::clone(roots))
                     .with_no_client_auth();
-                settings.connect(tokio_postgres_rustls::MakeRustlsConnect::new(tls))
+                Some(tokio_postgres_rustls::MakeRustlsConnect::new(tls))
             }
+        };
+        let client = apart(|| match tls {
+            None => settings.connect(postgres::NoTls),
+            Some(tls) => settings.connect(tls),
         })
         .ok_or_else(no_thread)?;
         client.map_err(|error| DbError::Unavailable(format!("connecting: {error}")))
