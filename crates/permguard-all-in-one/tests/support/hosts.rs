@@ -86,6 +86,14 @@ impl Running {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
+
+    /// Off Unix there is no SIGTERM to ask with: the process is ended and waited for, which
+    /// releases the volume as well.
+    #[cfg(not(unix))]
+    pub fn stop(mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 impl Drop for Running {
