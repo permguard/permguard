@@ -52,7 +52,8 @@ impl Pki {
             rcgen::CertificateParams::new(Vec::new()).expect("the authority parameters build");
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
 
-        let authority_key = rcgen::KeyPair::generate().expect("the authority key is generated");
+        let authority_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .expect("the authority key is generated");
         let authority = params
             .self_signed(&authority_key)
             .expect("the authority signs itself");
@@ -84,7 +85,8 @@ impl Pki {
     fn issue(&self, stem: &str, name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         let params =
             rcgen::CertificateParams::new(vec![name.to_owned()]).expect("parameters build");
-        let key = rcgen::KeyPair::generate().expect("the key is generated");
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .expect("the key is generated");
         let issuer = rcgen::Issuer::from_params(&self.authority_params, &self.authority_key);
         let certificate = params
             .signed_by(&key, &issuer)
@@ -383,7 +385,7 @@ async fn test_an_attestation_listener_requires_a_certificate_and_names_no_author
         rcgen::CertificateParams::new(vec!["expired".to_owned()]).expect("parameters build");
     params.not_before = rcgen::date_time_ymd(2001, 1, 1);
     params.not_after = rcgen::date_time_ymd(2002, 1, 1);
-    let expired_key = rcgen::KeyPair::generate().expect("a key");
+    let expired_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let expired = params.self_signed(&expired_key).expect("signed");
     let expired = (
         pki.write("expired.pem", &expired.pem()),

@@ -52,7 +52,7 @@ fn attestation(dir: &Path) -> (PathBuf, PathBuf) {
     params.subject_alt_names = vec![rcgen::SanType::URI(
         rcgen::string::Ia5String::try_from(AUTHORITY_PLANE).expect("a URI"),
     )];
-    let key = rcgen::KeyPair::generate().expect("a key");
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let certificate = params.self_signed(&key).expect("self-signed");
     let (cert, key_file) = (
         dir.join("authority-plane.pem"),
@@ -1852,7 +1852,7 @@ fn acme_ca(dir: &Path) -> (PathBuf, PathBuf, PathBuf, Vec<u8>) {
     params
         .distinguished_name
         .push(rcgen::DnType::CommonName, "acme-ca");
-    let ca_key = rcgen::KeyPair::generate().expect("a key");
+    let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let ca = params.self_signed(&ca_key).expect("self-signed");
     let issuer = rcgen::Issuer::from_params(&params, &ca_key);
     let mut operator = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
@@ -1860,7 +1860,7 @@ fn acme_ca(dir: &Path) -> (PathBuf, PathBuf, PathBuf, Vec<u8>) {
         rcgen::string::Ia5String::try_from(MARIO).expect("a URI"),
     )];
     operator.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
-    let key = rcgen::KeyPair::generate().expect("a key");
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let certificate = operator.signed_by(&key, &issuer).expect("signed");
     let write = |name: &str, text: &str| {
         let path = dir.join(name);

@@ -375,7 +375,7 @@ mod tests {
         params.not_before = rcgen::date_time_ymd(from.0, from.1, from.2);
         params.not_after = rcgen::date_time_ymd(to.0, to.1, to.2);
         params.extended_key_usages = usage;
-        let key = rcgen::KeyPair::generate().expect("a key");
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
         params.self_signed(&key).expect("signed").der().clone()
     }
 

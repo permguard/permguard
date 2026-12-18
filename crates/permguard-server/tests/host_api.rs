@@ -4155,7 +4155,7 @@ async fn the_peer_api_binds_peer_addr_and_serves_the_spaces_that_coordinate() {
         params.subject_alt_names.push(rcgen::SanType::URI(
             rcgen::string::Ia5String::try_from(billing).expect("a URI"),
         ));
-        let key = rcgen::KeyPair::generate().expect("a key");
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
         let certificate = root.join(format!("{stem}.pem"));
         let key_path = root.join(format!("{stem}.key"));
         std::fs::write(

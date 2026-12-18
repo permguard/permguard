@@ -447,7 +447,8 @@ mod tests {
             };
             params.distinguished_name.push(kind, *name);
         }
-        let key = rcgen::KeyPair::generate().unwrap_or_else(|_| unreachable!("a key"));
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .unwrap_or_else(|_| unreachable!("a key"));
         params
             .self_signed(&key)
             .unwrap_or_else(|_| unreachable!("a certificate"))

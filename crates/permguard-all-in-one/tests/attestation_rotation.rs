@@ -95,7 +95,8 @@ fn pki(dir: &Path) -> Pki {
     };
     let mut params = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
     params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let authority_key = rcgen::KeyPair::generate().expect("a key");
+    let authority_key =
+        rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let authority = params.self_signed(&authority_key).expect("self-signed");
     let issuer = rcgen::Issuer::from_params(&params, &authority_key);
     let ca = write("ca.pem", &authority.pem());
@@ -116,7 +117,7 @@ fn pki(dir: &Path) -> Pki {
                 rcgen::ExtendedKeyUsagePurpose::ServerAuth,
             ];
         }
-        let key = rcgen::KeyPair::generate().expect("a key");
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
         let certificate = asked.signed_by(&key, &issuer).expect("signed");
         (
             write(&format!("{stem}.pem"), &certificate.pem()),
@@ -153,7 +154,7 @@ fn pki(dir: &Path) -> Pki {
         asked.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
         asked.not_before = rcgen::date_time_ymd(2020, 1, 1);
         asked.not_after = rcgen::date_time_ymd(2021, 1, 1);
-        let key = rcgen::KeyPair::generate().expect("a key");
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
         let certificate = asked.signed_by(&key, &issuer).expect("signed");
         (
             write("expired.pem", &certificate.pem()),

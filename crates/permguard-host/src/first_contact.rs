@@ -553,7 +553,7 @@ mod tests {
     fn attestation(identifier: &str) -> (String, String) {
         let mut params = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
         params.subject_alt_names = vec![rcgen::SanType::URI(identifier.try_into().expect("a URI"))];
-        let key = rcgen::KeyPair::generate().expect("a key");
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
         let certificate = params.self_signed(&key).expect("signed");
         (certificate.pem(), key.serialize_pem())
     }

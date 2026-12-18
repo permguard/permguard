@@ -2647,7 +2647,7 @@ async fn an_expired_member_cannot_open_a_task_session() {
     )];
     expired.not_before = rcgen::date_time_ymd(2020, 1, 1);
     expired.not_after = rcgen::date_time_ymd(2021, 1, 1);
-    let key = rcgen::KeyPair::generate().expect("a key");
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     std::fs::write(
         &attestation.certificate,
         expired.self_signed(&key).expect("signed").pem(),

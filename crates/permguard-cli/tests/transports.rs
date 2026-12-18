@@ -88,7 +88,8 @@ struct Pki {
 fn pki(dir: &Path) -> Pki {
     let mut params = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
     params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let authority_key = rcgen::KeyPair::generate().expect("a key");
+    let authority_key =
+        rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let authority = params.self_signed(&authority_key).expect("self-signed");
     let issuer = rcgen::Issuer::from_params(&params, &authority_key);
     // Each Plane's server certificate is its attestation: its one URI SAN is the identifier the
@@ -99,7 +100,7 @@ fn pki(dir: &Path) -> Pki {
         params
             .subject_alt_names
             .push(rcgen::SanType::URI(identifier.try_into().expect("a URI")));
-        let key = rcgen::KeyPair::generate().expect("a key");
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
         let signed = params.signed_by(&key, &issuer).expect("signed");
         (signed, key)
     };
@@ -121,7 +122,7 @@ fn pki(dir: &Path) -> Pki {
     };
     let mut client = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
     operator(&mut client);
-    let client_key = rcgen::KeyPair::generate().expect("a key");
+    let client_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let client_signed = client.signed_by(&client_key, &issuer).expect("signed");
     // The same operator's certificate, past its dates: what an `attestation` listener refuses at
     // the handshake (BUG-0050).

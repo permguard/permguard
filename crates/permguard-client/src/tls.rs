@@ -628,7 +628,8 @@ mod tests {
     /// Self-signed material, enough for the loading paths — the handshake
     /// itself belongs to the transport tests.
     fn write_material(dir: &Path) -> (PathBuf, PathBuf) {
-        let key = rcgen::KeyPair::generate().expect("a key generates");
+        let key =
+            rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key generates");
         let cert = rcgen::CertificateParams::new(vec!["localhost".to_owned()])
             .expect("params build")
             .self_signed(&key)

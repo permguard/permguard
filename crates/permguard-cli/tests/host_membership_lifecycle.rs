@@ -67,7 +67,8 @@ impl Pki {
     fn new(directory: &Path) -> Self {
         let mut params = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let authority_key = rcgen::KeyPair::generate().expect("a key");
+        let authority_key =
+            rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
         let authority = params.self_signed(&authority_key).expect("self-signed");
         Self {
             directory: directory.to_path_buf(),
@@ -91,7 +92,7 @@ impl Pki {
 
     fn issue(&self, stem: &str, name: &str) -> (PathBuf, PathBuf) {
         let params = rcgen::CertificateParams::new(vec![name.to_owned()]).expect("parameters");
-        let key = rcgen::KeyPair::generate().expect("a key");
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
         let issuer = rcgen::Issuer::from_params(&self.authority_params, &self.authority_key);
         let certificate = params.signed_by(&key, &issuer).expect("signed");
         (

@@ -54,7 +54,7 @@ fn attestation(
     params.subject_alt_names.push(rcgen::SanType::URI(
         rcgen::string::Ia5String::try_from(identifier).expect("a URI"),
     ));
-    let key = rcgen::KeyPair::generate().expect("a key");
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let certificate = params.self_signed(&key).expect("signed");
     let (cert, key_path) = (
         dir.join(format!("{stem}.pem")),

@@ -785,7 +785,7 @@ pub mod testing {
         }
 
         fn signed(params: rcgen::CertificateParams) -> Self {
-            let key = rcgen::KeyPair::generate().expect("a key");
+            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
             let certificate = params.self_signed(&key).expect("a CA");
             Self {
                 key,
@@ -877,7 +877,7 @@ pub mod testing {
             dns: &[&str],
             usage: &[rcgen::ExtendedKeyUsagePurpose],
         ) -> (Vec<u8>, rcgen::KeyPair) {
-            let key = rcgen::KeyPair::generate().expect("a key");
+            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
             (self.certify(uri, dns, usage, &key), key)
         }
 

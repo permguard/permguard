@@ -791,7 +791,8 @@ pub mod testing {
         params.subject_alt_names.push(rcgen::SanType::URI(
             rcgen::string::Ia5String::try_from(identifier).map_err(|e| e.to_string())?,
         ));
-        let pair = rcgen::KeyPair::generate().map_err(|e| e.to_string())?;
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .map_err(|e| e.to_string())?;
         let signed = params.self_signed(&pair).map_err(|e| e.to_string())?;
         if let Some(parent) = cert.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -831,7 +832,7 @@ mod tests {
                 rcgen::SanType::URI(rcgen::string::Ia5String::try_from(*uri).expect("a URI"))
             })
             .collect();
-        let key = rcgen::KeyPair::generate().expect("a key");
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
         let pem = params.self_signed(&key).expect("signed").pem();
         let path = dir.join(format!("{}.pem", sans.len()));
         std::fs::write(&path, pem).expect("written");

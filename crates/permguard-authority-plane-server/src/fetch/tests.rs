@@ -100,7 +100,7 @@ async fn serve(
 fn web_certificate(ca: &Ca) -> (Vec<u8>, rcgen::KeyPair) {
     let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).expect("params");
     params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
-    let key = rcgen::KeyPair::generate().expect("a key");
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let issuer = rcgen::Issuer::from_params(&ca.params, &ca.key);
     let certificate = params.signed_by(&key, &issuer).expect("signed");
     (certificate.der().to_vec(), key)

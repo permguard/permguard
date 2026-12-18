@@ -43,11 +43,12 @@ fn scratch(tag: &str) -> PathBuf {
 fn pki(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let mut params = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
     params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let authority_key = rcgen::KeyPair::generate().expect("a key");
+    let authority_key =
+        rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let authority = params.self_signed(&authority_key).expect("self-signed");
     let issuer = rcgen::Issuer::from_params(&params, &authority_key);
     let server = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).expect("parameters");
-    let server_key = rcgen::KeyPair::generate().expect("a key");
+    let server_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let signed = server.signed_by(&server_key, &issuer).expect("signed");
     let write = |name: &str, text: &str| {
         let path = dir.join(name);

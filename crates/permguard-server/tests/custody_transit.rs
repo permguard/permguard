@@ -570,7 +570,8 @@ impl rcgen::PublicKeyData for HeldPublic {
 fn attestation_for(public: &[u8], identifier: &str, name: &str) -> (String, String) {
     let mut authority_params = rcgen::CertificateParams::new(Vec::new()).expect("params");
     authority_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let authority_key = rcgen::KeyPair::generate().expect("the authority's key");
+    let authority_key =
+        rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("the authority's key");
     let authority = authority_params
         .self_signed(&authority_key)
         .expect("the authority signs itself");

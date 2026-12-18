@@ -281,7 +281,7 @@ mod tests {
             let start = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
             params.not_before = start.into();
             params.not_after = (start + Duration::from_secs(days * DAY)).into();
-            let key = rcgen::KeyPair::generate().expect("a key");
+            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
             std::fs::write(&path, params.self_signed(&key).expect("signed").pem())
                 .expect("written");
         };
@@ -375,7 +375,7 @@ mod tests {
         let begins = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(start);
         params.not_before = begins.into();
         params.not_after = (begins + Duration::from_secs(3_600)).into();
-        let key = rcgen::KeyPair::generate().expect("a key");
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
         let der = params.self_signed(&key).expect("signed").der().to_vec();
         let watched = Attestations::new(
             vec![(

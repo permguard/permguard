@@ -49,7 +49,7 @@ impl Prover {
 
     /// A key of its own, no certificate's.
     fn new() -> Self {
-        Self::of(&rcgen::KeyPair::generate().expect("a key"))
+        Self::of(&rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key"))
     }
 
     fn jwk(&self) -> serde_json::Value {
@@ -1087,7 +1087,7 @@ fn sec_003_a_reported_key_of_a_revoked_host_gets_no_token_and_its_tokens_are_rev
         Authorization::closed(),
     );
     bench.seed(entry(DP, &[(CP, &["data-plane-member@plane/control/*"])]));
-    let key = rcgen::KeyPair::generate().expect("a key");
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let certificate = bench.ca.attest_key(DP, &key);
     let held = bench
         .authority
@@ -1199,7 +1199,7 @@ fn a_coordinator_reads_the_hosts_and_keys_revoked_and_the_named_inventory_plane_
     );
     bench.authority.read_platform(platform);
     bench.seed(entry(DP, &[(CP, &["data-plane-member@plane/control/*"])]));
-    let key = rcgen::KeyPair::generate().expect("a key");
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let certificate = bench.ca.attest_key(DP, &key);
     let registered = registered("list-under-keys-report", &certificate, &key);
     let jwk = x509::key_jwk(&certificate).expect("its key");

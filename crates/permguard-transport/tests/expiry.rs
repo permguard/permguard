@@ -90,7 +90,8 @@ impl Authority {
         params.not_before = rcgen::date_time_ymd(2020, 1, 1);
         params.not_after = rcgen::date_time_ymd(2040, 1, 1);
 
-        let key = rcgen::KeyPair::generate().expect("the authority key is generated");
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .expect("the authority key is generated");
         let _ = params
             .self_signed(&key)
             .expect("the authority signs itself");
@@ -112,7 +113,8 @@ impl Authority {
         params.not_before = rcgen::date_time_ymd(2020, 1, 1);
         params.not_after = rcgen::date_time_ymd(year, 1, 1);
 
-        let key = rcgen::KeyPair::generate().expect("the key is generated");
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .expect("the key is generated");
         let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
         let certificate = params
             .signed_by(&key, &issuer)

@@ -182,7 +182,7 @@ pub fn attest(authority: &Path, into: &Path, stem: &str, identifier: &str) {
         rcgen::ExtendedKeyUsagePurpose::ClientAuth,
         rcgen::ExtendedKeyUsagePurpose::ServerAuth,
     ];
-    let key = rcgen::KeyPair::generate().expect("a key");
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let certificate = params.signed_by(&key, &issuer).expect("signed");
     let out = into.join("tls");
     std::fs::write(out.join(format!("{stem}.pem")), certificate.pem()).expect("written");

@@ -469,7 +469,9 @@ fn attest(
     }
     params.extended_key_usages = usages.to_vec();
     names_its_issuer(&mut params);
-    let key = rcgen::KeyPair::generate().context("generating the attestation key")?;
+    // P-256 is named, not left to rcgen's default, which became P-384 in rcgen 0.14.12.
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+        .context("generating the attestation key")?;
     let certificate = params
         .signed_by(&key, &issuer)
         .context("signing the attestation")?;
@@ -493,7 +495,8 @@ fn issue(
 ) -> Result<()> {
     let authority_params = authority_params()?;
 
-    let authority_key = rcgen::KeyPair::generate().context("generating the authority key")?;
+    let authority_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+        .context("generating the authority key")?;
     let authority_certificate = authority_params
         .self_signed(&authority_key)
         .context("signing the authority certificate")?;
@@ -515,7 +518,8 @@ fn issue(
         .distinguished_name
         .push(rcgen::DnType::CommonName, "localhost");
     names_its_issuer(&mut server_params);
-    let server_key = rcgen::KeyPair::generate().context("generating the server key")?;
+    let server_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+        .context("generating the server key")?;
     let server_certificate = server_params
         .signed_by(&server_key, &issuer)
         .context("signing the server certificate")?;

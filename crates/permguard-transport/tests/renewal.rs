@@ -50,7 +50,8 @@ impl Authority {
             rcgen::CertificateParams::new(Vec::new()).expect("the authority parameters build");
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
 
-        let key = rcgen::KeyPair::generate().expect("the authority key is generated");
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .expect("the authority key is generated");
         let certificate = params
             .self_signed(&key)
             .expect("the authority signs itself");
@@ -78,7 +79,8 @@ impl Authority {
     fn issue_into(&self, certificate_path: &Path, key_path: &Path) {
         let params =
             rcgen::CertificateParams::new(vec!["localhost".to_owned()]).expect("parameters build");
-        let key = rcgen::KeyPair::generate().expect("the key is generated");
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .expect("the key is generated");
         let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
         let certificate = params
             .signed_by(&key, &issuer)
