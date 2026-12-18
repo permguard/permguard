@@ -236,7 +236,7 @@ impl SharedPeers for OnPeer {
 /// The shared Planes of the Host composed under `context`, reached on their Peer API: each call
 /// with the token of the caller's attestation, at the Authority Plane its platform record names,
 /// proved under `platform.anchor`. What a composition hands its drivers.
-#[cfg(feature = "peer")]
+#[cfg(feature = "shared-planes")]
 pub fn peers(
     config: &permguard_core::Config,
     context: &permguard_core::ServerContext<'_>,

@@ -137,9 +137,10 @@ cargo check --locked -p permguard-offline --features kms
 run "permguard-runtime, headless" -p permguard-runtime
 
 # The Data Plane embedded over a Host composed for it: by itself, with each language and with the
-# adapter that fetches the Authority Plane's keys; its tests start a Host from a configuration file.
+# adapters that reach outside the process, each alone; its tests start a Host from a configuration
+# file.
 for selection in "" cedar rego dogwood sync decision-evidence event-evidence \
-    "sync,decision-evidence,event-evidence" authority-refresh membership; do
+    "sync,decision-evidence,event-evidence" authority-refresh membership shared-planes; do
     printf '==> permguard-embedded built with `%s`\n' "${selection}"
     cargo check --locked -p permguard-embedded --no-default-features --features "${selection}"
 done
