@@ -3163,7 +3163,8 @@ async fn a_drain_ships_every_record_or_leaves_a_marked_recoverable_volume() {
     // longer degraded, and the coordinator holds the member's report that the stream is shipped.
     coordinator.members.unfence();
     permguard_server::shipping::resume(&member.api, Duration::from_secs(30)).await;
-    assert!(member.api.settle_unshipped().expect("settled").is_empty());
+    let left = member.api.settle_unshipped().expect("settled");
+    assert!(left.is_empty(), "still marked unshipped: {left:?}");
     assert!(!evidence_degraded(&member));
     let producer = member.producer.clone().expect("a producer");
     assert_eq!(
