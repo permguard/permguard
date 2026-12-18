@@ -104,14 +104,20 @@ chmod 0600 "${token_file}"
 printf '%s' "${GH_TOKEN}" >"${token_file}"
 
 # One release per case, in its own namespace: a stateless development group, so the verifier is
-# its only init container, running `image` (a digest reference) under `policy`.
+# its only init container, running `image` (a digest reference) under `policy`. Every Host names
+# the Platform Plane it reads and the anchor its attestation chains to, a Secret the Pod mounts
+# before any of its containers starts, the verifier included: no case reaches the Platform Plane,
+# so the anchor holds a placeholder.
 install() { # namespace, image, extra helm arguments...
     local namespace="$1" image="$2"
     shift 2
     kubectl create namespace "${namespace}" >/dev/null
     kubectl --namespace "${namespace}" create secret generic gh-token --from-file=token="${token_file}" >/dev/null
+    kubectl --namespace "${namespace}" create secret generic platform-anchor --from-literal=ca.crt=placeholder >/dev/null
     helm install pg charts/permguard --namespace "${namespace}" \
         --set developmentMode=true,autogenerate=true,controlPlane.enabled=false \
+        --set platform.url=https://platform.example:11443,platform.anchor.secretName=platform-anchor \
+        --set platform.identifier=permguard://acme.com/global/eu-west-1/platform-plane \
         --set image.registry= \
         --set "dataPlane.repository=${image%@*},dataPlane.digest=${image#*@}" \
         --set imageVerification.enabled=true,imageVerification.tokenSecret.name=gh-token \
