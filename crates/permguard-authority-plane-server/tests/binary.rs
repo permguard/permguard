@@ -12,6 +12,10 @@
 use std::io::Read as _;
 use std::process::{Child, Command};
 
+// `--ssl-revoke-best-effort`: curl on Windows (Schannel) refuses a certificate whose revocation
+// it cannot check, and the test's own authority publishes no list a client could fetch; the
+// option is ignored by every other TLS backend.
+
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-authority-plane"));
     for (name, _) in std::env::vars_os() {
@@ -157,6 +161,7 @@ fn the_binary_serves_the_authority_plane_alone_and_issues_a_token() {
                 "10",
                 "-w",
                 "\n%{http_code}",
+                "--ssl-revoke-best-effort",
                 "--cacert",
             ])
             .arg(&ca)
@@ -180,6 +185,7 @@ fn the_binary_serves_the_authority_plane_alone_and_issues_a_token() {
                     "10",
                     "-D",
                     "-",
+                    "--ssl-revoke-best-effort",
                     "--cacert",
                 ])
                 .arg(&ca)
@@ -203,7 +209,13 @@ fn the_binary_serves_the_authority_plane_alone_and_issues_a_token() {
             .ok_or(format!("no DPoP-Nonce: {challenged}"))?;
         let bound = ask(&client.proof(&url, Some(&nonce)));
         let discovery = Command::new("curl")
-            .args(["-sS", "--max-time", "10", "--cacert"])
+            .args([
+                "-sS",
+                "--max-time",
+                "10",
+                "--ssl-revoke-best-effort",
+                "--cacert",
+            ])
             .arg(&ca)
             .arg(format!(
                 "https://localhost:{port}/.well-known/server-configuration"

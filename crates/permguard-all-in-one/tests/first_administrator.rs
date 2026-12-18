@@ -13,6 +13,10 @@ mod support;
 use std::io::Read as _;
 use std::process::{Child, Command};
 
+// `--ssl-revoke-best-effort`: curl on Windows (Schannel) refuses a certificate whose revocation
+// it cannot check, and the test's own authority publishes no list a client could fetch; the
+// option is ignored by every other TLS backend.
+
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
     for (name, _) in std::env::vars_os() {
@@ -164,6 +168,7 @@ fn a_fresh_host_makes_its_administrator_once_and_its_key_administers() {
             "POST",
             &format!("{base}/authority/v1/token"),
             &[
+                "--ssl-revoke-best-effort",
                 "--cacert",
                 &ca,
                 "-u",
@@ -176,6 +181,7 @@ fn a_fresh_host_makes_its_administrator_once_and_its_key_administers() {
             "POST",
             &format!("{base}/authority/v1/token"),
             &[
+                "--ssl-revoke-best-effort",
                 "--cacert",
                 &ca,
                 "-u",
@@ -194,6 +200,7 @@ fn a_fresh_host_makes_its_administrator_once_and_its_key_administers() {
             "GET",
             &format!("{base}/authority/v1/service-accounts"),
             &[
+                "--ssl-revoke-best-effort",
                 "--cacert",
                 &ca,
                 "-H",
@@ -203,7 +210,7 @@ fn a_fresh_host_makes_its_administrator_once_and_its_key_administers() {
         let anonymous = curl(
             "GET",
             &format!("{base}/authority/v1/service-accounts"),
-            &["--cacert", &ca],
+            &["--ssl-revoke-best-effort", "--cacert", &ca],
         );
         // The Server Host verifies the token as every Plane does: a client sending it to
         // discovery is read as itself, and a token that does not verify is refused there too.

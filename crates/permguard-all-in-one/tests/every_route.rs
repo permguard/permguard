@@ -20,6 +20,10 @@ use std::process::{Child, Command};
 
 use serde_json::{Value, json};
 
+// `--ssl-revoke-best-effort`: curl on Windows (Schannel) refuses a certificate whose revocation
+// it cannot check, and the test's own authority publishes no list a client could fetch; the
+// option is ignored by every other TLS backend.
+
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
     for (name, _) in std::env::vars_os() {
@@ -379,7 +383,7 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                 .args(["-sS", "--max-time", "10", "-u"])
                 .arg(format!("{access_key}:{secret_key}"))
                 .args(["--data", &form])
-                .args(["--cacert", &ca])
+                .args(["--ssl-revoke-best-effort", "--cacert", &ca])
                 .arg(format!("https://localhost:{authority}/authority/v1/token"))
                 .output()
                 .expect("curl runs");
@@ -482,7 +486,7 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                         .as_ref()
                         .map(|kind| format!("content-type: {kind}"));
                     let with = |extra: &[&str], body: Option<&str>| {
-                        let mut args: Vec<&str> = vec!["--cacert", &ca];
+                        let mut args: Vec<&str> = vec!["--ssl-revoke-best-effort", "--cacert", &ca];
                         args.extend_from_slice(extra);
                         if let Some(content_type) = &content_type {
                             args.extend(["-H", content_type]);
