@@ -666,6 +666,11 @@ pub const REGISTRY: &[ActionSchema] = &[
     // A restore (WP-7.9): planned, then run.
     mutation("host.restore.planned", HOST),
     mutation("host.restore.completed", HOST),
+    // A `clone` run (D-1166): its receipt spent, each step it reached, and a run of the same
+    // receipt that resumed one a crash stopped.
+    mutation(crate::restore::AUDIT_SPENT, HOST),
+    mutation(crate::restore::AUDIT_PROGRESSED, HOST),
+    mutation(crate::restore::AUDIT_RESUMED, HOST),
     mutation(crate::restore::AUDIT_RECONCILED, HOST),
     // Under `regulated`, a plan to accept a space's risk, which another operator approves.
     mutation(crate::restore::AUDIT_RISK_PLANNED, HOST),

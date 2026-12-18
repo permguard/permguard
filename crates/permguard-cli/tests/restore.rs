@@ -1831,23 +1831,23 @@ mod crashing {
         }
     }
 
-    #[test]
-    fn every_crash_point_of_a_dr_restore_run_recovers_to_one_restore() {
-        let base = Snapshot::new("crash-base", "");
-        let spaces = spaces_of(&base.volume, &[CONTROL, DATA]);
-        let control = spaces
-            .of(&permguard_core::identifier::Identifier::parse(CONTROL).expect("parses"))
-            .expect("held")
-            .plane_id();
+    /// `restore run --mode <mode>` aborted at every named crash point of the storage library, at
+    /// its first and second pass, each round on a copy of `base` whose claim was raised and plan
+    /// made; then the procedure the state names, and `ended` judges the round, given the copy, the
+    /// plan that ran and where it crashed. Answers how many rounds crashed.
+    fn crash_round(
+        base: &Snapshot,
+        mode: &str,
+        ended: impl Fn(&Snapshot, &serde_json::Value, &str),
+    ) -> usize {
         let mut crashed = 0;
-        let mode = "dr";
         for point in POINTS {
             for hit in 1..=2 {
                 let round = base.copied(&format!("crash-{mode}-{}-{hit}", point.replace('.', "-")));
                 let mut claimed = round.boot().generation + 1;
                 round.claim(claimed);
                 let plan = round.dir.join("restore.plan");
-                let planned = json(&round.plan(mode, &plan));
+                let mut planned = json(&round.plan(mode, &plan));
                 if !round.restore_crashed(mode, &plan, point, hit) {
                     let _ = std::fs::remove_dir_all(&round.dir);
                     continue;
@@ -1855,23 +1855,46 @@ mod crashing {
                 crashed += 1;
                 let at = format!("{mode}: {point} pass {hit}");
 
-                // The same command again: it finishes the restore, or the marker it left
-                // already records it and refuses a second one. A run that crashed after its
-                // open of the identity recorded a boot is refused until the operator fences
-                // the volume again and plans again, as the refusal says: then that run
-                // restores it.
-                let mut planned = planned;
-                let again = round.restore(mode, &plan);
-                if !again.status.success() {
-                    let said = stderr(&again);
-                    if said.contains("raise it again with `volume claim` and plan again") {
-                        claimed += 1;
-                        round.claim(claimed);
-                        let replanned = round.dir.join("restore-again.plan");
-                        planned = json(&round.plan(mode, &replanned));
-                        json(&round.restore(mode, &replanned));
-                    } else {
-                        assert!(said.contains("the Host was restored"), "{at}: {said}");
+                // A `clone` stopped once its receipt was spent: nothing starts on the Host, and
+                // the same command with the same receipt completes it (D-1166).
+                let under_way = permguard_host::restore::under_way(
+                    &permguard_host::restore::VolumeRestore(&round.held()),
+                )
+                .expect("reads");
+                if let Some(spent) = under_way {
+                    let refused = permguard_host::restore::serving_refused(&round.held())
+                        .expect("reads")
+                        .unwrap_or_else(|| panic!("{at}: a start is refused"));
+                    assert!(
+                        refused.contains("`restore run --mode clone`"),
+                        "{at}: {refused}"
+                    );
+                    let resumed = round.restore(mode, &plan);
+                    assert!(resumed.status.success(), "{at}: {}", stderr(&resumed));
+                    let resumed = json(&resumed);
+                    assert_eq!(
+                        resumed["resumed_after"].as_str(),
+                        Some(spent.step.as_str()),
+                        "{at}: {resumed}"
+                    );
+                } else {
+                    // The same command again: it finishes the restore, or the marker it left
+                    // already records it and refuses a second one. A run that crashed after its
+                    // open of the identity recorded a boot is refused until the operator fences
+                    // the volume again and plans again, as the refusal says: then that run
+                    // restores it.
+                    let again = round.restore(mode, &plan);
+                    if !again.status.success() {
+                        let said = stderr(&again);
+                        if said.contains("raise it again with `volume claim` and plan again") {
+                            claimed += 1;
+                            round.claim(claimed);
+                            let replanned = round.dir.join("restore-again.plan");
+                            planned = json(&round.plan(mode, &replanned));
+                            json(&round.restore(mode, &replanned));
+                        } else {
+                            assert!(said.contains("the Host was restored"), "{at}: {said}");
+                        }
                     }
                 }
                 let marker = round
@@ -1883,14 +1906,208 @@ mod crashing {
                     planned["plan_id"].as_str().expect("an id"),
                     "{at}: the marker names the plan run"
                 );
-                assert_eq!(registry_of(&round.volume), spaces, "{at}: every space kept");
-                assert!(marker.awaits(control), "{at}: the Control Plane awaits");
+                ended(&round, &planned, &at);
                 let _ = std::fs::remove_dir_all(&round.dir);
             }
         }
+        crashed
+    }
+
+    #[test]
+    fn every_crash_point_of_a_dr_restore_run_recovers_to_one_restore() {
+        let base = Snapshot::new("crash-base", "");
+        let spaces = spaces_of(&base.volume, &[CONTROL, DATA]);
+        let control = spaces
+            .of(&permguard_core::identifier::Identifier::parse(CONTROL).expect("parses"))
+            .expect("held")
+            .plane_id();
+        let crashed = crash_round(&base, "dr", |round, _, at| {
+            assert_eq!(registry_of(&round.volume), spaces, "{at}: every space kept");
+            let marker = round.marker().expect("recorded");
+            assert!(marker.awaits(control), "{at}: the Control Plane awaits");
+        });
         assert!(
             crashed >= 4,
             "only {crashed} rounds crashed: the points are not on the run's path"
         );
+    }
+
+    /// D-1166 (Restore and clone: `clone` starts no copied space; SEC-007; CL Offline restore):
+    /// a `clone` run aborted at every crash point ends in one clone. A run stopped before it spent
+    /// its receipt is run again, or planned again, as a `dr` is; one stopped after is completed by
+    /// the same receipt, and until then no start is served. Every round ends with the marker
+    /// naming the plan run, every copied space retired, one identity reset, the snapshot's, and
+    /// the Host starting once under its new identity.
+    #[test]
+    fn every_crash_point_of_a_clone_restore_run_recovers_to_one_clone() {
+        let base = Snapshot::new("crash-clone-base", "");
+        let spaces = spaces_of(&base.volume, &[CONTROL, DATA]);
+        let snapshot_host = base.host_id();
+        let crashed = crash_round(&base, "clone", |round, _, at| {
+            assert!(registry_of(&round.volume).is_empty(), "{at}: the registry");
+            for space in spaces.iter() {
+                assert!(
+                    !round.volume.join(space.directory()).exists(),
+                    "{at}: {} retired",
+                    space.directory()
+                );
+            }
+            let retired: Vec<String> =
+                std::fs::read_dir(round.volume.join("host/identity/retired"))
+                    .expect("the retired identities")
+                    .map(|entry| entry.expect("listed").file_name().to_string_lossy().into())
+                    .collect();
+            assert_eq!(retired, vec![snapshot_host.clone()], "{at}: one reset");
+            assert_eq!(
+                permguard_host::restore::serving_refused(&round.held()).expect("reads"),
+                None,
+                "{at}: the clone is served"
+            );
+            let boot = round.volume.join("host/identity/BOOT");
+            let before = std::fs::read(&boot).ok();
+            round.start();
+            assert_ne!(round.host_id(), snapshot_host, "{at}: a new Host");
+            assert_ne!(
+                std::fs::read(&boot).ok(),
+                before,
+                "{at}: started once, its start recorded"
+            );
+        });
+        assert!(
+            crashed >= 20,
+            "only {crashed} rounds crashed: the points are not on the run's path"
+        );
+    }
+
+    /// The Host's own security records on `volume`, every day of its trail.
+    fn host_security_records(volume: &Path) -> Vec<permguard_host::audit::record::AuditRecord> {
+        use permguard_host::audit::trail;
+        let security = volume
+            .join("host/audit/trails/security")
+            .join(trail::resource_digest(permguard_host::audit::HOST));
+        let dir = permguard_host::storage::Dir::open(&security).expect("the Host's trail");
+        trail::days(&dir)
+            .expect("listed")
+            .iter()
+            .flat_map(|day| trail::read_day(&dir, day).expect("read"))
+            .collect()
+    }
+
+    /// D-1166: a `clone` run stopped inside its identity reset leaves a Host nothing starts on and
+    /// no other restore runs on: a start, a plan of any mode, the receipt as another mode and
+    /// another receipt are refused, each naming the run to complete. The same receipt completes
+    /// it, from the step it reached, no step twice and no new approval: the reset it stopped
+    /// inside completed, the marker written, the resumption recorded in the Host's trail.
+    #[test]
+    fn a_clone_stopped_inside_its_identity_reset_is_completed_by_its_receipt_alone() {
+        let snapshot = Snapshot::new("clone-stopped", "");
+        let spaces = spaces_of(&snapshot.volume, &[CONTROL, DATA]);
+        let snapshot_host = snapshot.host_id();
+        let mut claimed = snapshot.boot().generation + 1;
+        snapshot.claim(claimed);
+        let plan = snapshot.dir.join("restore.plan");
+        let planned = json(&snapshot.plan("clone", &plan));
+        assert!(
+            snapshot.restore_crashed("clone", &plan, "identity.reset_marked", 1),
+            "the run stops inside the reset"
+        );
+        let spent = permguard_host::restore::under_way(&permguard_host::restore::VolumeRestore(
+            &snapshot.held(),
+        ))
+        .expect("reads")
+        .expect("a clone under way");
+        assert_eq!(spent.step, permguard_host::restore::Step::SpacesRetired);
+        assert!(
+            registry_of(&snapshot.volume).is_empty(),
+            "retired before the reset"
+        );
+
+        let refused = permguard_host::restore::serving_refused(&snapshot.held())
+            .expect("reads")
+            .expect("no start");
+        assert!(refused.contains("restore run --mode clone"), "{refused}");
+        claimed += 1;
+        snapshot.claim(claimed);
+        for mode in ["dr", "clone", "forensic"] {
+            let other = snapshot.dir.join(format!("{mode}.plan"));
+            let said = stderr(&snapshot.plan(mode, &other));
+            assert!(
+                said.contains("only `restore run --mode clone`"),
+                "{mode}: {said}"
+            );
+            assert!(!other.exists(), "{mode}: no receipt written");
+        }
+        let said = stderr(&snapshot.restore("dr", &plan));
+        assert!(said.contains("only `restore run --mode clone`"), "{said}");
+        let forged = snapshot.dir.join("forged.plan");
+        let mut bytes = std::fs::read(&plan).expect("the receipt");
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        std::fs::write(&forged, bytes).expect("written");
+        let said = stderr(&snapshot.restore("clone", &forged));
+        assert!(said.contains("only `restore run --mode clone`"), "{said}");
+        assert_eq!(snapshot.marker(), None, "nothing ran");
+
+        let resumed = json(&snapshot.restore("clone", &plan));
+        assert_eq!(resumed["resumed_after"], "spaces_retired", "{resumed}");
+        assert_eq!(resumed["plan_id"], planned["plan_id"]);
+        assert_eq!(resumed["reset"]["old_host_id"], snapshot_host.as_str());
+        assert_eq!(
+            snapshot.host_id(),
+            resumed["host_id"].as_str().expect("an id")
+        );
+        assert_ne!(snapshot.host_id(), snapshot_host);
+        let marker = snapshot.marker().expect("recorded");
+        assert_eq!(marker.mode, permguard_host::restore::Mode::Clone);
+        assert_eq!(
+            hex(&marker.plan_id),
+            planned["plan_id"].as_str().expect("an id")
+        );
+        assert_eq!(marker.generation, claimed);
+        for space in spaces.iter() {
+            assert!(!snapshot.volume.join(space.directory()).exists());
+        }
+        {
+            let held = snapshot.held();
+            let done = permguard_host::restore::VolumeRestore(&held);
+            let spent = permguard_host::restore::RestoreStore::spent(&done)
+                .expect("reads")
+                .expect("kept");
+            assert_eq!(spent.step, permguard_host::restore::Step::IdentityReset);
+            assert_eq!(spent.resumed, 1);
+            assert_eq!(
+                permguard_host::restore::under_way(&done).expect("reads"),
+                None
+            );
+            assert_eq!(
+                permguard_host::restore::serving_refused(&held).expect("reads"),
+                None
+            );
+        }
+        let records = host_security_records(&snapshot.volume);
+        let actions = |action: &str| {
+            records
+                .iter()
+                .filter(|record| {
+                    record.action == action && record.phase.as_deref() == Some("applied")
+                })
+                .count()
+        };
+        assert_eq!(
+            actions(permguard_host::restore::AUDIT_RESUMED),
+            1,
+            "one resumption"
+        );
+        assert_eq!(
+            actions(permguard_host::restore::AUDIT_SPENT),
+            1,
+            "spent once"
+        );
+        assert_eq!(actions("host.plan.consumed"), 1, "the plan spent once");
+        assert_eq!(actions("host.restore.completed"), 1, "one restore");
+
+        // Done: the receipt runs nothing more.
+        let said = stderr(&snapshot.restore("clone", &plan));
+        assert!(said.contains("the Host was restored"), "{said}");
     }
 }

@@ -14,7 +14,8 @@ use crate::failure::Failure;
 /// The shared backend `config` names, opened, its schema the build's, for an offline command that
 /// writes the Host it keeps; `None` when the configuration keeps its state on a volume. A Host
 /// restored for forensics is refused: no offline command writes it, as none writes a forensic
-/// volume.
+/// volume; and so is one a `clone` run left under way, which only `restore run` completes
+/// (D-1166).
 pub(crate) fn open(
     config: &permguard_core::Config,
 ) -> Result<Option<permguard_host::backend::Shared>, Failure> {
@@ -28,6 +29,15 @@ pub(crate) fn open(
         .map_err(|error| Failure::unavailable(format!("reading the restore marker: {error}")))?;
     if marker.is_some_and(|marker| marker.mode == permguard_host::restore::Mode::Forensic) {
         return Err(forensic(shared.backend));
+    }
+    // The forensic refusal named above, only a `clone` run under way is left.
+    if let Some(reason) = permguard_host::restore::refused_start(shared.restore.as_ref())
+        .map_err(|error| Failure::unavailable(format!("reading the restore marker: {error}")))?
+    {
+        return Err(Failure::usage(format!(
+            "the `{}` backend: {reason}; nothing is written to it",
+            shared.backend
+        )));
     }
     Ok(Some(shared))
 }
@@ -536,14 +546,7 @@ impl SharedBackend {
         } = self;
         let last_start = permguard_s3::restore::last_start(&connected)
             .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
-        let secrets = permguard_offline::factories::secret_store_for(&config)
-            .map_err(|error| Failure::usage(format!("the secret store: {error:#}")))?;
-        let custodian = permguard_offline::keys::custodian_for(
-            &config,
-            secrets.as_deref(),
-            &permguard_host::secrets::Witnesses::new(Arc::clone(&shared.witnesses)),
-        )
-        .map_err(|error| Failure::usage(format!("the custody of the keys: {error:#}")))?;
+        let custodian = custodian_of(&config, &shared)?;
         let provisioned = identity::provisioned_in(shared.identity.as_ref(), &shared.home)
             .map_err(|error| Failure::unavailable(format!("reading the identity: {error}")))?
             .ok_or_else(|| {
@@ -572,26 +575,7 @@ impl SharedBackend {
                  once before working on the backend offline",
             ));
         }
-        // The identity a reset provisions, its keys in the same slots under the same custody.
-        let provisioner: permguard_host::identity::reset::Provisioner = {
-            let (custodian, slots, store) = (
-                Arc::clone(&custodian),
-                Arc::clone(&shared.identity_slots),
-                Arc::clone(&shared.identity),
-            );
-            Arc::new(move |host_id: &[u8; 16]| {
-                custodian
-                    .provider(
-                        HOST_IDENTITY,
-                        *host_id,
-                        Arc::clone(&slots),
-                        identity::stored_public_in(Arc::clone(&store)),
-                        suite,
-                    )
-                    .map(|(provider, _)| provider)
-                    .map_err(IdentityError::from)
-            })
-        };
+        let provisioner = provisioner_of(&custodian, &shared, suite);
         let opened = Identity::open_in(
             Arc::clone(&shared.identity),
             Home {
@@ -634,6 +618,138 @@ impl SharedBackend {
             plans,
         })
     }
+}
+
+/// A reset a crash stopped inside, completed: what it made, and the rings it retired.
+#[cfg(feature = "shared-backend")]
+pub(crate) type CompletedReset = (
+    permguard_host::identity::reset::Reset,
+    Vec<std::sync::Arc<permguard_host::keys::ring::Ring>>,
+);
+
+#[cfg(feature = "shared-backend")]
+impl SharedBackend {
+    /// Completes the identity reset a crash stopped inside, when one is under way, as a volume's
+    /// `host identity reset run` does: no identity opens before it (D-1166). Answers what it made
+    /// and the rings it retired with the identity.
+    pub(crate) fn complete_reset(&self, now: u64) -> Result<Option<CompletedReset>, Failure> {
+        use permguard_host::identity;
+        use std::sync::Arc;
+
+        let Some(marker) = self
+            .shared
+            .identity
+            .resetting()
+            .map_err(|error| Failure::unavailable(format!("reading the identity: {error}")))?
+        else {
+            return Ok(None);
+        };
+        let old = <[u8; 16]>::try_from(marker.as_slice())
+            .map_err(|_| Failure::unavailable("the reset under way names no Host identity"))?;
+        let custodian = custodian_of(&self.config, &self.shared)?;
+        let suite = identity::provisioned_in(self.shared.identity.as_ref(), &self.shared.home)
+            .map_err(|error| Failure::unavailable(format!("reading the identity: {error}")))?
+            .and_then(|provisioned| provisioned.suite)
+            .unwrap_or(identity::Suite::Ed25519Sha256V1);
+        let time = Arc::new(permguard_host::time::TimeGuard::system(
+            self.config.time_max_clock_skew(),
+        ));
+        // Every ring the database holds, under the identity the reset retires.
+        let held = permguard_s3::restore::held_rings(&self.connected)
+            .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
+        let opener = permguard_host::keys::registry::Opener {
+            home: Box::new(Arc::clone(&self.shared.rings)),
+            host_id: old,
+            custodian: Arc::clone(&custodian),
+            time: Arc::clone(&time),
+            binder: None,
+            recorder: None,
+        };
+        let spaces = (self.shared.spaces)()
+            .load()
+            .map(Option::unwrap_or_default)
+            .map_err(|error| Failure::unavailable(format!("reading the space registry: {error}")))?
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        let rings = permguard_offline::keys::rings(&self.config, &opener, &spaces, &|ring| {
+            held.iter().any(|name| name == ring)
+        })
+        .map_err(|error| Failure::unavailable(format!("the key rings: {error:#}")))?;
+        let stamp = permguard_host::audit::Stamp::draw(
+            self.shared.home,
+            permguard_core::build::VERSION,
+            permguard_host::audit::config_revision(std::iter::empty()),
+        )
+        .map_err(|error| Failure::unavailable(format!("opening the audit trails: {error}")))?;
+        let audit = self
+            .shared
+            .offline_audit(stamp, Arc::clone(&time))
+            .map_err(|error| Failure::unavailable(format!("opening the audit trails: {error}")))?;
+        let mutations = (self.shared.mutations)(
+            audit as Arc<dyn permguard_host::operations::mutation::Projection>,
+        );
+        let reset = identity::reset::resume_run_in(
+            mutations.as_ref(),
+            self.shared.identity.as_ref(),
+            self.shared.home,
+            &provisioner_of(&custodian, &self.shared, suite),
+            &rings,
+            suite,
+            permguard_host::operations::journal::Initiator::System(
+                super::host::INITIATOR.to_owned(),
+            ),
+            now,
+        )
+        .map_err(|error| Failure::unavailable(format!("completing the reset: {error}")))?;
+        Ok(reset.map(|reset| (reset, rings)))
+    }
+}
+
+/// The custody the configuration names for the keys of the Host `shared` keeps.
+#[cfg(feature = "shared-backend")]
+fn custodian_of(
+    config: &permguard_core::Config,
+    shared: &permguard_host::backend::Shared,
+) -> Result<std::sync::Arc<permguard_host::keys::custody::Custodian>, Failure> {
+    let secrets = permguard_offline::factories::secret_store_for(config)
+        .map_err(|error| Failure::usage(format!("the secret store: {error:#}")))?;
+    permguard_offline::keys::custodian_for(
+        config,
+        secrets.as_deref(),
+        &permguard_host::secrets::Witnesses::new(std::sync::Arc::clone(&shared.witnesses)),
+    )
+    .map_err(|error| Failure::usage(format!("the custody of the keys: {error:#}")))
+}
+
+/// The identity a reset provisions on `shared`, its keys in the same slots under `custodian`.
+#[cfg(feature = "shared-backend")]
+fn provisioner_of(
+    custodian: &std::sync::Arc<permguard_host::keys::custody::Custodian>,
+    shared: &permguard_host::backend::Shared,
+    suite: permguard_host::identity::Suite,
+) -> permguard_host::identity::reset::Provisioner {
+    use permguard_host::identity::{self, IdentityError};
+    use permguard_host::keys::ring::HOST_IDENTITY;
+    use std::sync::Arc;
+
+    let (custodian, slots, store) = (
+        Arc::clone(custodian),
+        Arc::clone(&shared.identity_slots),
+        Arc::clone(&shared.identity),
+    );
+    Arc::new(move |host_id: &[u8; 16]| {
+        custodian
+            .provider(
+                HOST_IDENTITY,
+                *host_id,
+                Arc::clone(&slots),
+                identity::stored_public_in(Arc::clone(&store)),
+                suite,
+            )
+            .map(|(provider, _)| provider)
+            .map_err(IdentityError::from)
+    })
 }
 
 #[cfg(feature = "shared-backend")]

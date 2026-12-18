@@ -1653,6 +1653,20 @@ pub const MIGRATIONS: &[Migration] = &[
                 CHECK (kind IN ('summary', 'manifest'));
     ",
     },
+    Migration {
+        version: 44,
+        name: "the receipt a clone restore spent, and its last step",
+        // What a volume keeps as `host/RESTORE-SPENT`, one row of the Host's shared state written
+        // under its lease (`req1-iam-community.md` Restore and clone; D-1166): the receipt a
+        // `clone` run spent and the last durable step it reached, so a run a crash stopped is
+        // completed by the same receipt, and no instance starts before.
+        statements: "
+        CREATE TABLE permguard_restore_spent (
+            only_one boolean PRIMARY KEY DEFAULT true CHECK (only_one),
+            spent bytea NOT NULL
+        );
+    ",
+    },
 ];
 
 /// The version this build's schema is at.

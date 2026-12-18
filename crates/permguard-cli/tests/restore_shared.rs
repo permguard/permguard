@@ -145,7 +145,13 @@ impl Snapshot {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_permguard"))
+        self.runner(args).output().expect("the binary runs")
+    }
+
+    /// The command `args` on this Host, not started yet.
+    fn runner(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_permguard"));
+        command
             .arg("-w")
             .arg(&self.dir)
             .arg("-o")
@@ -154,9 +160,8 @@ impl Snapshot {
             .arg("--server-config")
             .arg(&self.config)
             .env("PERMGUARD_CONFIG", self.dir.join("cli-config.yml"))
-            .env("NO_COLOR", "1")
-            .output()
-            .expect("the binary runs")
+            .env("NO_COLOR", "1");
+        command
     }
 
     fn plan(&self, mode: &str, out: &Path) -> Output {
@@ -673,6 +678,113 @@ fn sec_007_a_clone_retires_every_copied_space_on_postgresql_and_s3() {
             space.identifier()
         );
     }
+}
+
+/// D-1166 and SEC-042 on `postgresql-s3` (Restore and clone: `clone` starts no copied space): a
+/// `clone` run aborted once its receipt is spent, at each operation it commits, leaves a backend no
+/// instance starts on and no other plan runs on; the same receipt completes it, from the step it
+/// reached, under the holding the plan bound: one clone, every copied space retired, the snapshot's
+/// identity reset once.
+#[test]
+fn d_1166_a_clone_stopped_after_its_receipt_is_spent_is_completed_by_it_on_postgresql_and_s3() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let mut crashed = 0;
+    for hit in 1..=8 {
+        let test = format!("d_1166_a_clone_stopped_{hit}");
+        let Some(snapshot) = Snapshot::new(&test) else {
+            return;
+        };
+        let spaces = snapshot.start(&[CONTROL, DATA]);
+        let old_host = snapshot.host_id();
+        let plan = snapshot.dir.join("restore.plan");
+        let planned = json(&snapshot.plan("clone", &plan));
+        let stopped = snapshot
+            .runner(&[
+                "restore",
+                "run",
+                "--mode",
+                "clone",
+                "--confirm-file",
+                plan.to_str().expect("utf-8"),
+            ])
+            .env(
+                permguard_host::storage::crash::CRASH_AT,
+                "postgres.mutation.committed",
+            )
+            .env(permguard_host::storage::crash::CRASH_HIT, hit.to_string())
+            .output()
+            .expect("the binary runs");
+        if stopped.status.signal() != Some(6) {
+            json(&stopped);
+            break;
+        }
+        crashed += 1;
+        let at = format!("operation {hit}");
+        let (_, shared) = snapshot.backend();
+        let under_way = permguard_host::restore::under_way(shared.restore.as_ref()).expect("reads");
+        let resumed = under_way.is_some();
+        if let Some(spent) = under_way {
+            let refused = permguard_host::restore::refused_start(shared.restore.as_ref())
+                .expect("reads")
+                .unwrap_or_else(|| panic!("{at}: no instance starts"));
+            assert!(
+                refused.contains("`restore run --mode clone`"),
+                "{at}: {refused}"
+            );
+            drop(shared);
+            let other = snapshot.dir.join("dr.plan");
+            let said = stderr(&snapshot.plan("dr", &other));
+            assert!(
+                said.contains("only `restore run --mode clone`"),
+                "{at}: {said}"
+            );
+            let said = stderr(&snapshot.restore("dr", &plan));
+            assert!(
+                said.contains("only `restore run --mode clone`"),
+                "{at}: {said}"
+            );
+
+            let resumed = json(&snapshot.restore("clone", &plan));
+            assert_eq!(
+                resumed["resumed_after"].as_str(),
+                Some(spent.step.as_str()),
+                "{at}: {resumed}"
+            );
+            assert_eq!(resumed["plan_id"], planned["plan_id"], "{at}");
+        } else {
+            // Stopped once its marker committed: the run is done, and runs nothing more.
+            drop(shared);
+            let said = stderr(&snapshot.restore("clone", &plan));
+            assert!(said.contains("this plan was already run"), "{at}: {said}");
+        }
+        let marker = snapshot.marker().expect("recorded");
+        assert_eq!(marker.mode, permguard_host::restore::Mode::Clone, "{at}");
+        assert_eq!(
+            hex(&marker.plan_id),
+            planned["plan_id"].as_str().expect("an id"),
+            "{at}"
+        );
+        assert!(snapshot.registry().is_empty(), "{at}: the registry");
+        assert_eq!(snapshot.rows_of_spaces("permguard_spaces"), 0, "{at}");
+        assert_ne!(snapshot.host_id(), old_host, "{at}: a new Host");
+        let (_, shared) = snapshot.backend();
+        assert_eq!(
+            permguard_host::restore::refused_start(shared.restore.as_ref()).expect("reads"),
+            None,
+            "{at}: served"
+        );
+        drop(shared);
+        // A run stopped after its marker keeps its holding of the Host's lease until it expires,
+        // as any run a crash stopped: an instance starts then. The resumed run released it.
+        if resumed {
+            let started = snapshot.start(&[CONTROL, DATA]);
+            for space in started.iter() {
+                assert!(spaces.get(space.plane_id()).is_none(), "{at}: a new space");
+            }
+        }
+    }
+    assert!(crashed >= 5, "only {crashed} operations of the run crashed");
 }
 
 /// SEC-007 on `postgresql-s3` (Restore and clone: a copy never takes over by itself): a plan is

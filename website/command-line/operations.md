@@ -848,7 +848,10 @@ permguard restore run --volume /var/lib/permguard --mode dr --confirm-file resto
 A server started on the volume after the plan, or an offline command that opened its identity, moves it: raise the claim again with `volume claim` and plan again.
 A `dr` restore revokes every key of `authority.tokens`: the Host lost may have issued tokens, or revoked some, after the snapshot, so every access token issued before the restore is refused and clients obtain new ones with their credentials.
 It also retires the Authority Plane's status lists, so no list entry is drawn twice, and leaves the Authority and Control Planes not ready, answering `restore_not_reconciled`, until `restore reconcile` has applied the security mutations past the snapshot.
-A `clone` restore removes the snapshot's spaces from the Host's registry and its volume: the new Host's Planes start in new spaces.
+A `clone` restore removes the snapshot's spaces from the Host's registry and its volume, then resets the Host's identity: the new Host's Planes start in new spaces.
+It spends its plan before it changes anything, and records each step it completes.
+A `clone` stopped by a crash once its plan was spent is completed by `restore run --mode clone` with the same `--confirm-file`, which does only the steps left and is recorded as a resumption.
+Until then the server refuses to start, and every other restore is refused.
 
 On PostgreSQL and S3, `--server-config` names the restored database and bucket, and no `--volume` is given.
 The fence is the Host's lease: `plan` takes it, refused while an instance holds it, and keeps it until the run, for at most the plan's ten minutes.

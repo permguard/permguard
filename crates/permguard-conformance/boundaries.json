@@ -2004,6 +2004,11 @@
     },
     {
       "source": "crates/permguard-host/src/restore.rs",
+      "item": "Spent::decode",
+      "reason": "the Host's own `host/RESTORE-SPENT` view, or its row on postgresql-s3, written by a `clone` restore's run through the storage library under the volume lock or the Host's lease (D-1166)"
+    },
+    {
+      "source": "crates/permguard-host/src/restore.rs",
       "item": "Mode::parse",
       "reason": "a closed set of three names: the marker's own field, and a command-line value clap already restricts to them (WP-7.9)"
     },

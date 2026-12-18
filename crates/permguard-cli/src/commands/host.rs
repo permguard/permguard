@@ -2041,19 +2041,7 @@ fn reset(
                 .map_err(|error| Failure::unavailable(format!("completing the reset: {error}")))?
                 .ok_or_else(|| Failure::internal("the reset under way was completed meanwhile"))?;
                 trace.say("an interrupted reset was completed".to_owned());
-                render(
-                    &ResetReport {
-                        old_host_id: identity::record::uuid_text(&resumed.old_host_id),
-                        host_id: identity::record::uuid_text(&resumed.host_id),
-                        fingerprint: resumed.fingerprint,
-                        witness: resumed.witness,
-                        ended: Vec::new(),
-                        orphaned: Vec::new(),
-                        retired: retired_ids(&rings),
-                    },
-                    globals.output,
-                    trace,
-                )?;
+                render(&resumed_report(resumed, &rings), globals.output, trace)?;
                 std::mem::forget(held);
                 return Ok(());
             }
@@ -2199,6 +2187,24 @@ pub(super) fn emergency(
         )) => Failure::usage(error),
         other => Failure::unavailable(other),
     })
+}
+
+/// What a reset a crash interrupted reports once `resumed` completed it, `rings` retired with
+/// it: the memberships were settled before it began.
+pub(super) fn resumed_report(
+    resumed: permguard_host::identity::reset::Reset,
+    rings: &[std::sync::Arc<permguard_host::keys::ring::Ring>],
+) -> ResetReport {
+    use permguard_host::identity::record::uuid_text;
+    ResetReport {
+        old_host_id: uuid_text(&resumed.old_host_id),
+        host_id: uuid_text(&resumed.host_id),
+        fingerprint: resumed.fingerprint,
+        witness: resumed.witness,
+        ended: Vec::new(),
+        orphaned: Vec::new(),
+        retired: retired_ids(rings),
+    }
 }
 
 /// What a reset `done` reports, `rings` retired with it.

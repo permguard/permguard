@@ -13,15 +13,26 @@
 //! | ---------- | -------------- | -------------------------------------------------------------------------- |
 //! | `dr`       | same `host_id` | the spaces keep their identifiers; the next start mints a new boot id, and every lease is fresh; the Authority and Control Planes await `restore reconcile` |
 //! | `forensic` | no serving     | the server refuses to start, so no space serves; the offline tools read the volume |
-//! | `clone`    | new `host_id`  | an emergency reset: no copied membership, lease, producer run or space starts |
+//! | `clone`    | new `host_id`  | the copied spaces retired, then an emergency reset: no copied membership, lease, producer run or space starts |
 //!
 //! ```text
-//! host/RESTORE   view {1 v: 1, 2 mode, 3 at, 4 generation, 5 previous_boot_id, 6 plan_id,
-//!                      7? awaiting: [{1 plane_id, 2 epoch, 3 number}],
-//!                      8? settled: [{1 plane_id, 2 state, 3 epoch, 4 number, 5 at, 6 by, 7? reason}],
-//!                      9? plans: [{1 plan_id, 2 plane_id, 3 epoch, 4 number, 5 reason, 6 operator,
-//!                                  7 at}]}
+//! host/RESTORE         view {1 v: 1, 2 mode, 3 at, 4 generation, 5 previous_boot_id, 6 plan_id,
+//!                            7? awaiting: [{1 plane_id, 2 epoch, 3 number}],
+//!                            8? settled: [{1 plane_id, 2 state, 3 epoch, 4 number, 5 at, 6 by,
+//!                                          7? reason}],
+//!                            9? plans: [{1 plan_id, 2 plane_id, 3 epoch, 4 number, 5 reason,
+//!                                        6 operator, 7 at}]}
+//! host/RESTORE-SPENT   view {1 v: 1, 2 plan_id, 3 receipt digest, 4 generation, 5 host_id,
+//!                            6 previous_boot_id, 7 step, 8 resumed, 9 at}
 //! ```
+//!
+//! A `clone` run is one approved operation carried to its end (D-1166): its plan is spent before
+//! anything changes, then the copied spaces are retired, then the identity is reset, then the
+//! marker is written. [`Spent`] records the receipt the run spent and the last durable step it
+//! reached, before the plan is consumed and after each step. A run a crash stopped is completed by
+//! `restore run` with the same receipt, which does only the steps after the one recorded, under the
+//! plan's approvals, and records itself as a resumption; until then no server starts on the Host
+//! ([`refused_start`]), and no other plan runs on it.
 //!
 //! The marker is written last, once the transition is done, as an operation of the mutation
 //! transaction ([`record`]), through the Host's [`RestoreStore`]; it stays as the record of the
@@ -84,6 +95,15 @@ pub const AUDIT_RISK_ACCEPTED: &str = "host.restore.risk_accepted";
 pub const AUDIT_RISK_PLANNED: &str = "host.restore.risk_planned";
 /// The record version this build writes and reads.
 const VERSION: i64 = 1;
+/// The receipt a `clone` run spent and the last durable step it reached, in `host/`.
+pub const SPENT: &str = "RESTORE-SPENT";
+/// The operation that records a `clone` run's receipt spent, or a step it reached.
+pub const CLONE: &str = "restore.clone";
+/// Its registered `security` actions: the receipt spent, the run begun; a later step reached; a
+/// run of the same receipt that resumed one a crash stopped.
+pub const AUDIT_SPENT: &str = "host.restore.spent";
+pub const AUDIT_PROGRESSED: &str = "host.restore.progressed";
+pub const AUDIT_RESUMED: &str = "host.restore.resumed";
 
 /// How a snapshot is restored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,6 +218,118 @@ pub struct Awaiting {
     /// The last number of the space's `security_seq` the snapshot holds; `None` when the space
     /// took none before it.
     pub last: Option<SecuritySeq>,
+}
+
+/// The durable steps of a `clone` run once its receipt is spent, in order (D-1166): the copied
+/// spaces retired before the identity is reset, so no state the run can stop in holds the
+/// snapshot's spaces under a new Host identity. The marker, written after the last, ends the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Step {
+    /// The receipt spent: nothing else changed yet.
+    Spent,
+    /// Every copied space retired.
+    SpacesRetired,
+    /// The identity reset: the Host is new.
+    IdentityReset,
+}
+
+impl Step {
+    /// How the record and the reports spell it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Spent => "spent",
+            Self::SpacesRetired => "spaces_retired",
+            Self::IdentityReset => "identity_reset",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        [Self::Spent, Self::SpacesRetired, Self::IdentityReset]
+            .into_iter()
+            .find(|step| step.as_str() == text)
+    }
+}
+
+/// The receipt a `clone` run spent and the last durable step it reached (D-1166): what lets
+/// `restore run` with the same receipt complete a run a crash stopped, and what refuses every
+/// start until it has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spent {
+    /// The plan the run consumes.
+    pub plan_id: [u8; 16],
+    /// The SHA-256 of the receipt presented: only that receipt resumes the run.
+    pub receipt: [u8; 32],
+    /// The generation of the storage fence the run began under.
+    pub generation: u64,
+    /// The Host identity the receipt names, the snapshot's, which the run resets.
+    pub host_id: [u8; 16],
+    /// The boot id the snapshot's last start recorded, which the marker names.
+    pub previous_boot_id: [u8; 16],
+    /// The last durable step reached.
+    pub step: Step,
+    /// How many runs of the same receipt resumed it.
+    pub resumed: u64,
+    /// When the run began, seconds.
+    pub at: u64,
+}
+
+impl Spent {
+    /// The canonical bytes.
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
+        cbor::encode(&Value::Map(vec![
+            (Value::Int(1), Value::Int(VERSION)),
+            (Value::Int(2), Value::Bytes(self.plan_id.to_vec())),
+            (Value::Int(3), Value::Bytes(self.receipt.to_vec())),
+            (
+                Value::Int(4),
+                uint(self.generation, "the fence generation")?,
+            ),
+            (Value::Int(5), Value::Bytes(self.host_id.to_vec())),
+            (Value::Int(6), Value::Bytes(self.previous_boot_id.to_vec())),
+            (Value::Int(7), Value::Text(self.step.as_str().to_owned())),
+            (Value::Int(8), uint(self.resumed, "the resumptions")?),
+            (Value::Int(9), uint(self.at, "the time the run began")?),
+        ]))
+        .map_err(|error| error.to_string())
+    }
+
+    /// Reads the canonical bytes, closed: labels 1 to 9, this version.
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        const WHAT: &str = "a spent restore receipt";
+        let corrupt = |error: crate::identity::record::RecordError| format!("{WHAT}: {error}");
+        let mut map = crate::identity::record::Labelled::read(bytes, WHAT).map_err(corrupt)?;
+        let version = map.uint(1).map_err(corrupt)?;
+        if version != VERSION as u64 {
+            return Err(format!(
+                "{WHAT} of version {version}, which this build does not read"
+            ));
+        }
+        let plan_id = map.id(2).map_err(corrupt)?;
+        let receipt = map.fixed::<32>(3).map_err(corrupt)?;
+        let generation = map.uint(4).map_err(corrupt)?;
+        let host_id = map.id(5).map_err(corrupt)?;
+        let previous_boot_id = map.id(6).map_err(corrupt)?;
+        let step = map.text(7).map_err(corrupt)?;
+        let resumed = map.uint(8).map_err(corrupt)?;
+        let at = map.uint(9).map_err(corrupt)?;
+        map.finish().map_err(corrupt)?;
+        Ok(Self {
+            plan_id,
+            receipt,
+            generation,
+            host_id,
+            previous_boot_id,
+            step: Step::parse(&step).ok_or_else(|| format!("{WHAT}: `{step}` is no step"))?,
+            resumed,
+            at,
+        })
+    }
+
+    /// The SHA-256 of `receipt`, as the record keeps it.
+    pub fn digest(receipt: &[u8]) -> [u8; 32] {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(receipt).into()
+    }
 }
 
 fn uint(value: u64, what: &str) -> Result<Value, String> {
@@ -577,16 +709,21 @@ fn awaiting_of(value: Value) -> Result<Awaiting, String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Restored(pub u64);
 
-/// Where the Host keeps its restore marker: the volume's `host/RESTORE` here, and `postgresql-s3`'s
-/// with the Host's shared state.
+/// Where the Host keeps its restore marker and the receipt a `clone` run spent: the volume's
+/// `host/RESTORE` and `host/RESTORE-SPENT` here, and `postgresql-s3`'s with the Host's shared
+/// state.
 pub trait RestoreStore: Send + Sync {
     /// The marker, or `None` when the Host was never restored.
     fn load(&self) -> Result<Option<Marker>, String>;
     /// Replaces the marker, durably, before the call returns.
     fn store(&self, marker: &Marker) -> Result<(), String>;
+    /// The receipt the last `clone` run spent, or `None` when no such run ever began.
+    fn spent(&self) -> Result<Option<Spent>, String>;
+    /// Replaces it, durably, before the call returns.
+    fn keep_spent(&self, spent: &Spent) -> Result<(), String>;
 }
 
-/// The restore marker of a Host on a volume: `host/RESTORE`.
+/// The restore marker of a Host on a volume: `host/RESTORE`, and `host/RESTORE-SPENT`.
 pub struct VolumeRestore<'a>(pub &'a Volume);
 
 impl RestoreStore for VolumeRestore<'_> {
@@ -599,6 +736,101 @@ impl RestoreStore for VolumeRestore<'_> {
         write::replace_view(self.0.host(), MARKER, format::VIEW, &body)
             .map_err(|error| format!("writing host/{MARKER}: {error}"))
     }
+
+    fn spent(&self) -> Result<Option<Spent>, String> {
+        write::read_view(self.0.host(), SPENT, format::VIEW)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| bytes.map(|bytes| Spent::decode(&bytes)).transpose())
+            .map_err(|error| format!("reading host/{SPENT}: {error}"))
+    }
+
+    fn keep_spent(&self, spent: &Spent) -> Result<(), String> {
+        let body = spent.encode()?;
+        write::replace_view(self.0.host(), SPENT, format::VIEW, &body)
+            .map_err(|error| format!("writing host/{SPENT}: {error}"))
+    }
+}
+
+/// The `clone` run `store` holds under way, if any: its receipt spent, and no marker written since
+/// it began (a marker of its fence generation or a later one ends it).
+pub fn under_way(store: &dyn RestoreStore) -> Result<Option<Spent>, String> {
+    let Some(spent) = store.spent()? else {
+        return Ok(None);
+    };
+    let ended = store
+        .load()?
+        .is_some_and(|marker| marker.generation >= spent.generation);
+    Ok((!ended).then_some(spent))
+}
+
+/// Why a server must not start on the Host `store` keeps, if a restore says so: a `forensic` one is
+/// never served, and one a `clone` run left under way is not served until `restore run` with the
+/// same receipt completes it (D-1166).
+pub fn refused_start(store: &dyn RestoreStore) -> Result<Option<String>, String> {
+    if store
+        .load()?
+        .is_some_and(|marker| marker.mode == Mode::Forensic)
+    {
+        return Ok(Some(
+            "the Host was restored for forensics: it is never served; read it with the offline \
+             tools"
+                .to_owned(),
+        ));
+    }
+    Ok(under_way(store)?.map(|spent| {
+        format!(
+            "a `clone` restore of this Host stopped after it spent its plan {}, at the step `{}`: \
+             nothing starts on it until `restore run --mode clone` with the same receipt \
+             completes it",
+            crate::identity::record::uuid_text(&spent.plan_id),
+            spent.step.as_str()
+        )
+    }))
+}
+
+/// The target of the operation that records `spent`.
+fn clone_target(spent: &Spent) -> String {
+    format!(
+        "clone:{}:{}:{}",
+        crate::identity::record::uuid_text(&spent.plan_id),
+        spent.step.as_str(),
+        spent.resumed
+    )
+}
+
+/// Records `spent` in `store` as an operation of the mutation transaction, audited `action`:
+/// [`AUDIT_SPENT`] when the run begins, [`AUDIT_PROGRESSED`] at each step it reaches,
+/// [`AUDIT_RESUMED`] when a run of the same receipt resumes it.
+pub fn progress(
+    mutations: &dyn Engine,
+    store: &dyn RestoreStore,
+    spent: &Spent,
+    action: &'static str,
+    initiator: Initiator,
+) -> Result<(), MutationError<StorageError>> {
+    let target = Some(clone_target(spent));
+    mutations
+        .run(
+            Begin {
+                domain: DOMAIN,
+                operation: CLONE,
+                action,
+                initiator,
+                request: None,
+                target: target.clone(),
+            },
+            |_applying: &Applying<'_>| {
+                store
+                    .keep_spent(spent)
+                    .map_err(|error| Failure::Indeterminate(StorageError::Corruption(error)))?;
+                Ok(Applied {
+                    revision: spent.generation,
+                    target: target.clone(),
+                    value: (),
+                })
+            },
+        )
+        .map(|_| ())
 }
 
 /// The anchor every side of the Host's memberships opens with (BUG-0199; D-652): that of the
@@ -683,6 +915,38 @@ impl Domain for Restores<'_> {
         _operation_id: &OperationId,
         target: Option<&str>,
     ) -> Result<Option<Observed>, String> {
+        // A `clone` run's record shows applied once the store holds it, or a later one of the
+        // same run.
+        if let Some(spent) = self.0.spent()?
+            && let Some(asked) = target.and_then(|target| target.strip_prefix("clone:"))
+        {
+            let held = clone_target(&spent);
+            let reached = |target: &str| {
+                let mut parts = target.split(':');
+                let (plan, step, resumed) = (parts.next(), parts.next(), parts.next());
+                Some((
+                    plan?.to_owned(),
+                    Step::parse(step?)?,
+                    resumed?.parse::<u64>().ok()?,
+                ))
+            };
+            return Ok(
+                match (
+                    reached(asked),
+                    held.strip_prefix("clone:").and_then(reached),
+                ) {
+                    (Some((plan, step, resumed)), Some((held_plan, held_step, held_resumed)))
+                        if plan == held_plan && (step, resumed) <= (held_step, held_resumed) =>
+                    {
+                        Some(Observed {
+                            revision: spent.generation,
+                            target: target.map(ToOwned::to_owned),
+                        })
+                    }
+                    _ => None,
+                },
+            );
+        }
         // A marker that does not read is not a restore that never ran: it stops the recovery,
         // as it refuses every restore and every start that reads it.
         let Some(marker) = self.0.load()? else {
@@ -922,16 +1186,10 @@ pub fn fence(volume: &Volume) -> Result<Boot, String> {
     Ok(boot)
 }
 
-/// Why a server must not start on `volume`, if a restore said so: a `forensic` volume is never
-/// served.
+/// Why a server must not start on `volume`, if a restore said so ([`refused_start`]): a `forensic`
+/// volume is never served, and one a `clone` run left under way waits for its completion.
 pub fn serving_refused(volume: &Volume) -> Result<Option<String>, StorageError> {
-    Ok(marked(volume)?
-        .filter(|marker| marker.mode == Mode::Forensic)
-        .map(|_| {
-            "the volume was restored for forensics: it is never served; read it with the \
-             offline tools"
-                .to_owned()
-        }))
+    refused_start(&VolumeRestore(volume)).map_err(StorageError::Corruption)
 }
 
 #[cfg(test)]
@@ -1094,6 +1352,105 @@ mod tests {
             .store(&marker(Mode::Forensic))
             .expect("marked");
         assert!(serving_refused(&volume).expect("reads").is_some());
+    }
+
+    fn spent(step: Step) -> Spent {
+        Spent {
+            plan_id: [8; 16],
+            receipt: [5; 32],
+            generation: 3,
+            host_id: [6; 16],
+            previous_boot_id: [7; 16],
+            step,
+            resumed: 0,
+            at: 1_800_000_000,
+        }
+    }
+
+    /// D-1166: a `clone` run's spent receipt round trips, closed; it is under way, refusing every
+    /// start and naming the run that completes it, until a marker of its fence generation or a
+    /// later one is written; a `forensic` marker refuses every start as before.
+    #[test]
+    fn a_spent_clone_receipt_refuses_every_start_until_its_marker() {
+        for step in [Step::Spent, Step::SpacesRetired, Step::IdentityReset] {
+            let held = spent(step);
+            assert_eq!(Spent::decode(&held.encode().expect("encodes")), Ok(held));
+        }
+        let mut bytes = spent(Step::Spent).encode().expect("encodes");
+        bytes.push(0);
+        assert!(Spent::decode(&bytes).is_err(), "trailing bytes");
+
+        let root = scratch("spent");
+        let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+        let store = VolumeRestore(&volume);
+        assert_eq!(under_way(&store).expect("reads"), None);
+        store.keep_spent(&spent(Step::SpacesRetired)).expect("kept");
+        assert_eq!(
+            under_way(&store).expect("reads"),
+            Some(spent(Step::SpacesRetired))
+        );
+        let refused = serving_refused(&volume).expect("reads").expect("refused");
+        assert!(refused.contains("`restore run --mode clone`"), "{refused}");
+        // A marker from before the run, under a lower fence, does not end it.
+        let mut older = marker(Mode::Dr);
+        older.generation = 2;
+        store.store(&older).expect("marked");
+        assert!(serving_refused(&volume).expect("reads").is_some());
+        store.store(&marker(Mode::Clone)).expect("marked");
+        assert_eq!(under_way(&store).expect("reads"), None);
+        assert_eq!(serving_refused(&volume).expect("reads"), None);
+        let mut later = marker(Mode::Forensic);
+        later.generation = 4;
+        store.store(&later).expect("marked");
+        assert!(
+            serving_refused(&volume)
+                .expect("reads")
+                .is_some_and(|refused| refused.contains("forensics"))
+        );
+    }
+
+    /// D-1166: each record of a `clone` run is an operation of the mutation transaction, and the
+    /// domain shows one applied once the store holds it, or a later record of the same run.
+    #[test]
+    fn a_clone_runs_records_are_shown_by_the_step_they_reached() {
+        let root = scratch("progress");
+        let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
+        let mutations = Mutations::open_offline(&volume, "test").expect("the journal");
+        let store = VolumeRestore(&volume);
+        let restores = Restores(&store);
+        let id = OperationId::from_bytes([1; 16]);
+        let shown = |held: &Spent| {
+            restores
+                .observe(&id, Some(&clone_target(held)))
+                .expect("the domain answers")
+                .is_some()
+        };
+        assert!(!shown(&spent(Step::Spent)));
+        progress(
+            &mutations,
+            &store,
+            &spent(Step::SpacesRetired),
+            AUDIT_PROGRESSED,
+            Initiator::System("cli".to_owned()),
+        )
+        .expect("recorded");
+        assert!(shown(&spent(Step::Spent)), "an earlier step of the run");
+        assert!(shown(&spent(Step::SpacesRetired)));
+        assert!(!shown(&spent(Step::IdentityReset)), "a later one");
+        assert!(
+            !shown(&Spent {
+                resumed: 1,
+                ..spent(Step::SpacesRetired)
+            }),
+            "a resumption not recorded"
+        );
+        assert!(
+            !shown(&Spent {
+                plan_id: [9; 16],
+                ..spent(Step::Spent)
+            }),
+            "another run"
+        );
     }
 
     /// WP-7.9: a run's marker is written through the mutation transaction, and the domain shows a

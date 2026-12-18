@@ -1047,7 +1047,8 @@ impl Composition {
         permguard_host::storage::qualify::Standing,
         permguard_host::storage::quota::Quota,
     )> {
-        // A volume restored for forensics is never served; another restore is logged (WP-7.9).
+        // A volume restored for forensics is never served, nor one a `clone` run left under way
+        // (D-1166); another restore is logged (WP-7.9).
         if let Some(reason) = permguard_host::restore::serving_refused(volume)
             .with_context(|| format!("reading the restore of {}", config.working_dir().display()))?
         {
@@ -2020,21 +2021,22 @@ impl Composition {
                         config.storage_backend().as_str()
                     )
                 })?;
-                // A shared backend restored for forensics is never served, as a volume is not
-                // (`req1-iam-community.md` Restore and clone).
+                // A shared backend restored for forensics is never served, nor one a `clone`
+                // run left under way, as a volume is not (`req1-iam-community.md` Restore and
+                // clone; D-1166).
+                if let Some(reason) =
+                    permguard_host::restore::refused_start(shared.restore.as_ref())
+                        .map_err(anyhow::Error::msg)
+                        .context("reading the restore of the shared backend")?
+                {
+                    bail!("the `{}` backend: {reason}", shared.backend);
+                }
                 let marker = shared
                     .restore
                     .load()
                     .map_err(anyhow::Error::msg)
                     .context("reading the restore of the shared backend")?;
                 if let Some(marker) = &marker {
-                    if marker.mode == permguard_host::restore::Mode::Forensic {
-                        bail!(
-                            "the `{}` backend was restored for forensics: it is never served; read \
-                             it with the offline tools",
-                            shared.backend
-                        );
-                    }
                     tracing::info!(
                         event.name = "volume.restored",
                         mode = marker.mode.as_str(),

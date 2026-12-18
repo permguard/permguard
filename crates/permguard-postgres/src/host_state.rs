@@ -10,6 +10,7 @@
 //! | `host/spaces.cbor`    | [`SharedSpaces`]: `permguard_spaces`, a row a space                |
 //! | `host/platform.cbor`  | [`SharedPlatform`]: `permguard_platform`, the document, one row   |
 //! | `host/RESTORE`        | [`SharedRestore`]: `permguard_restore`, the marker, one row       |
+//! | `host/RESTORE-SPENT`  | [`SharedRestore`]: `permguard_restore_spent`, a `clone` run's spent receipt, one row |
 //! | `host/shipped.cbor`   | [`SharedShipped`]: `permguard_shipped`, what the Audit Plane acknowledged, one row |
 //! | `host/registered`     | [`crate::registrations::SharedRegistered`]: `permguard_registered`, one row |
 //! | the volume's `LOCK`   | the lease [`HOST_LEASE`], checked in the transaction of each write |
@@ -30,7 +31,7 @@ use std::collections::BTreeMap;
 use permguard_core::identifier::{Identifier, Tenant};
 use permguard_core::platform::PlatformRecord;
 use permguard_core::security::SecuritySeq;
-use permguard_host::restore::{Marker, RestoreStore};
+use permguard_host::restore::{Marker, RestoreStore, Spent};
 use permguard_host::spaces::{Lease as Held, PlaneId, Space, SpaceStore, Spaces};
 
 use crate::database::{ATTEMPTS, Database, DbError, Failure, pause};
@@ -367,14 +368,44 @@ impl RestoreStore for SharedRestore {
 
     fn store(&self, marker: &Marker) -> Result<(), String> {
         let body = marker.encode()?;
-        let write = |unit: &crate::Unit| {
-            unit.execute(
-                "INSERT INTO permguard_restore (marker) VALUES ($1)
-                 ON CONFLICT (only_one) DO UPDATE SET marker = EXCLUDED.marker",
-                &[&body],
-            )
-            .map(|_| ())
-        };
+        self.write(
+            "INSERT INTO permguard_restore (marker) VALUES ($1)
+             ON CONFLICT (only_one) DO UPDATE SET marker = EXCLUDED.marker",
+            &body,
+        )
+    }
+
+    fn spent(&self) -> Result<Option<Spent>, String> {
+        let spent: Option<Vec<u8>> = self
+            .database
+            .write(|unit| {
+                Ok(unit
+                    .query_opt("SELECT spent FROM permguard_restore_spent", &[])?
+                    .map(|row| row.get(0)))
+            })
+            .map_err(said)?;
+        spent
+            .map(|spent| {
+                Spent::decode(&spent).map_err(|error| format!("the spent restore receipt: {error}"))
+            })
+            .transpose()
+    }
+
+    fn keep_spent(&self, spent: &Spent) -> Result<(), String> {
+        let body = spent.encode()?;
+        self.write(
+            "INSERT INTO permguard_restore_spent (spent) VALUES ($1)
+             ON CONFLICT (only_one) DO UPDATE SET spent = EXCLUDED.spent",
+            &body,
+        )
+    }
+}
+
+impl SharedRestore {
+    /// Runs the one-row upsert `statement` of `body` under the Host's lease, as its writer holds
+    /// it.
+    fn write(&self, statement: &str, body: &[u8]) -> Result<(), String> {
+        let write = |unit: &crate::Unit| unit.execute(statement, &[&body]).map(|_| ());
         match &self.writer {
             Writer::Takes(holder) => under_lease(&self.database, holder, write),
             Writer::Holds(held) => under(&self.database, held, write),
