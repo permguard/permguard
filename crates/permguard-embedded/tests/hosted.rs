@@ -6,13 +6,14 @@
 //! runs as its one Plane with no listener, the repository's example is decided as its cases say,
 //! and the application's own signal ends it in order.
 //!
-//! | What the application does         | What it proves                                           |
-//! | --------------------------------- | -------------------------------------------------------- |
-//! | builds, reads the file, serves    | the Host composed for it: identity, rings, authorization |
-//! | awaits the handle, decides        | the pipeline both transports use, with no transport      |
-//! | asks without the public grant     | the Host's authorization decides, default deny           |
-//! | resolves its shutdown future      | drained and stopped in order, the volume released        |
-//! | composes the shared Planes, its file names neither | both dormant: no space, no facade        |
+//! | What the application does         | What it proves                                                     |
+//! | --------------------------------- | ------------------------------------------------------------------ |
+//! | builds, reads the file, serves    | the Host composed for it: identity, rings, authorization           |
+//! | awaits the handle, decides        | the pipeline both transports use, with no transport                |
+//! | asks without the public grant     | the Host's authorization decides, default deny                     |
+//! | resolves its shutdown future      | drained and stopped in order, the volume released                  |
+//! | composes the shared Planes        | its file names neither: dormant, no space, no facade               |
+//! | the same, without `shared-planes` | its file names both: each runs here, in a space of its own (D-889) |
 //!
 //! A binary of its own: the evaluation path is composed once per process.
 
@@ -33,6 +34,22 @@ const LEDGER_ID: &str = "01a1a166-5747-7d8c-a96a-6e17f5281a37";
 const CLOSED_LEDGER_ID: &str = "01a1a166-5747-7d8c-a96a-6e17f5281a38";
 /// The Data Plane the configuration runs, attested as.
 const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/local";
+/// The partition's Audit and Inventory Plane, as the platform record names them.
+const SHARED_PLANES: [(&str, &str); 2] = [
+    (
+        "auditPlane",
+        "permguard://localhost/global/local/audit-plane",
+    ),
+    (
+        "inventoryPlane",
+        "permguard://localhost/global/local/inventory-plane",
+    ),
+];
+/// Whether this build reaches an Audit or Inventory Plane in another process. Without it the
+/// Host refuses a platform record that names one it does not run (D-889), so the file names both
+/// and they run here, as a purely local embedded Host keeps them; with it, the file names neither
+/// and both stay dormant.
+const REACHES_SHARED_PLANES: bool = cfg!(feature = "shared-planes");
 
 /// A configuration file and the volume it names, each the test's own: the server's contract,
 /// with no listener asked for and one public grant, the evaluations of one ledger.
@@ -42,6 +59,22 @@ fn fixture() -> (PathBuf, PathBuf) {
     std::fs::create_dir_all(&dir).expect("the fixture directory");
     let volume = dir.join("volume");
     let file = dir.join("config.yml");
+    let mut shared = String::new();
+    if !REACHES_SHARED_PLANES {
+        for (section, identifier) in SHARED_PLANES {
+            let (cert, key) = (
+                dir.join(format!("{section}.pem")),
+                dir.join(format!("{section}.key")),
+            );
+            permguard_host::attestation::testing::write_attestation(&cert, &key, identifier)
+                .expect("a shared Plane's attestation");
+            shared.push_str(&format!(
+                "{section}:\n  attestation:\n    cert: {}\n    key: {}\n",
+                cert.to_str().expect("a UTF-8 path"),
+                key.to_str().expect("a UTF-8 path"),
+            ));
+        }
+    }
     std::fs::write(
         &file,
         format!(
@@ -51,7 +84,7 @@ fn fixture() -> (PathBuf, PathBuf) {
              attestation:\n  cert: {}\n  key: {}\n\
              platform:\n  url: https://localhost:1\n  \
              identifier: permguard://localhost/global/local/platform-plane\n  anchor: {}\n\
-             dataPlane:\n  attestation:\n    cert: {}\n    key: {}\n",
+             dataPlane:\n  attestation:\n    cert: {}\n    key: {}\n{shared}",
             volume.to_str().expect("a UTF-8 path"),
             dir.join("host.pem").to_str().expect("a UTF-8 path"),
             dir.join("host.key").to_str().expect("a UTF-8 path"),
@@ -99,8 +132,8 @@ async fn test_an_application_embeds_the_data_plane_over_a_host_composed_for_it()
                 .map_err(anyhow::Error::msg)
         })
     });
-    // The partition's Audit and Inventory Planes, composed as the all-in-one composes them: the
-    // file names neither's attestation, so both stay dormant.
+    // The partition's Audit and Inventory Planes, composed as the all-in-one composes them:
+    // dormant when the file names neither's attestation, running here when it names both.
     let (embedded, audit) = embedded.with_audit_plane();
     let (embedded, inventory) = embedded.with_inventory_plane();
     let config = embedded.config(&file).expect("the server's configuration");
@@ -122,13 +155,15 @@ async fn test_an_application_embeds_the_data_plane_over_a_host_composed_for_it()
         // Nothing started when the Host ended first: its own result, below, says why.
         let handle = started.handle().await?;
         assert!(handle.health().is_ready(), "ready once its services run");
-        assert!(
-            audit.plane().await.is_none(),
-            "a dormant Audit Plane composes nothing"
+        assert_eq!(
+            audit.plane().await.is_some(),
+            !REACHES_SHARED_PLANES,
+            "a dormant Audit Plane composes nothing, a named one its facade"
         );
-        assert!(
-            inventory.plane().await.is_none(),
-            "a dormant Inventory Plane composes nothing"
+        assert_eq!(
+            inventory.plane().await.is_some(),
+            !REACHES_SHARED_PLANES,
+            "a dormant Inventory Plane composes nothing, a named one its facade"
         );
 
         let mut decided = 0;
@@ -178,15 +213,17 @@ async fn test_an_application_embeds_the_data_plane_over_a_host_composed_for_it()
     let handle = handle.expect("the Plane started on the Host composed for it");
     assert!(!handle.health().is_ready(), "a stopped Host takes no work");
 
-    // Dormant, neither shared Plane was given a space.
+    // Dormant, neither shared Plane was given a space; named, each has its own.
     for kind in [
         permguard_core::identifier::Kind::AuditPlane,
         permguard_core::identifier::Kind::InventoryPlane,
     ] {
         assert_eq!(
-            permguard_host::spaces::space_at(&volume, kind).expect("the registry reads"),
-            None,
-            "a space for a dormant {kind:?}"
+            permguard_host::spaces::space_at(&volume, kind)
+                .expect("the registry reads")
+                .is_some(),
+            !REACHES_SHARED_PLANES,
+            "{kind:?}: a space only when the file names its attestation"
         );
     }
 
