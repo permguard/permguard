@@ -34,6 +34,9 @@ The documentation's [release notes](https://docs.permguard.com/release-notes) sa
   A command whose name or alias the CLI already answers to is refused, exit `70`, whatever the command line; `shell::run` is unchanged.
   `Extensions::title` names the program in the banner of every help and of `version`, on the line where the CLI says what it is; a title that is empty or not one line is refused, exit `70`.
   A handler is given the command's `Invocation`: its matches, the `-o` format and `emit`, which writes a `Report` as the CLI's own commands write theirs, so an added command answers in the terminal, JSON and YAML alike; `shell::{OutputFormat, Report, printable}` and `style` are public for it.
+- **A Plane can verify the tokens it issued itself.**
+  `PlaneModule::own_token_paths` names the paths where a caller's token is the Plane's own to verify, a security token service's API, not the Authority Plane's: the boundary hands `Authorization` and `DPoP` to the route unread, the actor anonymous to it, and the route verifies them and refuses what it cannot verify.
+  Every other path is judged as before, and a token in the clear is refused on those paths too.
 
 ### Removed
 

@@ -77,6 +77,9 @@ pub struct Listener<'a> {
     /// Paths whose `Authorization: Basic` is the route's own client credential (an OAuth token
     /// endpoint), passed to it unread by the boundary.
     client_authentication: Vec<String>,
+    /// Paths where the token a caller presents is the route's own to verify, an STS's API,
+    /// passed to it unread by the boundary.
+    own_tokens: Vec<String>,
     /// Paths answered to anybody on a listener that admits a connection without a certificate
     /// only for a token, beside the probes and the discovery documents.
     readable_by_anyone: Vec<String>,
@@ -139,6 +142,16 @@ impl<'a> Listener<'a> {
     /// endpoint's `client_secret_basic`: the boundary passes it unread there and only there.
     pub fn client_authentication(mut self, paths: impl IntoIterator<Item = String>) -> Self {
         self.client_authentication = paths.into_iter().collect();
+
+        self
+    }
+
+    /// Paths where the token a caller presents is one the route issued or trusts itself, not the
+    /// Authority Plane's: the boundary passes `Authorization` and `DPoP` unread there, and the
+    /// route verifies them. A path, or a prefix ending in `/`; a token in the clear is refused
+    /// there as anywhere.
+    pub fn own_tokens(mut self, paths: impl IntoIterator<Item = String>) -> Self {
+        self.own_tokens = paths.into_iter().collect();
 
         self
     }
@@ -238,6 +251,7 @@ impl<'a> Listener<'a> {
             authenticator,
             streaming,
             client_authentication,
+            own_tokens,
             readable_by_anyone,
             upstream_tls,
             trusted_proxies,
@@ -362,6 +376,7 @@ impl<'a> Listener<'a> {
             let layer = crate::actor::ActorLayer::new(authenticator)
                 .refusing_clear_bearer(clear_bearer_refused)
                 .client_authentication(client_authentication)
+                .own_tokens(own_tokens)
                 .serving(audiences)
                 .public_url(Some(public_url));
             // The probes and the discovery documents answer nobody in particular.
@@ -573,6 +588,7 @@ impl Surface {
             authenticator: None,
             streaming: Vec::new(),
             client_authentication: Vec::new(),
+            own_tokens: Vec::new(),
             readable_by_anyone: Vec::new(),
             upstream_tls: false,
             trusted_proxies: permguard_core::proxies::TrustedProxies::default(),

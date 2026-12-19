@@ -40,6 +40,7 @@ pub struct ActorLayer {
     authenticator: Arc<dyn Authenticator>,
     clear_bearer_refused: bool,
     client_authentication: Arc<[String]>,
+    own_tokens: Arc<[String]>,
     anonymous_refused: Option<Arc<[String]>>,
     serving: Arc<[Identifier]>,
     public_url: Option<Arc<str>>,
@@ -52,6 +53,7 @@ impl ActorLayer {
             authenticator,
             clear_bearer_refused: false,
             client_authentication: Arc::from(Vec::new()),
+            own_tokens: Arc::from(Vec::new()),
             anonymous_refused: None,
             serving: Arc::from(Vec::new()),
             public_url: None,
@@ -93,6 +95,17 @@ impl ActorLayer {
         self
     }
 
+    /// Paths where the token a caller presents is one the route issued or trusts itself, not the
+    /// Authority Plane's, a security token service's own API: there `Authorization` and the
+    /// `DPoP` proof pass unread, the actor is anonymous to this boundary, and the route verifies
+    /// the token and its proof, refusing what it cannot verify. A path, or a prefix ending in
+    /// `/`. A token still never travels in the clear: [`ActorLayer::refusing_clear_bearer`]
+    /// refuses it there as on every other path.
+    pub fn own_tokens(mut self, paths: impl IntoIterator<Item = String>) -> Self {
+        self.own_tokens = paths.into_iter().collect::<Vec<_>>().into();
+        self
+    }
+
     /// Refuses every bearer token, unread: the listener is in the clear, neither on a loopback
     /// address nor behind a declared TLS terminator, where a token would cross the network as
     /// plainly as a password (WP-8.1).
@@ -111,6 +124,7 @@ impl<S> tower_layer::Layer<S> for ActorLayer {
             authenticator: Arc::clone(&self.authenticator),
             clear_bearer_refused: self.clear_bearer_refused,
             client_authentication: Arc::clone(&self.client_authentication),
+            own_tokens: Arc::clone(&self.own_tokens),
             anonymous_refused: self.anonymous_refused.clone(),
             serving: Arc::clone(&self.serving),
             public_url: self.public_url.clone(),
@@ -125,6 +139,7 @@ pub struct Actored<S> {
     authenticator: Arc<dyn Authenticator>,
     clear_bearer_refused: bool,
     client_authentication: Arc<[String]>,
+    own_tokens: Arc<[String]>,
     anonymous_refused: Option<Arc<[String]>>,
     serving: Arc<[Identifier]>,
     public_url: Option<Arc<str>>,
@@ -163,22 +178,27 @@ where
             .client_authentication
             .iter()
             .any(|path| path == request.uri().path());
-        let (scheme, bearer) =
-            match token_of(&request, client_authenticates, self.clear_bearer_refused) {
-                Ok(Some((scheme, token))) => (scheme, Some(token)),
-                Ok(None) => (TokenScheme::Bearer, None),
-                Err((denial, challenged)) => {
-                    let body = request.into_body();
-                    return Box::pin(async move {
-                        let refusal = if challenged {
-                            token_refused(denial, grpc, TokenScheme::Bearer)
-                        } else {
-                            crate::gate::refused(denial, grpc)
-                        };
-                        Ok(crate::gate::answered(body, refusal, grpc).await)
-                    });
-                }
-            };
+        let own_token = names(&self.own_tokens, request.uri().path());
+        let (scheme, bearer) = match token_of(
+            &request,
+            client_authenticates,
+            own_token,
+            self.clear_bearer_refused,
+        ) {
+            Ok(Some((scheme, token))) => (scheme, Some(token)),
+            Ok(None) => (TokenScheme::Bearer, None),
+            Err((denial, challenged)) => {
+                let body = request.into_body();
+                return Box::pin(async move {
+                    let refusal = if challenged {
+                        token_refused(denial, grpc, TokenScheme::Bearer)
+                    } else {
+                        crate::gate::refused(denial, grpc)
+                    };
+                    Ok(crate::gate::answered(body, refusal, grpc).await)
+                });
+            }
+        };
         // The proof that goes with a token, read only beside one: on the token endpoint's own
         // paths a proof travels without a token and is the route's to read.
         let proof = match bearer.as_ref().map(|_| proof_of(&request)).transpose() {
@@ -227,13 +247,11 @@ where
         match self.authenticator.authenticate(&presenting.presented()) {
             Ok(Actor::Anonymous)
                 if !client_authenticates
-                    && self.anonymous_refused.as_ref().is_some_and(|open| {
-                        let path = request.uri().path();
-                        !open.iter().any(|exempt| {
-                            path == exempt
-                                || (exempt.ends_with('/') && path.starts_with(exempt.as_str()))
-                        })
-                    }) =>
+                    && !own_token
+                    && self
+                        .anonymous_refused
+                        .as_ref()
+                        .is_some_and(|open| !names(open, request.uri().path())) =>
             {
                 let body = request.into_body();
                 Box::pin(async move {
@@ -396,14 +414,37 @@ impl Presenting {
 /// on a path where a client proves itself with `Basic`, the token endpoint's, the header passes
 /// unread to the route. Nothing secret crosses a listener in the clear: a token or a client
 /// secret on one is refused before it is read.
+/// Whether `paths` names `path`: the path itself, or a prefix of it ending in `/`.
+fn names(paths: &[String], path: &str) -> bool {
+    paths
+        .iter()
+        .any(|named| path == named || (named.ends_with('/') && path.starts_with(named.as_str())))
+}
+
+/// The token a request presents to this boundary: none on a path whose route reads its own,
+/// `Basic` on a client-authenticating path or any scheme on a path of its own tokens, though a
+/// credential in the clear is refused on those as anywhere.
 fn token_of(
     request: &Request<Body>,
     client_authenticates: bool,
+    own_token: bool,
     clear_bearer_refused: bool,
 ) -> Result<Option<(TokenScheme, String)>, (permguard_core::AccessDenial, bool)> {
     let Some(value) = request.headers().get(http::header::AUTHORIZATION) else {
         return Ok(None);
     };
+    if own_token {
+        if clear_bearer_refused {
+            return Err((
+                permguard_core::AccessDenial::unauthenticated(
+                    "an access token travels only over TLS: this listener is in the clear, not \
+                     on a loopback address and behind no declared TLS terminator",
+                ),
+                true,
+            ));
+        }
+        return Ok(None);
+    }
     let scheme_and_rest = value.to_str().ok().and_then(|value| value.split_once(' '));
     if client_authenticates
         && scheme_and_rest.is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("basic"))
@@ -655,6 +696,87 @@ mod tests {
         let (status, body) = ask(None, Some("bad")).await;
         assert_eq!(status, http::StatusCode::UNAUTHORIZED);
         assert!(body.contains("unauthenticated"), "{body}");
+    }
+
+    /// A security token service's API verifies the tokens it issued: on the paths of its own
+    /// tokens `Authorization` and `DPoP` reach the route unread and the actor is anonymous to the
+    /// boundary, even where anonymous callers are refused; on every other path the same token is
+    /// judged as before, and in the clear it is refused on both.
+    #[tokio::test]
+    async fn a_routes_own_token_reaches_it_unread_and_only_on_its_paths() {
+        let seen = |ActorOf(actor): ActorOf, headers: http::HeaderMap| async move {
+            let header = |name: &str| {
+                headers
+                    .get(name)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("-")
+                    .to_owned()
+            };
+            format!(
+                "{}|{}|{}",
+                actor.label(),
+                header("authorization"),
+                header("dpop")
+            )
+        };
+        let router = |clear: bool| {
+            Router::new()
+                .route("/sts/v1/whoami", get(seen))
+                .route("/v1/zones", get(seen))
+                .layer(
+                    ActorLayer::new(Arc::new(Rules))
+                        .own_tokens(["/sts/v1/".to_owned()])
+                        .refusing_anonymous(["/readyz".to_owned()])
+                        .refusing_clear_bearer(clear),
+                )
+        };
+        let ask = |path: &str, clear: bool, dpop: bool| {
+            let mut request = Request::get(path).header(
+                http::header::AUTHORIZATION,
+                if dpop {
+                    "DPoP its-own"
+                } else {
+                    "Bearer its-own"
+                },
+            );
+            if dpop {
+                request = request.header("dpop", "a.proof.of-its-own");
+            }
+            let request = request.body(Body::empty()).expect("a request");
+            async move {
+                let answered = router(clear).oneshot(request).await.expect("answered");
+                let status = answered.status();
+                let body = axum::body::to_bytes(answered.into_body(), usize::MAX)
+                    .await
+                    .expect("a body");
+                (status, String::from_utf8_lossy(&body).into_owned())
+            }
+        };
+
+        assert_eq!(
+            ask("/sts/v1/whoami", false, true).await,
+            (
+                http::StatusCode::OK,
+                "anonymous|DPoP its-own|a.proof.of-its-own".to_owned()
+            )
+        );
+        assert_eq!(
+            ask("/sts/v1/whoami", false, false).await,
+            (
+                http::StatusCode::OK,
+                "anonymous|Bearer its-own|-".to_owned()
+            )
+        );
+        for dpop in [false, true] {
+            let (status, body) = ask("/v1/zones", false, dpop).await;
+            assert_ne!(status, http::StatusCode::OK, "judged elsewhere: {body}");
+            assert!(!body.contains("its-own"), "{body}");
+        }
+        for path in ["/sts/v1/whoami", "/v1/zones"] {
+            let (status, body) = ask(path, true, true).await;
+            assert_eq!(status, http::StatusCode::UNAUTHORIZED, "{path}: {body}");
+            assert!(body.contains("only over TLS"), "{path}: {body}");
+        }
     }
 
     /// BUG-0263: on a listener that admits a connection without a certificate for a token to

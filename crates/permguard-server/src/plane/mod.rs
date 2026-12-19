@@ -175,6 +175,15 @@ pub trait PlaneModule: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// The paths where the token a caller presents is this plane's own to verify, not the
+    /// Authority Plane's: a security token service's API, answering the tokens it issued. The
+    /// boundary hands `Authorization` and `DPoP` to the route unread, and the route verifies them
+    /// and refuses what it cannot verify. A path, or a prefix ending in `/`. The default names
+    /// none.
+    fn own_token_paths(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Paths whose documents anybody may read: served to a caller with neither a certificate nor
     /// a token on a listener that asks for a certificate without requiring one, which refuses
     /// such a caller elsewhere (BUG-0487). A path, or a prefix ending in `/`. None by default.
@@ -653,6 +662,7 @@ impl PlaneService {
             .serving(context.identifier().cloned().into_iter().collect())
             .public_url(public_url)
             .client_authentication(module.client_authentication_paths())
+            .own_tokens(module.own_token_paths())
             .readable_by_anyone(module.open_paths())
             .client_trust(client_trust)
             // A TLS terminator declared for this listener, in its own block, or for every one
