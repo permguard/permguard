@@ -33,6 +33,7 @@ The documentation's [release notes](https://docs.permguard.com/release-notes) sa
   `permguard_cli::shell::run_with(args, Extensions)` runs the CLI with the `clap` commands a program adds: parsed by the same parser, listed in the same help and run by the program's handler, whose failure is reported as the CLI reports its own.
   A command whose name or alias the CLI already answers to is refused, exit `70`, whatever the command line; `shell::run` is unchanged.
   `Extensions::title` names the program in the banner of every help and of `version`, on the line where the CLI says what it is; a title that is empty or not one line is refused, exit `70`.
+  A handler is given the command's `Invocation`: its matches, the `-o` format and `emit`, which writes a `Report` as the CLI's own commands write theirs, so an added command answers in the terminal, JSON and YAML alike; `shell::{OutputFormat, Report, printable}` and `style` are public for it.
 
 ### Removed
 

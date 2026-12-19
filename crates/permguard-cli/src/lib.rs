@@ -35,7 +35,7 @@ mod reference;
 mod resolve;
 mod session;
 mod settings;
-mod style;
+pub mod style;
 mod target;
 mod trace;
 mod version;

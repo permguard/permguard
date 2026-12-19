@@ -48,9 +48,10 @@ use crate::commands::catalog::{CatalogAction, catalog_command};
 use crate::commands::config::config_command;
 use crate::commands::inspect::inspect_command;
 use crate::commands::workspace::{WorkspaceOp, workspace_command};
-use crate::output::OutputFormat;
 use crate::session::render;
 use crate::trace::Trace;
+
+pub use crate::output::{OutputFormat, Report, printable};
 
 pub use crate::failure::{
     EXIT_NOT_READY, EXIT_READY, EXIT_SOFTWARE, EXIT_UNAVAILABLE, EXIT_UNREACHABLE, EXIT_USAGE,
@@ -79,7 +80,33 @@ pub struct Captured {
 
 /// What a command a program adds answers: its exit status, or the refusal the CLI reports as it
 /// reports its own, in the format the command line asked for.
-type Handler = dyn Fn(&clap::ArgMatches) -> Result<ExitCode, Failure>;
+type Handler = dyn Fn(&Invocation<'_>) -> Result<ExitCode, Failure>;
+
+/// What a command a program added is run with: its own matches, the global flags included, and
+/// the run's output, written as the CLI's own commands write theirs.
+pub struct Invocation<'a> {
+    matches: &'a clap::ArgMatches,
+    format: OutputFormat,
+    trace: Trace,
+}
+
+impl Invocation<'_> {
+    /// The matches of the command, the global flags included.
+    pub fn matches(&self) -> &clap::ArgMatches {
+        self.matches
+    }
+
+    /// The format the command line asked for, with `-o`.
+    pub fn format(&self) -> OutputFormat {
+        self.format
+    }
+
+    /// Writes `report` to the run's output in the format asked for, as every command of the CLI
+    /// writes its answer: an output closed early, `| head -1`, is not a failure.
+    pub fn emit<R: Report>(&self, report: &R) -> Result<(), Failure> {
+        render(report, self.format, &self.trace)
+    }
+}
 
 /// The commands a program adds to this CLI's own, for [`run_with`]: parsed by the same parser,
 /// listed in the same help, and run by the program that added them.
@@ -122,7 +149,7 @@ impl Extensions {
     pub fn command(
         mut self,
         command: clap::Command,
-        handler: impl Fn(&clap::ArgMatches) -> Result<ExitCode, Failure> + 'static,
+        handler: impl Fn(&Invocation<'_>) -> Result<ExitCode, Failure> + 'static,
     ) -> Self {
         self.commands.push((command, Box::new(handler)));
         self
@@ -289,7 +316,13 @@ fn run_line(args: Vec<std::ffi::OsString>, extensions: &Extensions) -> ExitCode 
                 .get_one::<OutputFormat>("output")
                 .copied()
                 .unwrap_or(asked);
-            return handler(own).unwrap_or_else(|failure| ExitCode::from(failure.report(format)));
+            let invocation = Invocation {
+                matches: own,
+                format,
+                trace: Trace::new(matches.get_flag("verbose")),
+            };
+            return handler(&invocation)
+                .unwrap_or_else(|failure| ExitCode::from(failure.report(format)));
         }
         Some(_) => {
             <Globals as clap::FromArgMatches>::from_arg_matches(&matches).map(|globals| Cli {
@@ -987,6 +1020,32 @@ mod tests {
     /// What the added commands' handlers were given, in the order they ran.
     type Seen = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
 
+    /// What a program's `whoami` answers.
+    #[derive(serde::Serialize)]
+    struct Person(&'static str);
+
+    impl Report for Person {
+        fn render_terminal(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
+            writeln!(out, "person: {}", self.0)
+        }
+    }
+
+    #[test]
+    fn a_programs_answer_is_written_as_the_clis_own_in_the_format_asked() {
+        let seen = Seen::default();
+        let terminal = run_program(&["permguard", "whoami"], &seen);
+        let json = run_program(&["permguard", "whoami", "-o", "json"], &seen);
+        let yaml = run_program(&["permguard", "-o", "yaml", "whoami"], &seen);
+
+        assert_eq!(text(&terminal.stdout), "person: anna\n");
+        assert_eq!(text(&json.stdout), "\"anna\"\n");
+        assert_eq!(text(&yaml.stdout), "anna\n");
+        for run in [&terminal, &json, &yaml] {
+            assert_eq!(run.status, EXIT_READY);
+            assert!(run.stderr.is_empty());
+        }
+    }
+
     /// A program's commands, as the program that adds them would write them: `whoami`, and
     /// `account switch <id>`, which fails for the account `nobody`. Each records what it was given.
     fn program(seen: &Seen) -> Extensions {
@@ -1004,13 +1063,17 @@ mod tests {
         Extensions::default()
             .command(
                 clap::Command::new("whoami").about("Say who is signed in"),
-                move |_| {
+                move |invocation| {
                     whoami_seen.borrow_mut().push("whoami".to_owned());
+                    invocation.emit(&Person("anna"))?;
                     Ok(ExitCode::from(EXIT_READY))
                 },
             )
-            .command(account, move |matches| {
-                let (_, switch) = matches.subcommand().ok_or_else(|| Failure::usage("none"))?;
+            .command(account, move |invocation| {
+                let (_, switch) = invocation
+                    .matches()
+                    .subcommand()
+                    .ok_or_else(|| Failure::usage("none"))?;
                 let id = switch.get_one::<String>("id").cloned().unwrap_or_default();
                 account_seen
                     .borrow_mut()
@@ -1118,7 +1181,7 @@ mod tests {
         let ran = std::rc::Rc::new(std::cell::Cell::new(false));
         let handler = {
             let ran = ran.clone();
-            move |_: &clap::ArgMatches| {
+            move |_: &Invocation<'_>| {
                 ran.set(true);
                 Ok(ExitCode::from(EXIT_READY))
             }
