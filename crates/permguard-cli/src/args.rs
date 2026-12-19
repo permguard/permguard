@@ -95,9 +95,15 @@ fn rfc3339_instant(text: &str) -> Result<String, String> {
 /// edition is two contracts. Both spell the same help, on every command in the
 /// tree, and the flag says so: "Print help".
 pub fn command() -> clap::Command {
+    command_with([])
+}
+
+/// The command tree with a program's own commands after this CLI's, each given the same help as
+/// the rest: the caller has checked that no name is taken twice.
+pub fn command_with(extra: impl IntoIterator<Item = clap::Command>) -> clap::Command {
     // The program is `permguard` on every platform: clap otherwise names it after `argv[0]`,
     // `permguard.exe` on Windows, in some help and not in the rest.
-    one_help(Cli::command().bin_name("permguard"))
+    one_help(Cli::command().bin_name("permguard").subcommands(extra))
 }
 
 /// `-h` and `--help` print the same help — the compact one, with the banner

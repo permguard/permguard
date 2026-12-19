@@ -29,6 +29,9 @@ The documentation's [release notes](https://docs.permguard.com/release-notes) sa
   `permguard_core::metric_label!` declares a label with its closed vocabulary, as Permguard's own labels are declared: a value outside it is recorded as `other` and counted in `permguard_metric_label_values_refused_total` under `label="other"`.
   The label is checked when the build compiles: one of Permguard's own names, a name P10 forbids because it would hold an identifier, an empty vocabulary, a repeated value or `other` listed does not compile.
   Permguard's telemetry schema, `permguard_telemetry_schema_info`, is unchanged.
+- **A program can be the CLI with commands of its own.**
+  `permguard_cli::shell::run_with(args, Extensions)` runs the CLI with the `clap` commands a program adds: parsed by the same parser, listed in the same help and run by the program's handler, whose failure is reported as the CLI reports its own.
+  A command whose name or alias the CLI already answers to is refused, exit `70`, whatever the command line; `shell::run` is unchanged.
 
 ### Removed
 

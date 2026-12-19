@@ -4,6 +4,8 @@
 //! A whole command line: parsed, its target resolved, run and rendered, with its exit status. The
 //! binary is [`run`] given the process's arguments and its standard streams; a program that
 //! embeds the CLI calls [`run_captured`] and reads what a person would have read, byte for byte.
+//! A program that is this CLI with commands of its own calls [`run_with`] and the [`Extensions`]
+//! it adds.
 //!
 //! The Permguard command-line interface.
 //!
@@ -41,18 +43,18 @@
 
 use std::process::ExitCode;
 
-use crate::args::{Cli, Command, HostAction, IdentityAction};
+use crate::args::{Cli, Command, Globals, HostAction, IdentityAction};
 use crate::commands::catalog::{CatalogAction, catalog_command};
 use crate::commands::config::config_command;
 use crate::commands::inspect::inspect_command;
 use crate::commands::workspace::{WorkspaceOp, workspace_command};
-use crate::failure::Failure;
 use crate::output::OutputFormat;
 use crate::session::render;
 use crate::trace::Trace;
 
 pub use crate::failure::{
     EXIT_NOT_READY, EXIT_READY, EXIT_SOFTWARE, EXIT_UNAVAILABLE, EXIT_UNREACHABLE, EXIT_USAGE,
+    Failure,
 };
 use crate::{args, commands, version};
 
@@ -75,6 +77,67 @@ pub struct Captured {
     pub status: u8,
 }
 
+/// What a command a program adds answers: its exit status, or the refusal the CLI reports as it
+/// reports its own, in the format the command line asked for.
+type Handler = dyn Fn(&clap::ArgMatches) -> Result<ExitCode, Failure>;
+
+/// The commands a program adds to this CLI's own, for [`run_with`]: parsed by the same parser,
+/// listed in the same help, and run by the program that added them.
+///
+/// Each handler is given the matches of its own command, the global flags included, and nothing
+/// of the CLI's own commands is run. A name or an alias the CLI already answers to, one of its
+/// own or one added before, is refused before the command line is parsed, with `70`: the program
+/// is wrong, not the command line. The forms the CLI refuses as removed, `--endpoint` among
+/// them, are refused on every command line, an added command's included.
+#[derive(Default)]
+pub struct Extensions {
+    commands: Vec<(clap::Command, Box<Handler>)>,
+}
+
+impl Extensions {
+    /// Adds `command`, run by `handler` when the command line names it.
+    #[must_use]
+    pub fn command(
+        mut self,
+        command: clap::Command,
+        handler: impl Fn(&clap::ArgMatches) -> Result<ExitCode, Failure> + 'static,
+    ) -> Self {
+        self.commands.push((command, Box::new(handler)));
+        self
+    }
+
+    /// The first name or alias of an added command that the tree before it already answers to.
+    fn taken(&self) -> Option<String> {
+        if self.commands.is_empty() {
+            return None;
+        }
+        let mut known = args::command();
+        for (command, _) in &self.commands {
+            let names = std::iter::once(command.get_name()).chain(command.get_all_aliases());
+            for name in names {
+                if known.find_subcommand(name).is_some() {
+                    return Some(name.to_owned());
+                }
+            }
+            known = known.subcommand(command.clone());
+        }
+        None
+    }
+
+    /// The whole command tree: the CLI's own commands, then the added ones.
+    fn tree(&self) -> clap::Command {
+        args::command_with(self.commands.iter().map(|(command, _)| command.clone()))
+    }
+
+    /// The handler of the added command `name`, by the name the parser matched.
+    fn handler(&self, name: &str) -> Option<&Handler> {
+        self.commands
+            .iter()
+            .find(|(command, _)| command.get_name() == name)
+            .map(|(_, handler)| handler.as_ref())
+    }
+}
+
 /// Runs one command line on this process's standard streams, colour as the terminal allows, and
 /// answers with its exit status. `args` is the whole command line, the program's name first.
 pub fn run<I, T>(args: I) -> ExitCode
@@ -82,8 +145,17 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
+    run_with(args, Extensions::default())
+}
+
+/// [`run`], with the commands `extensions` adds beside the CLI's own.
+pub fn run_with<I, T>(args: I, extensions: Extensions) -> ExitCode
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
     let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
-    with_headroom(move || run_command(args))
+    with_headroom(move || run_command(args, &extensions))
 }
 
 /// Runs one command line into two buffers instead of the process's streams, `color` deciding
@@ -94,11 +166,19 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
-    let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+    capture(
+        args.into_iter().map(Into::into).collect(),
+        color,
+        &Extensions::default(),
+    )
+}
+
+fn capture(args: Vec<std::ffi::OsString>, color: bool, extensions: &Extensions) -> Captured {
     let capture = crate::streams::Capture::new(color);
     let buffers = capture.clone();
-    let code =
-        crate::streams::with_capture(capture, move || with_headroom(move || run_command(args)));
+    let code = crate::streams::with_capture(capture, move || {
+        with_headroom(move || run_command(args, extensions))
+    });
     let (stdout, stderr) = buffers.take();
 
     Captured {
@@ -126,10 +206,21 @@ fn with_headroom(command: impl FnOnce() -> ExitCode) -> ExitCode {
     permguard_languages::headroom::with(command)
 }
 
-fn run_command(args: Vec<std::ffi::OsString>) -> ExitCode {
+fn run_command(args: Vec<std::ffi::OsString>, extensions: &Extensions) -> ExitCode {
     // The format the line asked for, read before clap: a line clap refuses never reaches the
     // parsed `-o`, and its refusal is still a document under `-o json` (BUG-0294).
     let asked = asked_format(&args);
+    // Two commands under one name would leave the parser to pick one: the program that added the
+    // second is refused, whatever the line, so it fails the first time it is run.
+    if let Some(name) = extensions.taken() {
+        return ExitCode::from(
+            Failure::internal(format!(
+                "the command `{name}` this program adds is already a command of the CLI: \
+                 give it another name"
+            ))
+            .report(asked),
+        );
+    }
     // A removed setting is refused with what replaces it, never ignored or met with a generic
     // parse error (`req1-iam-community.md`, CL Configuration).
     if let Some(removed) = removed_setting(&args, |name| std::env::var_os(name).is_some())
@@ -139,7 +230,7 @@ fn run_command(args: Vec<std::ffi::OsString>) -> ExitCode {
     }
     // Parsed by hand so that a wrong command line exits `EX_USAGE` rather than clap's default of
     // 2 — which is a status this CLI has already given a meaning of its own.
-    let matches = match args::command().try_get_matches_from(args) {
+    let matches = match extensions.tree().try_get_matches_from(args) {
         Ok(matches) => matches,
         Err(error) => {
             let requested = !error.use_stderr();
@@ -155,10 +246,32 @@ fn run_command(args: Vec<std::ffi::OsString>) -> ExitCode {
     // same way — here rather than in `run`, because the stand-in that parsed it deliberately has no
     // variant in `Command` to be derived into.
     if let Some(path) = args::help_request(&matches) {
-        return print_help(&path, asked);
+        return print_help(&path, extensions, asked);
     }
 
-    let cli = match <Cli as clap::FromArgMatches>::from_arg_matches(&matches) {
+    // A command a program added is the program's to run, on its own matches; `--version` beside
+    // it is answered as beside any other command, with the version.
+    let added = matches
+        .subcommand()
+        .and_then(|(name, own)| Some((extensions.handler(name)?, own)));
+    let parsed = match added {
+        Some((handler, own)) if !matches.get_flag("version") => {
+            let format = matches
+                .get_one::<OutputFormat>("output")
+                .copied()
+                .unwrap_or(asked);
+            return handler(own).unwrap_or_else(|failure| ExitCode::from(failure.report(format)));
+        }
+        Some(_) => {
+            <Globals as clap::FromArgMatches>::from_arg_matches(&matches).map(|globals| Cli {
+                globals,
+                version: true,
+                command: None,
+            })
+        }
+        None => <Cli as clap::FromArgMatches>::from_arg_matches(&matches),
+    };
+    let cli = match parsed {
         Ok(cli) => cli,
         Err(error) => {
             let requested = !error.use_stderr();
@@ -185,7 +298,7 @@ fn run_command(args: Vec<std::ffi::OsString>) -> ExitCode {
     }
 
     let globals = cli.globals.clone();
-    match dispatch(cli) {
+    match dispatch(cli, extensions) {
         Ok(code) => code,
         Err(failure) => {
             crate::client_token::forget_refused(&globals, &failure.code);
@@ -449,8 +562,8 @@ fn print_command_help(command: &mut clap::Command) -> std::io::Result<()> {
 ///
 /// The tree is built before it is walked so that each command already knows its own name in full —
 /// otherwise `permguard help zones create` answers with a usage line reading `create`.
-fn print_help(path: &[String], asked: OutputFormat) -> ExitCode {
-    let mut root = args::command();
+fn print_help(path: &[String], extensions: &Extensions, asked: OutputFormat) -> ExitCode {
+    let mut root = extensions.tree();
     root.build();
 
     let mut current = &root;
@@ -477,7 +590,7 @@ fn print_help(path: &[String], asked: OutputFormat) -> ExitCode {
     }
 }
 
-fn dispatch(cli: Cli) -> Result<ExitCode, Failure> {
+fn dispatch(cli: Cli, extensions: &Extensions) -> Result<ExitCode, Failure> {
     let globals = cli.globals;
     let trace = Trace::new(globals.verbose);
     let format = globals.output;
@@ -493,7 +606,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, Failure> {
         // `print_help`, not `write_help`: clap styles the former like `--help` and renders the
         // latter plain, and the bare command must not be the one place the banner goes white.
         (false, None) => {
-            print_command_help(&mut crate::args::command()).map_err(Failure::internal)?;
+            print_command_help(&mut extensions.tree()).map_err(Failure::internal)?;
 
             return Ok(ExitCode::from(EXIT_READY));
         }
@@ -526,7 +639,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode, Failure> {
             // Raw generator source, straight to stdout: a shell evaluates this, so a banner or a
             // report wrapper would be syntax errors in someone's rc file.
             let mut script = Vec::new();
-            clap_complete::generate(shell, &mut args::command(), "permguard", &mut script);
+            clap_complete::generate(shell, &mut extensions.tree(), "permguard", &mut script);
             // A reader that stopped early, `| head -n 1`, closed the pipe on a script it had what
             // it wanted of: that is how a pipe ends, not a failure of this command (BUG-0248), as
             // every report already treats it.
@@ -840,5 +953,178 @@ mod tests {
 
         assert_eq!(captured.status, EXIT_USAGE);
         assert!(text(&captured.stderr).starts_with("error: "));
+    }
+
+    /// What the added commands' handlers were given, in the order they ran.
+    type Seen = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+
+    /// A program's commands, as the program that adds them would write them: `whoami`, and
+    /// `account switch <id>`, which fails for the account `nobody`. Each records what it was given.
+    fn program(seen: &Seen) -> Extensions {
+        let account = clap::Command::new("account")
+            .about("Work with the accounts of the person signed in")
+            .subcommand_required(true)
+            .subcommand(
+                clap::Command::new("switch")
+                    .about("Switch to another account")
+                    .arg(clap::Arg::new("id").required(true)),
+            );
+        let whoami_seen = seen.clone();
+        let account_seen = seen.clone();
+
+        Extensions::default()
+            .command(
+                clap::Command::new("whoami").about("Say who is signed in"),
+                move |_| {
+                    whoami_seen.borrow_mut().push("whoami".to_owned());
+                    Ok(ExitCode::from(EXIT_READY))
+                },
+            )
+            .command(account, move |matches| {
+                let (_, switch) = matches.subcommand().ok_or_else(|| Failure::usage("none"))?;
+                let id = switch.get_one::<String>("id").cloned().unwrap_or_default();
+                account_seen
+                    .borrow_mut()
+                    .push(format!("account switch {id}"));
+                if id == "nobody" {
+                    return Err(Failure::usage("no account `nobody`"));
+                }
+                Ok(ExitCode::from(EXIT_NOT_READY))
+            })
+    }
+
+    fn run_program(args: &[&str], seen: &Seen) -> Captured {
+        let args = args.iter().map(std::ffi::OsString::from).collect();
+        capture(args, false, &program(seen))
+    }
+
+    #[test]
+    fn the_help_lists_a_programs_commands_beside_the_clis_own() {
+        let seen = Seen::default();
+        let plain = text(&run_captured(["permguard", "--help"], false).stdout);
+        let help = run_program(&["permguard", "--help"], &seen);
+
+        assert_eq!(help.status, EXIT_READY);
+        assert!(text(&help.stdout).contains("whoami"));
+        assert!(text(&help.stdout).contains("Work with the accounts of the person signed in"));
+        assert!(text(&help.stdout).contains("version"));
+        assert!(!plain.contains("whoami"));
+        assert!(seen.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_programs_command_answers_help_as_the_clis_own_do() {
+        let seen = Seen::default();
+        let asked = run_program(&["permguard", "help", "account", "switch"], &seen);
+        let flagged = run_program(&["permguard", "account", "switch", "-h"], &seen);
+
+        assert_eq!(asked.status, EXIT_READY);
+        assert!(text(&asked.stdout).contains("Usage: permguard account switch"));
+        assert!(text(&asked.stdout).contains("<id>"));
+        assert_eq!(asked.stdout, flagged.stdout);
+        assert!(seen.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_programs_command_is_run_by_its_handler_with_its_arguments() {
+        let seen = Seen::default();
+        let switched = run_program(&["permguard", "account", "switch", "acme"], &seen);
+        let whoami = run_program(&["permguard", "whoami"], &seen);
+
+        assert_eq!(switched.status, EXIT_NOT_READY);
+        assert_eq!(whoami.status, EXIT_READY);
+        assert_eq!(*seen.borrow(), ["account switch acme", "whoami"]);
+    }
+
+    #[test]
+    fn a_programs_refusal_is_reported_as_the_clis_own_in_the_format_asked() {
+        let seen = Seen::default();
+        let terminal = run_program(&["permguard", "account", "switch", "nobody"], &seen);
+        let json = run_program(
+            &["permguard", "account", "switch", "nobody", "-o", "json"],
+            &seen,
+        );
+        let document: serde_json::Value = serde_json::from_slice(&json.stderr).unwrap_or_default();
+
+        assert_eq!(terminal.status, EXIT_USAGE);
+        assert_eq!(text(&terminal.stderr), "error: no account `nobody`\n");
+        assert_eq!(json.status, EXIT_USAGE);
+        assert_eq!(document["code"], "usage");
+        assert_eq!(document["message"], "no account `nobody`");
+    }
+
+    #[test]
+    fn a_wrong_line_for_a_programs_command_is_a_usage_error_its_handler_never_sees() {
+        let seen = Seen::default();
+        let missing = run_program(&["permguard", "account", "switch"], &seen);
+        let extra = run_program(&["permguard", "whoami", "--nosuch"], &seen);
+
+        assert_eq!(missing.status, EXIT_USAGE);
+        assert_eq!(extra.status, EXIT_USAGE);
+        assert!(seen.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_clis_own_commands_are_unchanged_beside_a_programs() {
+        let seen = Seen::default();
+        let alone = run_captured(["permguard", "-o", "json", "version"], false);
+        let beside = run_program(&["permguard", "-o", "json", "version"], &seen);
+        let asked = run_program(&["permguard", "-V", "whoami"], &seen);
+
+        assert_eq!(beside.status, alone.status);
+        assert_eq!(beside.stdout, alone.stdout);
+        assert_eq!(asked.status, EXIT_READY);
+        assert!(text(&asked.stdout).contains("permguard"));
+        assert!(seen.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_name_the_cli_already_answers_to_is_refused_before_anything_runs() {
+        let refused = |extensions: Extensions| {
+            let args = ["permguard", "version"]
+                .map(std::ffi::OsString::from)
+                .to_vec();
+            capture(args, false, &extensions)
+        };
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        let handler = {
+            let ran = ran.clone();
+            move |_: &clap::ArgMatches| {
+                ran.set(true);
+                Ok(ExitCode::from(EXIT_READY))
+            }
+        };
+
+        for (extensions, name) in [
+            (
+                Extensions::default().command(clap::Command::new("version"), handler.clone()),
+                "version",
+            ),
+            (
+                Extensions::default().command(clap::Command::new("help"), handler.clone()),
+                "help",
+            ),
+            (
+                Extensions::default()
+                    .command(clap::Command::new("me").alias("zones"), handler.clone()),
+                "zones",
+            ),
+            (
+                Extensions::default()
+                    .command(clap::Command::new("whoami"), handler.clone())
+                    .command(clap::Command::new("whoami"), handler.clone()),
+                "whoami",
+            ),
+        ] {
+            let captured = refused(extensions);
+
+            assert_eq!(captured.status, EXIT_SOFTWARE, "{name}");
+            assert!(captured.stdout.is_empty(), "{name}");
+            assert!(
+                text(&captured.stderr).contains(&format!("the command `{name}`")),
+                "{name}"
+            );
+        }
+        assert!(!ran.get());
     }
 }
