@@ -92,9 +92,31 @@ type Handler = dyn Fn(&clap::ArgMatches) -> Result<ExitCode, Failure>;
 #[derive(Default)]
 pub struct Extensions {
     commands: Vec<(clap::Command, Box<Handler>)>,
+    title: Option<&'static str>,
 }
 
 impl Extensions {
+    /// Names the program in the banner, every help's and `version`'s, on the line where the
+    /// community CLI says what it is: one line, not empty, or the program is refused with `70`
+    /// before the command line is parsed.
+    #[must_use]
+    pub fn title(mut self, title: &'static str) -> Self {
+        self.title = Some(title);
+        self
+    }
+
+    /// What is wrong with the title, if one is given and it is not one line of text.
+    fn wrong_title(&self) -> Option<&'static str> {
+        let title = self.title?;
+        if title.trim().is_empty() {
+            Some("the title this program gives the banner is empty")
+        } else if title.contains(['\n', '\r']) {
+            Some("the title this program gives the banner spans more than one line")
+        } else {
+            None
+        }
+    }
+
     /// Adds `command`, run by `handler` when the command line names it.
     #[must_use]
     pub fn command(
@@ -207,11 +229,18 @@ fn with_headroom(command: impl FnOnce() -> ExitCode) -> ExitCode {
 }
 
 fn run_command(args: Vec<std::ffi::OsString>, extensions: &Extensions) -> ExitCode {
+    crate::banner::with_title(extensions.title, || run_line(args, extensions))
+}
+
+fn run_line(args: Vec<std::ffi::OsString>, extensions: &Extensions) -> ExitCode {
     // The format the line asked for, read before clap: a line clap refuses never reaches the
     // parsed `-o`, and its refusal is still a document under `-o json` (BUG-0294).
     let asked = asked_format(&args);
     // Two commands under one name would leave the parser to pick one: the program that added the
     // second is refused, whatever the line, so it fails the first time it is run.
+    if let Some(wrong) = extensions.wrong_title() {
+        return ExitCode::from(Failure::internal(wrong).report(asked));
+    }
     if let Some(name) = extensions.taken() {
         return ExitCode::from(
             Failure::internal(format!(
@@ -1126,5 +1155,57 @@ mod tests {
             );
         }
         assert!(!ran.get());
+    }
+
+    #[test]
+    fn test_a_title_a_program_gives_names_it_in_every_help_and_in_version() {
+        const TITLE: &str = "The official Example Command Line Interface";
+        let run = |args: &[&str]| {
+            let args = args.iter().map(std::ffi::OsString::from).collect();
+            capture(args, false, &Extensions::default().title(TITLE))
+        };
+
+        for args in [
+            &["permguard"][..],
+            &["permguard", "--help"],
+            &["permguard", "zones", "-h"],
+            &["permguard", "version"],
+        ] {
+            let captured = run(args);
+            let said = text(&captured.stdout);
+
+            assert_eq!(captured.status, EXIT_READY, "{args:?}");
+            assert!(said.contains(TITLE), "{args:?}: {said}");
+            assert!(
+                !said.contains(permguard_core::brand::PERMGUARD_CLI_TITLE),
+                "{args:?}"
+            );
+        }
+        let community = capture(
+            vec!["permguard".into(), "--help".into()],
+            false,
+            &Extensions::default(),
+        );
+        assert!(text(&community.stdout).contains(permguard_core::brand::PERMGUARD_CLI_TITLE));
+    }
+
+    #[test]
+    fn test_a_title_that_is_not_one_line_of_text_is_refused_before_the_line_is_parsed() {
+        for (title, said) in [
+            ("", "is empty"),
+            ("  ", "is empty"),
+            ("Example\nCommand Line Interface", "more than one line"),
+            ("Example\r", "more than one line"),
+        ] {
+            let captured = capture(
+                vec!["permguard".into(), "version".into()],
+                false,
+                &Extensions::default().title(title),
+            );
+
+            assert_eq!(captured.status, EXIT_SOFTWARE, "{title:?}");
+            assert!(captured.stdout.is_empty(), "{title:?}");
+            assert!(text(&captured.stderr).contains(said), "{title:?}");
+        }
     }
 }
