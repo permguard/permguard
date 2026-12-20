@@ -2,7 +2,7 @@
   "engine": "crates/permguard-host/src/operations/mutation.rs",
   "token": "Applying",
   "engines": [
-    "crates/permguard-postgres/src/mutations.rs"
+    "crates/permguard-host-postgres/src/mutations.rs"
   ],
   "guarded": [
     {

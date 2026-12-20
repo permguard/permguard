@@ -12,7 +12,7 @@
 //! one listener, shows each space's attestation by the server name asked. On the volume no
 //! directory names a resource profile. The same Host on `postgresql-s3` keeps each Control Plane's
 //! catalog and trails under its own plane id in the shared state; that test needs both servers,
-//! as `permguard_postgres::testing` and `permguard_s3::testing` say. Two Data Planes beside the two
+//! as `permguard_host_postgres::testing` and `permguard_s3::testing` say. Two Data Planes beside the two
 //! Control Planes, one attested by an X.509-SVID, each keep their own side of their memberships
 //! in their own space. The Authority Plane beside them groups its root stores under
 //! `data/{rights, lists, trust}`.
@@ -713,7 +713,7 @@ fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state_on_postgres
     let test =
         "sec_018_two_control_planes_of_one_host_each_serve_their_own_state_on_postgresql_and_s3";
     let (Some(server), Some(bucket)) = (
-        permguard_postgres::testing::server(test),
+        permguard_host_postgres::testing::server(test),
         permguard_s3::testing::config(test, "", permguard_s3::Tls::Disabled),
     ) else {
         return;
@@ -729,8 +729,10 @@ fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state_on_postgres
     // and a prefix of its own: the start the test bounds is the process's, never the database's
     // migration, whose length is the database server's load (D-WP83-10). The process finds the
     // schema at this build's version and changes nothing.
-    let schema = permguard_postgres::testing::scratch_with(&server, 2, true);
-    let database = permguard_postgres::testing::config(&server, Some(schema.schema.clone()), 2);
+    let schema =
+        permguard_host_postgres::testing::scratch_for(&server, 2, permguard_s3::backend::PLANES);
+    let database =
+        permguard_host_postgres::testing::config(&server, Some(schema.schema.clone()), 2);
     let bucket = permguard_s3::Config {
         prefix: format!("several-{}-{}/", std::process::id(), schema.schema),
         ..bucket

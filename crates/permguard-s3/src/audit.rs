@@ -4,7 +4,7 @@
 //! The bucket as the object store of the audit trails kept on PostgreSQL: where their sealed
 //! days are settled (`1-architecture/5` Stores).
 
-use permguard_postgres::audit::Objects;
+use permguard_host_postgres::audit::Objects;
 
 use crate::{Bucket, Put};
 

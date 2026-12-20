@@ -36,6 +36,7 @@
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
+use permguard_control_plane::catalog::postgres::FenceGuard;
 use permguard_control_plane::store::{
     Exported, Landed, LedgerStore, Ledgers, RefState, RefUpdate, StoreError, StoredObject,
     TransferSessions, ref_digest,
@@ -51,7 +52,6 @@ use permguard_objects::digest::Digest;
 use permguard_objects::grammar;
 use permguard_objects::limits;
 use permguard_objects::object::{self, Object, ObjectError};
-use permguard_postgres::catalog::FenceGuard;
 use permguard_postgres::{Database, DbError, Failure, Hold, SqlError, Unit};
 
 use crate::{Bucket, Put, S3Error};

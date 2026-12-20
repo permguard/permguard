@@ -106,14 +106,14 @@ impl HostStore for PostgresHosts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use permguard_postgres::testing::{scratch, server};
+    use permguard_host_postgres::testing::{scratch_for, server};
 
     #[test]
     fn the_hosts_keep_their_contract_on_postgresql() {
         let Some(server) = server("the_hosts_keep_their_contract_on_postgresql") else {
             return;
         };
-        let scratch = scratch(&server);
+        let scratch = scratch_for(&server, 8, &[crate::database::SCHEMA]);
         let plane = PlaneId::from_bytes([0x1a; 16]);
         crate::hosts::suite::contract(&PostgresHosts::new((*scratch.database).clone(), plane));
         // Another space of the same database keeps its own Hosts.

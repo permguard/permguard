@@ -5,7 +5,7 @@
 //! WP-27.4): a settled day reads as it did, a trail copied out of the two verifies offline as
 //! one of a volume does, and a day retention deletes takes its object with it.
 //!
-//! The tests need both servers, as `permguard_postgres::testing` and `permguard_s3::testing`
+//! The tests need both servers, as `permguard_host_postgres::testing` and `permguard_s3::testing`
 //! say, and are skipped without them.
 
 #![allow(clippy::expect_used)]
@@ -23,9 +23,9 @@ use permguard_host::keys::ring::{HOST_OPERATIONS, Policy, Ring};
 use permguard_host::storage::Dir;
 use permguard_host::storage::volume::Volume;
 use permguard_host::time::TimeGuard;
+use permguard_host_postgres::audit::PostgresTrails;
+use permguard_host_postgres::testing::{scratch, server};
 use permguard_objects::digest::Digest;
-use permguard_postgres::audit::PostgresTrails;
-use permguard_postgres::testing::{scratch, server};
 
 /// 2026-11-20T12:00:00Z.
 const DAY_1: u64 = 1_795_176_000;

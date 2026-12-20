@@ -28,6 +28,9 @@ clap = { workspace = true, optional = true }
 # at the Authority Plane (`plane::in_process`).
 permguard-client = { workspace = true, features = ["peer", "authority", "http"] }
 permguard-core.workspace = true
+# A Plane's own database and its connection: feature `database`.
+permguard-database = { workspace = true, optional = true }
+permguard-postgres = { workspace = true, optional = true }
 # The services a Host runs for itself, headless.
 permguard-runtime.workspace = true
 # Offline volume administration, which the command line runs without a server.
@@ -106,6 +109,9 @@ otel = [
 kms = ["permguard-offline/kms"]
 # The PKCS#11 custody of the Host's keys (WP-3.2): loads the token's module at runtime.
 pkcs11 = ["dep:cryptoki", "permguard-offline/pkcs11"]
+# A Plane's database of its own, its section claimed and its schema checked at start, as the
+# Enterprise Planes keep one: Permguard's Planes share the storage backend's schema instead.
+database = ["dep:permguard-database", "dep:permguard-postgres"]
 
 
 [dev-dependencies]

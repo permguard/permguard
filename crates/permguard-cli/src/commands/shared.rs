@@ -213,6 +213,177 @@ fn imported(
     Err(unsupported(config))
 }
 
+/// What `database status`, `plan` and `migrate` answer: each owner's tables against this build's
+/// versions, and what the command did.
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct Database {
+    /// `status`, `plan` or `migrate`.
+    action: &'static str,
+    /// Who brings the tables to this build's versions at start under the configuration.
+    mode: &'static str,
+    /// Whether every owner is at this build's version (`status`), its plan is clear (`plan`), or
+    /// was brought to it (`migrate`).
+    current: bool,
+    owners: Vec<DatabaseOwner>,
+    /// The terminal's rendering, written as the Enterprise's `migrate` writes it.
+    #[serde(skip)]
+    text: String,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct DatabaseOwner {
+    /// The scope of `schema_migrations`: `host` or a Plane's id.
+    owner: &'static str,
+    /// Whether the schema exists and its role can use it.
+    exists: bool,
+    /// The version its tables are at; none before the baseline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<u32>,
+    /// The version this build knows.
+    known: u32,
+    /// The versions this build has that the tables lack.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    missing: Vec<u32>,
+    /// The versions recorded with other statements than this build's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    changed: Vec<u32>,
+    /// The versions a newer build recorded.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    newer: Vec<u32>,
+    /// The versions this run applied.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    applied: Vec<u32>,
+}
+
+impl Database {
+    pub(crate) fn current(&self) -> bool {
+        self.current
+    }
+}
+
+impl crate::output::Report for Database {
+    fn render_terminal(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
+        out.write_all(self.text.as_bytes())
+    }
+}
+
+/// `permguard database status`, `plan` or `migrate`: the `postgresql-s3` backend's tables against
+/// this build's versions, owner by owner, the Host first (`1-architecture/8` The schema, by owner).
+pub(crate) fn database(
+    server_config: Option<&Path>,
+    action: crate::args::DatabaseAction,
+    trace: &crate::trace::Trace,
+) -> Result<Database, Failure> {
+    let config = shared_config(
+        server_config,
+        "its tables are the volume's, versioned with the build",
+    )?;
+    database_on(&config, action, trace)
+}
+
+#[cfg(feature = "shared-backend")]
+fn database_on(
+    config: &permguard_core::Config,
+    action: crate::args::DatabaseAction,
+    trace: &crate::trace::Trace,
+) -> Result<Database, Failure> {
+    use crate::args::DatabaseAction;
+    use permguard_database::schema;
+    use permguard_s3::backend::OWNERS;
+
+    let mode = permguard_s3::backend::mode(config)
+        .map_err(|error| Failure::usage(format!("{error:#}")))?;
+    let backup = match &action {
+        DatabaseAction::Migrate {
+            no_backup: true, ..
+        } if config.assurance().profile()
+            != permguard_core::assurance::AssuranceProfile::Development =>
+        {
+            return Err(Failure::usage(format!(
+                "`--no-backup` is the `development` profile's alone; this one is `{}`: take a \
+                 backup of the database and name it with `--backup`",
+                config.assurance().profile()
+            )));
+        }
+        DatabaseAction::Migrate { backup, .. } => Some(backup.clone()),
+        _ => None,
+    };
+    let secrets = permguard_offline::factories::secret_store_for(config)
+        .map_err(|error| Failure::usage(format!("the secret store: {error:#}")))?;
+    let database = permguard_s3::backend::database(config, secrets.as_deref())
+        .map_err(|error| Failure::unavailable(format!("{error:#}")))?;
+    let read = |database: &permguard_postgres::Database| {
+        OWNERS
+            .iter()
+            .map(|owner| schema::status(database, owner))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| Failure::unavailable(format!("reading the tables' versions: {error}")))
+    };
+    let mut applied = Vec::new();
+    if let Some(backup) = &backup {
+        applied = schema::migrate_all(&database, OWNERS, backup.as_deref()).map_err(|error| {
+            Failure::not_passed(format!("nothing was migrated: {error}"), "database_blocked")
+        })?;
+        for (owner, versions) in applied.iter().filter(|(_, versions)| !versions.is_empty()) {
+            trace.say(format!("{owner}: applied {versions:?}"));
+        }
+    }
+    let statuses = read(&database)?;
+    let mut text = Vec::new();
+    let mut current = true;
+    let write =
+        |text: &mut Vec<u8>, status: &schema::Status, plan: bool| -> std::io::Result<bool> {
+            if plan {
+                schema::write_plan(text, status)
+            } else {
+                std::io::Write::write_fmt(text, format_args!("{}\n", status.label()))?;
+                schema::write_status(text, status)
+            }
+        };
+    let plan = matches!(action, DatabaseAction::Plan);
+    for status in &statuses {
+        current &= write(&mut text, status, plan)
+            .map_err(|error| Failure::internal(format!("writing the report: {error}")))?;
+    }
+    let owners = statuses
+        .iter()
+        .map(|status| DatabaseOwner {
+            owner: status.scope,
+            exists: status.exists,
+            version: status.current(),
+            known: status.known,
+            missing: status.pending.iter().map(|step| step.version).collect(),
+            changed: status.changed.clone(),
+            newer: status.unknown.clone(),
+            applied: applied
+                .iter()
+                .find(|(owner, _)| *owner == status.scope)
+                .map(|(_, versions)| versions.clone())
+                .unwrap_or_default(),
+        })
+        .collect();
+    Ok(Database {
+        action: match action {
+            DatabaseAction::Status => "status",
+            DatabaseAction::Plan => "plan",
+            DatabaseAction::Migrate { .. } => "migrate",
+        },
+        mode: mode.as_str(),
+        current,
+        owners,
+        text: String::from_utf8_lossy(&text).into_owned(),
+    })
+}
+
+#[cfg(not(feature = "shared-backend"))]
+fn database_on(
+    config: &permguard_core::Config,
+    _action: crate::args::DatabaseAction,
+    _trace: &crate::trace::Trace,
+) -> Result<Database, Failure> {
+    Err(unsupported(config))
+}
+
 /// The configuration of an offline command on the shared backend: `--server-config`, refused when
 /// it keeps its state on a volume, where `on_files` says what to do instead.
 fn shared_config(

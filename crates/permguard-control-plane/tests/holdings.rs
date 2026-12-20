@@ -142,20 +142,26 @@ fn sec_042_a_control_planes_holdings_by_tenant_on_a_volume() {
 #[test]
 fn sec_042_a_control_planes_holdings_by_tenant_on_postgresql_and_s3() {
     const TEST: &str = "sec_042_a_control_planes_holdings_by_tenant_on_postgresql_and_s3";
-    let Some(server) = permguard_postgres::testing::server(TEST) else {
+    let Some(server) = permguard_host_postgres::testing::server(TEST) else {
         return;
     };
     let Some(bucket) = permguard_s3::testing::scratch(TEST) else {
         return;
     };
-    let scratch = permguard_postgres::testing::scratch(&server);
+    let scratch = permguard_host_postgres::testing::scratch_for(
+        &server,
+        8,
+        &[permguard_control_plane::database::SCHEMA],
+    );
     let database = (*scratch.database).clone();
     let space = permguard_host::spaces::PlaneId::from_bytes([0x5d; 16]);
     holdings_follow_the_catalog_and_the_ledgers(
-        Arc::new(permguard_postgres::catalog::PostgresCatalog::new(
-            database.clone(),
-            space,
-        )),
+        Arc::new(
+            permguard_control_plane::catalog::postgres::PostgresCatalog::new(
+                database.clone(),
+                space,
+            ),
+        ),
         Arc::new(permguard_s3::control_plane::PostgresLedgers::new(
             database, bucket, space,
         )),

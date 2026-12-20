@@ -25,6 +25,11 @@ The documentation's [release notes](https://docs.permguard.com/release-notes) sa
 
 ### Added
 
+- **The `postgresql-s3` backend's tables are versioned by owner, and production migrates only when an operator says so.**
+  The Host and each Plane keep their own tables and migrations, each at its own version in `schema_migrations`, keyed by scope.
+  Under the `development` profile a start brings them to the build's versions; under any other it refuses tables behind and names `permguard database migrate`.
+  `storage.postgresql.migrations` (`PERMGUARD_STORAGE_POSTGRESQL_MIGRATIONS`) says `auto` or `manual`; `auto` above `development` is refused.
+  `permguard database status`, `plan` and `migrate --backup <name>` read the versions, print the statements a run would execute, and run them, the backup's name recorded beside each version.
 - **A build that embeds the server kit can label its own metrics.**
   `permguard_core::metric_label!` declares a label with its closed vocabulary, as Permguard's own labels are declared: a value outside it is recorded as `other` and counted in `permguard_metric_label_values_refused_total` under `label="other"`.
   The label is checked when the build compiles: one of Permguard's own names, a name P10 forbids because it would hold an identifier, an empty vocabulary, a repeated value or `other` listed does not compile.

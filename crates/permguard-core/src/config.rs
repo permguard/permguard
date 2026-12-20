@@ -607,6 +607,11 @@ pub const SETTING_STORAGE_POSTGRESQL_CA: &str = "PERMGUARD_STORAGE_POSTGRESQL_CA
 /// On `postgresql-s3`, the connections kept open at most, 16 when none is said (iteration 03, WP-28.1).
 pub const SETTING_STORAGE_POSTGRESQL_POOL: &str = "PERMGUARD_STORAGE_POSTGRESQL_POOL";
 
+/// On `postgresql-s3`, who brings the database's tables to this build's versions: `auto`, the
+/// start, only under the `development` assurance profile and its default there; `manual`, an
+/// operator with `permguard database migrate`, the default above it, where `auto` is refused.
+pub const SETTING_STORAGE_POSTGRESQL_MIGRATIONS: &str = "PERMGUARD_STORAGE_POSTGRESQL_MIGRATIONS";
+
 /// On `postgresql-s3`, `verified`, the default, or `disabled`: a database in the clear, only in
 /// development and only on a loopback address (iteration 03, WP-28.1).
 pub const SETTING_STORAGE_POSTGRESQL_TLS: &str = "PERMGUARD_STORAGE_POSTGRESQL_TLS";
@@ -2868,6 +2873,16 @@ impl Config {
                  `none`, not `{other}`"
             ),
         }
+        if connection.postgresql_migrations.as_deref() == Some("auto")
+            && self.assurance_profile != crate::assurance::AssuranceProfile::Development
+        {
+            bail!(
+                "{SETTING_STORAGE_POSTGRESQL_MIGRATIONS} is `auto` under the `{}` assurance \
+                 profile: only development migrates at start; set it to `manual` and run \
+                 `permguard database migrate`",
+                self.assurance_profile
+            );
+        }
         if !connection.postgresql_tls
             && !(self.development_mode
                 && connection
@@ -4846,6 +4861,21 @@ impl Config {
             SETTING_STORAGE_POSTGRESQL_POOL => {
                 Some(self.storage_connection.postgresql_pool().to_string())
             }
+            // The mode in force: unset, development migrates at start and every profile above it
+            // leaves it to `permguard database migrate`.
+            SETTING_STORAGE_POSTGRESQL_MIGRATIONS => Some(
+                self.storage_connection
+                    .postgresql_migrations
+                    .clone()
+                    .unwrap_or_else(|| {
+                        if self.assurance_profile == crate::assurance::AssuranceProfile::Development
+                        {
+                            "auto".to_owned()
+                        } else {
+                            "manual".to_owned()
+                        }
+                    }),
+            ),
             SETTING_STORAGE_POSTGRESQL_TLS => Some(
                 if self.storage_connection.postgresql_tls {
                     "verified"
@@ -5698,6 +5728,15 @@ impl Config {
                 other => bail!(
                     "reading {SETTING_STORAGE_POSTGRESQL_TLS}: `{other}` is not `verified` or \
                      `disabled`"
+                ),
+            };
+        }
+        if let Some(value) = settings.get(SETTING_STORAGE_POSTGRESQL_MIGRATIONS) {
+            connection.postgresql_migrations = match value.trim() {
+                mode @ ("auto" | "manual") => Some(mode.to_owned()),
+                other => bail!(
+                    "reading {SETTING_STORAGE_POSTGRESQL_MIGRATIONS}: `{other}` is not `auto` or \
+                     `manual`"
                 ),
             };
         }
@@ -6908,6 +6947,7 @@ const CORE_SETTINGS: &[&str] = &[
     SETTING_STORAGE_POSTGRESQL_SCHEMA,
     SETTING_STORAGE_POSTGRESQL_CA,
     SETTING_STORAGE_POSTGRESQL_POOL,
+    SETTING_STORAGE_POSTGRESQL_MIGRATIONS,
     SETTING_STORAGE_POSTGRESQL_TLS,
     SETTING_STORAGE_S3_ENDPOINT,
     SETTING_STORAGE_S3_REGION,

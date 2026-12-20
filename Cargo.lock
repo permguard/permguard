@@ -2522,6 +2522,7 @@ dependencies = [
  "permguard-core",
  "permguard-data-plane-server",
  "permguard-host",
+ "permguard-host-postgres",
  "permguard-inventory-plane",
  "permguard-inventory-plane-server",
  "permguard-languages",
@@ -2549,7 +2550,9 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "permguard-core",
+ "permguard-database",
  "permguard-host",
+ "permguard-host-postgres",
  "permguard-objects",
  "permguard-postgres",
  "serde",
@@ -2588,7 +2591,9 @@ dependencies = [
  "argon2",
  "base64 0.23.1",
  "permguard-core",
+ "permguard-database",
  "permguard-host",
+ "permguard-host-postgres",
  "permguard-objects",
  "permguard-owner-only",
  "permguard-postgres",
@@ -2666,9 +2671,11 @@ dependencies = [
  "permguard-contracts",
  "permguard-control-plane",
  "permguard-core",
+ "permguard-database",
  "permguard-decisions",
  "permguard-events",
  "permguard-host",
+ "permguard-host-postgres",
  "permguard-inventory-plane",
  "permguard-languages",
  "permguard-notp",
@@ -2796,9 +2803,11 @@ dependencies = [
  "permguard-conformance",
  "permguard-core",
  "permguard-data-plane",
+ "permguard-database",
  "permguard-decisions",
  "permguard-events",
  "permguard-host",
+ "permguard-host-postgres",
  "permguard-languages",
  "permguard-notp",
  "permguard-objects",
@@ -2942,6 +2951,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "permguard-database"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "permguard-core",
+ "permguard-postgres",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_norway",
+ "sha2",
+ "tracing",
+]
+
+[[package]]
 name = "permguard-decisions"
 version = "0.1.0"
 dependencies = [
@@ -3063,12 +3087,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "permguard-host-postgres"
+version = "0.1.0"
+dependencies = [
+ "permguard-core",
+ "permguard-database",
+ "permguard-host",
+ "permguard-host-postgres",
+ "permguard-objects",
+ "permguard-postgres",
+ "permguard-std",
+ "postgres",
+ "rustls",
+ "serde_json",
+ "serde_norway",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "permguard-inventory-plane"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "permguard-core",
+ "permguard-database",
  "permguard-host",
+ "permguard-host-postgres",
  "permguard-postgres",
  "serde",
  "serde_json",
@@ -3277,18 +3322,10 @@ name = "permguard-postgres"
 version = "0.1.0"
 dependencies = [
  "permguard-core",
- "permguard-host",
- "permguard-objects",
- "permguard-postgres",
- "permguard-std",
  "postgres",
  "rustls",
- "serde_json",
- "serde_norway",
- "sha2",
  "tokio",
  "tokio-postgres-rustls",
- "zeroize",
 ]
 
 [[package]]
@@ -3324,7 +3361,9 @@ dependencies = [
  "permguard-authority-plane",
  "permguard-control-plane",
  "permguard-core",
+ "permguard-database",
  "permguard-host",
+ "permguard-host-postgres",
  "permguard-inventory-plane",
  "permguard-notp",
  "permguard-objects",
@@ -3368,6 +3407,7 @@ dependencies = [
  "permguard-contracts",
  "permguard-core",
  "permguard-data-plane",
+ "permguard-database",
  "permguard-decisions",
  "permguard-embedded",
  "permguard-events",
@@ -3376,6 +3416,7 @@ dependencies = [
  "permguard-mirror",
  "permguard-objects",
  "permguard-offline",
+ "permguard-postgres",
  "permguard-runtime",
  "permguard-server",
  "permguard-std",

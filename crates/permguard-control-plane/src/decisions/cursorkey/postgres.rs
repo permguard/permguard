@@ -218,7 +218,7 @@ pub fn rotate(database: &Database, space: PlaneId, store: &str) -> Result<bool> 
 mod tests {
     #![allow(clippy::expect_used)]
 
-    use permguard_postgres::testing::{Cases, sealer, server};
+    use permguard_host_postgres::testing::{Cases, sealer, server};
 
     use super::*;
 
@@ -232,7 +232,7 @@ mod tests {
         else {
             return;
         };
-        let cases = Cases::new(server);
+        let cases = Cases::with(server, &[crate::database::SCHEMA]);
         super::super::suite::run(&|| {
             Arc::new(PostgresCursorRoots::new(
                 cases.next(),
@@ -250,7 +250,7 @@ mod tests {
         let Some(server) = server("a_cursor_root_rotates_on_postgresql") else {
             return;
         };
-        let cases = Cases::new(server);
+        let cases = Cases::with(server, &[crate::database::SCHEMA]);
         let database = cases.next();
         let store = PostgresCursorRoots::new(database.clone(), sealer(), SPACE, "decisions");
         let first = store.roots().expect("minted");
@@ -349,7 +349,7 @@ mod tests {
             Some(first.issuing.as_slice())
         );
 
-        let cases = Cases::new(server);
+        let cases = Cases::with(server, &[crate::database::SCHEMA]);
         let store = PostgresCursorRoots::new(cases.next(), sealer(), SPACE, "decisions");
         store
             .import(&files.export().expect("read").expect("held"))

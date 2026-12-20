@@ -46,10 +46,10 @@ use permguard_host::membership::store::MemberStore as _;
 use permguard_host::storage::Dir;
 use permguard_host::storage::volume::Volume;
 use permguard_host::time::ClockMark as _;
+use permguard_host_postgres::testing::{Cases, server};
 use permguard_objects::cbor::{self, Value};
 use permguard_objects::digest::Digest;
 use permguard_objects::object::Blob;
-use permguard_postgres::testing::{Cases, server};
 use permguard_s3::backend::Connected;
 use permguard_s3::testing::scratch;
 use permguard_stream::engine::consumer::export;
@@ -343,7 +343,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
     );
     VolumeShipped::new(&root).store(&shipped).expect("kept");
 
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, permguard_s3::backend::PLANES);
     let connected = Connected {
         database: cases.next(),
         bucket,
@@ -352,7 +352,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         &config,
         &volume,
         &connected,
-        permguard_postgres::testing::sealer(),
+        permguard_host_postgres::testing::sealer(),
     )
     .expect("imported");
     assert_eq!(imported.deployment, volume.id());
@@ -476,7 +476,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
         .handle::<permguard_control_plane::plane::SharedEvidence>()
         .expect("the evidence");
     let roots = (evidence.cursor_roots)(
-        permguard_postgres::testing::sealer(),
+        permguard_host_postgres::testing::sealer(),
         control_space,
         permguard_control_plane::plane::DECISIONS_API,
     )
@@ -604,12 +604,12 @@ fn an_import_that_did_not_complete_is_never_served() {
     .fill(Kind::Key, "plaintext", &[0x30, 0x2e, 0x02, 0x01])
     .expect("kept");
 
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, permguard_s3::backend::PLANES);
     let connected = Connected {
         database: cases.next(),
         bucket,
     };
-    let sealer = || -> Arc<_> { permguard_postgres::testing::sealer() };
+    let sealer = || -> Arc<_> { permguard_host_postgres::testing::sealer() };
     let refused = permguard_s3::import::volume(&config, &volume, &connected, sealer())
         .expect_err("a key in the clear");
     assert!(

@@ -5,8 +5,10 @@
     "permguard-authority-plane-server",
     "permguard-control-plane",
     "permguard-control-plane-server",
+    "permguard-database",
     "permguard-events",
     "permguard-host",
+    "permguard-host-postgres",
     "permguard-inventory-plane",
     "permguard-offline",
     "permguard-postgres",
@@ -175,7 +177,7 @@
     },
     {
       "path": "crates/permguard-host/src/operations/mutation.rs",
-      "reason": "the mutation engine of the file backend: the journal, the snapshot and their recovery on a volume (the other backend's is `permguard-postgres`)"
+      "reason": "the mutation engine of the file backend: the journal, the snapshot and their recovery on a volume (the other backend's is `permguard-host-postgres`)"
     },
     {
       "path": "crates/permguard-host/src/restore.rs",
@@ -214,11 +216,11 @@
       "reason": "a composition root of the file backend: the volume opened offline for a command"
     },
     {
-      "path": "crates/permguard-postgres/src/audit.rs",
+      "path": "crates/permguard-host-postgres/src/audit.rs",
       "reason": "the PostgreSQL implementation of `audit::store::Trails` and `audit::trail::TrailStore`, whose errors are the storage library's: it names the error type and reaches no file"
     },
     {
-      "path": "crates/permguard-postgres/src/mutations.rs",
+      "path": "crates/permguard-host-postgres/src/mutations.rs",
       "reason": "the mutation engine on PostgreSQL, the other implementation of `operations::mutation::Engine`: it names the storage library's crash points on both sides of its commit and reaches no file"
     },
     {
@@ -310,6 +312,10 @@
     {
       "source": "crates/permguard-authority-plane/src/admin.rs",
       "reason": "writes the administrator's first key, once, to `spaces/<plane_id>/data/admin.key` below the working directory the configuration names, on any backend: the key is handed over as a file (`2-security/8`, decision X159); `authority admin-key` writes where `--secret-out` names"
+    },
+    {
+      "source": "crates/permguard-database/src/settings.rs",
+      "reason": "reads the password file a Plane's own `<plane>Database:` section names, on any backend: the secret is handed over as a file the configuration points at, never held in it (Enterprise 03-database)"
     },
     {
       "source": "crates/permguard-host/src/attestation.rs",

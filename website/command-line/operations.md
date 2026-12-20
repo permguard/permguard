@@ -291,6 +291,7 @@ The commands that work on a stopped server take its configuration, `--server-con
 | make the identity before the first start | `host identity provision --if-missing`: once in the database, for every instance    |
 | commit the recovery principal            | `host grants bootstrap --fingerprint <FINGERPRINT>`                                 |
 | move a volume into the backend           | `migrate import`, the server stopped                                                |
+| bring the tables to this build's         | `database status`, `database plan`, then `database migrate --backup <NAME>`         |
 | verify the audit trails apart            | `host audit copy --out <DIRECTORY>`, then the server's `audit verify` on the copy   |
 | rotate an evidence store's cursor root   | `evidence rotate-cursor-root --store decisions` or `events`, every instance stopped |
 | restore the database and the bucket      | `restore plan` and `restore run`, every instance stopped                            |
@@ -934,6 +935,33 @@ permguard migrate import --volume /var/lib/permguard --server-config /etc/permgu
 ```
 
 The server that imported starts on the backend as the same Host: its identity, keys, memberships, catalog and ledgers come with it.
+
+## database
+
+Reads and migrates the tables of the PostgreSQL and S3 backend its `--server-config` names, offline.
+The Host and each Plane keep their own tables, each at its own version.
+Under the `development` profile a start brings them to the build's versions; under any other the start refuses tables behind, and an operator runs `database migrate`.
+`storage.postgresql.migrations` says `auto` or `manual` explicitly; `auto` is refused above `development`.
+
+```sh
+permguard database status [OPTIONS]
+permguard database plan [OPTIONS]
+permguard database migrate [OPTIONS] (--backup <NAME> | --no-backup)
+```
+
+| Command   | What it does                                                                                     |
+| --------- | ------------------------------------------------------------------------------------------------ |
+| `status`  | each owner's version, what is missing, changed or newer; exits 2 when one is not at the build's  |
+| `plan`    | the statements `migrate` would run, owner by owner; changes nothing                              |
+| `migrate` | brings every owner to the build's version, the Host first; `--no-backup` in development alone    |
+
+```sh
+permguard database status --server-config /etc/permguard/server.yaml
+permguard database migrate --server-config /etc/permguard/server.yaml --backup before-upgrade
+```
+
+The backup's name is recorded beside each version applied.
+Nothing is migrated when an owner's tables were changed, or are newer than the build's.
 
 ## tenants fence
 

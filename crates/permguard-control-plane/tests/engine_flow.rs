@@ -121,9 +121,13 @@ impl Fixture {
     fn on_postgres(test: &str) -> Option<Self> {
         use permguard_control_plane::store::Ledgers as _;
 
-        let server = permguard_postgres::testing::server(test)?;
+        let server = permguard_host_postgres::testing::server(test)?;
         let bucket = permguard_s3::testing::scratch(test)?;
-        let scratch = permguard_postgres::testing::scratch(&server);
+        let scratch = permguard_host_postgres::testing::scratch_for(
+            &server,
+            8,
+            &[permguard_control_plane::database::SCHEMA],
+        );
         let database = (*scratch.database).clone();
         let doc = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
         Some(Self {
@@ -141,7 +145,7 @@ impl Fixture {
             _backend: Some(Box::new(scratch)),
             key: Ed25519KeyPair::from_pkcs8(doc.as_ref()).unwrap(),
             mutations: permguard_host::composition::MutationHandle::over(
-                std::sync::Arc::new(permguard_postgres::testing::engine(database)),
+                std::sync::Arc::new(permguard_host_postgres::testing::engine(database)),
                 permguard_control_plane::store::REFS_DOMAIN,
             ),
             volume: PathBuf::new(),
@@ -154,20 +158,25 @@ impl Fixture {
     fn instances_on_postgres(test: &str, instances: usize) -> Option<Vec<Self>> {
         use permguard_control_plane::store::Ledgers as _;
 
-        let server = permguard_postgres::testing::server(test)?;
+        let server = permguard_host_postgres::testing::server(test)?;
         let bucket = permguard_s3::testing::scratch(test)?;
-        let scratch = std::sync::Arc::new(permguard_postgres::testing::scratch(&server));
+        let scratch = std::sync::Arc::new(permguard_host_postgres::testing::scratch_for(
+            &server,
+            8,
+            &[permguard_control_plane::database::SCHEMA],
+        ));
         let doc = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
         Some(
             (0..instances)
                 .map(|_| {
-                    let database =
-                        permguard_postgres::Database::connect(permguard_postgres::testing::config(
+                    let database = permguard_postgres::Database::connect(
+                        permguard_host_postgres::testing::config(
                             &server,
                             Some(scratch.schema.clone()),
                             4,
-                        ))
-                        .expect("an instance connects");
+                        ),
+                    )
+                    .expect("an instance connects");
                     Self {
                         store: permguard_s3::control_plane::PostgresLedgers::new(
                             database.clone(),
@@ -183,7 +192,7 @@ impl Fixture {
                         _backend: Some(Box::new(std::sync::Arc::clone(&scratch))),
                         key: Ed25519KeyPair::from_pkcs8(doc.as_ref()).unwrap(),
                         mutations: permguard_host::composition::MutationHandle::over(
-                            std::sync::Arc::new(permguard_postgres::testing::engine(database)),
+                            std::sync::Arc::new(permguard_host_postgres::testing::engine(database)),
                             permguard_control_plane::store::REFS_DOMAIN,
                         ),
                         volume: PathBuf::new(),

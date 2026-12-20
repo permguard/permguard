@@ -68,7 +68,9 @@ pub fn volume(
     at_rest(volume)?;
     let database = &connected.database;
     let id = volume.id();
-    if !pg::deployment::begin_import(database, &id).context("writing the deployment")? {
+    if !permguard_host_postgres::deployment::begin_import(database, &id)
+        .context("writing the deployment")?
+    {
         bail!(
             "the database keeps a deployment already: a server started on it, or an import began; \
              a volume is imported into a database that holds nothing"
@@ -85,7 +87,9 @@ pub fn volume(
     control_plane(config, connected, &sealer, &mut imported)?;
     authority_plane(volume, database, &mut imported)?;
     streams(volume, connected, &mut imported)?;
-    if !pg::deployment::complete_import(database, &id).context("completing the deployment")? {
+    if !permguard_host_postgres::deployment::complete_import(database, &id)
+        .context("completing the deployment")?
+    {
         bail!("the database keeps no import of this volume under way: another wrote to it");
     }
     Ok(imported)
@@ -128,7 +132,7 @@ fn host_state(volume: &Volume, database: &pg::Database, imported: &mut Imported)
         .map_err(anyhow::Error::msg)
         .context("reading what the Audit Plane acknowledged")?;
     let shipped = (!shipped.0.is_empty()).then_some(shipped);
-    pg::host_state::import(
+    permguard_host_postgres::host_state::import(
         database,
         &spaces,
         platform.as_ref(),
@@ -190,7 +194,7 @@ fn registrations(
         .map_err(anyhow::Error::msg)
         .context("reading the Host's registrations")?;
     let registered = (!registered.coordinators.is_empty()).then_some(registered);
-    pg::registrations::import(database, &registries, registered.as_ref())
+    permguard_host_postgres::registrations::import(database, &registries, registered.as_ref())
         .map_err(anyhow::Error::msg)
         .context("importing the registrations")?;
     imported.carried("registries", registries.len());
@@ -235,7 +239,7 @@ fn host(
     let identity = permguard_host::identity::files::FileIdentity::open(volume)
         .map_err(said)
         .context("opening the identity")?;
-    pg::identity::PostgresIdentity::new(database.clone())
+    permguard_host_postgres::identity::PostgresIdentity::new(database.clone())
         .import(&identity.export().map_err(said)?)
         .map_err(said)
         .context("importing the identity")?;
@@ -243,7 +247,7 @@ fn host(
     let (_, keys) = permguard_host::identity::files::directories(volume)?;
     let slots = copy_slots(
         &permguard_host::keys::slots::files::FileSlots::new(keys),
-        &pg::slots::PostgresSlots::new(database.clone(), HOST_IDENTITY),
+        &permguard_host_postgres::slots::PostgresSlots::new(database.clone(), HOST_IDENTITY),
     )
     .map_err(said)
     .context("importing the identity's key slots")?;
@@ -272,7 +276,7 @@ fn host(
                     .with_context(|| {
                         format!("opening the memberships of the space {}", space.plane_id())
                     })?
-                    .copy_into(&pg::members::PostgresMembers::new(
+                    .copy_into(&permguard_host_postgres::members::PostgresMembers::new(
                         database.clone(),
                         space.plane_id(),
                     ))
@@ -287,7 +291,7 @@ fn host(
         carried
     };
     imported.carried("memberships", members);
-    let witnesses = pg::witnesses::PostgresWitnesses::new(database.clone())
+    let witnesses = permguard_host_postgres::witnesses::PostgresWitnesses::new(database.clone())
         .import(
             &permguard_host::secrets::files::FileWitnesses::open(volume)
                 .map_err(said)?
@@ -315,7 +319,7 @@ fn host(
             let source =
                 permguard_host::secrets::files::FileSpaceSecrets::open(volume, space.plane_id())
                     .map_err(said)?;
-            let target = pg::space_secrets::PostgresSpaceSecrets::new(
+            let target = permguard_host_postgres::space_secrets::PostgresSpaceSecrets::new(
                 database.clone(),
                 Arc::clone(sealer),
                 space.plane_id(),
@@ -343,7 +347,8 @@ fn host(
         permguard_host::identity::witness::files::FileVersionWitnesses::new(volume.root())
             .export()
             .map_err(said)?;
-    let target = pg::witnesses::PostgresVersionWitnesses::new(database.clone());
+    let target =
+        permguard_host_postgres::witnesses::PostgresVersionWitnesses::new(database.clone());
     target
         .import(&versions)
         .map_err(said)
@@ -356,7 +361,7 @@ fn host(
             .map_err(said)?
             .as_ref(),
         &held.export().map_err(said)?,
-        &pg::held::PostgresHeld::new(database.clone()),
+        &permguard_host_postgres::held::PostgresHeld::new(database.clone()),
         now,
     )
     .map_err(said)
@@ -377,7 +382,7 @@ fn host(
     )
     .map_err(said)?;
     if let Some(commitment) = &bootstrap {
-        pg::bootstrap::PostgresBootstrap::new(database.clone())
+        permguard_host_postgres::bootstrap::PostgresBootstrap::new(database.clone())
             .import(commitment)
             .map_err(said)
             .context("importing the bootstrap principal")?;
@@ -387,14 +392,14 @@ fn host(
         Some(holds) => permguard_host::holds::HoldStore::list(&holds).map_err(said)?,
         None => Vec::new(),
     };
-    let holds = pg::holds::PostgresHolds::new(database.clone())
+    let holds = permguard_host_postgres::holds::PostgresHolds::new(database.clone())
         .import(&holds)
         .map_err(said)
         .context("importing the holds")?;
     imported.carried("holds", holds);
     let (replay, _) =
         permguard_host::api::replay::files::FileReplay::open(volume, now).map_err(said)?;
-    let plans = pg::replay::PostgresReplay::new(database.clone())
+    let plans = permguard_host_postgres::replay::PostgresReplay::new(database.clone())
         .import(&permguard_host::api::replay::ReplayStore::plans(&replay).map_err(said)?)
         .map_err(said)
         .context("importing the plans")?;
@@ -405,10 +410,13 @@ fn host(
         .read()
         .map_err(said)?
     {
-        pg::time::PostgresClockMark::new(Arc::new(database.clone()), crate::backend::CLOCK_MARK)
-            .raise(mark)
-            .map_err(said)
-            .context("importing the clock's mark")?;
+        permguard_host_postgres::time::PostgresClockMark::new(
+            Arc::new(database.clone()),
+            crate::backend::CLOCK_MARK,
+        )
+        .raise(mark)
+        .map_err(said)
+        .context("importing the clock's mark")?;
     }
     imported.carried("clock mark", 1);
 
@@ -462,14 +470,14 @@ fn rings(volume: &Volume, database: &pg::Database) -> Result<(usize, usize)> {
                 .export()
                 .map_err(said)
                 .with_context(|| format!("reading the ring `{ring}`"))?;
-            pg::ring::PostgresRing::new(database.clone(), &ring)
+            permguard_host_postgres::ring::PostgresRing::new(database.clone(), &ring)
                 .import(&records)
                 .map_err(said)
                 .with_context(|| format!("importing the ring `{ring}`"))?;
             if let Some(private) = private {
                 slots += permguard_host::keys::slots::copy_into(
                     &permguard_host::keys::slots::files::FileSlots::new(private),
-                    &pg::slots::PostgresSlots::new(database.clone(), &ring),
+                    &permguard_host_postgres::slots::PostgresSlots::new(database.clone(), &ring),
                 )
                 .map_err(said)
                 .with_context(|| format!("importing the slots of the ring `{ring}`"))?;
@@ -494,7 +502,7 @@ fn trails(volume: &Volume, connected: &Connected) -> Result<usize> {
             lost.join(", ")
         );
     }
-    let target = pg::audit::PostgresTrails::new(connected.database.clone())
+    let target = permguard_host_postgres::audit::PostgresTrails::new(connected.database.clone())
         .with_objects(Arc::new(connected.bucket.clone()));
     let mut carried = 0;
     for (class, digest, resource) in files.held().map_err(said)? {
@@ -551,7 +559,7 @@ fn control_plane(
         .join(permguard_host::spaces::DATA);
     let plane_id = space.plane_id();
     let catalog = permguard_std::catalog::FileCatalog::new(&zones_root);
-    pg::catalog::PostgresCatalog::new(database.clone(), plane_id)
+    permguard_control_plane::catalog::postgres::PostgresCatalog::new(database.clone(), plane_id)
         .import(&catalog.export().context("reading the catalog")?)
         .map_err(said)
         .context("importing the catalog")?;

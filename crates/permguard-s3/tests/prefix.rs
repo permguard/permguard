@@ -94,11 +94,14 @@ fn a_prefix_holding_objects_is_adopted_only_by_the_deployment_kept() {
 #[test]
 fn a_new_deployment_is_refused_a_populated_prefix_at_every_start() {
     let test = "a_new_deployment_is_refused_a_populated_prefix_at_every_start";
-    let (Some(server), Some(bucket)) = (permguard_postgres::testing::server(test), scratch(test))
-    else {
+    let (Some(server), Some(bucket)) = (
+        permguard_host_postgres::testing::server(test),
+        scratch(test),
+    ) else {
         return;
     };
-    let scratch = permguard_postgres::testing::scratch(&server);
+    let scratch =
+        permguard_host_postgres::testing::scratch_for(&server, 8, permguard_s3::backend::PLANES);
     assert_eq!(
         bucket
             .put_new("objects/ab/cd", b"another's")

@@ -63,6 +63,7 @@ permguard-core.workspace = true
 permguard-host = { workspace = true, features = ["test-support"] }
 # Several Control Planes of one Host on `postgresql-s3` (`tests/several_control_planes.rs`): the
 # test servers, a schema and a prefix of the test's own.
+permguard-host-postgres = { workspace = true, features = ["test-support"] }
 permguard-postgres = { workspace = true, features = ["test-support"] }
 permguard-s3 = { workspace = true, features = ["backend", "test-support"] }
 # Certificate-bound tokens (iteration 06, D16): a PKI of the test's own, and the certificate's

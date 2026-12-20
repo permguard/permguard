@@ -764,6 +764,15 @@ fn dispatch(cli: Cli, extensions: &Extensions) -> Result<ExitCode, Failure> {
             action,
             &trace,
         ),
+        Command::Database {
+            server_config,
+            action,
+        } => commands::offline_ops::database_command(
+            &globals,
+            server_config.as_deref(),
+            action,
+            &trace,
+        ),
         Command::Migrate {
             server_config,
             action,
@@ -912,6 +921,7 @@ fn target_of(command: &Command) -> (&'static str, crate::target::Class) {
             ..
         } => ("evidence", Class::Volume),
         Command::Evidence { .. } => ("evidence", Class::Host),
+        Command::Database { .. } => ("database", Class::Volume),
         Command::Migrate { .. } => ("migrate", Class::Volume),
         Command::Discover { .. } => ("discover", Class::Local),
         Command::Audit { .. } => ("audit", Class::Planes),

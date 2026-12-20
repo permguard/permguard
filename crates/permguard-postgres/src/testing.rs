@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::database::{DEFAULT_SCOPE_WAIT, DEFAULT_WAIT};
-use crate::{Config, Database, Tls, schema};
+use crate::{Config, Database, Tls};
 
 pub const VARIABLE: &str = "PERMGUARD_TEST_POSTGRES";
 
@@ -54,8 +54,9 @@ pub fn server(test: &str) -> Option<Server> {
     }
 }
 
-/// A database of the test server, in a schema of its own, migrated; the schema is dropped when
-/// the answer is.
+/// A database of the test server, in a schema of its own and still empty; the schema is dropped
+/// when the answer is. The owners of the tables bring it to their versions
+/// (`permguard_database::testing`).
 pub struct Scratch {
     pub database: Arc<Database>,
     admin: Config,
@@ -94,7 +95,8 @@ pub fn config(server: &Server, schema: Option<String>, pool: usize) -> Config {
     }
 }
 
-pub fn scratch_with(server: &Server, pool: usize, migrated: bool) -> Scratch {
+/// A schema of the test's own, empty, reached through a pool of `pool` connections.
+pub fn scratch_with(server: &Server, pool: usize) -> Scratch {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let schema = format!(
         "t{}_{}",
@@ -109,156 +111,9 @@ pub fn scratch_with(server: &Server, pool: usize, migrated: bool) -> Scratch {
         .expect("a schema of the test's own");
     let database =
         Arc::new(Database::connect(config(server, Some(schema.clone()), pool)).expect("connected"));
-    if migrated {
-        assert_eq!(
-            schema::migrate(&database).expect("migrated"),
-            schema::known()
-        );
-    }
     Scratch {
         database,
         admin,
         schema,
     }
-}
-
-pub fn scratch(server: &Server) -> Scratch {
-    scratch_with(server, 8, true)
-}
-
-/// The cases of one conformance suite: each a schema of its own, kept until the suite ends, and
-/// operations run by the mutation engine of the case made last.
-pub struct Cases {
-    server: Server,
-    made: std::sync::Mutex<Vec<Scratch>>,
-}
-
-impl Cases {
-    pub fn new(server: Server) -> Self {
-        Self {
-            server,
-            made: std::sync::Mutex::new(Vec::new()),
-        }
-    }
-
-    /// The database of a new case, empty at this build's schema.
-    pub fn next(&self) -> Database {
-        let case = scratch(&self.server);
-        let database = Database::clone(&case.database);
-        self.made.lock().expect("lock").push(case);
-        database
-    }
-
-    /// The database of the case made last.
-    pub fn current(&self) -> Database {
-        self.made
-            .lock()
-            .expect("lock")
-            .last()
-            .map(|case| Database::clone(&case.database))
-            .expect("a case was made")
-    }
-
-    /// Runs `work` inside one operation of `domain`, applied by the mutation engine of the
-    /// current case's database: every store call `work` makes is in that operation's
-    /// transaction. The engine runs an operation again when the database could not serialize it
-    /// with another, so `work` may run more than once.
-    pub fn operate(
-        &self,
-        domain: &'static str,
-        work: &mut dyn FnMut(&permguard_host::operations::mutation::Applying<'_>),
-    ) {
-        use permguard_host::operations::journal::Initiator;
-        use permguard_host::operations::mutation::{Applied, Begin, run_checked_on};
-
-        let engine = engine(self.current());
-        run_checked_on::<(), String>(
-            &engine,
-            Begin {
-                domain,
-                operation: "suite.operation",
-                action: "suite.operated",
-                initiator: Initiator::System("suite".to_owned()),
-                request: None,
-                target: None,
-            },
-            || Ok(()),
-            |applying| {
-                work(applying);
-                Ok(Applied {
-                    revision: 0,
-                    target: None,
-                    value: (),
-                })
-            },
-        )
-        .expect("the operation ran");
-    }
-}
-
-/// The audit engine of a test over the trails of `database`: the process's registry, and the
-/// actions the tests of this backend record that the product does not.
-pub fn audit(database: &Database) -> std::sync::Arc<permguard_host::audit::Engine> {
-    use permguard_host::audit::{ActionSchema, Class, Engine, HOST, REGISTRY, Stamp};
-
-    static ACTIONS: std::sync::OnceLock<&'static [ActionSchema]> = std::sync::OnceLock::new();
-    let registry = ACTIONS.get_or_init(|| {
-        let mut actions = REGISTRY.to_vec();
-        for action in [
-            "suite.operated",
-            "host.grant.created",
-            "authority.account.suspended",
-        ] {
-            actions.push(ActionSchema {
-                action,
-                class: Class::Security,
-                root: HOST,
-                facts: &[],
-                max_bytes: 8 * 1024,
-                phases: true,
-            });
-        }
-        Box::leak(actions.into_boxed_slice())
-    });
-    let engine = Engine::over_registry(
-        std::sync::Arc::new(crate::audit::PostgresTrails::new(database.clone())),
-        Vec::new(),
-        *registry,
-        Stamp {
-            host_id: [1; 16],
-            boot_id: [2; 16],
-            build: "0.0.0-test".to_owned(),
-            config_revision: permguard_objects::digest::Digest::compute(b"test"),
-        },
-        std::sync::Arc::new(permguard_host::time::TimeGuard::system(
-            std::time::Duration::from_secs(30),
-        )),
-        None,
-    )
-    .expect("the audit engine of a test");
-    std::sync::Arc::new(engine)
-}
-
-/// The mutation engine of a test on `database`, its audit records written to the trails of
-/// that database.
-pub fn engine(database: Database) -> crate::mutations::PostgresMutations {
-    let audit = audit(&database);
-    crate::mutations::PostgresMutations::new(database, audit)
-}
-
-/// What seals the secrets of a test's Host: a key-encryption key of the secret store, the same
-/// on every instance of the test.
-pub fn sealer() -> std::sync::Arc<permguard_host::secrets::sealed::Sealer> {
-    use permguard_host::keys::custody::{Keks, SecretKek};
-    use permguard_host::secrets::{KeyVersion, Root};
-
-    let root =
-        Root::from_material(&[42; 32], KeyVersion::new(1).expect("a version")).expect("a root");
-    std::sync::Arc::new(permguard_host::secrets::sealed::Sealer::new(
-        Keks {
-            current: std::sync::Arc::new(SecretKek::from_root("kek", &root).expect("a KEK")),
-            previous: None,
-        },
-        [1; 16],
-    ))
 }

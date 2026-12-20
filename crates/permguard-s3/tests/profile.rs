@@ -6,7 +6,7 @@
 //! `profile/native` segment as any other part of it, and no table, column, key or prefix is a
 //! profile. The same on a volume: `permguard-host` `holds::tests`.
 //!
-//! The tests need both servers, as `permguard_postgres::testing` and `permguard_s3::testing`
+//! The tests need both servers, as `permguard_host_postgres::testing` and `permguard_s3::testing`
 //! say, and are skipped without them.
 
 #![allow(clippy::expect_used)]
@@ -18,8 +18,8 @@ use permguard_host::holds::{self, Deadline, HoldError, NewHold};
 use permguard_host::operations::journal::Initiator;
 use permguard_host::operations::mutation::MutationError;
 use permguard_host::spaces::PlaneId;
-use permguard_postgres::holds::PostgresHolds;
-use permguard_postgres::testing::{engine, scratch, server};
+use permguard_host_postgres::holds::PostgresHolds;
+use permguard_host_postgres::testing::{engine, scratch_for, server};
 use permguard_s3::streams::PostgresRuns;
 use permguard_stream::engine::consumer::store::Runs as _;
 
@@ -64,7 +64,7 @@ fn sec_048_arch_010_every_persisted_resource_keeps_profile_native_on_postgresql_
     let (Some(server), Some(bucket)) = (server(test), permguard_s3::testing::scratch(test)) else {
         return;
     };
-    let scratch = scratch(&server);
+    let scratch = scratch_for(&server, 8, permguard_s3::backend::PLANES);
     let database = (*scratch.database).clone();
     database
         .write(|unit| {
@@ -256,4 +256,46 @@ fn sec_048_arch_010_every_persisted_resource_keeps_profile_native_on_postgresql_
         })
         .expect("read");
     assert_eq!(after, held, "a refused hold writes no row");
+}
+
+/// ARCH-010 on this backend: the resource profile is a namespace, never a storage dimension: no
+/// table and no column of any owner's tables, the Host's and every Plane's, names a profile. That
+/// the rows and objects which keep a selector or a resource keep it whole, `profile/native` inside
+/// it, is asserted above.
+#[test]
+fn arch_010_no_table_or_column_of_the_shared_backend_is_a_profile() {
+    let Some(server) = server("arch_010_no_table_or_column_of_the_shared_backend_is_a_profile")
+    else {
+        return;
+    };
+    let scratch = scratch_for(&server, 8, permguard_s3::backend::PLANES);
+    let named: Vec<String> = scratch
+        .database
+        .write(|transaction| {
+            Ok(transaction
+                .query(
+                    "SELECT table_name || '.' || column_name FROM information_schema.columns
+                     WHERE table_schema = current_schema()
+                       AND (table_name ILIKE '%profile%' OR column_name ILIKE '%profile%')",
+                    &[],
+                )?
+                .iter()
+                .map(|row| row.get(0))
+                .collect())
+        })
+        .expect("read");
+    assert!(named.is_empty(), "a profile dimension: {named:?}");
+    let tables: i64 = scratch
+        .database
+        .write(|transaction| {
+            Ok(transaction
+                .query_one(
+                    "SELECT count(*) FROM information_schema.tables
+                     WHERE table_schema = current_schema() AND table_name LIKE 'permguard_%'",
+                    &[],
+                )?
+                .get(0))
+        })
+        .expect("read");
+    assert!(tables > 0, "the schema was read where the backend keeps it");
 }

@@ -4,7 +4,7 @@
 //! The Control Plane's stores kept on PostgreSQL and S3: each passes the conformance suite its
 //! file backend passes.
 //!
-//! The tests need both servers, as `permguard_postgres::testing` and `permguard_s3::testing`
+//! The tests need both servers, as `permguard_host_postgres::testing` and `permguard_s3::testing`
 //! say, and are skipped without them. `scripts/test-s3.sh --then scripts/test-postgres.sh`
 //! starts both and runs them.
 
@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use permguard_control_plane::catalog::archives::{ArchiveError, ArchiveStore, Keeping, Requested};
 use permguard_control_plane::catalog::imports::ArchiveRecord;
 use permguard_control_plane::store::{Ledgers as _, REFS_DOMAIN};
-use permguard_postgres::testing::{Cases, server};
+use permguard_host_postgres::testing::{Cases, server};
 use permguard_s3::control_plane::{PostgresArchives, PostgresLedgers};
 use permguard_s3::testing::scratch;
 
@@ -38,7 +38,7 @@ fn the_ledgers_keep_their_contract_on_postgresql_and_s3() {
     let (Some(server), Some(bucket)) = (server(test), scratch(test)) else {
         return;
     };
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[permguard_control_plane::database::SCHEMA]);
     let made = AtomicUsize::new(0);
     permguard_control_plane::store::suite::run(
         &|| {
@@ -61,7 +61,7 @@ fn the_fences_keep_their_contract_on_postgresql() {
     let Some(server) = server(test) else {
         return;
     };
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[permguard_control_plane::database::SCHEMA]);
     permguard_control_plane::fences::suite::run(&|| {
         Arc::new(permguard_s3::control_plane::PostgresFences::new(
             cases.next(),
@@ -95,7 +95,7 @@ fn a_bucket_that_does_not_answer_leaves_the_ledger_store_unavailable() {
     config.timeout = std::time::Duration::from_secs(2);
     let unanswering = permguard_s3::Bucket::connect(config).expect("a client");
 
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[permguard_control_plane::database::SCHEMA]);
     let database = cases.next();
     let held = PostgresLedgers::new(database.clone(), bucket, SPACE)
         .ledger(
@@ -152,7 +152,7 @@ fn the_archives_keep_their_contract_on_postgresql_and_s3() {
     let Some(server) = server(test) else {
         return;
     };
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[permguard_control_plane::database::SCHEMA]);
     let made = Mutex::new(Vec::new());
     permguard_control_plane::catalog::archives::suite::run(&|| {
         let bucket = scratch(test).expect("the run names a bucket");
@@ -201,7 +201,7 @@ fn bytes_no_row_names_give_way_on_postgresql_and_s3() {
     let (Some(server), Some(bucket)) = (server(test), scratch(test)) else {
         return;
     };
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[permguard_control_plane::database::SCHEMA]);
     let store = PostgresArchives::new(cases.next(), bucket.clone(), SPACE);
     let record = |name: &str| ArchiveRecord {
         id: "0190a000-0000-7000-8000-000000000001".to_owned(),
@@ -276,9 +276,10 @@ fn the_deep_verification_finds_an_object_altered_in_the_bucket() {
     let (Some(server), Some(bucket)) = (server(test), scratch(test)) else {
         return;
     };
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[permguard_control_plane::database::SCHEMA]);
     let database = cases.next();
-    let catalog = permguard_postgres::catalog::PostgresCatalog::new(database.clone(), SPACE);
+    let catalog =
+        permguard_control_plane::catalog::postgres::PostgresCatalog::new(database.clone(), SPACE);
     let zone = catalog
         .create_zone("payments", permguard_core::identifier::Tenant::Application)
         .expect("created");
@@ -356,7 +357,7 @@ fn the_bytes_no_archive_record_names_are_swept() {
     let (Some(server), Some(bucket)) = (server(test), scratch(test)) else {
         return;
     };
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[permguard_control_plane::database::SCHEMA]);
     let archives = PostgresArchives::new(cases.next(), bucket.clone(), SPACE);
     let zone = "01a00000-0000-7000-8000-00000000000a";
     let record = ArchiveRecord {
@@ -434,24 +435,25 @@ fn the_bytes_no_archive_record_names_are_swept() {
 /// under one state commits after a change of it.
 #[test]
 fn sec_038_a_catalog_write_reads_its_fence_in_its_own_transaction_on_postgresql() {
+    use permguard_control_plane::catalog::postgres::FenceGuard as _;
     use permguard_control_plane::fences::FenceStore as _;
     use permguard_core::catalog::{Catalog as _, CatalogError, Selector, Write, WriteFence};
     use permguard_core::fence::{FenceState, Fenced, FencedCall};
     use permguard_core::identifier::Tenant;
-    use permguard_postgres::catalog::FenceGuard as _;
 
     let test = "sec_038_a_catalog_write_reads_its_fence_in_its_own_transaction_on_postgresql";
     let Some(server) = server(test) else {
         return;
     };
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[permguard_control_plane::database::SCHEMA]);
     let database = cases.next();
     let fences = Arc::new(permguard_s3::control_plane::PostgresFences::new(
         database.clone(),
         SPACE,
     ));
-    let catalog = permguard_postgres::catalog::PostgresCatalog::new(database.clone(), SPACE)
-        .with_fences(fences.clone());
+    let catalog =
+        permguard_control_plane::catalog::postgres::PostgresCatalog::new(database.clone(), SPACE)
+            .with_fences(fences.clone());
     let held = |call| Write {
         fence: Some(WriteFence {
             tenant: Tenant::Application,
@@ -585,15 +587,16 @@ fn sec_038_a_push_reads_its_fence_in_the_ref_updates_own_transaction_on_postgres
     let (Some(server), Some(bucket)) = (server(test), scratch(test)) else {
         return;
     };
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[permguard_control_plane::database::SCHEMA]);
     let database = cases.next();
     let fences = Arc::new(permguard_s3::control_plane::PostgresFences::new(
         database.clone(),
         SPACE,
     ));
-    let zone = permguard_postgres::catalog::PostgresCatalog::new(database.clone(), SPACE)
-        .create_zone_with("payments", Tenant::Application, &Write::default())
-        .expect("a zone of `application`");
+    let zone =
+        permguard_control_plane::catalog::postgres::PostgresCatalog::new(database.clone(), SPACE)
+            .create_zone_with("payments", Tenant::Application, &Write::default())
+            .expect("a zone of `application`");
     // Two instances of the Control Plane over the same database.
     let instance = || {
         PostgresLedgers::new(database.clone(), bucket.clone(), SPACE)
@@ -662,7 +665,7 @@ fn sec_023_each_space_and_tenant_keeps_its_ledgers_archives_and_fences_apart_on_
     let (Some(server), Some(bucket)) = (server(test), scratch(test)) else {
         return;
     };
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[permguard_control_plane::database::SCHEMA]);
     let database = cases.next();
     let elsewhere = permguard_host::spaces::PlaneId::from_bytes([0x6d; 16]);
     let other = Tenant::parse("0198f2aa-0000-7000-8000-000000000009").expect("a tenant");
@@ -838,13 +841,13 @@ fn sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgre
     use permguard_core::identifier::Tenant;
     use permguard_host::gc::GcJob as _;
     use permguard_host::secrets::{Coordinator, KeyVersion, ZoneKeys, ZonePurpose};
-    use permguard_postgres::space_secrets::PostgresSpaceSecrets;
+    use permguard_host_postgres::space_secrets::PostgresSpaceSecrets;
 
     let test = "sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgresql";
     let (Some(server), Some(bucket)) = (server(test), scratch(test)) else {
         return;
     };
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[permguard_control_plane::database::SCHEMA]);
     let database = cases.next();
     let control = deletion_space(
         [0x5c; 16],
@@ -859,7 +862,7 @@ fn sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgre
     let secrets = |space: &permguard_host::spaces::Space| {
         Arc::new(PostgresSpaceSecrets::new(
             database.clone(),
-            permguard_postgres::testing::sealer(),
+            permguard_host_postgres::testing::sealer(),
             space.plane_id(),
         ))
     };
@@ -870,7 +873,7 @@ fn sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgre
     let member = ZoneKeys::new(
         secrets(&data),
         permguard_host::secrets::Witnesses::new(Arc::new(
-            permguard_postgres::witnesses::PostgresWitnesses::new(database.clone()),
+            permguard_host_postgres::witnesses::PostgresWitnesses::new(database.clone()),
         )),
     );
     for tenant in [deleted, kept] {
@@ -921,8 +924,11 @@ fn sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgre
         catalog: None,
     });
     let catalog = Arc::new(
-        permguard_postgres::catalog::PostgresCatalog::new(database.clone(), control.plane_id())
-            .with_fences(fence_store),
+        permguard_control_plane::catalog::postgres::PostgresCatalog::new(
+            database.clone(),
+            control.plane_id(),
+        )
+        .with_fences(fence_store),
     );
     let job = permguard_control_plane::deletion::TenantJob {
         catalog: Arc::clone(&catalog) as Arc<dyn Catalog>,
@@ -939,7 +945,7 @@ fn sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgre
             secrets(&control),
         )),
         mutations: Some(permguard_host::composition::MutationHandle::over(
-            Arc::new(permguard_postgres::testing::engine(database.clone())),
+            Arc::new(permguard_host_postgres::testing::engine(database.clone())),
             permguard_control_plane::catalog::CATALOG_DOMAIN,
         )),
     };

@@ -46,7 +46,7 @@ fn identifier(text: &str) -> Identifier {
 struct Snapshot {
     dir: PathBuf,
     config: PathBuf,
-    schema: permguard_postgres::testing::Scratch,
+    schema: permguard_host_postgres::testing::Scratch,
     bucket: permguard_s3::Bucket,
 }
 
@@ -54,7 +54,7 @@ impl Snapshot {
     /// The snapshot of the test `test`, or `None` when the run names no servers.
     fn new(test: &str) -> Option<Self> {
         let (Some(server), Some(bucket)) = (
-            permguard_postgres::testing::server(test),
+            permguard_host_postgres::testing::server(test),
             permguard_s3::testing::config(test, "", permguard_s3::Tls::Disabled),
         ) else {
             return None;
@@ -65,8 +65,9 @@ impl Snapshot {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("the scratch directory is created");
-        let schema = permguard_postgres::testing::scratch_with(&server, 2, false);
-        let database = permguard_postgres::testing::config(&server, Some(schema.schema.clone()), 2);
+        let schema = permguard_postgres::testing::scratch_with(&server, 2);
+        let database =
+            permguard_host_postgres::testing::config(&server, Some(schema.schema.clone()), 2);
         let bucket = permguard_s3::Config {
             prefix: format!("restore-{}-{}/", std::process::id(), schema.schema),
             ..bucket
@@ -294,13 +295,13 @@ impl Snapshot {
 
     /// The registry the database holds now.
     fn registry(&self) -> Spaces {
-        permguard_postgres::host_state::SharedSpaces::read(&self.schema.database)
+        permguard_host_postgres::host_state::SharedSpaces::read(&self.schema.database)
             .expect("the registry reads")
     }
 
     fn marker(&self) -> Option<permguard_host::restore::Marker> {
         use permguard_host::restore::RestoreStore as _;
-        permguard_postgres::host_state::SharedRestore::new(
+        permguard_host_postgres::host_state::SharedRestore::new(
             self.schema.database.as_ref().clone(),
             "test",
         )
@@ -310,7 +311,7 @@ impl Snapshot {
 
     /// The boot id of the last start the identity recorded.
     fn last_start(&self) -> [u8; 16] {
-        let bytes = permguard_postgres::identity::PostgresIdentity::new(
+        let bytes = permguard_host_postgres::identity::PostgresIdentity::new(
             self.schema.database.as_ref().clone(),
         )
         .last_start()
@@ -383,7 +384,7 @@ impl Snapshot {
                 unit.execute(
                     "UPDATE permguard_leases SET holder = 'instance-b', generation = generation + 1
                      WHERE name = $1",
-                    &[&permguard_postgres::host_state::HOST_LEASE],
+                    &[&permguard_host_postgres::host_state::HOST_LEASE],
                 )
             })
             .expect("taken");
@@ -393,7 +394,7 @@ impl Snapshot {
     fn lease_free(&self) -> bool {
         let taken = permguard_postgres::lease::acquire(
             &self.schema.database,
-            permguard_postgres::host_state::HOST_LEASE,
+            permguard_host_postgres::host_state::HOST_LEASE,
             "instance-c",
             Duration::from_secs(30),
         )
@@ -800,7 +801,7 @@ fn sec_007_a_restore_runs_only_with_every_instance_stopped_on_postgresql_and_s3(
 
     let running = permguard_postgres::lease::acquire(
         &snapshot.schema.database,
-        permguard_postgres::host_state::HOST_LEASE,
+        permguard_host_postgres::host_state::HOST_LEASE,
         "instance-a",
         Duration::from_secs(600),
     )
@@ -948,7 +949,7 @@ fn d_884_a_space_is_removed_offline_under_the_hosts_lease_on_postgresql_and_s3()
 
     let running = permguard_postgres::lease::acquire(
         &snapshot.schema.database,
-        permguard_postgres::host_state::HOST_LEASE,
+        permguard_host_postgres::host_state::HOST_LEASE,
         "instance-a",
         Duration::from_secs(600),
     )
@@ -968,7 +969,7 @@ fn d_884_a_space_is_removed_offline_under_the_hosts_lease_on_postgresql_and_s3()
         snapshot.registry().get(data).is_some(),
         "nothing was removed"
     );
-    let before = permguard_postgres::host_state::security_seqs(&snapshot.schema.database)
+    let before = permguard_host_postgres::host_state::security_seqs(&snapshot.schema.database)
         .expect("read")
         .get(&PlaneId::HOST)
         .copied();
@@ -1003,7 +1004,7 @@ fn d_884_a_space_is_removed_offline_under_the_hosts_lease_on_postgresql_and_s3()
         .collect();
     assert!(!keys.contains(&removed_object), "{keys:?}");
     assert!(keys.contains(&kept_object), "{keys:?}");
-    let after = permguard_postgres::host_state::security_seqs(&snapshot.schema.database)
+    let after = permguard_host_postgres::host_state::security_seqs(&snapshot.schema.database)
         .expect("read")
         .get(&PlaneId::HOST)
         .copied();

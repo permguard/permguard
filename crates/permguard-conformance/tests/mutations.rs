@@ -22,7 +22,7 @@ fn seeded_rules() -> Rules {
     Rules {
         engine: ENGINE.to_owned(),
         token: "Applying".to_owned(),
-        engines: vec!["crates/permguard-postgres/src/mutations.rs".to_owned()],
+        engines: vec!["crates/permguard-host-postgres/src/mutations.rs".to_owned()],
         guarded: vec![Guarded {
             source: STORE.to_owned(),
             calls: vec!["append".to_owned()],
@@ -213,7 +213,14 @@ fn only_a_named_engine_asks_for_a_token() {
     let rules = seeded_rules();
     let asking = "fn forge() {\n    let token = Applying :: within(id, &unit);\n}\n";
     assert!(minted(ENGINE, asking, &rules).is_empty());
-    assert!(minted("crates/permguard-postgres/src/mutations.rs", asking, &rules).is_empty());
+    assert!(
+        minted(
+            "crates/permguard-host-postgres/src/mutations.rs",
+            asking,
+            &rules
+        )
+        .is_empty()
+    );
     let found = minted("crates/permguard-control-plane/src/gc.rs", asking, &rules);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(

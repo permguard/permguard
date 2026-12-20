@@ -29,6 +29,8 @@ permguard-events = { workspace = true, features = ["stream"] }
 permguard-host.workspace = true
 # The stores of the second backend that live with the Control Plane: its cursor roots.
 permguard-postgres.workspace = true
+# The versions of the Plane's own tables, beside the Host's and the other Planes'.
+permguard-database.workspace = true
 permguard-stream.workspace = true
 # The randomness a fresh offset-signing key is minted from.
 ring.workspace = true
@@ -65,6 +67,8 @@ required-features = ["crash-points"]
 
 [dev-dependencies]
 permguard-host = { workspace = true, features = ["test-support"] }
+# A schema of a test's own at the Host's tables and the Plane's, and the mutation engine over it.
+permguard-host-postgres = { workspace = true, features = ["test-support"] }
 permguard-postgres = { workspace = true, features = ["test-support"] }
 # The stores of the second backend, for the push and pull scenarios run on it.
 permguard-s3 = { workspace = true, features = ["test-support", "control-plane"] }

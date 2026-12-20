@@ -281,7 +281,7 @@ fn on_worker() -> bool {
 /// runtime: on a worker, the worker's other tasks move to another thread for as long as it
 /// waits. A database that accepts and never answers would otherwise hold every worker, and the
 /// listeners they drive, health and readiness among them (BUG-0382).
-pub(crate) fn blocking<T>(wait: impl FnOnce() -> T) -> T {
+pub fn blocking<T>(wait: impl FnOnce() -> T) -> T {
     if on_worker() {
         tokio::task::block_in_place(wait)
     } else {

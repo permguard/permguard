@@ -10,7 +10,7 @@
 //!
 //! | Step     | What it does                                                                         |
 //! | -------- | ------------------------------------------------------------------------------------ |
-//! | database | TLS verified against the CA named, or the system's roots; the schema brought to this build's |
+//! | database | TLS verified against the CA named, or the system's roots; every owner's tables checked ([`OWNERS`]) |
 //! | bucket   | TLS likewise; the store must refuse a replacement before it is used (decision X112) |
 //! | secrets  | the database's password and the bucket's keys resolved from the secret store, by reference |
 
@@ -22,10 +22,43 @@ use zeroize::Zeroizing;
 
 use permguard_core::Config;
 use permguard_core::secrets::{SecretRef, SecretStore};
+use permguard_database::schema::{self, Mode, Schema};
 use permguard_host::backend::Shared;
 use permguard_postgres::Database;
 
 use crate::{Bucket, Encryption, Put};
+
+/// The Planes whose tables share the deployment's schema with the Host's, in the order a start
+/// checks them.
+pub const PLANES: &[Schema] = &[
+    permguard_authority_plane::database::SCHEMA,
+    permguard_control_plane::database::SCHEMA,
+    permguard_audit_plane::database::SCHEMA,
+    permguard_inventory_plane::database::SCHEMA,
+];
+
+/// Every owner of the deployment's schema, the Host first (`1-architecture/8` The schema, by
+/// owner): what a start checks, and what `permguard migrate` reports and brings to this build's.
+pub const OWNERS: &[Schema] = &[
+    permguard_host_postgres::SCHEMA,
+    permguard_authority_plane::database::SCHEMA,
+    permguard_control_plane::database::SCHEMA,
+    permguard_audit_plane::database::SCHEMA,
+    permguard_inventory_plane::database::SCHEMA,
+];
+
+/// Who brings the tables to this build's versions under `config`: the one it names at
+/// `storage.postgresql.migrations`, or the assurance profile's, `auto` in development alone.
+pub fn mode(config: &Config) -> Result<Mode> {
+    const KEY: &str = "storage.postgresql.migrations";
+    let said = config
+        .storage_connection()
+        .postgresql_migrations
+        .as_deref()
+        .map(|text| Mode::parse(text, KEY))
+        .transpose()?;
+    Mode::resolve(said, config.assurance().profile(), KEY)
+}
 
 /// How long a connection to the database is waited for.
 const DATABASE_WAIT: Duration = Duration::from_secs(10);
@@ -106,17 +139,16 @@ pub fn open(config: &Config, secrets: Option<&dyn SecretStore>) -> Result<Shared
     shared(&connect(config, secrets)?)
 }
 
-/// Opens the database and the bucket `config` names, the schema brought to this build's and the
-/// bucket proven to refuse a replacement. Refused, before anything is written, when either is
-/// unreachable, misconfigured, or a store that would overwrite in silence.
-pub fn connect(config: &Config, secrets: Option<&dyn SecretStore>) -> Result<Connected> {
+/// The database `config` names, connected and not yet checked: what [`connect`] checks at start,
+/// and what `permguard migrate` reports on and brings to this build's.
+pub fn database(config: &Config, secrets: Option<&dyn SecretStore>) -> Result<Database> {
     let connection = config.storage_connection();
     let named = |value: &Option<String>, what: &str| {
         value
             .clone()
             .with_context(|| format!("the `postgresql-s3` backend names no {what}"))
     };
-    let database = Database::connect(permguard_postgres::Config {
+    Database::connect(permguard_postgres::Config {
         host: named(&connection.postgresql_host, "database host")?,
         port: connection.postgresql_port(),
         database: named(&connection.postgresql_database, "database")?,
@@ -140,16 +172,39 @@ pub fn connect(config: &Config, secrets: Option<&dyn SecretStore>) -> Result<Con
         wait: DATABASE_WAIT,
         scope_wait: permguard_postgres::database::DEFAULT_SCOPE_WAIT,
     })
-    .context("connecting to the database")?;
-    let version = permguard_postgres::schema::migrate(&database)
-        .context("bringing the database's schema to this build's")?;
+    .context("connecting to the database")
+}
+
+/// Opens the database and the bucket `config` names, every owner's tables checked against this
+/// build's ([`mode`]) and the bucket proven to refuse a replacement. Refused, before anything is
+/// written, when either is unreachable, misconfigured, or a store that would overwrite in silence.
+pub fn connect(config: &Config, secrets: Option<&dyn SecretStore>) -> Result<Connected> {
+    let connection = config.storage_connection();
+    let database = database(config, secrets)?;
+    let mode = mode(config)?;
+    let applied = schema::check_all(&database, OWNERS, mode)
+        .context("checking the database's tables against this build's")?;
+    for (scope, versions) in applied.iter().filter(|(_, versions)| !versions.is_empty()) {
+        tracing::info!(
+            event.name = "storage.database_migrated",
+            component = "host",
+            owner = scope,
+            versions = ?versions,
+            "the start brought an owner's tables to this build's"
+        );
+    }
     tracing::info!(
         event.name = "storage.database_ready",
         component = "host",
-        schema = version,
-        "the database is at this build's schema"
+        migrations = mode.as_str(),
+        "the database's tables are at this build's"
     );
 
+    let named = |value: &Option<String>, what: &str| {
+        value
+            .clone()
+            .with_context(|| format!("the `postgresql-s3` backend names no {what}"))
+    };
     let endpoint = named(&connection.s3_endpoint, "bucket endpoint")?;
     let (scheme, address) = endpoint
         .split_once("://")
@@ -577,9 +632,8 @@ fn getrandom(bytes: &mut [u8]) -> Result<()> {
 /// claimed one is new, and refused a prefix holding objects at every start, not only the first,
 /// until the prefix is emptied or another is named (BUG-0483).
 pub fn claim_home(database: &permguard_postgres::Database, bucket: &Bucket) -> Result<[u8; 16]> {
-    use permguard_postgres as pg;
-
-    let deployment = pg::deployment::home(database).context("reading the deployment's id")?;
+    let deployment = permguard_host_postgres::deployment::home(database)
+        .context("reading the deployment's id")?;
     if deployment.importing {
         bail!(
             "the import of a volume began on this database and did not complete: no start serves \
@@ -588,15 +642,14 @@ pub fn claim_home(database: &permguard_postgres::Database, bucket: &Bucket) -> R
     }
     claim_prefix(bucket, &deployment.id, !deployment.claimed)?;
     if !deployment.claimed {
-        pg::deployment::record_claim(database).context("recording the deployment's claim")?;
+        permguard_host_postgres::deployment::record_claim(database)
+            .context("recording the deployment's claim")?;
     }
     Ok(deployment.id)
 }
 
 /// Every store of the Host over `connected`.
 pub fn shared(connected: &Connected) -> Result<Shared> {
-    use permguard_postgres as pg;
-
     let database = connected.database.clone();
     let home = claim_home(&database, &connected.bucket)?;
     let secrets = database.clone();
@@ -608,12 +661,14 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
     Ok(Shared {
         backend: permguard_core::volume::Backend::PostgresqlS3.as_str(),
         home,
-        clock_mark: Arc::new(pg::time::PostgresClockMark::new(
+        clock_mark: Arc::new(permguard_host_postgres::time::PostgresClockMark::new(
             Arc::new(database.clone()),
             CLOCK_MARK,
         )),
-        identity: Arc::new(pg::identity::PostgresIdentity::new(database.clone())),
-        identity_slots: Arc::new(pg::slots::PostgresSlots::new(
+        identity: Arc::new(permguard_host_postgres::identity::PostgresIdentity::new(
+            database.clone(),
+        )),
+        identity_slots: Arc::new(permguard_host_postgres::slots::PostgresSlots::new(
             database.clone(),
             permguard_host::keys::ring::HOST_IDENTITY,
         )),
@@ -621,29 +676,41 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
         members: {
             let database = database.clone();
             Box::new(move |plane_id| {
-                Arc::new(pg::members::PostgresMembers::new(
+                Arc::new(permguard_host_postgres::members::PostgresMembers::new(
                     database.clone(),
                     plane_id,
                 ))
             })
         },
-        witnesses: Arc::new(pg::witnesses::PostgresWitnesses::new(database.clone())),
-        secrets: Box::new(move |sealer, plane_id| {
-            Arc::new(pg::space_secrets::PostgresSpaceSecrets::new(
-                secrets.clone(),
-                sealer,
-                plane_id,
-            ))
-        }),
-        versions: Arc::new(pg::witnesses::PostgresVersionWitnesses::new(
+        witnesses: Arc::new(permguard_host_postgres::witnesses::PostgresWitnesses::new(
             database.clone(),
         )),
-        held: Arc::new(pg::held::PostgresHeld::new(database.clone())),
-        bootstrap: Arc::new(pg::bootstrap::PostgresBootstrap::new(database.clone())),
-        holds: Arc::new(pg::holds::PostgresHolds::new(database.clone())),
-        plans: Arc::new(pg::replay::PostgresReplay::new(database.clone())),
+        secrets: Box::new(move |sealer, plane_id| {
+            Arc::new(
+                permguard_host_postgres::space_secrets::PostgresSpaceSecrets::new(
+                    secrets.clone(),
+                    sealer,
+                    plane_id,
+                ),
+            )
+        }),
+        versions: Arc::new(
+            permguard_host_postgres::witnesses::PostgresVersionWitnesses::new(database.clone()),
+        ),
+        held: Arc::new(permguard_host_postgres::held::PostgresHeld::new(
+            database.clone(),
+        )),
+        bootstrap: Arc::new(permguard_host_postgres::bootstrap::PostgresBootstrap::new(
+            database.clone(),
+        )),
+        holds: Arc::new(permguard_host_postgres::holds::PostgresHolds::new(
+            database.clone(),
+        )),
+        plans: Arc::new(permguard_host_postgres::replay::PostgresReplay::new(
+            database.clone(),
+        )),
         trails: Arc::new(
-            pg::audit::PostgresTrails::new(database.clone())
+            permguard_host_postgres::audit::PostgresTrails::new(database.clone())
                 .with_objects(Arc::new(connected.bucket.clone())),
         ),
         audit_cursor_root: {
@@ -678,35 +745,39 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
             let database = database.clone();
             Box::new(move |space| {
                 Arc::new(
-                    pg::catalog::PostgresCatalog::new(database.clone(), space).with_fences(
-                        Arc::new(crate::control_plane::PostgresFences::new(
-                            database.clone(),
-                            space,
-                        )),
-                    ),
+                    permguard_control_plane::catalog::postgres::PostgresCatalog::new(
+                        database.clone(),
+                        space,
+                    )
+                    .with_fences(Arc::new(
+                        crate::control_plane::PostgresFences::new(database.clone(), space),
+                    )),
                 )
             })
         },
         mutations: Box::new(move |projection| {
             Arc::new(
-                pg::mutations::PostgresMutations::new(mutations.clone(), projection)
-                    .with_outage(held_off.clone()),
+                permguard_host_postgres::mutations::PostgresMutations::new(
+                    mutations.clone(),
+                    projection,
+                )
+                .with_outage(held_off.clone()),
             )
         }),
         spaces: {
             let (database, instance) = (database.clone(), instance.clone());
             Box::new(move || {
-                Box::new(pg::host_state::SharedSpaces::new(
+                Box::new(permguard_host_postgres::host_state::SharedSpaces::new(
                     database.clone(),
                     instance.clone(),
                 ))
             })
         },
-        platform: Arc::new(pg::host_state::SharedPlatform::new(
+        platform: Arc::new(permguard_host_postgres::host_state::SharedPlatform::new(
             database.clone(),
             instance.clone(),
         )),
-        restore: Arc::new(pg::host_state::SharedRestore::new(
+        restore: Arc::new(permguard_host_postgres::host_state::SharedRestore::new(
             database.clone(),
             instance.clone(),
         )),
@@ -729,7 +800,7 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
                 {
                     let database = database.clone();
                     move |plane_id| {
-                        Arc::new(pg::sessions::PostgresSessions::new(
+                        Arc::new(permguard_host_postgres::sessions::PostgresSessions::new(
                             database.clone(),
                             plane_id,
                         )) as _
@@ -739,7 +810,10 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
             // What the Audit Plane acknowledged of the Host's trails, one row every instance
             // reads, written under the Host's lease (Audit Plane, Kept first).
             Arc::new(permguard_host::audit::ship::ShippedState(Arc::new(
-                pg::host_state::SharedShipped::new(database.clone(), instance.clone()),
+                permguard_host_postgres::host_state::SharedShipped::new(
+                    database.clone(),
+                    instance.clone(),
+                ),
             ))),
             // The hints this instance publishes reach the watches the others hold (WP-28.4).
             Arc::new(permguard_host::membership::watch::Relayed(Arc::new(
@@ -755,7 +829,7 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
             ))),
             // The single jobs of this instance, each run by the holder of its lease (WP-28.2).
             Arc::new(permguard_host::jobs::Jobs(Arc::new(
-                pg::jobs::PostgresJobs::new(database.clone(), holder()?),
+                permguard_host_postgres::jobs::PostgresJobs::new(database.clone(), holder()?),
             ))),
             Arc::new(consumer_runs(connected)),
             Arc::new(zone_stores(connected)),
@@ -806,7 +880,7 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
                     space: {
                         let database = database.clone();
                         Box::new(move |plane| {
-                            Ok(Arc::new(pg::registrations::PostgresRegistrations::new(
+                            Ok(Arc::new(permguard_host_postgres::registrations::PostgresRegistrations::new(
                                 database.clone(),
                                 plane,
                             ))
@@ -815,10 +889,12 @@ pub fn shared(connected: &Connected) -> Result<Shared> {
                                 >)
                         })
                     },
-                    host: Arc::new(pg::registrations::SharedRegistered::new(
-                        database.clone(),
-                        instance,
-                    )),
+                    host: Arc::new(
+                        permguard_host_postgres::registrations::SharedRegistered::new(
+                            database.clone(),
+                            instance,
+                        ),
+                    ),
                 },
             ),
         ],
@@ -891,10 +967,10 @@ pub fn audit(
 ) {
     (
         Arc::new(
-            permguard_postgres::audit::PostgresTrails::new(connected.database.clone())
+            permguard_host_postgres::audit::PostgresTrails::new(connected.database.clone())
                 .with_objects(Arc::new(connected.bucket.clone())),
         ),
-        Arc::new(permguard_postgres::ring::PostgresRing::new(
+        Arc::new(permguard_host_postgres::ring::PostgresRing::new(
             connected.database.clone(),
             permguard_host::keys::ring::HOST_OPERATIONS,
         )),
@@ -912,7 +988,7 @@ pub fn rotate_cursor_root(connected: &Connected, store: &str) -> Result<bool> {
         bail!("`{store}` is no evidence store: `{DECISIONS_API}` or `{EVENTS_API}`");
     }
     // Every Control Plane space the Host's registry holds keeps its own.
-    let spaces = permguard_postgres::host_state::SharedSpaces::read(&connected.database)
+    let spaces = permguard_host_postgres::host_state::SharedSpaces::read(&connected.database)
         .map_err(anyhow::Error::msg)
         .context("reading the Host's spaces")?;
     let mut rotated = false;
@@ -988,11 +1064,11 @@ impl permguard_host::keys::registry::Home for PostgresRings {
     ) -> Result<permguard_host::keys::registry::Stores, permguard_host::keys::registry::OpenError>
     {
         Ok(permguard_host::keys::registry::Stores {
-            ring: Arc::new(permguard_postgres::ring::PostgresRing::new(
+            ring: Arc::new(permguard_host_postgres::ring::PostgresRing::new(
                 self.database.clone(),
                 ring,
             )),
-            slots: Arc::new(permguard_postgres::slots::PostgresSlots::new(
+            slots: Arc::new(permguard_host_postgres::slots::PostgresSlots::new(
                 self.database.clone(),
                 ring,
             )),
@@ -1053,13 +1129,13 @@ mod tests {
     fn an_arrival_reaches_the_other_instances_and_not_its_own_on_postgresql() {
         use permguard_host::composition::ArrivalRelay as _;
 
-        let Some(server) = permguard_postgres::testing::server(
+        let Some(server) = permguard_host_postgres::testing::server(
             "an_arrival_reaches_the_other_instances_and_not_its_own_on_postgresql",
         ) else {
             return;
         };
         let connect = || {
-            Database::connect(permguard_postgres::testing::config(&server, None, 2))
+            Database::connect(permguard_host_postgres::testing::config(&server, None, 2))
                 .expect("connects")
         };
         let one = PostgresArrivals::new(connect(), "one".to_owned());

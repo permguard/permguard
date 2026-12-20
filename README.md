@@ -972,6 +972,7 @@ permguard backup verify --help   # a snapshot checked offline against its signed
 permguard restore plan --help    # restore a stopped Host's volume from a snapshot: plan, then run
 permguard restore reconcile --help     # replay the security mutations past a dr snapshot from the Audit Plane
 permguard migrate import --help  # a stopped volume moved into PostgreSQL and S3
+permguard database --help        # the backend's tables against this build's versions: status, plan, migrate
 ```
 
 A tenant is deleted in steps, never by one call: fenced `deleting` on each Control Plane that holds its zones, its rights removed, its ledgers and zones deleted, each Data Plane replica cleaning up and acknowledging (`tenants fence status`), its grants revoked, then `gc tenant` on the Authority Plane's space and on each Control Plane's, which leaves a tombstone; its audit trails stay.
@@ -1098,7 +1099,9 @@ The Host never depends on a concrete plane.
 | `permguard-transport`              | support     | HTTP, gRPC, TLS, mutual TLS, revocation, reload and graceful shutdown.                                      |
 | `permguard-telemetry`              | support     | Liveness, readiness and metrics.                                                                            |
 | `permguard-std`                    | support     | Default implementations behind feature flags.                                                               |
-| `permguard-postgres`               | support     | The PostgreSQL side of the `postgresql-s3` backend: schema, unit of work, leases, store contracts.          |
+| `permguard-postgres`               | support     | The PostgreSQL driver of the `postgresql-s3` backend: connections, TLS, unit of work, leases.               |
+| `permguard-database`               | support     | The versions of each owner's tables: migrations, checksums, the check at start, `permguard database`.       |
+| `permguard-host-postgres`          | support     | The Host's stores on PostgreSQL and the Host's tables; each Plane keeps its own in its crate.               |
 | `permguard-s3`                     | support     | The object store side of the `postgresql-s3` backend: one bounded, signed S3 client.                        |
 | `permguard-cli`                    | clients     | `permguard`, built under `cli-bin`, and the library Permguard Admin embeds with the languages it names.     |
 | `permguard-conformance`            | tests       | REST/gRPC parity, fault injection, the `kill -9` crash harness and the untrusted-boundary registry.         |

@@ -31,6 +31,8 @@ permguard-owner-only.workspace = true
 permguard-objects.workspace = true
 # The second backend of the stores: their PostgreSQL implementations are beside the file ones.
 permguard-postgres.workspace = true
+# The versions of the Plane's own tables, beside the Host's and the other Planes'.
+permguard-database.workspace = true
 # The OS CSPRNG: access keys, secret keys, salts, token ids and list entries; the fetcher's jitter.
 ring.workspace = true
 serde.workspace = true
@@ -43,6 +45,8 @@ zeroize.workspace = true
 [dev-dependencies]
 # Certificate authorities and attestations made for the tests.
 rcgen.workspace = true
+# A schema of a test's own at the Host's tables and the Plane's, and the mutation engine over it.
+permguard-host-postgres = { workspace = true, features = ["test-support"] }
 permguard-postgres = { workspace = true, features = ["test-support"] }
 permguard-host = { workspace = true, features = ["test-support"] }
 # A ring that signs, for the whole Authority the tests compose.

@@ -43,13 +43,15 @@ impl Fence {
     /// Takes the Host's lease as `holder` for `ttl`, or extends the holding `holder` has: `None`
     /// while another holds it, an instance of the Host or a restore planned under another holder.
     pub fn take(connected: &Connected, holder: &str, ttl: Duration) -> Result<Option<Self>> {
-        Ok(pg::host_state::take_fence(&connected.database, holder, ttl)
-            .map_err(anyhow::Error::msg)
-            .context("taking the Host's lease")?
-            .map(|lease| Self {
-                database: connected.database.clone(),
-                lease,
-            }))
+        Ok(
+            permguard_host_postgres::host_state::take_fence(&connected.database, holder, ttl)
+                .map_err(anyhow::Error::msg)
+                .context("taking the Host's lease")?
+                .map(|lease| Self {
+                    database: connected.database.clone(),
+                    lease,
+                }),
+        )
     }
 
     /// The generation of the holding: a new holder's always exceeds every one before it.
@@ -66,7 +68,7 @@ impl Fence {
 
     /// The restore marker, written under this holding.
     pub fn marker(&self) -> Arc<dyn RestoreStore> {
-        Arc::new(pg::host_state::SharedRestore::under(
+        Arc::new(permguard_host_postgres::host_state::SharedRestore::under(
             self.database.clone(),
             self.lease.clone(),
         ))
@@ -74,7 +76,7 @@ impl Fence {
 
     /// Ends the holding now, so the next start takes the Host's lease at once.
     pub fn release(&self) -> Result<()> {
-        pg::host_state::release_fence(&self.database, &self.lease)
+        permguard_host_postgres::host_state::release_fence(&self.database, &self.lease)
             .map_err(anyhow::Error::msg)
             .context("releasing the Host's lease")
     }
@@ -83,9 +85,13 @@ impl Fence {
     /// `restore reconcile` does when it replays a `host spaces remove`. Answers whether the
     /// registry held it.
     pub fn retire_space(&self, connected: &Connected, plane_id: PlaneId) -> Result<bool> {
-        let held = pg::host_state::retire_space(&self.database, &self.lease, plane_id)
-            .map_err(anyhow::Error::msg)
-            .context("retiring the space's rows")?;
+        let held = permguard_host_postgres::host_state::retire_space(
+            &self.database,
+            &self.lease,
+            plane_id,
+        )
+        .map_err(anyhow::Error::msg)
+        .context("retiring the space's rows")?;
         retire_space_objects(connected, plane_id)?;
         Ok(held)
     }
@@ -97,7 +103,7 @@ impl Fence {
     /// deployment's prefix, which no row names any longer. A run a crash interrupted after the
     /// rows finds the objects left and removes them. Answers how many objects were removed.
     pub fn retire_copied_spaces(&self, connected: &Connected) -> Result<usize> {
-        pg::host_state::retire_spaces(&self.database, &self.lease)
+        permguard_host_postgres::host_state::retire_spaces(&self.database, &self.lease)
             .map_err(anyhow::Error::msg)
             .context("retiring the copied spaces' rows")?;
         let objects = connected
@@ -139,7 +145,8 @@ pub fn remove_space(
     permguard_host::spaces::Space,
     permguard_host::operations::mutation::MutationError<String>,
 > {
-    let store = pg::host_state::SharedSpaces::new(connected.database.clone(), holder);
+    let store =
+        permguard_host_postgres::host_state::SharedSpaces::new(connected.database.clone(), holder);
     permguard_host::spaces::remove(engine, &store, plane_id, initiator, &|space| {
         store.retire(space.plane_id())?;
         retire_space_objects(connected, space.plane_id())
@@ -172,7 +179,7 @@ pub fn retire_space_objects(connected: &Connected, plane_id: PlaneId) -> Result<
 /// last recorded, which a restore's plan and run read before their own open of the identity
 /// records theirs.
 pub fn last_start(connected: &Connected) -> Result<Option<Boot>> {
-    pg::identity::PostgresIdentity::new(connected.database.clone())
+    permguard_host_postgres::identity::PostgresIdentity::new(connected.database.clone())
         .last_start()
         .map_err(|error| anyhow::anyhow!("{error}"))
         .context("reading the identity's last start")?
@@ -186,7 +193,7 @@ pub fn last_start(connected: &Connected) -> Result<Option<Boot>> {
 
 /// The restore marker the database holds, `None` when the Host was never restored.
 pub fn marker(connected: &Connected) -> Result<Option<permguard_host::restore::Marker>> {
-    pg::host_state::SharedRestore::new(connected.database.clone(), "")
+    permguard_host_postgres::host_state::SharedRestore::new(connected.database.clone(), "")
         .load()
         .map_err(anyhow::Error::msg)
         .context("reading the restore marker")
@@ -194,20 +201,21 @@ pub fn marker(connected: &Connected) -> Result<Option<permguard_host::restore::M
 
 /// The last number of each space's `security_seq` the database holds.
 pub fn security_seqs(connected: &Connected) -> Result<BTreeMap<PlaneId, SecuritySeq>> {
-    pg::host_state::security_seqs(&connected.database)
+    permguard_host_postgres::host_state::security_seqs(&connected.database)
         .map_err(anyhow::Error::msg)
         .context("reading the spaces' `security_seq`")
 }
 
 /// The rings the database holds, by name.
 pub fn held_rings(connected: &Connected) -> Result<Vec<String>> {
-    pg::ring::held(&connected.database).context("reading the rings the database holds")
+    permguard_host_postgres::ring::held(&connected.database)
+        .context("reading the rings the database holds")
 }
 
 /// The damage the restore's scan finds in the layout of the shared state: a registry that does
 /// not read, a space under the Host's own plane id, a tenant's row keyed by no tenant.
 pub fn layout_findings(connected: &Connected) -> Result<Vec<String>> {
-    pg::host_state::layout_findings(&connected.database)
+    permguard_host_postgres::host_state::layout_findings(&connected.database)
         .map_err(anyhow::Error::msg)
         .context("scanning the shared state")
 }
@@ -216,7 +224,7 @@ pub fn layout_findings(connected: &Connected) -> Result<Vec<String>> {
 /// prepared, under the restore's fence: as a volume's barrier goes with its process, mutations of
 /// the restored Host, the restore's own first, are not held by it.
 pub fn lower_barrier(connected: &Connected) -> Result<()> {
-    pg::backups::lower_any(&connected.database)
+    permguard_host_postgres::backups::lower_any(&connected.database)
         .map_err(|error| anyhow::anyhow!("{error}"))
         .context("lowering the snapshot's backup barrier")
 }

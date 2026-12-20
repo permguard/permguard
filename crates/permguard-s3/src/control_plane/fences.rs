@@ -24,13 +24,13 @@
 
 use std::cell::RefCell;
 
+use permguard_control_plane::catalog::postgres::{FenceGuard, Step};
 use permguard_control_plane::fences::{
     Failed, FenceHold, FenceRecord, FenceStore, Refused, Round, Updated,
 };
 use permguard_core::catalog::{CatalogError, WriteFence};
 use permguard_core::identifier::Tenant;
 use permguard_host::spaces::PlaneId;
-use permguard_postgres::catalog::{FenceGuard, Step};
 use permguard_postgres::{Database, Failure, Unit};
 
 /// The fences of one Control Plane's space in one database.
@@ -118,7 +118,7 @@ impl FenceGuard for PostgresFences {
 
 impl FenceStore for PostgresFences {
     /// The write reads the fence in its own transaction and holds it there, [`FenceGuard`]: the
-    /// catalog's through [`permguard_postgres::catalog::PostgresCatalog::with_fences`], a push's
+    /// catalog's through [`permguard_control_plane::catalog::postgres::PostgresCatalog::with_fences`], a push's
     /// ref update through [`crate::control_plane::PostgresLedgers::with_fences`].
     fn hold_for_write(&self, _: WriteFence) -> Result<FenceHold<'_>, CatalogError> {
         Ok(FenceHold::in_the_writes_transaction())

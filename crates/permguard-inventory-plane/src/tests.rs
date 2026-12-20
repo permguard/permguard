@@ -151,10 +151,11 @@ thread_local! {
 /// (SEC-042: every security test on a volume and on `postgresql-s3` alike); nothing, with a line
 /// saying so, when the run names no server.
 fn on_postgresql(test: &str, body: fn()) {
-    let Some(server) = permguard_postgres::testing::server(test) else {
+    let Some(server) = permguard_host_postgres::testing::server(test) else {
         return;
     };
-    let scratch = permguard_postgres::testing::scratch(&server);
+    let scratch =
+        permguard_host_postgres::testing::scratch_for(&server, 8, &[crate::database::SCHEMA]);
     ON_POSTGRESQL.with(|held| *held.borrow_mut() = Some(((*scratch.database).clone(), 0)));
     body();
     ON_POSTGRESQL.with(|held| *held.borrow_mut() = None);
