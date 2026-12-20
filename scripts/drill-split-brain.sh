@@ -31,7 +31,10 @@ predecessor=""
 successor=""
 cleanup() {
     for pid in "${predecessor}" "${successor}"; do
-        if [ -n "${pid}" ]; then kill "${pid}" 2>/dev/null || true; fi
+        if [ -n "${pid}" ]; then
+            kill "${pid}" 2>/dev/null || true
+            wait "${pid}" 2>/dev/null || true
+        fi
     done
     rm -rf "${work}"
 }
@@ -41,10 +44,46 @@ port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)
 volume="${work}/volume"
 mkdir -p "${volume}"
 
-# A Host with no Plane: the volume's claim, its lock, its identity and its audit are the Host's.
+# A Host with its partition's Platform Plane, which every Host names (`req1-iam-community.md`
+# Platform Plane), and the Authority Plane it names, whose keys a Host holds before it is ready: the
+# volume's claim, its lock, its identity and its audit are the Host's. The Audit and Inventory
+# Planes the Platform Plane names are never reached by the drill.
+platform_port="$(port)"
+authority_port="$(port)"
 configure() { # name, port
-    printf 'working_dir: %s\ndevelopment_mode: true\nautogenerate: true\nassurance: { profile: development }\nlog: { level: info, format: json }\nhost: { addr: "127.0.0.1:%s" }\nruntime: { planes: [] }\n' \
-        "${volume}" "$2" >"${work}/$1.yml"
+    cat >"${work}/$1.yml" <<EOF
+working_dir: ${volume}
+development_mode: true
+autogenerate: true
+assurance: { profile: development }
+log: { level: info, format: json }
+host: { addr: "127.0.0.1:$2" }
+runtime: { planes: [platform, authority] }
+platform:
+  url: "https://localhost:${platform_port}"
+  identifier: "permguard://localhost/global/local/platform-plane"
+  anchor: tls/ca.pem
+platformPlane:
+  public:
+    http: { addr: "127.0.0.1:${platform_port}", public_url: "https://localhost:${platform_port}" }
+  authority:
+    identifier: "permguard://localhost/global/local/authority-plane"
+    url: "https://localhost:${authority_port}"
+  audit:
+    identifier: "permguard://localhost/global/local/audit-plane"
+    peer: "https://audit-plane.localhost:1"
+    url: "https://audit-plane.localhost:1"
+    history: []
+  inventory:
+    identifier: "permguard://localhost/global/local/inventory-plane"
+    peer: "https://inventory-plane.localhost:1"
+    url: "https://inventory-plane.localhost:1"
+    history: []
+authorityPlane:
+  public:
+    http: { enabled: true, addr: "127.0.0.1:${authority_port}", public_url: "https://localhost:${authority_port}" }
+    grpc: { enabled: true, addr: "127.0.0.1:${authority_port}" }
+EOF
 }
 ready() { # port, pid
     local deadline=$((SECONDS + 60))
@@ -66,8 +105,8 @@ fail() {
 
 configure predecessor "$(port)"
 configure successor "$(port)"
-p_port="$(sed -n 's/.*addr: "127.0.0.1:\([0-9]*\)".*/\1/p' "${work}/predecessor.yml")"
-s_port="$(sed -n 's/.*addr: "127.0.0.1:\([0-9]*\)".*/\1/p' "${work}/successor.yml")"
+p_port="$(sed -n 's/^host: { addr: "127.0.0.1:\([0-9]*\)".*/\1/p' "${work}/predecessor.yml")"
+s_port="$(sed -n 's/^host: { addr: "127.0.0.1:\([0-9]*\)".*/\1/p' "${work}/successor.yml")"
 
 "${server}" volume claim --volume "${volume}" --generation 1 >/dev/null
 env -u PERMGUARD_CONFIG "${server}" "${work}/predecessor.yml" >"${work}/predecessor.log" 2>&1 &
