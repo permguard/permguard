@@ -142,8 +142,18 @@ mod tests {
         let scratch = crate::testing::scratch_with(&server, 2, false);
         let database = &scratch.database;
         database
-            .write(crate::schema::version)
-            .expect("the schema's table");
+            .write(|unit| {
+                unit.batch_execute(crate::schema::BASELINE.statements)?;
+                unit.execute(
+                    "INSERT INTO schema_migrations (version, name, checksum, applied_by) \
+                     VALUES (0, $1, $2, 'test')",
+                    &[
+                        &crate::schema::BASELINE.name,
+                        &crate::schema::BASELINE.checksum(),
+                    ],
+                )
+            })
+            .expect("the schema's baseline");
         let before = crate::schema::MIGRATIONS
             .iter()
             .take_while(|migration| migration.name != "the deployment's claim");
@@ -151,9 +161,11 @@ mod tests {
             database
                 .write(|unit| {
                     unit.batch_execute(migration.statements)?;
+                    let version = i32::try_from(migration.version).expect("version fits i32");
                     unit.execute(
-                        "INSERT INTO permguard_schema (version, name) VALUES ($1, $2)",
-                        &[&migration.version, &migration.name],
+                        "INSERT INTO schema_migrations (version, name, checksum, applied_by) \
+                         VALUES ($1, $2, $3, 'test')",
+                        &[&version, &migration.name, &migration.checksum()],
                     )
                 })
                 .expect("applied");

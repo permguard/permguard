@@ -47,7 +47,10 @@ fn the_schema_is_applied_once_and_a_newer_one_is_refused() {
     let applied: i64 = database
         .write(|transaction| {
             Ok(transaction
-                .query_one("SELECT count(*) FROM permguard_schema", &[])?
+                .query_one(
+                    "SELECT count(*) FROM schema_migrations WHERE version > 0",
+                    &[],
+                )?
                 .get(0))
         })
         .expect("read");
@@ -57,7 +60,8 @@ fn the_schema_is_applied_once_and_a_newer_one_is_refused() {
     database
         .write(|transaction| {
             transaction.execute(
-                "INSERT INTO permguard_schema (version, name) VALUES ($1, 'from a later build')",
+                "INSERT INTO schema_migrations (version, name, checksum, applied_by) \
+                 VALUES ($1, 'from a later build', 'future', 'test')",
                 &[&newer],
             )
         })

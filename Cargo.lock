@@ -3285,6 +3285,7 @@ dependencies = [
  "rustls",
  "serde_json",
  "serde_norway",
+ "sha2",
  "tokio",
  "tokio-postgres-rustls",
  "zeroize",

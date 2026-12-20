@@ -40,6 +40,7 @@ pub mod identity;
 pub mod jobs;
 pub mod lease;
 pub mod members;
+pub mod migrations;
 pub mod mutations;
 pub mod registrations;
 pub mod replay;
