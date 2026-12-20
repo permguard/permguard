@@ -194,6 +194,7 @@ pub mod exports;
 pub mod gate;
 pub mod imports;
 pub mod ledgers;
+pub mod postgres;
 pub mod serving;
 #[cfg(test)]
 mod tenants;

@@ -34,6 +34,9 @@ pub struct Connection {
     /// The roots the server is verified against, as written: resolved by the configuration.
     pub postgresql_ca: Option<String>,
     pub postgresql_pool: Option<usize>,
+    /// Who brings the tables to this build's versions, `auto` or `manual`, as written: by the
+    /// assurance profile when not said.
+    pub postgresql_migrations: Option<String>,
     /// TLS to the database, `true` unless stated `disabled`.
     pub postgresql_tls: bool,
     /// `https://host:port`, or `http://` to a loopback address in development.
@@ -60,6 +63,7 @@ impl Default for Connection {
             postgresql_schema: None,
             postgresql_ca: None,
             postgresql_pool: None,
+            postgresql_migrations: None,
             postgresql_tls: true,
             s3_endpoint: None,
             s3_region: None,

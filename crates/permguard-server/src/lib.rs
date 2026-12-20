@@ -26,6 +26,9 @@ pub use permguard_runtime::{
 #[cfg(feature = "cli")]
 pub mod command;
 pub use permguard_offline::custody;
+/// A Plane's database of its own, checked at start, as the Enterprise Planes keep one.
+#[cfg(feature = "database")]
+pub mod database;
 pub mod host;
 pub mod host_api;
 pub mod logging;

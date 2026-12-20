@@ -303,13 +303,13 @@ pub(crate) struct Bench {
     profile: AssuranceProfile,
     /// The schema its state is kept in on `postgresql-s3`, inside [`on_postgresql`]; none on a
     /// volume.
-    backend: Option<Arc<permguard_postgres::testing::Scratch>>,
+    backend: Option<Arc<permguard_host_postgres::testing::Scratch>>,
 }
 
 thread_local! {
     /// The server the benches of a test run on `postgresql-s3` keep their state on, inside
     /// [`on_postgresql`]: each bench a schema of its own; none on a volume.
-    static ON_POSTGRESQL: std::cell::RefCell<Option<permguard_postgres::testing::Server>> =
+    static ON_POSTGRESQL: std::cell::RefCell<Option<permguard_host_postgres::testing::Server>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -319,7 +319,7 @@ thread_local! {
 /// are that backend's, each bench in a schema of its own, reopened on the same one. Nothing, with a
 /// line saying so, when the run names no server.
 pub(crate) fn on_postgresql(test: &str, body: fn()) {
-    let Some(server) = permguard_postgres::testing::server(test) else {
+    let Some(server) = permguard_host_postgres::testing::server(test) else {
         return;
     };
     ON_POSTGRESQL.with(|held| *held.borrow_mut() = Some(server));
@@ -366,9 +366,13 @@ fn bench_at(
     std::fs::create_dir_all(&root).expect("scratch");
     let rings = Arc::new(AuthorityRings::new(&root.join("rings")));
     let backend = ON_POSTGRESQL.with(|held| {
-        held.borrow()
-            .as_ref()
-            .map(|server| Arc::new(permguard_postgres::testing::scratch(server)))
+        held.borrow().as_ref().map(|server| {
+            Arc::new(permguard_host_postgres::testing::scratch_for(
+                server,
+                8,
+                &[crate::database::SCHEMA],
+            ))
+        })
     });
     let bench = open_bench(
         root,
@@ -432,9 +436,9 @@ fn postgres_stores(database: &permguard_postgres::Database) -> Stores {
 
     let space = crate::state::postgres::space(database);
     let engine: Arc<dyn permguard_host::operations::mutation::Engine> =
-        Arc::new(permguard_postgres::testing::engine(database.clone()));
+        Arc::new(permguard_host_postgres::testing::engine(database.clone()));
     Stores {
-        trail: permguard_postgres::testing::audit(database),
+        trail: permguard_host_postgres::testing::audit(database),
         mutations: MutationHandle::over(Arc::clone(&engine), accounts::DOMAIN).in_subsystem(PLANE),
         security: crate::security::Counter(permguard_host::spaces::SecurityCounter::new(
             engine, space,
@@ -494,7 +498,7 @@ fn open_bench(
     ca: Ca,
     rings: Arc<AuthorityRings>,
     time: Arc<TimeGuard>,
-    backend: Option<Arc<permguard_postgres::testing::Scratch>>,
+    backend: Option<Arc<permguard_host_postgres::testing::Scratch>>,
 ) -> Bench {
     let stores = match &backend {
         Some(scratch) => postgres_stores(&scratch.database),
@@ -605,7 +609,7 @@ fn build_bench(
     ca: Ca,
     rings: Arc<AuthorityRings>,
     time: Arc<TimeGuard>,
-    backend: Option<Arc<permguard_postgres::testing::Scratch>>,
+    backend: Option<Arc<permguard_host_postgres::testing::Scratch>>,
     stores: Stores,
 ) -> Bench {
     let trail = stores.trail;

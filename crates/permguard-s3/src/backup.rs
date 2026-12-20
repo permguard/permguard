@@ -53,7 +53,7 @@ use crate::backend::Connected;
 /// The root of the objects an inventory binds.
 pub const BUCKET: &str = "bucket";
 /// The roots a manifest of this backend binds, in the order of their paths.
-pub const ROOTS: [&str; 2] = [BUCKET, pg::backups::DATABASE];
+pub const ROOTS: [&str; 2] = [BUCKET, permguard_host_postgres::backups::DATABASE];
 
 /// The crash points between the durable steps of a backup, in the order a backup reaches them.
 pub const CRASH_POINTS: [&str; 3] = ["backup.barrier_raised", "backup.prepared", "backup.ended"];
@@ -95,7 +95,7 @@ const REFRESHED_OUTSIDE_THE_BARRIER: [&str; 8] = [
 
 /// The table of an item of the root `database`.
 fn table_of(path: &str) -> Option<&str> {
-    path.strip_prefix(pg::backups::DATABASE)?
+    path.strip_prefix(permguard_host_postgres::backups::DATABASE)?
         .strip_prefix('/')?
         .split('/')
         .next()
@@ -124,8 +124,9 @@ fn objects(connected: &Connected) -> Result<Vec<Entry>, String> {
 /// What the backend holds now below the roots `names`, in path order, and how many operations
 /// the mutation engine kept.
 fn inventory(connected: &Connected, names: &[&str]) -> Result<(Vec<Entry>, u64), String> {
-    let (mut entries, operations) = if names.contains(&pg::backups::DATABASE) {
-        pg::backups::rows(&connected.database).map_err(|error| error.to_string())?
+    let (mut entries, operations) = if names.contains(&permguard_host_postgres::backups::DATABASE) {
+        permguard_host_postgres::backups::rows(&connected.database)
+            .map_err(|error| error.to_string())?
     } else {
         (Vec::new(), 0)
     };
@@ -229,12 +230,12 @@ impl Inner {
                     Failure::Refused(unavailable("the prepare is not applied by this backend"))
                 })?;
                 let written = (|| {
-                    if !pg::backups::bind(unit, operation_id.as_bytes())? {
+                    if !permguard_host_postgres::backups::bind(unit, operation_id.as_bytes())? {
                         return Ok(false);
                     }
-                    pg::backups::keep(
+                    permguard_host_postgres::backups::keep(
                         unit,
-                        &pg::backups::Prepared {
+                        &permguard_host_postgres::backups::Prepared {
                             operation_id: operation_id.as_bytes(),
                             at: now,
                             token_digest,
@@ -301,11 +302,15 @@ impl Inner {
                 let held = match named {
                     Named::Token(digest) => self
                         .database()
-                        .write(|unit| pg::backups::held_by_token(unit, &digest))
+                        .write(|unit| {
+                            permguard_host_postgres::backups::held_by_token(unit, &digest)
+                        })
                         .map_err(unavailable)?,
                     Named::Expired(operation_id) => self
                         .database()
-                        .write(|unit| pg::backups::still_expired(unit, &operation_id))
+                        .write(|unit| {
+                            permguard_host_postgres::backups::still_expired(unit, &operation_id)
+                        })
                         .map_err(unavailable)?
                         .then_some((operation_id, false)),
                 };
@@ -321,9 +326,9 @@ impl Inner {
                 let unit = applying.unit::<pg::Unit>().ok_or_else(|| {
                     Failure::Refused(unavailable("the ending is not applied by this backend"))
                 })?;
-                pg::backups::end(unit, &operation_id, state, snapshot_id, now)
+                permguard_host_postgres::backups::end(unit, &operation_id, state, snapshot_id, now)
                     .map_err(|error| Failure::Refused(unavailable(error)))?;
-                let revision = pg::backups::operations(unit)
+                let revision = permguard_host_postgres::backups::operations(unit)
                     .map_err(|error| Failure::Refused(unavailable(error)))?;
                 Ok(Applied {
                     revision,
@@ -356,7 +361,7 @@ impl Inner {
 
     /// Aborts every backup still prepared whose barrier no longer holds; answers the last.
     fn expire(&self, now: u64) -> Option<Ended> {
-        let expired = match pg::backups::expired(self.database()) {
+        let expired = match permguard_host_postgres::backups::expired(self.database()) {
             Ok(expired) => expired,
             Err(error) => {
                 tracing::warn!(
@@ -414,19 +419,21 @@ impl BackupStore for SharedBackups {
         // A barrier past its deadline is recorded aborted before another is raised.
         inner.expire(now);
         let (token, token_digest) = backup::mint_token()?;
-        let raised = pg::backups::raise(inner.database(), self.lifetime, backup::DRAIN).map_err(
-            |refused| match refused {
-                pg::backups::NotRaised::Busy => Refused::Busy,
-                pg::backups::NotRaised::Unavailable(detail) => Refused::Unavailable(detail),
-            },
-        )?;
+        let raised =
+            permguard_host_postgres::backups::raise(inner.database(), self.lifetime, backup::DRAIN)
+                .map_err(|refused| match refused {
+                    permguard_host_postgres::backups::NotRaised::Busy => Refused::Busy,
+                    permguard_host_postgres::backups::NotRaised::Unavailable(detail) => {
+                        Refused::Unavailable(detail)
+                    }
+                })?;
         point("backup.barrier_raised");
         let prepared = inner.snapshot(initiator, signing, &token_digest, now);
         let (operation_id, manifest, revision) = match prepared {
             Ok(prepared) => prepared,
             Err(refused) => {
                 // Mutations resume at once rather than at the barrier's expiry.
-                let _ = pg::backups::lower_unbound(inner.database());
+                let _ = permguard_host_postgres::backups::lower_unbound(inner.database());
                 return Err(refused);
             }
         };
@@ -502,7 +509,9 @@ impl BackupStore for SharedBackups {
             .name("backup-barrier".to_owned())
             .spawn(move || {
                 loop {
-                    while let Ok(Some(held)) = pg::backups::barrier(inner.database()) {
+                    while let Ok(Some(held)) =
+                        permguard_host_postgres::backups::barrier(inner.database())
+                    {
                         let left = held.until.saturating_sub(now());
                         std::thread::sleep(Duration::from_secs(left) + Duration::from_millis(500));
                         inner.expire(now());
@@ -510,8 +519,8 @@ impl BackupStore for SharedBackups {
                     inner.expire(now());
                     inner.timer.store(false, Ordering::SeqCst);
                     // A prepare between the last look and the flag: this thread takes it on.
-                    let held =
-                        pg::backups::barrier(inner.database()).is_ok_and(|held| held.is_some());
+                    let held = permguard_host_postgres::backups::barrier(inner.database())
+                        .is_ok_and(|held| held.is_some());
                     if !held || inner.timer.swap(true, Ordering::SeqCst) {
                         break;
                     }
@@ -524,26 +533,27 @@ impl BackupStore for SharedBackups {
     }
 
     fn list(&self) -> Result<Vec<Listed>, String> {
-        let mut listed: Vec<(u64, Listed)> = pg::backups::kept(self.inner.database())
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .map(|kept| {
-                let read = manifest_of(&kept.manifest);
-                (
-                    read.as_ref()
-                        .and_then(|manifest| manifest.revisions.get("mutations").copied())
-                        .unwrap_or_default(),
-                    Listed {
-                        operation_id: hex(&kept.operation_id),
-                        at: read.as_ref().map_or(kept.at, |manifest| manifest.at),
-                        state: kept.state,
-                        snapshot_id: kept.snapshot_id,
-                        ended_at: kept.ended_at,
-                        manifest: Some(kept.manifest),
-                    },
-                )
-            })
-            .collect();
+        let mut listed: Vec<(u64, Listed)> =
+            permguard_host_postgres::backups::kept(self.inner.database())
+                .map_err(|error| error.to_string())?
+                .into_iter()
+                .map(|kept| {
+                    let read = manifest_of(&kept.manifest);
+                    (
+                        read.as_ref()
+                            .and_then(|manifest| manifest.revisions.get("mutations").copied())
+                            .unwrap_or_default(),
+                        Listed {
+                            operation_id: hex(&kept.operation_id),
+                            at: read.as_ref().map_or(kept.at, |manifest| manifest.at),
+                            state: kept.state,
+                            snapshot_id: kept.snapshot_id,
+                            ended_at: kept.ended_at,
+                            manifest: Some(kept.manifest),
+                        },
+                    )
+                })
+                .collect();
         listed.sort_by(|(left_order, left), (right_order, right)| {
             (right.at, right_order, &right.operation_id).cmp(&(
                 left.at,
@@ -570,7 +580,9 @@ fn manifest_of(envelope: &[u8]) -> Option<SnapshotManifest> {
 /// barrier, crash-consistent only.
 pub fn snapshot_manifest(connected: &Connected) -> Result<Option<SnapshotManifest>, String> {
     let mut newest: Option<((u64, u64, String), SnapshotManifest)> = None;
-    for kept in pg::backups::kept(&connected.database).map_err(|error| error.to_string())? {
+    for kept in permguard_host_postgres::backups::kept(&connected.database)
+        .map_err(|error| error.to_string())?
+    {
         if kept.state != backup::PREPARED {
             continue;
         }
@@ -613,15 +625,16 @@ pub fn verify(
     pin: &str,
 ) -> Result<Verdict, String> {
     let manifest = backup::verified_manifest(envelope, bundle_manifest, bundle_items, pin)?;
-    let deployment = pg::backups::deployment(&connected.database)
+    let deployment = permguard_host_postgres::backups::deployment(&connected.database)
         .map_err(|error| format!("reading the deployment: {error}"))?
         .ok_or("the snapshot's database keeps no deployment")?;
     if deployment != manifest.volume_id {
         return Err("the snapshot is of another deployment than the manifest's".to_owned());
     }
-    let bytes = pg::backups::inventory_of(&connected.database, &manifest.operation_id)
-        .map_err(|error| format!("reading the inventory: {error}"))?
-        .ok_or("the snapshot holds no inventory of the backup the manifest names")?;
+    let bytes =
+        permguard_host_postgres::backups::inventory_of(&connected.database, &manifest.operation_id)
+            .map_err(|error| format!("reading the inventory: {error}"))?
+            .ok_or("the snapshot holds no inventory of the backup the manifest names")?;
     let entries = backup::decode_inventory(&bytes, &ROOTS)?;
     let names = backup::bound(&manifest, &entries, &ROOTS)?;
     let (held, _) = inventory(connected, &names)?;

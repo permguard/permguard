@@ -231,6 +231,8 @@ struct PostgresqlSection {
     #[serde(default)]
     pool: Option<NumberValue>,
     #[serde(default)]
+    migrations: Option<String>,
+    #[serde(default)]
     tls: Option<String>,
 }
 
@@ -1482,6 +1484,10 @@ impl ConfigFile {
             (
                 crate::config::SETTING_STORAGE_POSTGRESQL_CA,
                 self.storage.postgresql.ca.as_ref(),
+            ),
+            (
+                crate::config::SETTING_STORAGE_POSTGRESQL_MIGRATIONS,
+                self.storage.postgresql.migrations.as_ref(),
             ),
             (
                 crate::config::SETTING_STORAGE_POSTGRESQL_TLS,

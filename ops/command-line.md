@@ -291,6 +291,9 @@ What every Host of the partition reports it runs, read at the Inventory Plane th
 | `restore reconcile`         | recovery operator | present |     |
 | `restore reconcile approve` | recovery operator | present |     |
 | `migrate import`            | recovery operator | present |     |
+| `database status`           | offline           | present |     |
+| `database plan`             | offline           | present |     |
+| `database migrate`          | offline           | present |     |
 | `ledgers export`            | `catalog.read`    | present |     |
 | `ledgers import`            | `policy.push`     | present |     |
 | `zones export`              | `catalog.read`    | present |     |

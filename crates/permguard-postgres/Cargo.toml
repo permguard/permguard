@@ -3,7 +3,7 @@
 
 [package]
 name = "permguard-postgres"
-description = "The PostgreSQL side of Permguard's second storage backend: the connection, the schema, the unit of work, the leases, and the store contracts implemented on them."
+description = "The PostgreSQL driver of Permguard's second storage backend: the connections, their TLS, the unit of work and the leases. The tables are their owners'."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,30 +16,16 @@ repository.workspace = true
 publish = false
 
 [features]
-# What the tests of a store kept on this backend share: the test server and a schema of a
+# What the tests of a store kept on this backend share: the test server and an empty schema of a
 # test's own. Tests only.
 test-support = []
 
 [dependencies]
 permguard-core.workspace = true
-permguard-host.workspace = true
-permguard-objects.workspace = true
 # The synchronous client: the store contracts are synchronous, as the file backend's calls are.
 postgres = { workspace = true }
 tokio-postgres-rustls = { workspace = true }
-serde_json.workspace = true
-sha2.workspace = true
-zeroize.workspace = true
 # To ask whether the calling thread drives asynchronous tasks, and to move a runtime off a
 # worker while it waits on the database (BUG-0382).
 tokio = { workspace = true }
 rustls = { workspace = true }
-
-[dev-dependencies]
-permguard-postgres = { path = ".", features = ["test-support"] }
-permguard-host = { workspace = true, features = ["test-support"] }
-permguard-core = { workspace = true, features = ["test-support"] }
-permguard-std = { workspace = true, features = ["catalog"] }
-postgres = { workspace = true }
-# A platform record as the Platform Plane publishes it, from its YAML section.
-serde_norway.workspace = true

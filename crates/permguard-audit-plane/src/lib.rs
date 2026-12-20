@@ -42,6 +42,7 @@
 //! composition's; its routes and module are `permguard-audit-plane-server`'s, and [`Upkeep`] the
 //! pass beside whatever serves it, a server's listeners or an embedding application.
 
+pub mod database;
 pub mod ingest;
 pub mod plane;
 pub mod reads;

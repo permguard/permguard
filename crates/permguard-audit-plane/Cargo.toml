@@ -27,6 +27,8 @@ permguard-host.workspace = true
 permguard-objects.workspace = true
 # The second backend of the store: its PostgreSQL implementation is beside the file one.
 permguard-postgres.workspace = true
+# The versions of the Plane's own tables, beside the Host's and the other Planes'.
+permguard-database.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -37,5 +39,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 permguard-host = { workspace = true, features = ["test-support"] }
+# A schema of a test's own at the Host's tables and the Plane's, and the mutation engine over it.
+permguard-host-postgres = { workspace = true, features = ["test-support"] }
 permguard-postgres = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["rt"] }

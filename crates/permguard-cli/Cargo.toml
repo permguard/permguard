@@ -35,6 +35,9 @@ permguard-authority-plane.workspace = true
 permguard-host.workspace = true
 # The `postgresql-s3` backend's adapter, for the offline commands on it (`shared-backend`).
 permguard-s3 = { workspace = true, optional = true, features = ["backend"] }
+# The versions of the backend's tables, read and brought to the build's by `database`.
+permguard-database = { workspace = true, optional = true }
+permguard-postgres = { workspace = true, optional = true }
 # The object trees the Control Plane declares, which `restore` scans as `volume verify` does (WP-7.9).
 permguard-control-plane = { workspace = true, optional = true }
 # The record, the chain and the signature — so `--verify` checks what the
@@ -83,7 +86,7 @@ cedar = ["permguard-languages/cedar"]
 dogwood = ["permguard-languages/dogwood"]
 rego = ["permguard-languages/rego"]
 # The offline commands on the `postgresql-s3` backend (iteration 03, WP-28.1): its adapter.
-shared-backend = ["dep:permguard-s3"]
+shared-backend = ["dep:permguard-database", "dep:permguard-postgres", "dep:permguard-s3"]
 # The `pkcs11` custody of the offline commands, which reach it through `permguard-offline` (BUG-0342).
 pkcs11 = ["permguard-offline/pkcs11"]
 # The storage library's named crash points, for the crash test of a backup on `postgresql-s3`.
@@ -100,6 +103,7 @@ permguard-host = { workspace = true, features = ["test-support"] }
 # The Authority Plane's module, composed by the Authority Plane test as a binary composes it.
 permguard-authority-plane-server = { workspace = true, features = ["bin"] }
 # The test server and bucket of the restore tests on `postgresql-s3`, and the stores they read.
+permguard-host-postgres = { workspace = true, features = ["test-support"] }
 permguard-postgres = { workspace = true, features = ["test-support"] }
 permguard-s3 = { workspace = true, features = ["backend", "test-support"] }
 # The Audit and Inventory Planes' stores, which the restore tests write in their spaces.

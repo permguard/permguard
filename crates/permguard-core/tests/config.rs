@@ -2260,6 +2260,79 @@ fn test_the_shared_backend_keeps_no_key_in_the_clear() {
     }
 }
 
+/// `1-architecture/8` The schema, by owner: who brings the tables to this build's versions is the
+/// assurance profile's unless the configuration says so, `auto` in development and `manual` above
+/// it; `auto` above development is refused, and a value other than the two is refused as read.
+#[test]
+fn test_the_shared_backend_migrates_at_start_only_in_development() {
+    use permguard_core::config::{
+        SETTING_STORAGE_BACKEND, SETTING_STORAGE_POSTGRESQL_DATABASE,
+        SETTING_STORAGE_POSTGRESQL_HOST, SETTING_STORAGE_POSTGRESQL_MIGRATIONS,
+        SETTING_STORAGE_POSTGRESQL_USER, SETTING_STORAGE_S3_ACCESS_KEY, SETTING_STORAGE_S3_BUCKET,
+        SETTING_STORAGE_S3_ENDPOINT, SETTING_STORAGE_S3_REGION, SETTING_STORAGE_S3_SECRET_REF,
+    };
+    let layers = |profile: &'static str, migrations: Option<&'static str>| {
+        let mut settings = vec![
+            (SETTING_PUBLIC_HTTP_ADDR, "0.0.0.0:5556"),
+            (permguard_core::config::SETTING_KEYS_CUSTODY, "file"),
+            (SETTING_STORAGE_BACKEND, "postgresql-s3"),
+            (SETTING_STORAGE_POSTGRESQL_HOST, "db.internal"),
+            (SETTING_STORAGE_POSTGRESQL_DATABASE, "permguard"),
+            (SETTING_STORAGE_POSTGRESQL_USER, "permguard"),
+            (SETTING_STORAGE_S3_ENDPOINT, "https://s3.internal:9000"),
+            (SETTING_STORAGE_S3_REGION, "eu-west-1"),
+            (SETTING_STORAGE_S3_BUCKET, "permguard"),
+            (SETTING_STORAGE_S3_ACCESS_KEY, "AKIA"),
+            (SETTING_STORAGE_S3_SECRET_REF, "s3-secret"),
+            (SETTING_ASSURANCE_PROFILE, profile),
+        ];
+        settings.extend(migrations.map(|mode| (SETTING_STORAGE_POSTGRESQL_MIGRATIONS, mode)));
+        Config::from_layers(
+            build_settings(),
+            NO_DECLARED,
+            Layers::new().with_file(pairs(&settings)),
+        )
+    };
+    let refused = |profile, migrations| {
+        layers(profile, migrations)
+            .expect("the layers build a config")
+            .validate()
+            .err()
+            .map(|error| format!("{error:#}"))
+            .filter(|text| text.contains(SETTING_STORAGE_POSTGRESQL_MIGRATIONS))
+    };
+    for (profile, migrations) in [
+        ("development", None),
+        ("development", Some("auto")),
+        ("development", Some("manual")),
+        ("production", None),
+        ("production", Some("manual")),
+    ] {
+        assert_eq!(
+            refused(profile, migrations),
+            None,
+            "{profile} {migrations:?}"
+        );
+    }
+    // `regulated` is refused the same way by `Mode::resolve` (`permguard-database`); its custody
+    // rule refuses this configuration before the storage's.
+    let text = refused("production", Some("auto")).expect("`auto` above development is refused");
+    assert!(
+        text.contains("only development migrates at start"),
+        "{text}"
+    );
+    let config = layers("production", Some("manual")).expect("the layers build a config");
+    assert_eq!(
+        config.storage_connection().postgresql_migrations.as_deref(),
+        Some("manual")
+    );
+    let unknown = layers("development", Some("sometimes"))
+        .err()
+        .map(|error| format!("{error:#}"))
+        .expect("a mode other than `auto` or `manual` is refused");
+    assert!(unknown.contains("is not `auto` or `manual`"), "{unknown}");
+}
+
 /// Iteration 03, WP-28.1: a process on `postgresql-s3` is told where its database and its
 /// bucket are, or refuses before it connects; a connection is in the clear only in development
 /// and only on a loopback address. On files the settings are not read.

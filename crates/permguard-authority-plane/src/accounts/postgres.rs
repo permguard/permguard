@@ -585,7 +585,7 @@ mod tests {
 
     use std::sync::Arc;
 
-    use permguard_postgres::testing::{Cases, server};
+    use permguard_host_postgres::testing::{Cases, server};
 
     use super::*;
 
@@ -597,7 +597,7 @@ mod tests {
         let Some(server) = server("the_accounts_keep_their_contract_on_postgresql") else {
             return;
         };
-        let cases = Cases::new(server);
+        let cases = Cases::with(server, &[crate::database::SCHEMA]);
         let fresh = || {
             let database = cases.next();
             let plane = crate::state::postgres::space(&database);
@@ -643,7 +643,7 @@ mod tests {
                     .expect("created");
             });
         }
-        let cases = Cases::new(server);
+        let cases = Cases::with(server, &[crate::database::SCHEMA]);
         let database = cases.next();
         let plane = crate::state::postgres::space(&database);
         let target = PostgresAccounts::new(database.clone(), plane);
@@ -760,7 +760,7 @@ mod tests {
             )
             .expect("deleted");
 
-        let cases = Cases::new(server);
+        let cases = Cases::with(server, &[crate::database::SCHEMA]);
         let database = cases.next();
         let target =
             PostgresAccounts::new(database.clone(), crate::state::postgres::space(&database));

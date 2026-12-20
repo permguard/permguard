@@ -504,6 +504,19 @@ pub enum Command {
         #[command(subcommand)]
         action: MigrateAction,
     },
+    /// The `postgresql-s3` backend's tables against this build's versions, offline.
+    ///
+    /// Each owner of the database's schema, the Host and every Plane, keeps its own tables and its
+    /// own versions. A start under the `development` profile brings them to this build's; above it
+    /// a start refuses tables behind, and an operator runs `database migrate`.
+    Database {
+        /// The server's configuration file, read with the environment as the server reads them:
+        /// the database and the schema whose tables are read or migrated.
+        #[arg(long, global = true, value_name = "FILE")]
+        server_config: Option<PathBuf>,
+        #[command(subcommand)]
+        action: DatabaseAction,
+    },
     /// Read a ledger's evidence as the Host keeps it.
     ///
     /// The retained prefix anchors of its decision and event streams, through the Host listener.
@@ -3328,6 +3341,41 @@ Examples:\n  permguard backup verify --volume /mnt/snapshot --manifest manifest.
     },
 }
 
+/// `permguard database …`, offline on the `postgresql-s3` backend a server's configuration names.
+#[derive(Debug, Subcommand)]
+pub enum DatabaseAction {
+    /// Show each owner's tables against this build's versions: applied, missing, changed or newer.
+    ///
+    /// Exits 2 when an owner's tables are not at this build's version.
+    #[command(
+        after_help = "Examples:\n  permguard database status --server-config /etc/permguard/server.yaml\n  permguard database status --server-config server.yaml -o json"
+    )]
+    Status,
+    /// Print the statements `database migrate` would run, owner by owner, and change nothing.
+    #[command(
+        after_help = "Examples:\n  permguard database plan --server-config /etc/permguard/server.yaml\n  permguard database plan --server-config server.yaml -o json"
+    )]
+    Plan,
+    /// Bring every owner's tables to this build's versions, the Host first.
+    ///
+    /// Run it with the servers stopped, after a backup of the database: the backup's name is
+    /// recorded beside each version applied. Nothing is migrated when an owner's tables were
+    /// changed, or are newer than this build's.
+    #[command(
+        after_help = "`--no-backup` is refused above the `development` profile.
+
+Examples:\n  permguard database migrate --server-config /etc/permguard/server.yaml --backup before-0.2.0\n  permguard database migrate --server-config server.yaml --no-backup"
+    )]
+    Migrate {
+        /// The backup of the database taken before this run, recorded beside each version applied.
+        #[arg(long, value_name = "NAME", required_unless_present = "no_backup")]
+        backup: Option<String>,
+        /// Run without a backup: under the `development` profile alone.
+        #[arg(long, conflicts_with = "backup")]
+        no_backup: bool,
+    },
+}
+
 /// `permguard migrate …`, offline on a stopped server's `--volume`.
 #[derive(Debug, Subcommand)]
 pub enum MigrateAction {
@@ -3335,7 +3383,7 @@ pub enum MigrateAction {
     ///
     /// Every store a Control Plane or an Authority Plane keeps, as the volume kept it.
     #[command(
-        after_help = "The configuration is the server's on the backend, its working directory the volume. The database must hold nothing: a server never started on it. An import that does not complete leaves the database refused at start; empty its schema and the bucket's prefix, then import again.
+        after_help = "The configuration is the server's on the backend, its working directory the volume. The database must hold nothing: a server never started on it. An import that does not complete leaves the database refused at start; empty its schema and the bucket's prefix, then import again. Under `manual` migrations, the profile's above `development`, bring the database's tables to this build's first: `permguard database migrate`.
 
 Examples:\n  permguard migrate import --volume /var/lib/permguard --server-config /etc/permguard/server.yaml\n  permguard migrate import --volume ./volume --server-config server.yaml -o json"
     )]

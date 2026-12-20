@@ -224,12 +224,10 @@ impl Plane {
     /// statements it signs kept in `root`. `None` when the run names no servers.
     fn on_postgres(root: &Path, schema: &str, prefix: &str) -> Option<Self> {
         let test = "sec_006_a_head_statement_is_signed_only_once_its_ref_update_commits_on_postgresql_and_s3";
-        let server = permguard_postgres::testing::server(test)?;
-        let database = permguard_postgres::Database::connect(permguard_postgres::testing::config(
-            &server,
-            Some(schema.to_owned()),
-            4,
-        ))
+        let server = permguard_host_postgres::testing::server(test)?;
+        let database = permguard_postgres::Database::connect(
+            permguard_host_postgres::testing::config(&server, Some(schema.to_owned()), 4),
+        )
         .expect("the database answers");
         let tls = permguard_s3::testing::roots()
             .map_or(permguard_s3::Tls::Disabled, permguard_s3::Tls::Verified);
@@ -249,7 +247,7 @@ impl Plane {
                 LEDGER,
             ),
             mutations: MutationHandle::over(
-                Arc::new(permguard_postgres::testing::engine(database)),
+                Arc::new(permguard_host_postgres::testing::engine(database)),
                 permguard_control_plane::store::REFS_DOMAIN,
             ),
             engine: None,
@@ -562,20 +560,24 @@ fn sec_006_a_head_statement_is_signed_only_once_its_ref_update_commits() {
 fn sec_006_a_head_statement_is_signed_only_once_its_ref_update_commits_on_postgresql_and_s3() {
     let test =
         "sec_006_a_head_statement_is_signed_only_once_its_ref_update_commits_on_postgresql_and_s3";
-    let Some(server) = permguard_postgres::testing::server(test) else {
+    let Some(server) = permguard_host_postgres::testing::server(test) else {
         return;
     };
     if permguard_s3::testing::config(test, "", permguard_s3::Tls::Disabled).is_none() {
         return;
     }
-    let points = permguard_postgres::mutations::CRASH_POINTS;
+    let points = permguard_host_postgres::mutations::CRASH_POINTS;
     let mut crashed = 0;
     let (mut committed, mut uncommitted) = (0, 0);
     for point in points {
         for hit in 1..=HITS {
             let tag = format!("pg-sec-006-{}-{hit}", point.replace('.', "-"));
             let root = scratch(&tag);
-            let case = permguard_postgres::testing::scratch(&server);
+            let case = permguard_host_postgres::testing::scratch_for(
+                &server,
+                8,
+                &[permguard_control_plane::database::SCHEMA],
+            );
             let prefix = format!("{tag}-{}-{}/", std::process::id(), case.schema);
             let status = crash_on(&root, Some((&case.schema, &prefix)), point, hit);
             if !aborted(status) {

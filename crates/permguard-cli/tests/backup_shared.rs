@@ -55,7 +55,7 @@ fn json(output: &Output) -> serde_json::Value {
 struct Deployment {
     dir: PathBuf,
     config: PathBuf,
-    schema: permguard_postgres::testing::Scratch,
+    schema: permguard_host_postgres::testing::Scratch,
 }
 
 /// A Host opened as a start opens it: its configuration, its backend, its identity and its
@@ -69,7 +69,7 @@ struct Opened {
 impl Deployment {
     fn new(test: &str) -> Option<Self> {
         let (Some(server), Some(bucket)) = (
-            permguard_postgres::testing::server(test),
+            permguard_host_postgres::testing::server(test),
             permguard_s3::testing::config(test, "", permguard_s3::Tls::Disabled),
         ) else {
             return None;
@@ -80,8 +80,9 @@ impl Deployment {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("the scratch directory is created");
-        let schema = permguard_postgres::testing::scratch_with(&server, 2, false);
-        let database = permguard_postgres::testing::config(&server, Some(schema.schema.clone()), 2);
+        let schema = permguard_postgres::testing::scratch_with(&server, 2);
+        let database =
+            permguard_host_postgres::testing::config(&server, Some(schema.schema.clone()), 2);
         let bucket = permguard_s3::Config {
             prefix: format!("backup-{}-{}/", std::process::id(), schema.schema),
             ..bucket
@@ -195,7 +196,7 @@ impl Deployment {
 
     /// Whether a barrier holds now, as every instance reads it.
     fn barrier_held(&self) -> bool {
-        permguard_postgres::backups::barrier(&self.schema.database)
+        permguard_host_postgres::backups::barrier(&self.schema.database)
             .expect("read")
             .is_some()
     }
@@ -736,7 +737,7 @@ fn sec_007_a_restore_of_a_backup_checks_its_recovery_key_and_lowers_its_barrier_
         plan.to_str().expect("utf-8"),
     ]));
     assert!(
-        permguard_postgres::host_state::SharedSpaces::read(&deployment.schema.database)
+        permguard_host_postgres::host_state::SharedSpaces::read(&deployment.schema.database)
             .expect("the registry reads")
             .iter()
             .next()

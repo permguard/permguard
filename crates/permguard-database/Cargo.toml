@@ -1,0 +1,34 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "permguard-database"
+description = "The migrations of PostgreSQL tables, by owner: the version table by scope, the check, its mode, and the `migrate` command."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Not a library: this workspace is one product, released as binaries and images from one tag. A crate
+# here is a compilation unit of that product, not something to depend on from outside it — and a name
+# taken on crates.io is taken permanently.
+publish = false
+
+[features]
+# A schema of a test's own, at this build's version of the owners the test names. Tests only.
+test-support = ["permguard-postgres/test-support"]
+
+[dependencies]
+anyhow.workspace = true
+permguard-core.workspace = true
+permguard-postgres.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+serde.workspace = true
+serde_norway.workspace = true
+sha2.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+permguard-postgres = { workspace = true, features = ["test-support"] }

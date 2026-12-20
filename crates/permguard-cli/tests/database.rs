@@ -1,0 +1,250 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! `permguard database` on the `postgresql-s3` backend (`1-architecture/8` The schema, by owner):
+//! each owner's tables read against this build's versions, the statements a run would execute,
+//! and the run itself, the Host first and every Plane after it, recorded as the command's.
+//!
+//! The tests need a PostgreSQL, as `permguard_host_postgres::testing` says; the command never
+//! reaches the bucket, so none is needed.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+/// The owners of the deployment's schema, in the order the command reads them.
+const OWNERS: [&str; 5] = ["host", "authority", "control", "audit", "inventory"];
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn json(output: &Output) -> serde_json::Value {
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("the JSON output parses: {error}: {}", stderr(output)))
+}
+
+/// A configuration of the backend on a schema of the test's own, still empty.
+struct Deployment {
+    dir: PathBuf,
+    config: PathBuf,
+    _schema: permguard_postgres::testing::Scratch,
+}
+
+impl Deployment {
+    fn new(test: &str) -> Option<Self> {
+        let server = permguard_host_postgres::testing::server(test)?;
+        let dir = std::env::temp_dir().join(format!(
+            "permguard-cli-database-{test}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let secrets = dir.join("secrets");
+        std::fs::create_dir_all(&secrets).expect("the secrets directory");
+        let schema = permguard_postgres::testing::scratch_with(&server, 1);
+        let database =
+            permguard_host_postgres::testing::config(&server, Some(schema.schema.clone()), 1);
+        for (name, value) in [
+            (
+                "postgres-password",
+                database.password.clone().unwrap_or_default(),
+            ),
+            ("s3-secret", "unused".to_owned()),
+            ("kek", "0123456789abcdef0123456789abcdef".to_owned()),
+        ] {
+            std::fs::write(secrets.join(name), value).expect("a secret");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            for entry in std::fs::read_dir(&secrets).expect("the secrets") {
+                std::fs::set_permissions(
+                    entry.expect("a secret").path(),
+                    std::fs::Permissions::from_mode(0o600),
+                )
+                .expect("owner-only");
+            }
+            std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700))
+                .expect("owner-only");
+        }
+        let config = dir.join("server.yml");
+        std::fs::write(
+            &config,
+            format!(
+                "development_mode: true\nassurance:\n  profile: development\npublic:\n  http: 0.0.0.0:5556\n\
+                 storage:\n  backend: postgresql-s3\n  postgresql:\n    host: {host}\n    \
+                 port: {port}\n    database: {name}\n    user: {user}\n    \
+                 password_ref: postgres-password\n    schema: {schema}\n    tls: disabled\n  \
+                 s3:\n    endpoint: http://127.0.0.1:9\n    region: local\n    bucket: unused\n    \
+                 access_key: unused\n    secret_ref: s3-secret\n    encryption: none\n\
+                 operations:\n  secrets:\n    provider: directory\n    directory: {secrets}\n  \
+                 keys:\n    custody: file\n    kek_ref: kek\n",
+                host = database.host,
+                port = database.port,
+                name = database.database,
+                user = database.user,
+                schema = schema.schema,
+                secrets = secrets.display(),
+            ),
+        )
+        .expect("the configuration writes");
+        Some(Self {
+            dir,
+            config,
+            _schema: schema,
+        })
+    }
+
+    fn run(&self, format: Option<&str>, args: &[&str]) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_permguard"));
+        command.arg("-w").arg(&self.dir);
+        if let Some(format) = format {
+            command.arg("-o").arg(format);
+        }
+        command
+            .args(args)
+            .arg("--server-config")
+            .arg(&self.config)
+            .env("PERMGUARD_CONFIG", self.dir.join("cli-config.yml"))
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("the binary runs")
+    }
+
+    fn database(&self, args: &[&str]) -> (Option<i32>, serde_json::Value) {
+        let output = self.run(Some("json"), &[&["database"], args].concat());
+        (output.status.code(), json(&output))
+    }
+}
+
+impl Drop for Deployment {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn owners(answer: &serde_json::Value) -> Vec<&str> {
+    answer["owners"]
+        .as_array()
+        .expect("the owners")
+        .iter()
+        .map(|owner| owner["owner"].as_str().expect("an owner's name"))
+        .collect()
+}
+
+/// An empty schema reads as every owner behind, exit 2; the plan prints each owner's statements
+/// and changes nothing; a run brings every owner to this build's version, the Host first, and a
+/// second run finds nothing to do and records nothing.
+#[test]
+fn the_database_command_reads_plans_and_migrates_every_owner_on_postgresql() {
+    let Some(deployment) =
+        Deployment::new("the_database_command_reads_plans_and_migrates_every_owner_on_postgresql")
+    else {
+        return;
+    };
+
+    let (code, status) = deployment.database(&["status"]);
+    assert_eq!(code, Some(2), "{status}");
+    assert_eq!(status["action"], "status");
+    assert_eq!(status["mode"], "auto", "development migrates at start");
+    assert_eq!(status["current"], false);
+    assert_eq!(owners(&status), OWNERS);
+    for owner in status["owners"].as_array().unwrap() {
+        assert!(owner["version"].is_null(), "{owner}");
+        assert_eq!(owner["missing"], serde_json::json!([0, 1]), "{owner}");
+    }
+
+    let plan = deployment.run(None, &["database", "plan"]);
+    assert_eq!(plan.status.code(), Some(0), "{}", stderr(&plan));
+    let plan = String::from_utf8_lossy(&plan.stdout);
+    assert!(
+        plan.contains("CREATE TABLE IF NOT EXISTS schema_migrations"),
+        "{plan}"
+    );
+    for table in [
+        "permguard_leases",
+        "permguard_authority_accounts",
+        "permguard_zones",
+        "permguard_inventory_hosts",
+    ] {
+        assert!(plan.contains(table), "the plan creates {table}");
+    }
+    let (code, unchanged) = deployment.database(&["status"]);
+    assert_eq!(code, Some(2), "the plan changed nothing: {unchanged}");
+
+    let (code, run) = deployment.database(&["migrate", "--no-backup"]);
+    assert_eq!(code, Some(0), "{run}");
+    assert_eq!(run["action"], "migrate");
+    assert_eq!(run["current"], true);
+    assert_eq!(owners(&run), OWNERS);
+    for owner in run["owners"].as_array().unwrap() {
+        assert_eq!(owner["version"], 1, "{owner}");
+        assert_eq!(owner["applied"], serde_json::json!([0, 1]), "{owner}");
+        assert!(owner.get("missing").is_none(), "{owner}");
+    }
+
+    let (code, again) = deployment.database(&["migrate", "--backup", "snap-1"]);
+    assert_eq!(code, Some(0), "{again}");
+    for owner in again["owners"].as_array().unwrap() {
+        assert!(
+            owner.get("applied").is_none(),
+            "nothing left to apply: {owner}"
+        );
+    }
+    let (code, status) = deployment.database(&["status"]);
+    assert_eq!(code, Some(0), "{status}");
+    assert_eq!(status["current"], true);
+
+    let text = deployment.run(None, &["database", "status"]);
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains("`host` tables"), "{text}");
+    assert!(text.contains("at version 1, this build knows 1"), "{text}");
+    assert!(
+        text.contains("migrate"),
+        "the run is recorded as the command's: {text}"
+    );
+}
+
+/// `database migrate` names the backup taken before it, or says `--no-backup`: neither is a usage
+/// error, exit 64, and nothing is read.
+#[test]
+fn a_run_names_its_backup() {
+    let dir = std::env::temp_dir().join(format!(
+        "permguard-cli-database-backup-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("the scratch directory");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_permguard"))
+            .arg("-w")
+            .arg(&dir)
+            .args(args)
+            .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("the binary runs")
+    };
+    let config = Path::new("/nonexistent/server.yml").display().to_string();
+    for args in [
+        vec!["database", "migrate", "--server-config", &config],
+        vec![
+            "database",
+            "migrate",
+            "--backup",
+            "x",
+            "--no-backup",
+            "--server-config",
+            &config,
+        ],
+    ] {
+        let refused = run(&args);
+        assert_eq!(
+            refused.status.code(),
+            Some(64),
+            "{args:?}: {}",
+            stderr(&refused)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

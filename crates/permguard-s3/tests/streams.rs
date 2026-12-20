@@ -4,14 +4,14 @@
 //! A stream consumer's runs kept on PostgreSQL and S3: they pass the conformance suite the file
 //! backend passes.
 //!
-//! The tests need both servers, as `permguard_postgres::testing` and `permguard_s3::testing`
+//! The tests need both servers, as `permguard_host_postgres::testing` and `permguard_s3::testing`
 //! say, and are skipped without them.
 
 #![allow(clippy::expect_used)]
 
 use std::sync::Arc;
 
-use permguard_postgres::testing::{Cases, server};
+use permguard_host_postgres::testing::{Cases, server};
 use permguard_s3::streams::PostgresRuns;
 
 #[test]

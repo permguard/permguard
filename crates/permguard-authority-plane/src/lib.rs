@@ -26,6 +26,7 @@ mod bench;
 pub mod bootstrap;
 pub mod cbor;
 pub mod completion;
+pub mod database;
 pub mod deletion;
 pub mod development;
 pub mod fetcher;

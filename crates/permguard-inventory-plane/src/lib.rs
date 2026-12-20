@@ -24,6 +24,7 @@
 //! reads its usage to allow or refuse. Its routes, its module and its binary are
 //! `permguard-inventory-plane-server`'s.
 
+pub mod database;
 pub mod hosts;
 mod inventory;
 pub mod plane;

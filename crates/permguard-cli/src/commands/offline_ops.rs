@@ -1,13 +1,17 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! `permguard backup verify` and `permguard migrate import` (TC-3): a snapshot checked against its
-//! signed manifest, and a stopped server's volume moved into the `postgresql-s3` backend, offline.
+//! `permguard backup verify`, `permguard migrate import` (TC-3) and `permguard database`: a snapshot
+//! checked against its signed manifest, a stopped server's volume moved into the `postgresql-s3`
+//! backend, and that backend's tables brought to this build's versions, offline.
 //!
-//! | Command          | Does                                                                 |
-//! | ---------------- | -------------------------------------------------------------------- |
-//! | `backup verify`  | the snapshot's files against the manifest, under the exported bundle |
-//! | `migrate import` | the volume into the `postgresql-s3` backend, store by store          |
+//! | Command            | Does                                                                 |
+//! | ------------------ | -------------------------------------------------------------------- |
+//! | `backup verify`    | the snapshot's files against the manifest, under the exported bundle |
+//! | `migrate import`   | the volume into the `postgresql-s3` backend, store by store          |
+//! | `database status`  | each owner's tables against this build's versions                    |
+//! | `database plan`    | the statements a run would execute, changing nothing                 |
+//! | `database migrate` | each owner's tables brought to this build's versions, the Host first |
 //!
 //! Nothing converts a volume's layout: this release is a first setup and reads nothing of before
 //! (`req1-iam-community.md` A structural change, S-001).
@@ -24,7 +28,7 @@ use permguard_host::operations::backup::{self, Consistency};
 
 use super::host::{rooted_file, volume_of};
 use super::host_ops::BundleFile;
-use crate::args::{BackupVerifyAction, Globals, MigrateAction};
+use crate::args::{BackupVerifyAction, DatabaseAction, Globals, MigrateAction};
 use crate::failure::Failure;
 use crate::output::Report;
 use crate::session::render;
@@ -193,6 +197,23 @@ pub fn migrate_command(
     let imported = super::shared::import(&volume_of(globals)?, server_config, trace)?;
     render(&imported, globals.output, trace)?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Runs `permguard database status`, `plan` or `migrate` on the `postgresql-s3` backend the
+/// server's configuration names: `status` exits 2 when an owner's tables are not this build's.
+pub fn database_command(
+    globals: &Globals,
+    server_config: Option<&Path>,
+    action: DatabaseAction,
+    trace: &Trace,
+) -> Result<ExitCode, Failure> {
+    let report = super::shared::database(server_config, action, trace)?;
+    render(&report, globals.output, trace)?;
+    Ok(if report.current() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(crate::failure::EXIT_NOT_READY)
+    })
 }
 
 /// The server's configuration as an offline command reads it: `--server-config` and the

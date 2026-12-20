@@ -22,7 +22,7 @@ use permguard_host::composition::{
 };
 use permguard_host::identity::record::uuid_text;
 use permguard_host::time::TimeGuard;
-use permguard_postgres::testing::{Cases, server};
+use permguard_host_postgres::testing::{Cases, server};
 
 use crate::PLANE;
 use crate::accounts::postgres::PostgresAccounts;
@@ -39,7 +39,7 @@ fn instance(database: &permguard_postgres::Database, rings: &AuthorityRings) -> 
 
 /// [`writer`], keeping the successions of the partition's Audit and Inventory Plane in the state.
 fn following(database: &permguard_postgres::Database, rings: &AuthorityRings) -> Authority {
-    let engine = Arc::new(permguard_postgres::testing::engine(database.clone()));
+    let engine = Arc::new(permguard_host_postgres::testing::engine(database.clone()));
     let mut parts = parts(
         database,
         rings,
@@ -59,7 +59,7 @@ fn following(database: &permguard_postgres::Database, rings: &AuthorityRings) ->
 
 /// [`instance`], its changes run by a mutation engine over `database`: one that writes.
 fn writer(database: &permguard_postgres::Database, rings: &AuthorityRings) -> Authority {
-    let engine = Arc::new(permguard_postgres::testing::engine(database.clone()));
+    let engine = Arc::new(permguard_host_postgres::testing::engine(database.clone()));
     instance_feeding(
         database,
         rings,
@@ -171,7 +171,7 @@ fn parts(
         )),
         // The space's row of the Host's shared state, raised by the database's mutation engine.
         security: crate::security::Counter(permguard_host::spaces::SecurityCounter::new(
-            Arc::new(permguard_postgres::testing::engine(database.clone())),
+            Arc::new(permguard_host_postgres::testing::engine(database.clone())),
             space,
         )),
         plans: Arc::new(PostgresTable::new(
@@ -242,7 +242,7 @@ fn instances_sign_one_list_past_each_other_and_lose_no_revocation_on_postgresql(
     else {
         return;
     };
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[crate::database::SCHEMA]);
     let database = cases.next();
     let rings = AuthorityRings::new(
         &std::env::temp_dir().join(format!("pg-authority-instances-{}", std::process::id())),
@@ -314,7 +314,7 @@ fn an_instance_behind_on_another_list_still_signs_on_postgresql() {
     else {
         return;
     };
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[crate::database::SCHEMA]);
     let database = cases.next();
     let rings = AuthorityRings::new(
         &std::env::temp_dir().join(format!("pg-authority-behind-{}", std::process::id())),
@@ -381,7 +381,7 @@ fn a_list_another_instance_opened_is_fed_when_a_token_wants_it_on_postgresql() {
     else {
         return;
     };
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[crate::database::SCHEMA]);
     let database = cases.next();
     let rings = AuthorityRings::new(
         &std::env::temp_dir().join(format!("pg-authority-instances-fed-{}", std::process::id())),
@@ -445,7 +445,7 @@ fn two_replicas_serve_one_authorities_document_on_postgresql() {
     let Some(server) = server("two_replicas_serve_one_authorities_document_on_postgresql") else {
         return;
     };
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[crate::database::SCHEMA]);
     let database = cases.next();
     let rings = AuthorityRings::new(
         &std::env::temp_dir().join(format!("pg-authority-published-{}", std::process::id())),
@@ -515,7 +515,7 @@ fn sec_028_two_writers_racing_leave_one_control_plane_on_postgresql() {
     else {
         return;
     };
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[crate::database::SCHEMA]);
     let database = cases.next();
     let rings = AuthorityRings::new(
         &std::env::temp_dir().join(format!("pg-authority-racing-{}", std::process::id())),
@@ -602,7 +602,7 @@ fn a_host_revoked_gets_no_token_from_any_instance_on_postgresql() {
     else {
         return;
     };
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[crate::database::SCHEMA]);
     let database = cases.next();
     let rings = AuthorityRings::new(&std::env::temp_dir().join(format!(
         "pg-authority-instances-revoked-{}",
@@ -719,7 +719,7 @@ fn sec_008_a_deleted_access_key_ends_every_token_it_got_on_postgresql() {
     else {
         return;
     };
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[crate::database::SCHEMA]);
     let database = cases.next();
     let rings = AuthorityRings::new(
         &std::env::temp_dir().join(format!("pg-authority-instances-key-{}", std::process::id())),
@@ -848,7 +848,7 @@ fn sec_042_two_spaces_of_one_database_keep_the_authority_state_apart_on_postgres
     else {
         return;
     };
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[crate::database::SCHEMA]);
     let database = cases.next();
     let (one, other) = (PlaneId::from_bytes([1; 16]), PlaneId::from_bytes([2; 16]));
     for space in [&one, &other] {
@@ -978,7 +978,7 @@ fn a_succession_is_written_and_read_back_on_postgresql() {
     let Some(server) = server("a_succession_is_written_and_read_back_on_postgresql") else {
         return;
     };
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[crate::database::SCHEMA]);
     let database = cases.next();
     let rings = AuthorityRings::new(
         &std::env::temp_dir().join(format!("pg-authority-successions-{}", std::process::id())),
@@ -1080,7 +1080,7 @@ fn sec_006_nothing_is_signed_for_a_token_or_a_list_the_store_did_not_commit_on_p
     ) else {
         return;
     };
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[crate::database::SCHEMA]);
     let database = cases.next();
     let rings = AuthorityRings::new(&std::env::temp_dir().join(format!(
         "pg-authority-instances-committed-{}",
@@ -1090,7 +1090,7 @@ fn sec_006_nothing_is_signed_for_a_token_or_a_list_the_store_did_not_commit_on_p
     let store = Arc::new(PostgresTokens::new(database.clone(), space));
     let commits = Arc::new(Uncommitted::new(Arc::clone(&store) as Arc<dyn TokenStore>));
     // Its changes, the revocation among them, run in the database's mutation transaction.
-    let engine = Arc::new(permguard_postgres::testing::engine(database.clone()));
+    let engine = Arc::new(permguard_host_postgres::testing::engine(database.clone()));
     let mut built = parts(
         &database,
         &rings,
@@ -1251,9 +1251,10 @@ fn sec_044_two_replicas_issue_side_by_side_and_a_change_orders_against_them_on_p
     let Some(server) = server(test) else {
         return;
     };
-    let case = permguard_postgres::testing::scratch(&server);
+    let case =
+        permguard_host_postgres::testing::scratch_for(&server, 8, &[crate::database::SCHEMA]);
     let first = (*case.database).clone();
-    let second = permguard_postgres::Database::connect(permguard_postgres::testing::config(
+    let second = permguard_postgres::Database::connect(permguard_host_postgres::testing::config(
         &server,
         Some(case.schema.clone()),
         4,

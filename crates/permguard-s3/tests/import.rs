@@ -14,8 +14,8 @@ use permguard_control_plane::catalog::imports::{ArchiveRecord, ArchivedLedger};
 use permguard_control_plane::store::{FileObjectStore, LedgerStore, Ledgers as _, copy_objects};
 use permguard_host::operations::mutation::Applying;
 use permguard_host::storage::Dir;
+use permguard_host_postgres::testing::{Cases, server};
 use permguard_objects::object::Blob;
-use permguard_postgres::testing::{Cases, server};
 use permguard_s3::control_plane::{PostgresArchives, PostgresLedgers};
 use permguard_s3::streams::PostgresRuns;
 use permguard_s3::testing::scratch;
@@ -96,7 +96,7 @@ fn a_ledger_is_imported_as_it_was() {
     )
     .expect("written");
 
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[permguard_control_plane::database::SCHEMA]);
     let ledgers = PostgresLedgers::new(
         cases.next(),
         bucket,
@@ -224,7 +224,7 @@ fn the_archives_of_a_zone_are_imported_as_they_were() {
             Keeping::Kept
         );
     }
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[permguard_control_plane::database::SCHEMA]);
     let target = PostgresArchives::new(
         cases.next(),
         bucket.clone(),
@@ -328,7 +328,7 @@ fn a_consumers_runs_are_imported_as_they_were() {
     assert_eq!(exported.runs.len(), 2);
     assert!(exported.runs.iter().all(|run| run.first_index > 0));
 
-    let cases = Cases::new(server);
+    let cases = Cases::with(server, &[permguard_control_plane::database::SCHEMA]);
     let target = PostgresRuns::new(
         cases.next(),
         bucket,

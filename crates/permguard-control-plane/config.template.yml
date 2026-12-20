@@ -55,6 +55,7 @@ working_dir: /var/lib/permguard/control-plane
 #     schema: permguard                # the schema the tables live in, which must exist
 #     ca: tls/postgresql-ca.pem        # the roots the database's certificate is verified against
 #     pool: 16                         # the connections kept open at most, 16 by default
+#     migrations: manual               # auto, development's default, migrates at start; manual, the default above it: `permguard database migrate`
 #     tls: verified                    # verified, the default, or disabled: only in development and only on a loopback address
 #   s3:                                # on postgresql-s3, the bucket (PERMGUARD_STORAGE_S3_<KEY>)
 #     endpoint: https://s3.internal:9000 # required; http:// only in development and only on a loopback address

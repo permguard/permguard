@@ -255,10 +255,11 @@ thread_local! {
 /// (SEC-042: every security test on a volume and on `postgresql-s3` alike); nothing, with a line
 /// saying so, when the run names no server.
 fn on_postgresql(test: &str, body: fn()) {
-    let Some(server) = permguard_postgres::testing::server(test) else {
+    let Some(server) = permguard_host_postgres::testing::server(test) else {
         return;
     };
-    let scratch = permguard_postgres::testing::scratch(&server);
+    let scratch =
+        permguard_host_postgres::testing::scratch_for(&server, 8, &[crate::database::SCHEMA]);
     ON_POSTGRESQL.with(|held| *held.borrow_mut() = Some(((*scratch.database).clone(), 0)));
     body();
     ON_POSTGRESQL.with(|held| *held.borrow_mut() = None);
@@ -724,10 +725,11 @@ fn the_file_store_keeps_the_contract() {
 
 #[test]
 fn the_store_on_postgresql_keeps_the_contract() {
-    let Some(server) = permguard_postgres::testing::server("the_store_on_postgresql") else {
+    let Some(server) = permguard_host_postgres::testing::server("the_store_on_postgresql") else {
         return;
     };
-    let scratch = permguard_postgres::testing::scratch(&server);
+    let scratch =
+        permguard_host_postgres::testing::scratch_for(&server, 8, &[crate::database::SCHEMA]);
     let store = crate::store::postgres::PostgresStore::new(
         (*scratch.database).clone(),
         permguard_host::spaces::PlaneId::from_bytes([0xa7; 16]),
@@ -1661,11 +1663,12 @@ fn a_hold_keeps_a_quarantined_batch_past_its_retention_on_a_volume() {
 
 #[test]
 fn a_hold_keeps_a_quarantined_batch_past_its_retention_on_postgresql() {
-    let Some(server) = permguard_postgres::testing::server("a_hold_keeps_a_quarantined_batch")
+    let Some(server) = permguard_host_postgres::testing::server("a_hold_keeps_a_quarantined_batch")
     else {
         return;
     };
-    let scratch = permguard_postgres::testing::scratch(&server);
+    let scratch =
+        permguard_host_postgres::testing::scratch_for(&server, 8, &[crate::database::SCHEMA]);
     let database = (*scratch.database).clone();
     let store = Arc::new(crate::store::postgres::PostgresStore::new(
         database.clone(),
@@ -1674,8 +1677,8 @@ fn a_hold_keeps_a_quarantined_batch_past_its_retention_on_postgresql() {
     let w = world_with("hold-postgresql", AUDIT, record_naming(AUDIT, &[]), |_| {
         store as Arc<dyn Store>
     });
-    let holds = permguard_postgres::holds::PostgresHolds::new(database.clone());
-    let mutations = permguard_postgres::testing::engine(database);
+    let holds = permguard_host_postgres::holds::PostgresHolds::new(database.clone());
+    let mutations = permguard_host_postgres::testing::engine(database);
     a_hold_keeps_a_quarantined_batch_past_its_retention(&w, &holds, &mutations);
 }
 
@@ -3053,10 +3056,12 @@ fn sec_007_a_live_session_kept_in_the_store_refuses_a_clone_on_a_volume() {
 
 #[test]
 fn sec_007_sec_042_a_live_session_kept_in_the_store_refuses_a_clone_on_postgresql() {
-    let Some(server) = permguard_postgres::testing::server("a_live_session_refuses_a_clone") else {
+    let Some(server) = permguard_host_postgres::testing::server("a_live_session_refuses_a_clone")
+    else {
         return;
     };
-    let scratch = permguard_postgres::testing::scratch(&server);
+    let scratch =
+        permguard_host_postgres::testing::scratch_for(&server, 8, &[crate::database::SCHEMA]);
     let database = (*scratch.database).clone();
     let plane = permguard_host::spaces::PlaneId::from_bytes([0xab; 16]);
     let store = Arc::new(crate::store::postgres::PostgresStore::new(

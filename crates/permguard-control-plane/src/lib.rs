@@ -9,6 +9,7 @@
 
 pub mod arrivals;
 pub mod catalog;
+pub mod database;
 pub mod decisions;
 pub mod deletion;
 pub mod engine;

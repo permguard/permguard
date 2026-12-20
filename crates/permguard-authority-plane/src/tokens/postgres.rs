@@ -678,7 +678,7 @@ mod tests {
 
     use std::sync::Arc;
 
-    use permguard_postgres::testing::{Cases, server};
+    use permguard_host_postgres::testing::{Cases, server};
 
     use super::*;
     use crate::marks::MarkStore as _;
@@ -689,7 +689,7 @@ mod tests {
         let Some(server) = server("the_tokens_keep_their_contract_on_postgresql") else {
             return;
         };
-        let cases = Cases::new(server);
+        let cases = Cases::with(server, &[crate::database::SCHEMA]);
         let fresh = || {
             let database = cases.next();
             let plane = crate::state::postgres::space(&database);
@@ -711,7 +711,7 @@ mod tests {
         use permguard_host::composition::MutationHandle;
         use permguard_host::operations::journal::Initiator;
         use permguard_host::operations::mutation::{Applied, Begin, Failure, MutationError};
-        use permguard_postgres::testing::{config, scratch};
+        use permguard_host_postgres::testing::{config, scratch_for};
 
         use crate::accounts::postgres::PostgresAccounts;
         use crate::accounts::{Account, AccountStore as _, Status};
@@ -721,7 +721,7 @@ mod tests {
         let Some(server) = server(test) else {
             return;
         };
-        let case = scratch(&server);
+        let case = scratch_for(&server, 8, &[crate::database::SCHEMA]);
         // Two instances: connections, stores, the issuing row and an engine each, over one
         // database.
         let instance = || {
@@ -731,7 +731,7 @@ mod tests {
                 PostgresAccounts::new(database.clone(), crate::state::postgres::space(&database)),
                 PostgresTokens::new(database.clone(), crate::state::postgres::space(&database)),
                 MutationHandle::over(
-                    Arc::new(permguard_postgres::testing::engine(database.clone())),
+                    Arc::new(permguard_host_postgres::testing::engine(database.clone())),
                     crate::accounts::DOMAIN,
                 )
                 .in_subsystem(crate::PLANE),
@@ -878,7 +878,7 @@ mod tests {
         let Some(server) = server("the_postgresql_backend_keeps_the_marks_contract") else {
             return;
         };
-        let cases = Cases::new(server);
+        let cases = Cases::with(server, &[crate::database::SCHEMA]);
         crate::marks::suite::run(&|| {
             let database = cases.next();
             let plane = crate::state::postgres::space(&database);
@@ -895,7 +895,7 @@ mod tests {
         else {
             return;
         };
-        let cases = Cases::new(server);
+        let cases = Cases::with(server, &[crate::database::SCHEMA]);
         let database = cases.next();
         let space = crate::state::postgres::space(&database);
         let (one, other) = (
@@ -995,7 +995,7 @@ mod tests {
             .keep(&BTreeMap::from([(first.list_id, 7)]))
             .expect("kept");
 
-        let cases = Cases::new(server);
+        let cases = Cases::with(server, &[crate::database::SCHEMA]);
         let database = cases.next();
         let target =
             PostgresTokens::new(database.clone(), crate::state::postgres::space(&database));

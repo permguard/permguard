@@ -20,7 +20,7 @@ publish = false
 # own. Tests only.
 test-support = []
 # The settled days of the audit trails kept on PostgreSQL: the bucket as their object store.
-audit = ["dep:permguard-postgres"]
+audit = ["dep:permguard-host-postgres", "dep:permguard-postgres"]
 # The backend as a build selects it (iteration 03, WP-28.1): the database and the bucket opened
 # from the configuration, and every store of the Host over them.
 backend = [
@@ -31,7 +31,9 @@ backend = [
     "inventory-plane",
     "streams",
     "dep:anyhow",
+    "dep:permguard-database",
     "dep:permguard-host",
+    "dep:permguard-host-postgres",
     "dep:permguard-std",
     "dep:ring",
     "dep:rustls-native-certs",
@@ -51,6 +53,7 @@ control-plane = [
     "dep:permguard-control-plane",
     "dep:permguard-host",
     "dep:permguard-notp",
+    "dep:permguard-host-postgres",
     "dep:permguard-objects",
     "dep:permguard-postgres",
     "dep:serde",
@@ -70,6 +73,8 @@ permguard-control-plane = { workspace = true, optional = true }
 permguard-host = { workspace = true, optional = true }
 permguard-notp = { workspace = true, optional = true }
 permguard-objects = { workspace = true, optional = true }
+permguard-database = { workspace = true, optional = true }
+permguard-host-postgres = { workspace = true, optional = true }
 permguard-postgres = { workspace = true, optional = true }
 permguard-std = { workspace = true, optional = true, features = ["catalog"] }
 permguard-stream = { workspace = true, optional = true }
@@ -91,6 +96,8 @@ zeroize.workspace = true
 permguard-s3 = { path = ".", features = ["test-support"] }
 permguard-control-plane = { workspace = true, features = ["test-support"] }
 permguard-stream = { workspace = true, features = ["test-support"] }
+permguard-database = { workspace = true, features = ["test-support"] }
+permguard-host-postgres = { workspace = true, features = ["test-support"] }
 permguard-postgres = { workspace = true, features = ["test-support"] }
 permguard-host = { workspace = true, features = ["test-support"] }
 permguard-objects.workspace = true

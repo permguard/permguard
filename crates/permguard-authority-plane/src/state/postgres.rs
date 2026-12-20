@@ -351,7 +351,7 @@ impl<T: Item> Table<T> for PostgresTable<T> {
 mod tests {
     use std::sync::Arc;
 
-    use permguard_postgres::testing::{Cases, server};
+    use permguard_host_postgres::testing::{Cases, server};
 
     use super::*;
     use crate::state::suite::{Thing, run};
@@ -362,7 +362,7 @@ mod tests {
         let Some(server) = server("the_state_keeps_its_contract_on_postgresql") else {
             return;
         };
-        let cases = Cases::new(server);
+        let cases = Cases::with(server, &[crate::database::SCHEMA]);
         for store in ["rights", "authorities"] {
             run(&|| {
                 let database = cases.next();
@@ -408,7 +408,7 @@ mod tests {
                 2,
             )
             .expect("written");
-        let cases = Cases::new(server);
+        let cases = Cases::with(server, &[crate::database::SCHEMA]);
         let database = cases.next();
         let target = PostgresTable::<Thing>::new(database.clone(), space(&database), "rights");
         target.import(&files.export()).expect("imported");
