@@ -1227,6 +1227,8 @@ fn hex_sha256(bytes: &[u8]) -> String {
 
 // ─── payloads ────────────────────────────────────────────────────────────────────────────────────
 
+// The supervisor's half: only `supervised` (Unix) sends these, and the tests prove the round trip.
+#[cfg(any(unix, test))]
 /// A partition as canonical CBOR: its policies and its artifacts, in a fixed order.
 fn encode_material(policies: &[StoredPolicy], artifacts: &Artifacts) -> Vec<u8> {
     let policies = policies
@@ -1295,10 +1297,14 @@ fn decode_material(material: &[u8]) -> Result<(Vec<StoredPolicy>, Artifacts), ()
     Ok((policies, artifacts))
 }
 
+// The supervisor's half: only `supervised` (Unix) sends these, and the tests prove the round trip.
+#[cfg(any(unix, test))]
 fn entity_json(entity: &Entity) -> Value {
     serde_json::json!({"kind": entity.kind, "id": entity.id, "properties": entity.properties})
 }
 
+// The supervisor's half: only `supervised` (Unix) sends these, and the tests prove the round trip.
+#[cfg(any(unix, test))]
 /// A partition's input as JSON: `{kind, data}`.
 fn input_json(input: &PartitionData) -> Value {
     match input {
@@ -1325,6 +1331,8 @@ fn input_from(value: &Value) -> Result<PartitionData, ()> {
     }
 }
 
+// The supervisor's half: only `supervised` (Unix) sends it.
+#[cfg(unix)]
 fn encode_input(input: &PartitionData) -> Vec<u8> {
     serde_json::to_vec(&input_json(input)).unwrap_or_default()
 }
@@ -1333,6 +1341,8 @@ fn decode_input(bytes: &[u8]) -> Result<PartitionData, ()> {
     input_from(&serde_json::from_slice(bytes).map_err(|_| ())?)
 }
 
+// The supervisor's half: only `supervised` (Unix) sends these, and the tests prove the round trip.
+#[cfg(any(unix, test))]
 fn encode_query(query: &Query) -> Vec<u8> {
     let input = input_json(&query.input);
     let value = serde_json::json!({
@@ -1398,6 +1408,8 @@ fn encode_verdict(verdict: &Verdict) -> Vec<u8> {
     serde_json::to_vec(&value).unwrap_or_default()
 }
 
+// The supervisor's half: only `supervised` (Unix) sends these, and the tests prove the round trip.
+#[cfg(any(unix, test))]
 /// A verdict back from a worker, rebuilt through the constructors: a code the worker names that
 /// is not one of the four causes is read as the engine failing, never trusted as a new one.
 fn decode_verdict(bytes: &[u8]) -> Result<Verdict, ()> {
