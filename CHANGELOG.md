@@ -17,6 +17,10 @@ is cut.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.1.40] - 2026-12-20
+
 **A first setup.**
 This release changes who a caller is, how it proves it, what a Plane trusts, how Hosts work together and where their files are, so it is one breaking release.
 Nothing of an earlier installation is read, converted or kept as a fallback: install it on empty volumes and an empty database, and its first start is its first setup.
