@@ -66,7 +66,9 @@ impl ServerHost for Recording {
 }
 
 /// A composition with no attestation provisioner and no client to read a Platform Plane with:
-/// what an unfederated build composes.
+/// what an unfederated build composes. It still supplies how a Host reaches its Audit and Inventory
+/// Plane, as every `PlaneServer` does, and that reach refuses to be built: an unfederated Host
+/// never asks for it.
 fn composition(seen: &Arc<Mutex<Seen>>) -> Composition {
     Composition::new(
         ProductIdentity::new("demo-x", "Demo X", "A tagline", "Demo X CLI", "<art>"),
@@ -76,6 +78,11 @@ fn composition(seen: &Arc<Mutex<Seen>>) -> Composition {
         Box::new(RecordingAuditSink::new()),
     )
     .with_shutdown_signal(|| Box::pin(std::future::ready(())))
+    .with_shared_peers(|_, _| {
+        Err(anyhow::anyhow!(
+            "an unfederated Host built how it reaches an Audit or Inventory Plane"
+        ))
+    })
 }
 
 fn fixture(name: &str, rest: &str) -> (PathBuf, PathBuf) {
