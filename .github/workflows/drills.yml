@@ -79,8 +79,12 @@ jobs:
           sudo install -m 0755 kind /usr/local/bin/kind
       - name: the data plane image
         run: docker build --build-arg PACKAGE=permguard-data-plane-server --build-arg BIN=permguard-data-plane -t permguard/data-plane:e2e .
+      # Every Host reads its platform record from the partition's Platform Plane, which the run
+      # starts beside the replica (`scripts/chart-takeover.sh`).
+      - name: the platform plane image
+        run: docker build --build-arg PACKAGE=permguard-platform-plane-server --build-arg BIN=permguard-platform-plane -t permguard/platform-plane:e2e .
       - name: the replica killed while it writes, on a cluster
-        run: ./scripts/chart-takeover.sh permguard/data-plane:e2e takeover-qualification.json
+        run: ./scripts/chart-takeover.sh permguard/data-plane:e2e takeover-qualification.json permguard/platform-plane:e2e
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
