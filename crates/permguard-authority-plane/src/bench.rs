@@ -164,7 +164,7 @@ impl AccountStore for Pausing {
         let read = self.inner.by_access_key(access_key);
         let held = self
             .armed
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
                 left.checked_sub(1)
             })
             .is_ok_and(|left| left == 1);
