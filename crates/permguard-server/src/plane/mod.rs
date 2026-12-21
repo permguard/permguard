@@ -846,6 +846,22 @@ impl PlaneServer {
             .with_service(Box::new(crate::host_api::HostApiService::new()))
             .with_service(Box::new(crate::host_api::PeerApiService::new()));
 
+        // A Plane of another product takes an id of its own: Permguard's Plane ids are Permguard's,
+        // and the runtime treats a Plane under one as that Plane, a space with its attestation
+        // (Trust: federated or unfederated). Refused before anything binds.
+        let borrowed: Vec<String> = self
+            .planes
+            .iter()
+            .filter_map(|plane| {
+                let module = plane.module();
+                borrowed_plane_id(module.id(), module.component())
+            })
+            .collect();
+        app = app.with_startup_check(move |_| match borrowed.as_slice() {
+            [] => Ok(()),
+            refusals => anyhow::bail!("{}", refusals.join("; ")),
+        });
+
         // Each plane's own section: its listeners and TLS as settings, and what only a structure
         // can say — the data plane's `mirrors` lists, say — attached once the layers are
         // resolved, its shape checked while somebody is watching.
@@ -1332,6 +1348,32 @@ fn held_listener_key(
     }
 }
 
+/// Permguard's own Planes, whose ids no other Plane takes.
+const PERMGUARD_PLANES: [PlaneId; 6] = [
+    PlaneId::PLATFORM,
+    PlaneId::AUTHORITY,
+    PlaneId::AUDIT,
+    PlaneId::CONTROL,
+    PlaneId::DATA,
+    PlaneId::INVENTORY,
+];
+
+/// Why a module named `component` may not take the id `id`: it is one of Permguard's Plane ids,
+/// and the module is not that Plane, whose component is the id's public name. `None` for
+/// Permguard's own Planes and for any id of a Plane's own.
+fn borrowed_plane_id(id: &str, component: &str) -> Option<String> {
+    let owner = PERMGUARD_PLANES
+        .into_iter()
+        .find(|plane| plane.as_str() == id)?;
+    (owner.public_name() != component).then(|| {
+        format!(
+            "the Plane `{component}` takes the id `{id}`, which is Permguard's {}: a Plane of \
+             another product takes an id of its own",
+            owner.public_name()
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -1342,6 +1384,28 @@ mod tests {
     use axum::routing::{get, post};
     use permguard_core::lifecycle::{Kind, Lifecycle, Phase};
     use tower::ServiceExt as _;
+
+    #[test]
+    fn a_plane_of_another_product_never_takes_a_permguard_plane_id() {
+        for plane in PERMGUARD_PLANES {
+            assert_eq!(
+                borrowed_plane_id(plane.as_str(), plane.public_name()),
+                None,
+                "{}",
+                plane.as_str()
+            );
+        }
+        let refused = borrowed_plane_id("audit", "audit-trail-plane").expect("refused");
+        assert!(refused.contains("`audit-trail-plane`"), "{refused}");
+        assert!(refused.contains("`audit`"), "{refused}");
+        assert!(refused.contains("audit-plane"), "{refused}");
+        assert!(borrowed_plane_id("platform", "platform").is_some());
+        assert_eq!(borrowed_plane_id("audittrail", "audit-trail-plane"), None);
+        assert_eq!(
+            borrowed_plane_id("missioncontrol", "mission-control-plane"),
+            None
+        );
+    }
 
     #[test]
     fn what_a_client_needs_to_come_back_is_open_in_every_phase() {

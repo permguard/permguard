@@ -3993,9 +3993,12 @@ impl Composition {
         // an Audit or Inventory Plane in another process, which it reaches on its Peer API as a
         // server Host does; one its application composes beside it is a facade, registered
         // nowhere.
+        // An unfederated Host reaches no Audit or Inventory Plane, so how it would is never built,
+        // whatever its composition supplies (Trust: federated or unfederated).
         let peers = self
             .shared_peers
             .as_ref()
+            .filter(|_| config.host_trust().is_federated())
             .map(|reach| reach(config, &context))
             .transpose()
             .context("building how this Host reaches its Audit and Inventory Plane")?;
