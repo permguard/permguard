@@ -71,6 +71,8 @@ fn regulated(mut api: HostApi) -> HostApi {
         enforcement: "local".to_owned(),
         added_controls: Vec::new(),
         relaxations: Vec::new(),
+        trust: "federated".to_owned(),
+        not_in_force: Vec::new(),
     };
     api
 }

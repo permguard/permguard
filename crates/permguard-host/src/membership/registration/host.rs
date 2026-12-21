@@ -630,6 +630,7 @@ impl Followed {
 /// | the Inventory Plane  | no key: its registration binds its space to the Host, so its trail ships |
 /// | the Audit Plane      | nothing: it keeps its own trail in its own store |
 /// | the Platform Plane   | nothing: no membership, no trail of its own |
+/// | an unfederated Host  | nothing: it registers nowhere               |
 pub fn key_sets(kind: Kind) -> Option<&'static [RingId]> {
     match kind {
         Kind::Host => Some(&[HOST_OPERATIONS]),
@@ -637,7 +638,11 @@ pub fn key_sets(kind: Kind) -> Option<&'static [RingId]> {
         Kind::DataPlane => Some(&[DATA_ATTEST]),
         Kind::AuthorityPlane => Some(&[AUTHORITY_TOKENS, AUTHORITY_TRUST]),
         Kind::InventoryPlane => Some(&[]),
-        Kind::AuditPlane | Kind::PlatformPlane | Kind::Application | Kind::TenantPlane => None,
+        Kind::AuditPlane
+        | Kind::PlatformPlane
+        | Kind::Application
+        | Kind::TenantPlane
+        | Kind::InfrastructureHost => None,
     }
 }
 

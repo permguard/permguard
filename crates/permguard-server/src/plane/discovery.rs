@@ -625,7 +625,9 @@ mod document_tests {
                 "profile": "production",
                 "enforcement": "local",
                 "added_controls": [],
-                "relaxations": []
+                "relaxations": [],
+                "trust": "federated",
+                "not_in_force": []
             })
         );
 
@@ -651,8 +653,46 @@ mod document_tests {
                 "profile": "development",
                 "enforcement": "local",
                 "added_controls": ["tls.1_3_only"],
-                "relaxations": ["custody.plaintext"]
+                "relaxations": ["custody.plaintext"],
+                "trust": "federated",
+                "not_in_force": []
             })
+        );
+    }
+
+    /// ARCH-011: an unfederated Host publishes its trust beside its profile, and every control
+    /// the profile asks for that is not in force on it, the external checkpoints among them.
+    #[test]
+    fn arch_011_an_unfederated_host_publishes_its_trust_and_what_is_not_in_force() {
+        let unfederated = config_with(&[
+            (permguard_core::config::SETTING_HOST_TRUST, "unfederated"),
+            (
+                permguard_core::config::SETTING_HOST_NAMESPACE,
+                "permguard://acme.com/global/eu-west-1/",
+            ),
+        ]);
+        let document: serde_json::Value = serde_json::from_str(&server_configuration_document(
+            &unfederated,
+            &permguard_core::lifecycle::Lifecycle::new(),
+        ))
+        .expect("JSON");
+        let assurance = &document["assurance"];
+        assert_eq!(assurance["profile"], "production");
+        assert_eq!(assurance["trust"], "unfederated");
+        let not_in_force: Vec<&str> = assurance["not_in_force"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        assert!(
+            not_in_force
+                .contains(&permguard_core::assurance::Control::AuditExternalCheckpoints.name()),
+            "{not_in_force:?}"
+        );
+        assert!(
+            !not_in_force.contains(&permguard_core::assurance::Control::CustodyEncrypted.name()),
+            "{not_in_force:?}"
         );
     }
 

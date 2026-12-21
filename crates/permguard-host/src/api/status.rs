@@ -27,6 +27,19 @@ pub struct Assurance {
     pub added_controls: Vec<String>,
     /// Relaxations the values in force amount to, each one the profile permits.
     pub relaxations: Vec<String>,
+    /// `federated` or `unfederated` (`req1-iam-community.md` Trust: federated or unfederated);
+    /// `federated` from a Host that predates the setting.
+    #[serde(default = "federated")]
+    pub trust: String,
+    /// The controls asked for that are not in force on this trust: empty on a federated Host.
+    #[serde(default)]
+    pub not_in_force: Vec<String>,
+}
+
+fn federated() -> String {
+    permguard_core::trust::HostTrust::Federated
+        .as_str()
+        .to_owned()
 }
 
 impl Assurance {
@@ -41,6 +54,12 @@ impl Assurance {
                 .map(|c| (*c).to_owned())
                 .collect(),
             relaxations: report.relaxations.iter().map(|r| (*r).to_owned()).collect(),
+            trust: report.trust.to_owned(),
+            not_in_force: report
+                .not_in_force
+                .iter()
+                .map(|c| (*c).to_owned())
+                .collect(),
         }
     }
 }

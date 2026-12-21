@@ -583,16 +583,33 @@
               "type": "string"
             },
             "description": "Relaxations the values in force amount to, each one the profile permits."
+          },
+          "trust": {
+            "type": "string",
+            "enum": [
+              "federated",
+              "unfederated"
+            ],
+            "description": "`federated` or `unfederated` (`req1-iam-community.md` Trust: federated or unfederated): what the Host is."
+          },
+          "not_in_force": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The controls the profile, or the deployment, asks for that are not in force on this trust, by their stable names: a control that does not apply to an unfederated Host, or that awaits its audit target; empty on a federated Host."
           }
         },
         "required": [
           "profile",
           "enforcement",
           "added_controls",
-          "relaxations"
+          "relaxations",
+          "trust",
+          "not_in_force"
         ],
         "additionalProperties": false,
-        "description": "The assurance block `{profile, enforcement: local, added_controls[], relaxations[]}` (7-architecture-security.md#assurance-profiles); `GET /host/v1/status` carries the same block.",
+        "description": "The assurance block `{profile, enforcement: local, added_controls[], relaxations[], trust, not_in_force[]}` (7-architecture-security.md#assurance-profiles); `GET /host/v1/status` carries the same block.",
         "x-grpc-message": null,
         "x-grpc-note": "The process-level registry has no gRPC counterpart; the same block travels over gRPC as `permguard.host.v1.Assurance` inside `GetStatusResponse`."
       },

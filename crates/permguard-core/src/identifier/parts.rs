@@ -292,11 +292,14 @@ pub enum Kind {
     Application,
     /// Enterprise's Tenant Plane: Community parses the kind and runs none.
     TenantPlane,
+    /// An unfederated Host (`req1-iam-community.md` Trust: federated or unfederated): its name is
+    /// its `host_id`, as a Host's, and no check that admits a `host` admits it.
+    InfrastructureHost,
 }
 
 impl Kind {
     /// Every kind the parser knows.
-    pub const ALL: [Kind; 9] = [
+    pub const ALL: [Kind; 10] = [
         Self::PlatformPlane,
         Self::AuthorityPlane,
         Self::AuditPlane,
@@ -306,6 +309,7 @@ impl Kind {
         Self::Host,
         Self::Application,
         Self::TenantPlane,
+        Self::InfrastructureHost,
     ];
 
     pub(crate) fn parse(text: &str) -> Option<Self> {
@@ -323,13 +327,18 @@ impl Kind {
             Self::Host => "host",
             Self::Application => "application",
             Self::TenantPlane => "tenant-plane",
+            Self::InfrastructureHost => "infrastructure-host",
         }
     }
 
     /// Whether this kind's identifier takes a name.
     pub fn naming(self) -> Naming {
         match self {
-            Self::ControlPlane | Self::DataPlane | Self::Host | Self::Application => Naming::Always,
+            Self::ControlPlane
+            | Self::DataPlane
+            | Self::Host
+            | Self::InfrastructureHost
+            | Self::Application => Naming::Always,
             Self::AuditPlane | Self::InventoryPlane => Naming::Successor,
             Self::PlatformPlane | Self::AuthorityPlane | Self::TenantPlane => Naming::Never,
         }
@@ -345,7 +354,7 @@ impl Kind {
             Self::AuditPlane => Some(9443),
             Self::InventoryPlane => Some(10443),
             Self::PlatformPlane => Some(11443),
-            Self::Host | Self::Application | Self::TenantPlane => None,
+            Self::Host | Self::InfrastructureHost | Self::Application | Self::TenantPlane => None,
         }
     }
 }

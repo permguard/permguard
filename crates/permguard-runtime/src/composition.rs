@@ -1700,6 +1700,24 @@ impl Composition {
     ) -> Result<Vec<Attested>> {
         use permguard_host::attestation::{HOST, attested_identifier, check_key, svid_of};
 
+        // An unfederated Host (`req1-iam-community.md` Trust: federated or unfederated) holds no
+        // attestation and runs no space: its identifier is `<host.namespace>infrastructure-host/
+        // <host_id>`, which its identity states, and a Plane that needs a space stops the start.
+        if !config.host_trust().is_federated() {
+            self.refuse_spaces_unfederated(config)?;
+            let namespace = config.host_namespace().context(
+                "an unfederated Host names its `host.namespace`, checked when the configuration \
+                 is read",
+            )?;
+            let identifier = permguard_core::trust::infrastructure_host(namespace, host_id)
+                .map_err(anyhow::Error::msg)?;
+            return Ok(vec![Attested {
+                plane: permguard_core::server::HOST_IDENTIFIER,
+                space: HOST,
+                config: Arc::new(config.clone()),
+                identifier,
+            }]);
+        }
         if let Some(provisioner) = &self.host_attestation {
             provisioner(config, host_id).context("preparing the Host's development attestation")?;
         }
@@ -1786,6 +1804,27 @@ impl Composition {
         Ok(attested)
     }
 
+    /// Refuses a Plane that needs a space on an unfederated Host: Permguard's Planes each run in a
+    /// space of their own, which only a federated Host keeps (SEC-049).
+    fn refuse_spaces_unfederated(&self, config: &Config) -> Result<()> {
+        if config.host_trust().is_federated() {
+            return Ok(());
+        }
+        let spaces: Vec<&str> = self
+            .plane_configs(config)
+            .into_iter()
+            .map(|(plane, _, _)| plane)
+            .collect();
+        if !spaces.is_empty() {
+            bail!(
+                "an unfederated Host (`host.trust: unfederated`) runs no space, and the {} Plane \
+                 needs one: run it on a federated Host, or leave it out of `runtime.planes`",
+                spaces.join(", ")
+            );
+        }
+        Ok(())
+    }
+
     /// The attestations of this Host and of each Plane it runs, configured or provisioned, a
     /// certificate or an X.509-SVID, watched for their end (`req1-iam-community.md` Run a Plane with its
     /// attestation).
@@ -1793,6 +1832,12 @@ impl Composition {
         use crate::attestation::Watched;
         use permguard_host::attestation::{HOST, certificate_of, svid_of};
 
+        if !config.host_trust().is_federated() {
+            return Ok(crate::attestation::Attestations::new(
+                Vec::new(),
+                self.svid_client.clone(),
+            ));
+        }
         let mut spaces = vec![(HOST, Arc::new(config.clone()))];
         spaces.extend(
             self.plane_configs(config)
@@ -1936,6 +1981,10 @@ impl Composition {
                  the process's own"
             ),
         };
+
+        // An unfederated Host runs no space (`req1-iam-community.md` Trust: federated or
+        // unfederated): a Plane that needs one is refused before the volume is touched.
+        self.refuse_spaces_unfederated(config)?;
 
         // The process and the volume are private before the claim writes or reads anything on it
         // (TS-5): core dumps disabled, no root, every entry the process's own and owner-only, no
@@ -2218,7 +2267,11 @@ impl Composition {
         // Each space's attestation as the Host serves and shows it, a key the custody holds opened
         // and matched to its certificate now, so one the custody does not hold stops the start
         // (`req1-iam-community.md` The key is the identity).
-        let space_attestations = space_attestations(host_attested, &placed, &custodian)?;
+        let space_attestations = if config.host_trust().is_federated() {
+            space_attestations(host_attested, &placed, &custodian)?
+        } else {
+            Vec::new()
+        };
 
         tracing::info!(
             event.name = "host.identity_opened",
@@ -3177,22 +3230,25 @@ impl Composition {
         context = context.with_authenticator(authenticator);
         // The platform record (`req1-iam-community.md` Platform Plane): every space reads the
         // partition's Authority, Audit and Inventory Plane there, never from the configuration.
-        let platform = Arc::new(self.platform_record(
-            config,
-            volume.as_ref(),
-            shared.as_ref(),
-            &audit_engine,
-        )?);
+        // An unfederated Host holds none (Trust: federated or unfederated).
+        let platform = config
+            .host_trust()
+            .is_federated()
+            .then(|| {
+                self.platform_record(config, volume.as_ref(), shared.as_ref(), &audit_engine)
+                    .map(Arc::new)
+            })
+            .transpose()?;
         // Every record names the Audit Plane the record held names when it is written
         // (`req1-iam-community.md` Audit Plane, Bound): told again at each record the Host
         // follows.
-        {
+        if let Some(platform) = &platform {
             let engine = Arc::clone(&audit_engine);
             platform.follow(Box::new(move |record| {
                 engine.name_audit_plane(record.audit().identifier.to_string());
             }));
         }
-        {
+        if let Some(platform) = &platform {
             let trust = Arc::clone(&trust);
             platform.follow(Box::new(move |record| {
                 let named = record.authority();
@@ -3214,8 +3270,10 @@ impl Composition {
                 }
             }));
         }
-        context =
-            context.with_extension(Arc::clone(&platform) as Arc<dyn std::any::Any + Send + Sync>);
+        if let Some(platform) = &platform {
+            context = context
+                .with_extension(Arc::clone(platform) as Arc<dyn std::any::Any + Send + Sync>);
+        }
         // A restored Host: its Authority Plane issues no token toward an Audit or Inventory Plane
         // until it has read the Platform Plane's document again (Changing the Audit Plane), and
         // the Planes a `dr` restore left awaiting `restore reconcile` start not ready (Restore and
@@ -3264,23 +3322,27 @@ impl Composition {
         // (`ship_nudged`) and waits for the acknowledgement; an Audit Plane that is a space of this
         // Host witnesses nothing.
         let ship_nudged = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let witness = Arc::new(permguard_host::audit::witness::Witness::new(
-            Arc::clone(&audit_engine),
-            Arc::clone(&shipped_store),
-            Arc::clone(&platform),
-            config.assurance().profile() == permguard_core::assurance::AssuranceProfile::Regulated,
-            placed
-                .iter()
-                .map(|placed| placed.attested.identifier.clone())
-                .collect(),
-            {
-                let nudged = Arc::clone(&ship_nudged);
-                Arc::new(move || nudged.store(true, std::sync::atomic::Ordering::SeqCst))
-            },
-            permguard_host::audit::witness::BOUND,
-        ));
-        context =
-            context.with_extension(Arc::clone(&witness) as Arc<dyn std::any::Any + Send + Sync>);
+        // An unfederated Host has no Audit Plane to witness anything: it composes no witness.
+        if let Some(platform) = &platform {
+            let witness = Arc::new(permguard_host::audit::witness::Witness::new(
+                Arc::clone(&audit_engine),
+                Arc::clone(&shipped_store),
+                Arc::clone(platform),
+                config.assurance().profile()
+                    == permguard_core::assurance::AssuranceProfile::Regulated,
+                placed
+                    .iter()
+                    .map(|placed| placed.attested.identifier.clone())
+                    .collect(),
+                {
+                    let nudged = Arc::clone(&ship_nudged);
+                    Arc::new(move || nudged.store(true, std::sync::atomic::Ordering::SeqCst))
+                },
+                permguard_host::audit::witness::BOUND,
+            ));
+            context = context
+                .with_extension(Arc::clone(&witness) as Arc<dyn std::any::Any + Send + Sync>);
+        }
         // The spaces the Peer API serves, each by its attestation.
         context = context.with_extension(Arc::new(permguard_host::attestation::PeerApiSpaces::of(
             &space_attestations,
@@ -3952,10 +4014,16 @@ impl Composition {
         } else {
             Vec::new()
         };
-        if config.is_embedded() && peers.is_none() {
-            embedded_reaches_its_shared_planes(&platform, &local, context.health())?;
+        if config.is_embedded()
+            && peers.is_none()
+            && let Some(platform) = &platform
+        {
+            embedded_reaches_its_shared_planes(platform, &local, context.health())?;
         }
-        let ships = !config.is_embedded() || peers.is_some();
+        // An unfederated Host ships to no Audit Plane and reports to no Inventory Plane: its
+        // trail stays sealed on its state (Trust: federated or unfederated).
+        let ships =
+            config.host_trust().is_federated() && (!config.is_embedded() || peers.is_some());
         // How many spaces the registering pass registered at the Control Plane each follows: what
         // a join at start waits for (SEC-002).
         let (at_control_planes, registered_at_control) = tokio::sync::watch::channel(0_usize);
@@ -4017,7 +4085,10 @@ impl Composition {
                 jobs: jobs.clone(),
                 coordinators: Arc::clone(&in_process),
                 peers: peers.clone(),
-                platform: Arc::clone(&platform),
+                platform: Arc::clone(platform.as_ref().context(
+                    "a Host that registers, ships or reports is federated: it holds a platform \
+                     record",
+                )?),
                 followed: Arc::clone(&followed),
                 spaces,
                 // The acknowledgements the Host keeps, the one store retention and the audit watch
@@ -4126,6 +4197,8 @@ impl Composition {
                     .filter(|api| api.ships_streams())
                     .map(Arc::clone),
                 audit: Some(Arc::clone(&ship_lag)),
+                // Not in force on an unfederated Host, which has no audit target yet: published as
+                // such, never enforced against an Audit Plane it does not have.
                 audit_enforced: config
                     .assurance()
                     .requires(permguard_core::assurance::Control::AuditExternalCheckpoints)
@@ -4157,31 +4230,35 @@ impl Composition {
         // `platform.refresh`, and the Authority Plane's key set and lists it names, fetched off
         // the request path when the Authority Plane runs in another process (`2-security/8` Keys
         // and lists on a Plane). Beside it, the Authority Plane hands them over in-process.
-        let _platform_client = {
-            let refresh = self.authority_refresh.as_ref().context(
-                "this composition has no client to read the Platform Plane's document with: \
+        // An unfederated Host reads neither (Trust: federated or unfederated).
+        let _platform_client = match &platform {
+            None => None,
+            Some(platform) => Some({
+                let refresh = self.authority_refresh.as_ref().context(
+                    "this composition has no client to read the Platform Plane's document with: \
                  every Host reads it",
-            )?;
-            let named = config
-                .platform()
-                .context("`platform` names no Platform Plane")?;
-            refresh(
-                Arc::clone(&trust),
-                AuthoritySource {
-                    platform: Arc::clone(&platform),
-                    url: named.url().trim_end_matches('/').to_owned(),
-                    // Relative to the volume, as every TLS path of the configuration is.
-                    anchor: config.resolve(named.anchor()),
-                    platform_refresh: config.platform_refresh(),
-                    refresh: config.revocation_refresh(),
-                    fetch_authority: !authority_host,
-                },
-                AuthorityObserving {
-                    health: context.health().clone(),
-                    metrics: context.metrics().clone(),
-                    time: Arc::clone(&time),
-                },
-            )?
+                )?;
+                let named = config
+                    .platform()
+                    .context("`platform` names no Platform Plane")?;
+                refresh(
+                    Arc::clone(&trust),
+                    AuthoritySource {
+                        platform: Arc::clone(platform),
+                        url: named.url().trim_end_matches('/').to_owned(),
+                        // Relative to the volume, as every TLS path of the configuration is.
+                        anchor: config.resolve(named.anchor()),
+                        platform_refresh: config.platform_refresh(),
+                        refresh: config.revocation_refresh(),
+                        fetch_authority: !authority_host,
+                    },
+                    AuthorityObserving {
+                        health: context.health().clone(),
+                        metrics: context.metrics().clone(),
+                        time: Arc::clone(&time),
+                    },
+                )?
+            }),
         };
         // Members silent past their thresholds suspended, then revoked (WP-4.6).
         let _dormancy = (!coordinating_sides.is_empty())

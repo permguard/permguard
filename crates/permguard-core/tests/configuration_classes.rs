@@ -120,6 +120,8 @@ fn every_core_setting_renders_under_the_defaults() {
             SETTING_HOST_IDENTITY_SUITE,
             SETTING_HOST_IDENTITY_WITNESS,
             SETTING_HOST_IDENTITY_WITNESS_FILE,
+            // Unset: a federated Host takes its namespace from its attestation.
+            SETTING_HOST_NAMESPACE,
             SETTING_ISSUER,
             SETTING_KEYS_KEK_REF,
             SETTING_KEYS_KMS_ADDRESS,

@@ -385,6 +385,12 @@ fn each_kind_owns_its_port_and_its_naming() {
         (Kind::Host, "host", None, Naming::Always),
         (Kind::Application, "application", None, Naming::Always),
         (Kind::TenantPlane, "tenant-plane", None, Naming::Never),
+        (
+            Kind::InfrastructureHost,
+            "infrastructure-host",
+            None,
+            Naming::Always,
+        ),
     ];
     assert_eq!(Kind::ALL.len(), expected.len());
     for (kind, text, port, naming) in expected {

@@ -31,6 +31,7 @@ KINDS = {
     "host": ("always", None),
     "application": ("always", None),
     "tenant-plane": ("never", None),
+    "infrastructure-host": ("always", None),
 }
 PRINCIPALS = ("identity", "service-account")
 
@@ -84,7 +85,7 @@ def tail_of(kind, tail):
         check(naming != "always")
         return None, None, None
     check(len(tail) == 1 and naming != "never" and is_name(tail[0]))
-    if kind == "host":
+    if kind in ("host", "infrastructure-host"):
         check(UUID.match(tail[0]))
     return None, None, tail[0]
 
@@ -207,6 +208,7 @@ IDENTIFIERS_ACCEPTED = [
     DP,
     P + "/data-plane/billing-dp-02",
     P + "/host/" + H,
+    P + "/infrastructure-host/" + H,
     P + "/application/orders",
     P + "/application/application",
     P + "/application/tenants/application/invoices",
@@ -266,6 +268,8 @@ IDENTIFIERS_REFUSED = [
     (P + "/host", "no name: a Host always has one"),
     (P + "/host/host-01", "a Host's name is its host_id, a UUID"),
     (P + "/host/" + H.upper(), "a host_id in upper case"),
+    (P + "/infrastructure-host/infra-01", "an unfederated Host's name is its host_id, a UUID"),
+    (P + "/infrastructure-host", "an unfederated Host always takes its host_id"),
     (P + "/application", "no name: an application always has one"),
     (P + "/application/tenants/application", "no name after the tenant"),
     (P + "/application/tenants/Application/invoices", "`Application`, not a tenant"),

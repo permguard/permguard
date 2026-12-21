@@ -7,6 +7,7 @@ use libfuzzer_sys::fuzz_target;
 use std::str::FromStr as _;
 
 use permguard_core::ErrorClass;
+use permguard_core::trust::{HostTrust, parse_namespace};
 use permguard_core::authz;
 use permguard_core::catalog::Selector;
 use permguard_core::identifier::{Identifier, Prefix, Reference, Tenant};
@@ -19,7 +20,7 @@ use permguard_stream::name::StreamPosition;
 // a stream position, a zone or ledger selector, a resource, a selector or a scope of the rights
 // table, a workload identifier, a prefix or a reference, a tenant, a fence's state and an exclusion's
 // barrier, a rights key, an authority's
-// state, and the error class an answer names.
+// state, the error class an answer names, and a Host's trust and namespace.
 fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else {
         return;
@@ -43,4 +44,6 @@ fuzz_target!(|data: &[u8]| {
     let _ = permguard_authority_plane::authorities::State::parse(text);
     let _ = permguard_authority_plane::authorities::Profile::parse(text);
     let _ = ErrorClass::from_str(text);
+    let _ = HostTrust::from_str(text);
+    let _ = parse_namespace(text);
 });

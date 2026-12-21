@@ -421,6 +421,16 @@
       "fuzz": "text_tokens"
     },
     {
+      "crate": "permguard-core",
+      "source": "crates/permguard-core/src/trust.rs",
+      "item": "HostTrust::from_str",
+      "entry": "permguard_core::trust::HostTrust::from_str",
+      "max_input_bytes": 65536,
+      "limit": "the value of `host.trust` or `PERMGUARD_HOST_TRUST`, read once at start from the operator's configuration file or environment, never from a peer",
+      "enforced_at_decoder": false,
+      "fuzz": "text_tokens"
+    },
+    {
       "crate": "permguard-objects",
       "source": "crates/permguard-objects/src/statement.rs",
       "item": "SignedHead::verify",

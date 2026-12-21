@@ -74,7 +74,7 @@ impl Identifier {
         let region = Segment::parse(region).ok_or(Reason::Segment)?;
         let kind = Kind::parse(kind).ok_or(Reason::Kind)?;
         let (tenant, principal, name) = match (kind, tail) {
-            (Kind::Host, [name]) => {
+            (Kind::Host | Kind::InfrastructureHost, [name]) => {
                 Uuid::parse(name).ok_or(Reason::HostName)?;
                 (None, None, Some(name_segment(name)?))
             }

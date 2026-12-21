@@ -207,7 +207,8 @@ pub fn admin_entry(own: &Identifier) -> Entry {
 }
 
 /// The Plane a token for `destination` is for, as a selector names it: `None` for a Host, whose
-/// selector names no Plane, and for a kind no token is for.
+/// selector names no Plane, and for a kind no token is for, an unfederated Host's among them
+/// (SEC-049).
 pub fn plane_of(destination: Kind) -> Option<Option<&'static str>> {
     match destination {
         Kind::AuthorityPlane => Some(Some("authority")),
@@ -216,7 +217,9 @@ pub fn plane_of(destination: Kind) -> Option<Option<&'static str>> {
         Kind::AuditPlane => Some(Some("audit")),
         Kind::InventoryPlane => Some(Some("inventory")),
         Kind::Host => Some(None),
-        Kind::PlatformPlane | Kind::Application | Kind::TenantPlane => None,
+        Kind::PlatformPlane | Kind::Application | Kind::TenantPlane | Kind::InfrastructureHost => {
+            None
+        }
     }
 }
 

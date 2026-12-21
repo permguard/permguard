@@ -229,6 +229,50 @@ impl Control {
     }
 }
 
+/// How a control stands on a Host of one trust (`req1-iam-community.md` Trust: federated or
+/// unfederated): the profile says how strict a Host is, the trust what it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Standing {
+    /// As the profile states.
+    Applies,
+    /// What the control binds cannot run on such a Host, a Control or Data Plane: never a control
+    /// relaxed, since the Host refuses to run what it binds.
+    NotApplicable,
+    /// In force once an audit target is named; published as not in force until then.
+    AwaitingAuditTarget,
+}
+
+impl Control {
+    /// How the control stands on a Host of `trust`: every control applies to a federated Host.
+    pub fn standing(self, trust: crate::trust::HostTrust) -> Standing {
+        if trust.is_federated() {
+            return Standing::Applies;
+        }
+        match self {
+            Self::EvidenceRequired
+            | Self::SchemaPartition
+            | Self::SchemaWarningsAsErrors
+            | Self::SchemaRegoInput
+            | Self::InterfacesExplicit
+            | Self::EngineBounded
+            | Self::RuntimeExperimentalGated
+            | Self::RuntimeExperimentalForbidden
+            | Self::ProviderSupervised
+            | Self::GrpcLosslessSubset
+            | Self::GrpcStrictDecoder
+            | Self::DecisionsIncludeNamed => Standing::NotApplicable,
+            Self::AuditExternalCheckpoints => Standing::AwaitingAuditTarget,
+            Self::CustodyEncrypted
+            | Self::CustodyHsm
+            | Self::IdentityWitness
+            | Self::OperationsDualControl
+            | Self::Tls13Only
+            | Self::AuthzPublicReadOnly
+            | Self::AuthzPublicNone => Standing::Applies,
+        }
+    }
+}
+
 impl fmt::Display for Control {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
@@ -391,6 +435,7 @@ impl fmt::Display for Relaxation {
 pub struct Assurance {
     profile: AssuranceProfile,
     added: BTreeSet<Control>,
+    trust: crate::trust::HostTrust,
 }
 
 impl Assurance {
@@ -403,7 +448,35 @@ impl Assurance {
                 .into_iter()
                 .filter(|control| !profile.at_least(control.floor()))
                 .collect(),
+            trust: crate::trust::HostTrust::Federated,
         }
+    }
+
+    /// The same profile on a Host of `trust`: a control that does not apply to it, or awaits a
+    /// target it does not have, is not in force there, and the report says so.
+    pub fn with_trust(mut self, trust: crate::trust::HostTrust) -> Self {
+        self.trust = trust;
+        self
+    }
+
+    /// The trust of the Host the profile is in force on.
+    pub fn trust(&self) -> crate::trust::HostTrust {
+        self.trust
+    }
+
+    /// The controls the profile, or the deployment, asks for that are not in force on this Host's
+    /// trust, by their stable names: published, so nothing is missing silently.
+    pub fn not_in_force(&self) -> Vec<&'static str> {
+        Control::ALL
+            .into_iter()
+            .filter(|control| self.asked(*control) && !self.requires(*control))
+            .map(Control::name)
+            .collect()
+    }
+
+    /// Whether the profile, or the deployment, asks for `control`, whatever the trust.
+    fn asked(&self, control: Control) -> bool {
+        self.profile.at_least(control.floor()) || self.added.contains(&control)
     }
 
     /// The profile in force.
@@ -411,9 +484,10 @@ impl Assurance {
         self.profile
     }
 
-    /// Whether `control` is in force: required by the profile or added.
+    /// Whether `control` is in force: required by the profile or added, and standing on this
+    /// Host's trust.
     pub fn requires(&self, control: Control) -> bool {
-        self.profile.at_least(control.floor()) || self.added.contains(&control)
+        self.asked(control) && control.standing(self.trust) == Standing::Applies
     }
 
     /// Whether `relaxation` is permitted.
@@ -454,17 +528,24 @@ impl Assurance {
             enforcement: ENFORCEMENT_LOCAL,
             added_controls: self.added.iter().map(|control| control.name()).collect(),
             relaxations,
+            trust: self.trust.as_str(),
+            not_in_force: self.not_in_force(),
         }
     }
 }
 
-/// The published assurance block: `{profile, enforcement: local, added_controls[], relaxations[]}`.
+/// The published assurance block: `{profile, enforcement: local, added_controls[], relaxations[],
+/// trust, not_in_force[]}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AssuranceReport {
     pub profile: &'static str,
     pub enforcement: &'static str,
     pub added_controls: Vec<&'static str>,
     pub relaxations: Vec<&'static str>,
+    /// `federated` or `unfederated` (`req1-iam-community.md` Trust: federated or unfederated).
+    pub trust: &'static str,
+    /// The controls asked for that are not in force on this trust: empty on a federated Host.
+    pub not_in_force: Vec<&'static str>,
 }
 
 #[cfg(test)]
@@ -489,6 +570,50 @@ mod tests {
         for refused in ["strict", "high-assurance", "Production", ""] {
             assert!(refused.parse::<AssuranceProfile>().is_err(), "{refused:?}");
         }
+    }
+
+    /// ARCH-011: the profile is defined for both trusts; on an unfederated Host the controls that
+    /// bind a Control or Data Plane do not apply, the external checkpoints await a target, and
+    /// the report names every control asked for and not in force.
+    #[test]
+    fn arch_011_each_control_stands_on_each_trust_and_the_report_says_which_is_not_in_force() {
+        use crate::trust::HostTrust;
+        for control in Control::ALL {
+            assert_eq!(control.standing(HostTrust::Federated), Standing::Applies);
+        }
+        let production = Assurance::new(AssuranceProfile::Production, []);
+        assert!(production.requires(Control::AuditExternalCheckpoints));
+        assert!(production.not_in_force().is_empty());
+        let report = production.report(&[]);
+        assert_eq!(report.trust, "federated");
+        assert!(report.not_in_force.is_empty());
+
+        let unfederated = production.with_trust(HostTrust::Unfederated);
+        assert!(!unfederated.requires(Control::AuditExternalCheckpoints));
+        assert!(!unfederated.requires(Control::EvidenceRequired));
+        assert!(unfederated.requires(Control::CustodyEncrypted));
+        assert!(unfederated.requires(Control::IdentityWitness));
+        let report = unfederated.report(&[]);
+        assert_eq!(report.trust, "unfederated");
+        assert!(
+            report
+                .not_in_force
+                .contains(&Control::AuditExternalCheckpoints.name())
+        );
+        assert!(
+            report
+                .not_in_force
+                .contains(&Control::EvidenceRequired.name())
+        );
+        assert!(
+            !report
+                .not_in_force
+                .contains(&Control::CustodyEncrypted.name())
+        );
+        // A control below the profile is not asked for, so it is never listed.
+        let development =
+            Assurance::new(AssuranceProfile::Development, []).with_trust(HostTrust::Unfederated);
+        assert!(development.not_in_force().is_empty());
     }
 
     #[test]
