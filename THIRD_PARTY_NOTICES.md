@@ -19,7 +19,7 @@ says so and its repository is the authority.
 
 ## Packages
 
-492 packages.
+493 packages.
 
 | Package | Version | Licence | Source |
 | ------- | ------- | ------- | ------ |
@@ -33,7 +33,7 @@ says so and its repository is the authority.
 | `anstyle-parse` | 1.0.0 | MIT OR Apache-2.0 | https://github.com/rust-cli/anstyle.git |
 | `anstyle-query` | 1.1.5 | MIT OR Apache-2.0 | https://github.com/rust-cli/anstyle.git |
 | `anstyle-wincon` | 3.0.11 | MIT OR Apache-2.0 | https://github.com/rust-cli/anstyle.git |
-| `anyhow` | 1.0.104 | MIT OR Apache-2.0 | https://github.com/dtolnay/anyhow |
+| `anyhow` | 1.0.105 | MIT OR Apache-2.0 | https://github.com/dtolnay/anyhow |
 | `ar_archive_writer` | 0.5.3 | Apache-2.0 WITH LLVM-exception | https://github.com/rust-lang/ar_archive_writer |
 | `arc-swap` | 1.9.2 | MIT OR Apache-2.0 | https://github.com/vorner/arc-swap |
 | `argon2` | 0.6.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/password-hashes |
@@ -137,7 +137,7 @@ says so and its repository is the authority.
 | `find-msvc-tools` | 0.1.14 | MIT OR Apache-2.0 | https://github.com/rust-lang/cc-rs |
 | `fixedbitset` | 0.5.7 | MIT OR Apache-2.0 | https://github.com/petgraph/fixedbitset |
 | `flagset` | 0.4.7 | Apache-2.0 | https://github.com/enarx/flagset |
-| `flate2` | 1.1.10 | MIT OR Apache-2.0 | https://github.com/rust-lang/flate2-rs |
+| `flate2` | 1.1.11 | MIT OR Apache-2.0 | https://github.com/rust-lang/flate2-rs |
 | `fluent-uri` | 0.4.1 | MIT | https://github.com/yescallop/fluent-uri-rs |
 | `fnv` | 1.0.7 | Apache-2.0 / MIT | https://github.com/servo/rust-fnv |
 | `foldhash` | 0.1.5 | Zlib | https://github.com/orlp/foldhash |
@@ -233,7 +233,7 @@ says so and its repository is the authority.
 | `mime` | 0.3.17 | MIT OR Apache-2.0 | https://github.com/hyperium/mime |
 | `minimal-lexical` | 0.2.1 | MIT/Apache-2.0 | https://github.com/Alexhuszagh/minimal-lexical |
 | `miniz_oxide` | 0.9.1 | MIT OR Zlib OR Apache-2.0 | https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide |
-| `mio` | 1.2.3 | MIT | https://github.com/tokio-rs/mio |
+| `mio` | 1.2.6 | MIT | https://github.com/tokio-rs/mio |
 | `msvc_spectre_libs` | 0.1.3 | MIT OR Apache-2.0 | https://github.com/microsoft/rust_msvc_spectre_libs |
 | `multimap` | 0.10.1 | MIT OR Apache-2.0 | https://github.com/havarnov/multimap |
 | `new_debug_unreachable` | 1.0.6 | MIT | https://github.com/mbrubeck/rust-debug-unreachable |
@@ -405,7 +405,7 @@ says so and its repository is the authority.
 | `tinyvec` | 1.13.3 | Zlib OR Apache-2.0 OR MIT | https://github.com/Lokathor/tinyvec |
 | `tls_codec` | 0.4.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | `tls_codec_derive` | 0.4.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
-| `tokio` | 1.54.1 | MIT | https://github.com/tokio-rs/tokio |
+| `tokio` | 1.55.0 | MIT | https://github.com/tokio-rs/tokio |
 | `tokio-macros` | 2.7.2 | MIT | https://github.com/tokio-rs/tokio |
 | `tokio-postgres` | 0.7.18 | MIT OR Apache-2.0 | https://github.com/rust-postgres/rust-postgres |
 | `tokio-postgres-rustls` | 0.14.0 | MIT | https://github.com/jbg/tokio-postgres-rustls |
@@ -426,13 +426,13 @@ says so and its repository is the authority.
 | `tower-http` | 0.7.1 | MIT | https://github.com/tower-rs/tower-http |
 | `tower-layer` | 0.3.3 | MIT | https://github.com/tower-rs/tower |
 | `tower-service` | 0.3.3 | MIT | https://github.com/tower-rs/tower |
-| `tracing` | 0.1.44 | MIT | https://github.com/tokio-rs/tracing |
-| `tracing-attributes` | 0.1.31 | MIT | https://github.com/tokio-rs/tracing |
+| `tracing` | 0.1.45 | MIT | https://github.com/tokio-rs/tracing |
+| `tracing-attributes` | 0.1.32 | MIT | https://github.com/tokio-rs/tracing |
 | `tracing-core` | 0.1.36 | MIT | https://github.com/tokio-rs/tracing |
 | `tracing-log` | 0.2.0 | MIT | https://github.com/tokio-rs/tracing |
 | `tracing-opentelemetry` | 0.34.0 | MIT | https://github.com/tokio-rs/tracing-opentelemetry |
 | `tracing-serde` | 0.2.0 | MIT | https://github.com/tokio-rs/tracing |
-| `tracing-subscriber` | 0.3.23 | MIT | https://github.com/tokio-rs/tracing |
+| `tracing-subscriber` | 0.3.24 | MIT | https://github.com/tokio-rs/tracing |
 | `try-lock` | 0.2.5 | MIT | https://github.com/seanmonstar/try-lock |
 | `typed-arena` | 2.0.2 | MIT | https://github.com/SimonSapin/rust-typed-arena |
 | `typenum` | 1.20.1 | MIT OR Apache-2.0 | https://github.com/paholg/typenum |
@@ -481,6 +481,7 @@ says so and its repository is the authority.
 | `windows-core` | 0.62.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-implement` | 0.60.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-interface` | 0.59.3 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `windows-link` | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-link` | 0.2.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-result` | 0.4.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-strings` | 0.5.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
