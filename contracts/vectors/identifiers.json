@@ -46,6 +46,11 @@
       "kind": "tenant-plane",
       "naming": "never",
       "port": null
+    },
+    {
+      "kind": "infrastructure-host",
+      "naming": "always",
+      "port": null
     }
   ],
   "identifiers": {
@@ -156,6 +161,16 @@
         "partition": "global",
         "region": "eu-west-1",
         "kind": "host",
+        "tenant": null,
+        "principal": null,
+        "name": "01a26437-4af8-7cdf-a862-9ef8d58f9abf"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/infrastructure-host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
+        "org": "acme.com",
+        "partition": "global",
+        "region": "eu-west-1",
+        "kind": "infrastructure-host",
         "tenant": null,
         "principal": null,
         "name": "01a26437-4af8-7cdf-a862-9ef8d58f9abf"
@@ -506,6 +521,16 @@
         "text": "permguard://acme.com/global/eu-west-1/host/01A26437-4AF8-7CDF-A862-9EF8D58F9ABF",
         "code": "invalid_argument",
         "why": "a host_id in upper case"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/infrastructure-host/infra-01",
+        "code": "invalid_argument",
+        "why": "an unfederated Host's name is its host_id, a UUID"
+      },
+      {
+        "text": "permguard://acme.com/global/eu-west-1/infrastructure-host",
+        "code": "invalid_argument",
+        "why": "an unfederated Host always takes its host_id"
       },
       {
         "text": "permguard://acme.com/global/eu-west-1/application",

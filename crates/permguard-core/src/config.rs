@@ -100,6 +100,15 @@ pub const SETTING_HOST_IDENTITY_SUITE: &str = "PERMGUARD_HOST_IDENTITY_SUITE";
 /// the volume and required from the `production` profile up (WP-2.2).
 pub const SETTING_HOST_IDENTITY_WITNESS: &str = "PERMGUARD_HOST_IDENTITY_WITNESS";
 
+/// What the Host is, `federated` (the default) or `unfederated` (`req1-iam-community.md` Trust:
+/// federated or unfederated): read at start, never changed while the Host runs.
+pub const SETTING_HOST_TRUST: &str = "PERMGUARD_HOST_TRUST";
+
+/// The org, partition and region an unfederated Host says it runs in,
+/// `permguard://<org>/<partition>/<region>/`: required by `unfederated`, refused by `federated`,
+/// whose attestation gives them.
+pub const SETTING_HOST_NAMESPACE: &str = "PERMGUARD_HOST_NAMESPACE";
+
 /// Runtime setting key for a file holding that witness, read at start: what a replica that reads
 /// its own witness names, its orchestrator mounting one per replica (TS-10).
 pub const SETTING_HOST_IDENTITY_WITNESS_FILE: &str = "PERMGUARD_HOST_IDENTITY_WITNESS_FILE";
@@ -1575,6 +1584,8 @@ pub struct Config {
     time_max_clock_skew: Duration,
     platform: Option<crate::platform::Platform>,
     platform_refresh: Duration,
+    host_trust: crate::trust::HostTrust,
+    host_namespace: Option<crate::identifier::Prefix>,
     attestation: Option<crate::attestation::Attestation>,
     peer_addr: Option<String>,
     peer_public_url: Option<String>,
@@ -1819,6 +1830,8 @@ impl Default for Config {
             ship_linger: DEFAULT_SHIP_LINGER,
             time_max_clock_skew: DEFAULT_TIME_MAX_CLOCK_SKEW,
             platform: None,
+            host_trust: crate::trust::HostTrust::Federated,
+            host_namespace: None,
             platform_refresh: crate::platform::DEFAULT_PLATFORM_REFRESH,
             attestation: None,
             peer_addr: None,
@@ -2043,6 +2056,7 @@ impl Config {
         config.apply_pairs(merged)?;
         config.check_cache_bounds()?;
         config.check_target_bounds()?;
+        config.check_trust()?;
 
         Ok(config)
     }
@@ -2092,6 +2106,46 @@ impl Config {
 
     /// The bounds of revocation, DPoP, the quarantine and liveness against each other, once every
     /// layer has applied.
+    /// `host.trust` decides what the Host may name (`req1-iam-community.md` Trust: federated or
+    /// unfederated): what an unfederated Host must not name is refused, never ignored, and a
+    /// federated Host takes its org, partition and region from its attestation, never a setting.
+    fn check_trust(&self) -> Result<()> {
+        match self.host_trust {
+            crate::trust::HostTrust::Federated => {
+                if self.host_namespace.is_some() {
+                    bail!(
+                        "{SETTING_HOST_NAMESPACE} (`host.namespace`) is set on a federated Host:                          its org, partition and region come from its attestation; only                          `host.trust: unfederated` states a namespace"
+                    );
+                }
+            }
+            crate::trust::HostTrust::Unfederated => {
+                let named = [
+                    ("`platform`", self.platform.is_some()),
+                    ("`attestation`", self.attestation.is_some()),
+                    ("`admin` (the Operations API)", self.admin_addr.is_some()),
+                    ("`peer` (the Peer API)", self.peer_addr.is_some()),
+                ];
+                let refused: Vec<&str> = named
+                    .iter()
+                    .filter(|(_, set)| *set)
+                    .map(|(name, _)| *name)
+                    .collect();
+                if !refused.is_empty() {
+                    bail!(
+                        "an unfederated Host (`host.trust: unfederated`) names {}: it reads no                          Platform Plane, holds no attestation and serves neither the Operations                          API nor the Peer API; remove them, or make the Host federated",
+                        refused.join(", ")
+                    );
+                }
+                if self.host_namespace.is_none() {
+                    bail!(
+                        "an unfederated Host (`host.trust: unfederated`) names no                          {SETTING_HOST_NAMESPACE} (`host.namespace`): the org, partition and region                          it runs in, `permguard://<org>/<partition>/<region>/`"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn check_target_bounds(&self) -> Result<()> {
         if self.revocation_refresh >= self.revocation_max_staleness {
             bail!(
@@ -3376,6 +3430,7 @@ impl Config {
     /// The assurance profile in force with the controls the deployment added (WP-2.8).
     pub fn assurance(&self) -> crate::assurance::Assurance {
         crate::assurance::Assurance::new(self.assurance_profile, self.assurance_added.clone())
+            .with_trust(self.host_trust)
     }
 
     /// The relaxations the values in force amount to, derived rather than declared (owner
@@ -3493,6 +3548,16 @@ impl Config {
     /// a clock anomaly. Never zero.
     pub fn time_max_clock_skew(&self) -> Duration {
         self.time_max_clock_skew
+    }
+
+    /// What the Host is: `federated` unless `host.trust` says otherwise.
+    pub fn host_trust(&self) -> crate::trust::HostTrust {
+        self.host_trust
+    }
+
+    /// The org, partition and region an unfederated Host runs in; `None` on a federated Host.
+    pub fn host_namespace(&self) -> Option<&crate::identifier::Prefix> {
+        self.host_namespace.as_ref()
     }
 
     /// The Platform Plane every space of this Host reads, when `platform` names one (target).
@@ -4667,6 +4732,8 @@ impl Config {
             SETTING_ADMIN_PUBLIC_URL => self.admin_public_url.clone(),
             SETTING_HOST_IDENTITY_SUITE => self.host_identity_suite.clone(),
             SETTING_HOST_IDENTITY_WITNESS => self.host_identity_witness.clone(),
+            SETTING_HOST_TRUST => Some(self.host_trust.as_str().to_owned()),
+            SETTING_HOST_NAMESPACE => self.host_namespace.as_ref().map(ToString::to_string),
             SETTING_HOST_IDENTITY_WITNESS_FILE => self
                 .host_identity_witness_file
                 .as_ref()
@@ -5178,6 +5245,24 @@ impl Config {
 
         if let Some(value) = settings.get(SETTING_HOST_IDENTITY_WITNESS_FILE) {
             self.host_identity_witness_file = Some(PathBuf::from(value.trim()));
+        }
+
+        if let Some(value) = settings.get(SETTING_HOST_TRUST) {
+            self.host_trust = value
+                .parse()
+                .map_err(|error: String| anyhow::anyhow!(error))
+                .with_context(|| format!("reading {SETTING_HOST_TRUST}"))?;
+        }
+
+        if let Some(value) = settings
+            .get(SETTING_HOST_NAMESPACE)
+            .filter(|value| !value.trim().is_empty())
+        {
+            self.host_namespace = Some(
+                crate::trust::parse_namespace(value)
+                    .map_err(|error| anyhow::anyhow!(error))
+                    .with_context(|| format!("reading {SETTING_HOST_NAMESPACE}"))?,
+            );
         }
 
         if let Some(value) = settings.get(SETTING_ADMIN_ADDR) {
@@ -6868,6 +6953,8 @@ pub fn retired_member_setting(name: &str) -> Option<&'static str> {
 /// restricted to, so a layer's stray pair — the process environment is a layer — is never
 /// recorded as a setting (WP-2.5). A build's extra settings are declared beside them.
 const CORE_SETTINGS: &[&str] = &[
+    SETTING_HOST_TRUST,
+    SETTING_HOST_NAMESPACE,
     SETTING_HOST_COORDINATOR_ENDPOINTS,
     SETTING_STREAM_SHIP_LINGER,
     SETTING_HOST_IDENTITY_SUITE,
@@ -7112,6 +7199,8 @@ impl SettingClass {
 /// The core settings of class [`SettingClass::Startup`].
 const STARTUP_SETTINGS: &[&str] = &[
     SETTING_WORKING_DIR,
+    SETTING_HOST_TRUST,
+    SETTING_HOST_NAMESPACE,
     SETTING_STREAM_SHIP_LINGER,
     SETTING_HOST_IDENTITY_SUITE,
     SETTING_HOST_IDENTITY_WITNESS,

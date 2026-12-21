@@ -885,6 +885,8 @@ impl OperationsService for Served {
                 enforcement: status.assurance.enforcement,
                 added_controls: status.assurance.added_controls,
                 relaxations: status.assurance.relaxations,
+                trust: status.assurance.trust,
+                not_in_force: status.assurance.not_in_force,
             }),
             peer_sessions: Some(v1::PeerSessions {
                 served: status.peer_sessions.served,

@@ -1524,6 +1524,11 @@ message Assurance {
   repeated string added_controls = 3;
   // Relaxations the values in force amount to, each one the profile permits.
   repeated string relaxations = 4;
+  // `federated` or `unfederated`: what the Host is; empty from a Host that predates it, read as
+  // `federated`.
+  string trust = 5;
+  // The controls asked for that are not in force on this trust: empty on a federated Host.
+  repeated string not_in_force = 6;
 }
 message GetEffectiveConfigRequest {}
 message GetEffectiveConfigResponse {

@@ -1499,6 +1499,15 @@ fn status_of(answer: proto::GetStatusResponse) -> StatusView {
             enforcement: assurance.enforcement,
             added_controls: assurance.added_controls,
             relaxations: assurance.relaxations,
+            // A Host that predates the field is federated: every Host was.
+            trust: if assurance.trust.is_empty() {
+                permguard_core::trust::HostTrust::Federated
+                    .as_str()
+                    .to_owned()
+            } else {
+                assurance.trust
+            },
+            not_in_force: assurance.not_in_force,
         },
         peer_sessions: PeerSessionsView {
             served: peer_sessions.served,

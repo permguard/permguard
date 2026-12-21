@@ -67,6 +67,7 @@ pub mod stages;
 pub mod storage;
 pub mod time;
 pub mod tls;
+pub mod trust;
 pub mod volume;
 
 pub use api::{
