@@ -89,7 +89,9 @@ jobs:
           # Static, with no program interpreter. musl links these static-pie, which `ldd` does not
           # call "statically linked", so the ELF headers are asked instead.
           for binary in prebuilt/linux_amd64/*; do
-            if readelf --program-headers "${binary}" | grep -q 'Requesting program interpreter'; then
+            # Read whole before it is searched: under pipefail, `grep -q` leaving early would fail
+            # `readelf` on a closed pipe and let a binary with a loader through.
+            if grep -q 'Requesting program interpreter' <<<"$(readelf --program-headers "${binary}")"; then
               echo "${binary} needs a dynamic loader and the runtime image has no libc" >&2
               exit 1
             fi
@@ -185,7 +187,9 @@ jobs:
           brew install colima docker docker-compose
           mkdir -p "${HOME}/.docker/cli-plugins"
           ln -sfn "$(brew --prefix)/opt/docker-compose/bin/docker-compose" "${HOME}/.docker/cli-plugins/docker-compose"
-          colima start --cpu 3 --memory 8 --disk 30
+          # The runner's four cores and most of its 14 GB: every Plane of a profile, the lab and the
+          # load share this one machine, and a starved engine measures its own queue, not a decision.
+          colima start --cpu 4 --memory 12 --disk 30
           docker version
           docker compose version
       - name: the lab image, built once by the `images` job
