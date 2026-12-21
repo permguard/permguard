@@ -51,7 +51,7 @@ Pin a release by adding its tag after the options:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/permguard/permguard/main/install.sh \
-  | sh -s -- -b "$HOME/.local/bin" v0.1.6
+  | sh -s -- -b "$HOME/.local/bin" v0.4.0
 ```
 
 ### Homebrew
@@ -77,7 +77,7 @@ Every release includes native packages for `x86_64` and `arm64`.
 Choose a version from [GitHub Releases](https://github.com/permguard/permguard/releases), then use the package for your distribution:
 
 ```sh
-VERSION=v0.1.6
+VERSION=v0.4.0
 ARCH="$(case "$(uname -m)" in aarch64|arm64) echo arm64 ;; *) echo x86_64 ;; esac)"
 BASE="https://github.com/permguard/permguard/releases/download/${VERSION}"
 ```

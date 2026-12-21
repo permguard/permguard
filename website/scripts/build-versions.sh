@@ -9,9 +9,11 @@
 #   latest         from the checked-out `main`, at the site root
 #   MAJOR.MINOR    from the newest `vMAJOR.MINOR.PATCH` tag of that line, at `<root>/MAJOR.MINOR/`
 #
-# A patch tag therefore replaces its line (`v0.1.2` supersedes `v0.1.1` under `0.1/`). Tags that are
-# not exactly `vMAJOR.MINOR.PATCH`, the `0.0` line, and tags from before the site existed are left
-# out. Every version is built with the same list of versions, so every version's menu offers them all.
+# A patch tag therefore replaces its line (`v0.4.2` supersedes `v0.4.1` under `0.4/`). Tags that are
+# not exactly `vMAJOR.MINOR.PATCH`, every line before 0.4 (the documentation starts at 0.4, and the
+# 0.1 line's pages are not published), and tags from before the site existed are left out. Every
+# version is built with the same list of versions, so every version's menu offers them all. The
+# addresses of the lines no longer published lead to `latest`, so an old link never ends nowhere.
 #
 # Usage: build-versions.sh <output-dir> <root-base-path> <root-url>
 #   root-base-path  the path Pages serves the site under, such as `/permguard` (empty at a domain root)
@@ -26,13 +28,19 @@ root_url="${3%/}"
 repo="$(git rev-parse --show-toplevel)"
 cd "${repo}"
 
+# The first `0.MINOR` line the documentation publishes; the lines before it are retired.
+FIRST_MINOR=4
+# The lines published before and retired since: their addresses lead to `latest`.
+RETIRED_LINES=(0.1)
+
 # The newest tag of every published MAJOR.MINOR line. `sort -V` orders patch releases, so the last
 # tag seen for a line wins.
 declare -A newest=()
 while IFS= read -r tag; do
     [[ "${tag}" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || continue
     line="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
-    [[ "${line}" == "0.0" ]] && continue
+    # The documentation starts at 0.4: the lines before it are not published.
+    (( BASH_REMATCH[1] == 0 && BASH_REMATCH[2] < FIRST_MINOR )) && continue
     git cat-file -e "${tag}:website/package.json" 2>/dev/null || continue
     newest["${line}"]="${tag}"
 done < <(git tag --list 'v*' | sort -V)
@@ -75,3 +83,20 @@ for line in "${lines[@]}"; do
 done
 
 printf '%s\n' "${versions_json}" > "${out}/versions.json"
+
+# A retired line's address leads to the same page of `latest`: `/0.1/` by a page of its own, and
+# any deeper `/0.1/how-it-works/…` by the site's one 404 page, the only one GitHub Pages serves,
+# which sends a retired line's path to `latest` before showing anything.
+retired_pattern="$(IFS='|'; echo "${RETIRED_LINES[*]//./\\\\.}")"
+for retired in "${RETIRED_LINES[@]}"; do
+    mkdir -p "${out}/${retired}"
+    cat > "${out}/${retired}/index.html" <<HTML
+<!doctype html><meta charset="utf-8"><title>Permguard documentation</title>
+<meta http-equiv="refresh" content="0; url=${root_base}/">
+<link rel="canonical" href="${root_url}/">
+HTML
+done
+if [[ -f "${out}/404.html" ]]; then
+    redirect="<script>(function(){var m=location.pathname.match(new RegExp('^${root_base}/(?:${retired_pattern})/(.*)\$'));if(m)location.replace('${root_base}/'+m[1]);})();</script>"
+    node -e 'const fs=require("fs");const [file,tag]=process.argv.slice(1);const html=fs.readFileSync(file,"utf8");fs.writeFileSync(file,html.replace("<head>","<head>"+tag));' "${out}/404.html" "${redirect}"
+fi

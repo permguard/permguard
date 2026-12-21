@@ -102,7 +102,7 @@ gh attestation verify \
   --repo permguard/permguard
 ```
 
-<div class="pgx-note"><strong>Pin the version.</strong><span>A tag such as <code>0.1.33</code> is readable; a digest is the immutable deployment identity.</span></div>
+<div class="pgx-note"><strong>Pin the version.</strong><span>A tag such as <code>0.4.0</code> is readable; a digest is the immutable deployment identity.</span></div>
 
 <nav class="pgx-pager" aria-label="Documentation pages">
   <a class="pgx-pager__previous" href="./install"><span>Previous</span><strong><b aria-hidden="true">←</b> Install</strong></a>

@@ -9,7 +9,7 @@ import dogwoodGrammar from './languages/dogwood.tmLanguage.json' with { type: 'j
 // Versioned documentation. `scripts/build-versions.sh` builds every version on every deploy and
 // passes these in; a plain `npm run docs:dev` or `docs:build` is the `latest` site on its own.
 //
-//   DOCS_VERSION   the version this build is: `latest`, or `MAJOR.MINOR` such as `0.1`
+//   DOCS_VERSION   the version this build is: `latest`, or `MAJOR.MINOR` such as `0.4`
 //   DOCS_VERSIONS  JSON list of every published `MAJOR.MINOR`, newest first, for the menu
 //   DOCS_ROOT_URL  absolute URL of the site root, where `latest` lives
 //   VITEPRESS_BASE path of this build: the root for `latest`, `<root>/MAJOR.MINOR/` for a version
