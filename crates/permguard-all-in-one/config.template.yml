@@ -143,8 +143,9 @@ log:
 #   refresh: "5m"                      # the default
 
 # The Host's own attestation (target): a certificate whose URI SAN is `…/host/<host_id>`, its key,
-# readable by its owner alone, and the chain sent with it; or the one X.509-SVID `spiffe.id` names,
-# from the SPIFFE Workload API. Each Plane states its own in its section. Never an authority the
+# readable by its owner alone, and the chain sent with it; or, on a Host that runs neither the
+# Platform Plane nor the Authority Plane, the one X.509-SVID `spiffe.id` names, from the SPIFFE
+# Workload API. Each Plane states its own in its section. Never an authority the
 # Authority Plane trusts: those are its runtime state (`permguard authority attestations`).
 # attestation:
 #   cert: /etc/permguard/attestation/host.pem
@@ -152,7 +153,9 @@ log:
 #   # or a key the Host's custody holds, never a file: `pkcs11:<label>` (`attestation:<thumbprint>`)
 #   # or `kms:<name>` (`pg-attestation-<random>`), the reference a ring's key is kept under there
 #   chain: /etc/permguard/attestation/chain.pem
-#   # or, in place of the files:
+#   # or, in place of the files, on a Host that runs neither the Platform Plane nor the Authority
+#   # Plane (Authority Plane and SPIFFE, Trust root: one that runs either refuses an SVID for any
+#   # space at start):
 #   # spiffe:
 #   #   socket: unix:///run/spire/sockets/agent.sock
 #   #   id: spiffe://acme.com/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf

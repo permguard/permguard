@@ -44,10 +44,9 @@ attestation:
   # or a key the Host's custody holds, never a file: `pkcs11:<label>` or `kms:<name>`
   key: /etc/permguard/attestation/host.key
   chain: /etc/permguard/attestation/chain.pem
-  # or, in place of the files, the one X.509-SVID `spiffe.id` names, from the SPIFFE Workload API:
-  # spiffe:
-  #   socket: unix:///run/spire/sockets/agent.sock
-  #   id: spiffe://acme.com/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf
+  # Never an X.509-SVID: a Host that runs the Authority Plane proves every space it serves, its own
+  # included, by a certificate under `platform.anchor`, and refuses an SVID at start
+  # (`req1-iam-community.md` Authority Plane and SPIFFE, Trust root).
 
 # The Host's clock guard: how far a Plane's clock may differ from another's, added wherever an
 # instant read on one machine bounds a read on another, a succession's cutover barrier among them.

@@ -912,16 +912,22 @@ ordinal; a group without one has no ordinal to take it by.
 {{- end }}
 {{- end }}
 {{- range $unit := $units }}
+{{- /* A workload that runs the Platform Plane or the Authority Plane is the trust root: every space it serves proves itself by a certificate under platform.anchor (req1-iam-community.md Authority Plane and SPIFFE, Trust root; SEC-050). */}}
+{{- $root := ternary "Authority Plane" (ternary "Platform Plane" "" (has "platform" $unit.spaces)) (has "authority" $unit.spaces) }}
 {{- range $space := $unit.spaces }}
 {{- $a := get $unit.attestations $space | default dict }}
 {{- $section := include "permguard.attestationSection" $space }}
 {{- $inConfig := ternary (dig "attestation" "" $unit.extraConfig) (dig $section "attestation" "" $unit.extraConfig) (eq $space "host") }}
 {{- $named := printf "%s.attestations.%s" $unit.label $space }}
+{{- $what := ternary "Host" (printf "%s Plane" $space) (eq $space "host") }}
 {{- if and $a.secretName $inConfig }}
 {{- fail (printf "%s names a Secret and %s.extraConfig states the same attestation: state it once." $named $unit.label) }}
 {{- end }}
+{{- if and $root (kindIs "map" $inConfig) (hasKey (default dict $inConfig) "spiffe") }}
+{{- fail (printf "%s.extraConfig states an SVID for the %s, and %s runs the %s: an SVID's identifier is what the Authority Plane's published mapping gives it, which this Host would read from itself before it listens, and could not once the authorities it holds expire. Every space of a workload that runs the Platform Plane or the Authority Plane proves itself by a certificate under platform.anchor: name its Secret (%s.secretName), or let autogenerate write the development one." $unit.label $what $unit.label $root $named) }}
+{{- end }}
 {{- if not (or $a.secretName $inConfig $.Values.autogenerate) }}
-{{- fail (printf "%s states no attestation: the %s proves who it is by its own, and does not start without it. Name its Secret (%s.secretName), or state it in %s.extraConfig, as an SVID of the SPIFFE Workload API." $named (ternary "Host" (printf "%s Plane" $space) (eq $space "host")) $named $unit.label) }}
+{{- fail (printf "%s states no attestation: the %s proves who it is by its own, and does not start without it. Name its Secret (%s.secretName), or state it in %s.extraConfig%s." $named $what $named $unit.label (ternary "" ", as an SVID of the SPIFFE Workload API" (ne $root "")) ) }}
 {{- end }}
 {{- if and $a.secretName (not $a.key) (ne (toString $unit.profile) "development") }}
 {{- fail (printf "%s takes its key from its Secret, a file the Pod's group reads, and %s runs the `%s` profile, which refuses a key others can read: name it in the Host's custody, %s.key: pkcs11:<label> or kms:<name>." $named $unit.label $unit.profile $named) }}

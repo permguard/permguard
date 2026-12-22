@@ -17,7 +17,12 @@ is cut.
 
 ## [Unreleased]
 
-Nothing yet.
+### Changed
+
+- A Host that runs the Platform Plane or the Authority Plane now refuses at start an X.509-SVID for any space it serves, its own included, and names the certificate to give instead (SEC-050).
+  Such a Host read the mapping of its SVIDs from itself before it listened: it started only while the published authorities it held were in force, and once stopped for more than an hour it never started again.
+  Give its spaces certificates under `platform.anchor`, or let `autogenerate` write the development ones, and keep SVIDs for the Hosts that run neither Plane.
+  The Helm chart refuses the same values at render.
 
 ## [0.1.40] - 2026-12-20
 

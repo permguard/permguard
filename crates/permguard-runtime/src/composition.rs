@@ -1727,6 +1727,7 @@ impl Composition {
             Arc::new(config.clone()),
         )];
         spaces.extend(self.plane_configs(config));
+        refuse_svid_on_trust_root(&spaces)?;
         let mut attested = Vec::new();
         for (key, space, config) in spaces {
             // A space attested by an X.509-SVID takes the identifier its authority's published
@@ -4811,6 +4812,60 @@ struct Attested {
     identifier: permguard_core::identifier::Identifier,
 }
 
+/// Whether `kind` is a Plane of the trust root, which every Host proves under `platform.anchor`
+/// before any SPIFFE mapping can be read: the Platform Plane or the Authority Plane.
+fn is_trust_root(kind: permguard_core::identifier::Kind) -> bool {
+    use permguard_core::identifier::Kind;
+    matches!(kind, Kind::PlatformPlane | Kind::AuthorityPlane)
+}
+
+/// Refuses an X.509-SVID on any space of a Host that runs the Platform Plane or the Authority
+/// Plane, before anything is read (`req1-iam-community.md` Authority Plane and SPIFFE, Trust root;
+/// SEC-050). A space's SVID takes the identifier the published mapping gives it, read from the
+/// authorities the Host holds in force, else from the Authority Plane its platform record names:
+/// on such a Host that read reaches this very process before it listens, so the Host would start
+/// only while the authorities it holds are in force, and never again once it stayed stopped past
+/// their expiry, an hour after they were signed. The two Planes' own spaces are refused an SVID by
+/// their own rule, as the start reads their identifiers ([`SvidIdentities::identifier`]).
+fn refuse_svid_on_trust_root(
+    spaces: &[(
+        &'static str,
+        permguard_host::attestation::Space,
+        Arc<Config>,
+    )],
+) -> Result<()> {
+    let Some(root) = spaces
+        .iter()
+        .map(|(_, space, _)| space)
+        .find(|space| is_trust_root(space.kind))
+    else {
+        return Ok(());
+    };
+    for (_, space, config) in spaces {
+        if is_trust_root(space.kind) {
+            continue;
+        }
+        if permguard_host::attestation::svid_of(config, space)
+            .map_err(anyhow::Error::msg)?
+            .is_some()
+        {
+            bail!(
+                "{}'s attestation is an SVID, and this Host runs {}: an SVID's identifier is what \
+                 the Authority Plane's published mapping gives it, which this Host would read from \
+                 itself before it listens, and could not once the authorities it holds expire, an \
+                 hour after they were signed. Every space of a Host that runs the Platform Plane or \
+                 the Authority Plane proves itself by a certificate under `platform.anchor`: give \
+                 it one (`{}.cert` and `.key`), or let `autogenerate` write the development one; \
+                 attest by SVIDs the Hosts that run neither",
+                space.what,
+                root.what,
+                space.section
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The identifiers of this Host's spaces attested by an X.509-SVID (`req1-iam-community.md`
 /// Authority Plane and SPIFFE, One SVID per space; Who the server is): what the published mapping
 /// gives each SPIFFE ID, read from the published authorities the Host holds in force, else once
@@ -4833,13 +4888,13 @@ impl SvidIdentities<'_> {
         socket: &str,
         id: &str,
     ) -> Result<permguard_core::identifier::Identifier> {
-        use permguard_core::identifier::Kind;
-
         // The Platform Plane and the Authority Plane are proved under `platform.anchor` by a URI
         // SAN of their own identifier, before any mapping can be read (Who the server is).
-        if matches!(space.kind, Kind::PlatformPlane | Kind::AuthorityPlane) {
+        if is_trust_root(space.kind) {
             bail!(
-                "{}'s attestation is an SVID: every Host and client proves it under                  `platform.anchor` by the identifier its certificate names, before any SPIFFE                  mapping is read; give it a certificate ({}.cert and .key)",
+                "{}'s attestation is an SVID: every Host and client proves it under \
+                 `platform.anchor` by the identifier its certificate names, before any SPIFFE \
+                 mapping is read; give it a certificate ({}.cert and .key)",
                 space.what,
                 space.section
             );
@@ -4856,7 +4911,8 @@ impl SvidIdentities<'_> {
             .map_err(|why| anyhow::anyhow!("{why}"))
             .with_context(|| {
                 format!(
-                    "{}'s identifier is what its authority's published mapping gives the SVID                      {id}",
+                    "{}'s identifier is what its authority's published mapping gives the SVID \
+                     {id}",
                     space.what
                 )
             })?;
@@ -5740,6 +5796,113 @@ mod tests {
         let one = placed(&attested[..1], &registry).expect("one Plane of a kind");
         assert_eq!(one[0].key, "control");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A space of this Host, `plane` its Plane or the Host's own, attested by the SVID `id` from
+    /// the Workload API when given, by nothing stated otherwise.
+    fn space_of(
+        plane: &'static str,
+        svid: Option<&str>,
+    ) -> (
+        &'static str,
+        permguard_host::attestation::Space,
+        Arc<Config>,
+    ) {
+        let space = if plane == permguard_core::server::HOST_IDENTIFIER {
+            permguard_host::attestation::HOST
+        } else {
+            permguard_host::attestation::Space::of_plane(plane).expect("a Plane's space")
+        };
+        let stated: Vec<(String, String)> = svid
+            .map(|id| {
+                vec![
+                    (
+                        space.keys.spiffe_socket.to_owned(),
+                        "unix:///run/spire/sockets/agent.sock".to_owned(),
+                    ),
+                    (space.keys.spiffe_id.to_owned(), id.to_owned()),
+                ]
+            })
+            .unwrap_or_default();
+        let config = Config::from_layers(
+            permguard_core::BuildSettings::new("9.9.9", "2026", "Test Holder"),
+            space.keys.settings().map(str::to_owned).to_vec(),
+            Layers::new().with_environment(stated),
+        )
+        .expect("the layers build a config");
+        (plane, space, Arc::new(config))
+    }
+
+    const HOST: &str = permguard_core::server::HOST_IDENTIFIER;
+
+    /// Authority Plane and SPIFFE, Trust root (`req1-iam-community.md`), SEC-050: an SVID on any
+    /// space of a Host that runs the Authority Plane or the Platform Plane stops the start, naming
+    /// the space, the Plane that makes it the trust root, and the certificate to give instead.
+    #[test]
+    fn sec_050_an_svid_on_a_space_of_the_trust_root_is_refused() {
+        let said = refuse_svid_on_trust_root(&[
+            space_of(HOST, Some("spiffe://acme.com/eu-west-1/host/01a26437")),
+            space_of("authority", None),
+        ])
+        .expect_err("the Host's own SVID beside the Authority Plane")
+        .to_string();
+        assert!(
+            said.starts_with(
+                "the Host's attestation is an SVID, and this Host runs the Authority Plane"
+            ),
+            "{said}"
+        );
+        assert!(said.contains("`platform.anchor`"), "{said}");
+        assert!(said.contains("(`attestation.cert` and `.key`)"), "{said}");
+
+        let said = refuse_svid_on_trust_root(&[
+            space_of(HOST, None),
+            space_of("platform", None),
+            space_of("data", Some("spiffe://acme.com/eu-west-1/data-plane/dp-01")),
+        ])
+        .expect_err("a Data Plane's SVID beside the Platform Plane")
+        .to_string();
+        assert!(
+            said.starts_with(
+                "the Data Plane's attestation is an SVID, and this Host runs the Platform Plane"
+            ),
+            "{said}"
+        );
+        assert!(
+            said.contains("(`dataPlane.attestation.cert` and `.key`)"),
+            "{said}"
+        );
+    }
+
+    /// SEC-050: a Host that runs neither Plane of the trust root takes SVIDs for any of its spaces;
+    /// the trust root with certificates alone starts; and the trust root's own SVID is left to its
+    /// own rule, which names the Plane, as the start reads its identifier.
+    #[test]
+    fn sec_050_svids_are_taken_wherever_the_trust_root_does_not_run() {
+        refuse_svid_on_trust_root(&[
+            space_of(HOST, Some("spiffe://acme.com/eu-west-1/host/01a26437")),
+            space_of(
+                "control",
+                Some("spiffe://acme.com/eu-west-1/control-plane/billing"),
+            ),
+            space_of("data", Some("spiffe://acme.com/eu-west-1/data-plane/dp-01")),
+        ])
+        .expect("no trust root on this Host");
+        refuse_svid_on_trust_root(&[
+            space_of(HOST, None),
+            space_of("platform", None),
+            space_of("authority", None),
+            space_of("control", None),
+        ])
+        .expect("every space by a certificate");
+        refuse_svid_on_trust_root(&[
+            space_of(HOST, None),
+            space_of(
+                "authority",
+                Some("spiffe://acme.com/eu-west-1/authority-plane"),
+            ),
+        ])
+        .expect("the Authority Plane's own SVID is refused by its own rule");
     }
 
     /// D-889 (Audit Plane: "Every Host ships"; Key registration): an embedded Host composed with

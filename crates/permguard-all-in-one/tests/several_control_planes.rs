@@ -13,9 +13,8 @@
 //! directory names a resource profile. The same Host on `postgresql-s3` keeps each Control Plane's
 //! catalog and trails under its own plane id in the shared state; that test needs both servers,
 //! as `permguard_host_postgres::testing` and `permguard_s3::testing` say. Two Data Planes beside the two
-//! Control Planes, one attested by an X.509-SVID, each keep their own side of their memberships
-//! in their own space. The Authority Plane beside them groups its root stores under
-//! `data/{rights, lists, trust}`.
+//! Control Planes each keep their own side of their memberships in their own space. The Authority
+//! Plane beside them groups its root stores under `data/{rights, lists, trust}`.
 
 #![allow(clippy::expect_used)]
 
@@ -851,137 +850,16 @@ fn sec_018_a_list_is_refused_where_a_host_runs_one_plane_of_the_kind() {
     );
 }
 
-/// A SPIFFE Workload API answering `svids`, counting the requests it was asked.
-#[derive(Clone)]
-struct Workload {
-    svids: Vec<permguard_client::workload_api::X509Svid>,
-    asked: Arc<std::sync::atomic::AtomicUsize>,
-}
-
-impl tonic::server::NamedService for Workload {
-    const NAME: &'static str = "SpiffeWorkloadAPI";
-}
-
-type Answers = std::pin::Pin<
-    Box<
-        dyn futures_core::Stream<
-                Item = Result<permguard_client::workload_api::X509SvidResponse, tonic::Status>,
-            > + Send,
-    >,
->;
-
-struct Fetch(Vec<permguard_client::workload_api::X509Svid>);
-
-impl tonic::server::ServerStreamingService<permguard_client::workload_api::X509SvidRequest>
-    for Fetch
-{
-    type Response = permguard_client::workload_api::X509SvidResponse;
-    type ResponseStream = Answers;
-    type Future = std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = Result<tonic::Response<Answers>, tonic::Status>>
-                + Send,
-        >,
-    >;
-
-    fn call(
-        &mut self,
-        _: tonic::Request<permguard_client::workload_api::X509SvidRequest>,
-    ) -> Self::Future {
-        let svids = self.0.clone();
-        Box::pin(async move {
-            let answers: Answers = Box::pin(async_stream::stream! {
-                yield Ok(permguard_client::workload_api::X509SvidResponse { svids });
-            });
-            Ok(tonic::Response::new(answers))
-        })
-    }
-}
-
-impl tower::Service<http::Request<tonic::body::Body>> for Workload {
-    type Response = http::Response<tonic::body::Body>;
-    type Error = std::convert::Infallible;
-    type Future = std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>,
-    >;
-
-    fn poll_ready(
-        &mut self,
-        _: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), Self::Error>> {
-        std::task::Poll::Ready(Ok(()))
-    }
-
-    fn call(&mut self, request: http::Request<tonic::body::Body>) -> Self::Future {
-        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let fetch = Fetch(self.svids.clone());
-        Box::pin(async move {
-            let codec = tonic_prost::ProstCodec::<
-                permguard_client::workload_api::X509SvidResponse,
-                permguard_client::workload_api::X509SvidRequest,
-            >::default();
-            Ok(tonic::server::Grpc::new(codec)
-                .server_streaming(fetch, request)
-                .await)
-        })
-    }
-}
-
-/// Serves the SVID of `id`, signed by `ca`, on a loopback port: the `tcp://` address of the
-/// Workload API, and how many times it was asked.
-fn workload_api(
-    ca: &permguard_host::x509::testing::Ca,
-    id: &str,
-) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
-    let (der, key) = ca.attest(id);
-    let service = Workload {
-        svids: vec![permguard_client::workload_api::X509Svid {
-            spiffe_id: id.to_owned(),
-            x509_svid: [der, ca.der()].concat(),
-            x509_svid_key: key.serialize_der(),
-            bundle: ca.der(),
-            hint: String::new(),
-        }],
-        asked: Arc::default(),
-    };
-    let asked = Arc::clone(&service.asked);
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
-    let address = listener.local_addr().expect("bound");
-    listener.set_nonblocking(true).expect("nonblocking");
-    std::thread::spawn(move || {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .expect("a runtime")
-            .block_on(async move {
-                let listener = tokio::net::TcpListener::from_std(listener).expect("a listener");
-                let incoming = async_stream::stream! {
-                    loop {
-                        yield listener.accept().await.map(|(stream, _)| stream);
-                    }
-                };
-                tonic::transport::Server::builder()
-                    .add_service(service)
-                    .serve_with_incoming(incoming)
-                    .await
-                    .expect("served");
-            });
-    });
-    (format!("tcp://{address}"), asked)
-}
-
 /// `req1-iam-community.md` Host (one Host may run Data Planes of different clusters, each in its
 /// own membership with its own Control Plane), Host Space Capabilities (Membership sides),
-/// Files on the volume (Memberships), Authority Plane and SPIFFE (One SVID per space,
-/// Example step 2); SEC-018: two Data Planes beside two Control Planes on one Host, each in its own
-/// space, one of them attested by an X.509-SVID its Workload API gives. The Host starts, the SVID's
-/// space taking the identifier the Authority Plane's published mapping gives; each Plane keeps its
-/// own side of its memberships under `spaces/<plane_id>/members/`, none at the Host's root.
+/// Files on the volume (Memberships); SEC-018: two Data Planes beside two Control Planes on one
+/// Host, each in its own space and with its own certificate, the Host running the Platform and
+/// Authority Plane too, so no space of it takes an SVID (SEC-050; `svid_spaces.rs` starts a space
+/// by its SVID on a Host of its own). Each Plane keeps its own side of its memberships under
+/// `spaces/<plane_id>/members/`, none at the Host's root.
 #[cfg(unix)]
 #[test]
 fn sec_018_two_data_planes_beside_two_control_planes_each_keep_their_own_side() {
-    const SVID: &str = "spiffe://localhost/billing-dp-01";
     let dir = std::env::temp_dir().join(format!(
         "permguard-several-data-planes-{}",
         std::process::id()
@@ -1001,48 +879,18 @@ fn sec_018_two_data_planes_beside_two_control_planes_each_keep_their_own_side() 
     configure(&dir, ports, false, None, "");
     start(&dir).stop();
 
-    // The SPIFFE trust domain that attests billing's Data Plane, a fixed root, mapped at the
-    // Authority Plane to its identifier, which the Host holds once published.
-    let spire = permguard_host::x509::testing::Ca::new("localhost SPIRE", None);
-    std::fs::write(dir.join("spire.pem"), spire.pem()).expect("written");
-    std::fs::write(
-        dir.join("spire.yml"),
-        format!(
-            "id: spire\nformat: spiffe\ntrust_domain: localhost\nanchor: {{ file: spire.pem }}\n\
-             prefixes:\n  - {BILLING_DP}\n\
-             map:\n  - spiffe: \"spiffe://localhost/{{name}}\"\n    \
-             permguard: \"permguard://localhost/global/local/data-plane/{{name}}\"\n"
-        ),
-    )
-    .expect("written");
-    let running = start(&dir);
-    let file = dir.join("spire.yml").display().to_string();
-    let set = cli(
-        &dir,
-        ports,
-        &["authority", "attestations", "set", "--file", &file],
-    );
-    assert_eq!(set.status, 0, "{}", set.said);
-    running.stop();
-
     attest(&dir, "billing", BILLING);
     attest(&dir, "payments", PAYMENTS);
+    attest(&dir, "billing-dp-01", BILLING_DP);
     attest(&dir, "payments-dp-01", PAYMENTS_DP);
-    let (socket, asked) = workload_api(&spire, SVID);
     configure(
         &dir,
         ports,
         true,
-        Some(&format!(
-            "{{ spiffe: {{ socket: \"{socket}\", id: \"{SVID}\" }} }}"
-        )),
+        Some("{ cert: tls/billing-dp-01.pem, key: tls/billing-dp-01.key }"),
         "",
     );
     let running = start(&dir);
-    assert!(
-        asked.load(std::sync::atomic::Ordering::SeqCst) > 0,
-        "the Host read billing's SVID from its Workload API"
-    );
     // Payments' Data Plane on its own listener, proving its own identifier.
     assert_eq!(
         shown(&dir, ports.payments_dp, "payments-dp-01.localhost").as_deref(),

@@ -2998,10 +2998,11 @@ fn every_attestation_is_stated_and_from_production_its_key_is_in_custody() {
         "controlPlane:\n  extraConfig: { authorityPlane: { attestation: { cert: a.pem, key: \"pkcs11:a\" } } }\n",
         "controlPlane.attestations.authority names a Secret and controlPlane.extraConfig states the same attestation",
     );
-    // An attestation stated in extraConfig, an SVID, replaces the Secret; under `development` the
-    // key may come from the Secret; under `autogenerate` the Host writes what is left out.
+    // An attestation stated in extraConfig, an SVID on a workload that runs neither the Platform
+    // nor the Authority Plane, replaces the Secret; under `development` the key may come from the
+    // Secret; under `autogenerate` the Host writes what is left out.
     let svid = render(
-        "controlPlane:\n  attestations: { host: { secretName: \"\" } }\n  extraConfig: { attestation: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }\n",
+        "controlPlane:\n  authority: { enabled: false }\n  attestations: { host: { secretName: \"\" } }\n  extraConfig: { attestation: { spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } } }\n",
     );
     assert!(
         svid.config("permguard-control-plane")["attestation"]
@@ -3032,6 +3033,50 @@ fn every_attestation_is_stated_and_from_production_its_key_is_in_custody() {
             .config("permguard-control-plane")
             .get("attestation")
             .is_none()
+    );
+}
+
+/// `req1-iam-community.md` Authority Plane and SPIFFE, Trust root; SEC-050: a workload that runs the
+/// Platform Plane or the Authority Plane takes no SVID for any space it serves, its Host's or a
+/// Plane's, so it never waits on a mapping it publishes itself; the render says which and why.
+#[test]
+fn sec_050_no_svid_on_a_workload_of_the_trust_root() {
+    const SVID: &str = "{ spiffe: { socket: \"unix:///run/spire/sockets/agent.sock\" } }";
+    refused(
+        &format!(
+            "controlPlane:\n  attestations: {{ host: {{ secretName: \"\" }} }}\n  extraConfig: {{ attestation: {SVID} }}\n"
+        ),
+        "controlPlane.extraConfig states an SVID for the Host, and controlPlane runs the Authority Plane",
+    );
+    refused(
+        &format!(
+            "controlPlane:\n  attestations: {{ control: {{ secretName: \"\" }} }}\n  extraConfig: {{ controlPlane: {{ attestation: {SVID} }} }}\n"
+        ),
+        "controlPlane.extraConfig states an SVID for the control Plane, and controlPlane runs the Authority Plane",
+    );
+    refused(
+        &format!(
+            "platform: {{ url: \"\" }}\nplatformPlane:\n  enabled: true\n  attestations: {{ host: {{ secretName: \"\" }}, platform: {{ secretName: pp, key: \"kms:pp\" }} }}\n  extraConfig: {{ attestation: {SVID} }}\n  audit: {{ peer: \"https://a:5445\", url: \"https://a:9443\" }}\n  inventory: {{ peer: \"https://i:5445\", url: \"https://i:10443\" }}\n"
+        ),
+        "platformPlane.extraConfig states an SVID for the Host, and platformPlane runs the Platform Plane",
+    );
+    refused(
+        &format!(
+            "controlPlane: {{ enabled: false }}\ndataPlane: {{ enabled: false }}\nplatform: {{ url: \"\" }}\nallInOne:\n  enabled: true\n  tls: {{ secretName: t }}\n  attestations: {{ data: {{ secretName: \"\" }} }}\n  extraConfig: {{ dataPlane: {{ attestation: {SVID} }} }}\n"
+        ),
+        "allInOne.extraConfig states an SVID for the data Plane, and allInOne runs the Authority Plane",
+    );
+    // Without an attestation, a workload of the trust root is not told to state an SVID.
+    let refusal = render_with(
+        "controlPlane: { attestations: { authority: { secretName: \"\" } } }\n",
+        &[],
+    )
+    .err()
+    .expect("refused");
+    assert!(
+        refusal.contains("or state it in controlPlane.extraConfig.")
+            && !refusal.contains("as an SVID"),
+        "{refusal}"
     );
 }
 

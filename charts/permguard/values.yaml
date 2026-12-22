@@ -96,7 +96,9 @@ cli:
 # `pkcs11:billing-host-{ordinal}`. Under `autogenerate` an attestation left out is written by the Host, signed by its
 # volume's local authority, for development only. One stated in `extraConfig` (an SVID from the
 # SPIFFE Workload API, `attestation.spiffe` or `<plane>.attestation.spiffe`, its socket mounted
-# through `extraVolumes`) replaces the Secret.
+# through `extraVolumes`) replaces the Secret, on a workload that runs neither the Platform Plane
+# nor the Authority Plane: those prove every space by a certificate under `platform.anchor`, and an
+# SVID there is refused (`req1-iam-community.md` Authority Plane and SPIFFE, Trust root).
 platform:
   url: ""
   identifier: ""
