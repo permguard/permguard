@@ -4941,6 +4941,19 @@ impl SvidIdentities<'_> {
                 space.section
             );
         }
+        // An SVID where the platform record the Host holds names no `spiffe` source is refused by
+        // its setting before any mapping is read (`req1-iam-community.md` The infrastructure's
+        // sources, At the Host; SEC-054).
+        if let Some(record) = self.record().map_err(anyhow::Error::msg)? {
+            permguard_host::platform::check_credentials(
+                &record,
+                &[permguard_host::platform::HeldCredential {
+                    setting: space.section,
+                    kind: permguard_core::platform::SourceKind::Spiffe,
+                }],
+            )
+            .map_err(anyhow::Error::msg)?;
+        }
         let client = self.client.context(
             "this build reads no SVID from the Workload API: give the space a certificate",
         )?;
@@ -4959,7 +4972,26 @@ impl SvidIdentities<'_> {
             })?;
         permguard_host::authz::server::mapped_identifier(document, &chain, space.kind, self.now)
             .map_err(|why| anyhow::anyhow!("{why}"))
-            .with_context(|| format!("{}'s SVID {id} maps to no identifier of it", space.what))
+            .with_context(|| {
+                format!(
+                    "`{}` is an SVID, {id}, which maps to no identifier of {}: the \
+                     infrastructure's identities admit only the sources the platform's \
+                     `infrastructure.sources` names",
+                    space.section, space.what
+                )
+            })
+    }
+
+    /// The platform record the Host holds, none before its first start read one.
+    fn record(&self) -> Result<Option<permguard_core::platform::PlatformRecord>, String> {
+        use permguard_host::platform::PlatformStore as _;
+        match (self.volume, self.shared) {
+            (Some(volume), _) => {
+                permguard_host::platform::VolumePlatform::new(volume.root()).load()
+            }
+            (None, Some(shared)) => shared.platform.load(),
+            (None, None) => unreachable!("a process is on a volume or on a shared backend"),
+        }
     }
 
     /// The published Identity Sources in force: the ones the Host holds, else read now.
@@ -4978,14 +5010,7 @@ impl SvidIdentities<'_> {
         if let Some(held) = held {
             return Ok(held);
         }
-        let record = match (self.volume, self.shared) {
-            (Some(volume), _) => {
-                use permguard_host::platform::PlatformStore as _;
-                permguard_host::platform::VolumePlatform::new(volume.root()).load()?
-            }
-            (None, Some(shared)) => shared.platform.load()?,
-            (None, None) => unreachable!("a process is on a volume or on a shared backend"),
-        };
+        let record = self.record()?;
         let named = self
             .config
             .platform()
@@ -5968,6 +5993,52 @@ mod tests {
                 "{trust_root}: the trust root is checked under `platform.anchor`"
             );
         }
+    }
+
+    /// SEC-054, D29 (`req1-iam-community.md` The infrastructure's sources, At the Host): on a Host
+    /// that holds a platform record naming no `spiffe` source, a space configured with an SVID is
+    /// refused by its setting before its SVID is read or mapped.
+    #[test]
+    fn sec_054_an_svid_the_platform_record_names_no_source_of_is_refused_by_its_setting() {
+        use permguard_host::platform::PlatformStore as _;
+        let root = std::env::temp_dir().join(format!("pg-svid-record-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("a folder");
+        let volume = permguard_host::storage::volume::Volume::claim(
+            &root,
+            permguard_core::assurance::AssuranceProfile::Development,
+        )
+        .expect("claimed");
+        let record = permguard_host::platform::testing::record("https://localhost:8443")
+            .expect("the development record, its source `local` of kind x509");
+        permguard_host::platform::VolumePlatform::new(volume.root())
+            .store(&record)
+            .expect("held");
+        let (_, space, config) =
+            space_of("data", Some("spiffe://acme.com/eu-west-1/data-plane/dp-01"));
+        let svids = SvidIdentities {
+            client: None,
+            config: &config,
+            volume: Some(&volume),
+            shared: None,
+            now: permguard_core::time::unix_now(),
+            read: std::sync::OnceLock::new(),
+        };
+        let said = svids
+            .identifier(
+                &space,
+                "unix:///run/spire/sockets/agent.sock",
+                "spiffe://acme.com/eu-west-1/data-plane/dp-01",
+            )
+            .expect_err("no `spiffe` source in the record")
+            .to_string();
+        assert!(
+            said.starts_with("`dataPlane.credential` is an SVID, of kind `spiffe`"),
+            "{said}"
+        );
+        assert!(said.contains("only local (x509)"), "{said}");
+        drop(volume);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// SEC-050: a Host that runs neither Plane of the trust root takes SVIDs for any of its spaces;
