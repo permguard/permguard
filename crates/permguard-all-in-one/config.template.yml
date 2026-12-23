@@ -132,8 +132,8 @@ log:
 
 # The partition's Platform Plane (target): the one every space of this Host reads, which names the
 # Authority, Audit and Inventory Plane. `url`, `identifier` and `anchor` together: the identifier is
-# a `platform-plane` of this Host's own org and partition, the anchor the certificate of the
-# authority that attests the Platform Plane and the Authority Plane. Read again every `refresh`.
+# a `platform-plane` of this Host's own org and partition, the anchor the CA certificate the
+# Platform Plane's and the Authority Plane's credentials chain to. Read again every `refresh`.
 # No Host names its Audit or Inventory Plane: an address or an identifier under `audit` or
 # `inventory` is refused at start.
 # platform:
@@ -145,8 +145,8 @@ log:
 # The Host's own credential (target): a certificate whose URI SAN is `…/host/<host_id>`, its key,
 # readable by its owner alone, and the chain sent with it; or, on a Host that runs neither the
 # Platform Plane nor the Authority Plane, the one X.509-SVID `spiffe.id` names, from the SPIFFE
-# Workload API. Each Plane states its own in its section. Never an authority the
-# Authority Plane trusts: those are its runtime state (`permguard authority attestations`).
+# Workload API. Each Plane states its own in its section. Never an Identity Source the
+# Authority Plane trusts: those are its runtime state (`permguard authority identity-sources`).
 # credential:
 #   cert: /etc/permguard/credentials/host.pem
 #   key: /etc/permguard/credentials/host.key
@@ -394,13 +394,14 @@ inventoryPlane:
 # no identity: the offline `bootstrap` gives the first administrator, a person proved by an `x509`
 # source, and gives one again when every administrator is lost.
 # Its listener asks for a client certificate without requiring one, verified against the
-# authorities it registered: a Host verifying its tokens elsewhere fetches the key set and the
+# Identity Sources it holds: a Host verifying its tokens elsewhere fetches the key set and the
 # status lists with none, so `client_auth: credential` is
 # refused on it; every other route asks for a certificate or a token.
 authorityPlane:
   # Its own credential (target), the credential its listener serves as `…/authority-plane`. The
-  # authorities it trusts are runtime state: a `credential` that holds one, or `rights`, is
-  # refused at start, naming `permguard authority attestations` or `permguard authority rights`.
+  # Identity Sources it trusts, the identities and their permissions are runtime state
+  # (`permguard authority identity-sources`, `permguard authority identities`): a key for one here
+  # is unknown, refused at start.
   # credential:
   #   cert: /etc/permguard/credentials/authority-plane.pem
   #   key: /etc/permguard/credentials/authority-plane.key
@@ -520,7 +521,7 @@ dataPlane:
   #   key: /etc/permguard/credentials/data-plane.key
   #   chain: /etc/permguard/credentials/chain.pem
   # The Control Plane it follows (target): `url` its Peer API, where to connect, `identifier` who
-  # must answer there, proved by its credential under the authorities the Authority Plane
+  # must answer there, proved by its credential under the Identity Sources the Authority Plane
   # publishes. The Host registers this plane's keys there with this plane's own token, at start,
   # at every rotation and every `audit.ship_interval`; of the Host's own org and partition.
   # control:

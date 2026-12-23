@@ -29,7 +29,7 @@ runtime:
 platform:
   url: "https://platform.acme.com:11443"
   identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
-  # The certificate of the authority that attests the Platform Plane and the Authority Plane.
+  # The CA certificate the Platform Plane's and the Authority Plane's credentials chain to.
   anchor: /etc/permguard/credentials/chain.pem
   # Read again every `refresh`, 5 minutes unless stated: a new address applies at once, a new
   # Audit or Inventory Plane only as the succession its `history` declares.
@@ -92,7 +92,7 @@ peer:
 # `ship_interval` without a batch or a heartbeat, `dead` after `host_dead_after`; and the
 # quarantine of the batches it refused, kept as evidence within its quotas. The Host of this
 # process registers here in process, at start and every `ship_interval`, each space with its own
-# token: give its rights at the Authority Plane, `…/host/` toward `…/audit-plane` as
+# token: attach its permissions at the Authority Plane, `…/host/` toward `…/audit-plane` as
 # `host-member@plane/audit/*`.
 audit:
   ship_interval: 60s

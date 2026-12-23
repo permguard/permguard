@@ -20,7 +20,7 @@ An export can be verified later, offline, against the producers' published keys:
 
 ## check
 
-Asks a Data Plane for an authorization decision, under `decision.evaluate` on the zone, `plane/data/tenant/<tenant>/profile/native/zone/<zone id>/*`: what the role `evaluator` gives.
+Asks a Data Plane for an authorization decision, under `decision.evaluate` on the zone, `plane/data/tenant/<tenant>/profile/native/zone/<zone id>/*`: what the permission `evaluator` gives.
 
 ```sh
 permguard check [OPTIONS]
@@ -55,7 +55,7 @@ A `deny` is an answer, not a failure: it prints as a decision and exits 0.
 
 ## decisions
 
-Reads the decisions a Data Plane recorded, as its Control Plane received them, under `evidence.read` on the zone, `plane/control/tenant/<tenant>/profile/native/zone/<zone id>/*`: what the role `evidence-reader` gives.
+Reads the decisions a Data Plane recorded, as its Control Plane received them, under `evidence.read` on the zone, `plane/control/tenant/<tenant>/profile/native/zone/<zone id>/*`: what the permission `evidence-reader` gives.
 
 ```sh
 permguard decisions list [OPTIONS]

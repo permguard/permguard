@@ -46,7 +46,7 @@ host:
     cert: tls/server.pem
     key: tls/server.key
 
-# The Authority Plane beside the control plane (`2-security/8`): the cluster's service accounts and
+# The Authority Plane beside the control plane (`2-security/8`): the cluster's identities and
 # the token endpoint, uncommented to issue the tokens every Plane verifies. Its first start makes
 # no identity: the offline `bootstrap` gives the first administrator.
 # runtime:

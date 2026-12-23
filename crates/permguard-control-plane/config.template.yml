@@ -111,8 +111,8 @@ working_dir: /var/lib/permguard/control-plane
 
 # The partition's Platform Plane (target): the one every space of this Host reads, which names the
 # Authority, Audit and Inventory Plane. `url`, `identifier` and `anchor` together: the identifier is
-# a `platform-plane` of this Host's own org and partition, the anchor the certificate of the
-# authority that attests the Platform Plane and the Authority Plane. Read again every `refresh`.
+# a `platform-plane` of this Host's own org and partition, the anchor the CA certificate the
+# Platform Plane's and the Authority Plane's credentials chain to. Read again every `refresh`.
 # No Host names its Audit or Inventory Plane: an address or an identifier under `audit` or
 # `inventory` is refused at start.
 # platform:
@@ -123,8 +123,8 @@ working_dir: /var/lib/permguard/control-plane
 
 # The Host's own credential (target): a certificate whose URI SAN is `…/host/<host_id>`, its key,
 # readable by its owner alone, and the chain sent with it; or the one X.509-SVID `spiffe.id` names,
-# from the SPIFFE Workload API. Each Plane states its own in its section. Never an authority the
-# Authority Plane trusts: those are its runtime state (`permguard authority attestations`).
+# from the SPIFFE Workload API. Each Plane states its own in its section. Never an Identity Source
+# the Authority Plane trusts: those are its runtime state (`permguard authority identity-sources`).
 # credential:
 #   cert: /etc/permguard/credentials/host.pem
 #   key: /etc/permguard/credentials/host.key
@@ -204,7 +204,7 @@ log:
   level: info
   format: json
 
-# The Authority Plane beside the control plane (`2-security/8`): the cluster's service accounts and
+# The Authority Plane beside the control plane (`2-security/8`): the cluster's identities and
 # the token endpoint, uncommented to issue the tokens every Plane verifies. Its first start makes
 # no identity: the offline `bootstrap` gives the first administrator. A Host
 # that runs it proves every space by a certificate: an SVID, the Host's or the Control Plane's, is
@@ -213,7 +213,7 @@ log:
 #   planes: [authority, control]
 # authorityPlane:
 #   # Its own credential, `…/authority-plane`, whose certificate its listener serves too; the
-#   # authorities it trusts are runtime state (`permguard authority attestations`).
+#   # Identity Sources it trusts are runtime state (`permguard authority identity-sources`).
 #   credential:
 #     cert: /etc/permguard/credentials/authority-plane.pem
 #     key: /etc/permguard/credentials/authority-plane.key

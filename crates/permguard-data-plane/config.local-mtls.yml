@@ -1,8 +1,8 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 
-# Mutual TLS on the Data Plane role port. HTTP and gRPC share one listener and therefore one
-# client-authentication policy; the transport does not invent a second port for the same role.
+# Mutual TLS on the Data Plane's port. HTTP and gRPC share one listener and therefore one
+# client-authentication policy; the transport does not invent a second port for the same Plane.
 development_mode: true
 autogenerate: true
 
@@ -89,7 +89,7 @@ dataPlane:
         # Authority Plane's /token for the same certificate.
         client_auth: credential
 
-  # Mirroring over mutual TLS. The client certificate goes to the Control Plane role port, whose
+  # Mirroring over mutual TLS. The client certificate goes to the Control Plane's port, whose
   # shared HTTP+gRPC listener carries one mutual-TLS policy.
   mirrors:
     enabled: "true"

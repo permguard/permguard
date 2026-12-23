@@ -153,7 +153,7 @@ const { theme } = useData()
         <a class="pg-doc" :href="withBase('/how-it-works/install')"><h3>Install</h3><p>CLI, server binaries, native packages and verified releases.</p><span aria-hidden="true">→</span></a>
         <a class="pg-doc" :href="withBase('/command-line')"><h3>Command Line</h3><p>Integrate and manage Permguard from your terminal.</p><span aria-hidden="true">→</span></a>
         <a class="pg-doc" :href="withBase('/platform-plane')"><h3>Platform Plane</h3><p>Where every Host and client starts: the partition's shared Planes, named.</p><span aria-hidden="true">→</span></a>
-        <a class="pg-doc" :href="withBase('/authority-plane')"><h3>Authority Plane</h3><p>Who may call Permguard: credentials, rights, tokens.</p><span aria-hidden="true">→</span></a>
+        <a class="pg-doc" :href="withBase('/authority-plane')"><h3>Authority Plane</h3><p>Who may call Permguard: identities, Identity Sources, permissions, tokens.</p><span aria-hidden="true">→</span></a>
         <a class="pg-doc" :href="withBase('/audit-plane')"><h3>Audit Plane</h3><p>The audit trails of every Host, read by tenant.</p><span aria-hidden="true">→</span></a>
         <a class="pg-doc" :href="withBase('/inventory-plane')"><h3>Inventory Plane</h3><p>What every Host runs, region by region.</p><span aria-hidden="true">→</span></a>
         <a class="pg-doc" :href="withBase('/control-plane')"><h3>Control Plane</h3><p>Publish and distribute immutable policy history.</p><span aria-hidden="true">→</span></a>

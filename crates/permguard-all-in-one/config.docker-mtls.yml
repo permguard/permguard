@@ -1,7 +1,7 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 
-# The all-in-one runtime with mutual TLS, in a container. Each plane keeps its role port; HTTP and
+# The all-in-one runtime with mutual TLS, in a container. Each plane keeps its own port; HTTP and
 # gRPC share one listener and one client-authentication policy on that port.
 development_mode: true
 autogenerate: true

@@ -39,46 +39,67 @@ A credential is never sent in the clear: an SDK given one refuses an `http://` o
 
 ## In production
 
-A Data Plane admits a call only with a token of its partition's Authority Plane, issued for that Data Plane, whose rights give `decision.evaluate` on the zone asked.
+A Data Plane admits a call only with a token of its partition's Authority Plane, issued for that Data Plane, whose identity's permissions give `decision.evaluate` on the zone asked.
 The client below names the Data Plane by its identifier, takes the one credential the environment names, and sends the tenant beside the zone.
 
 <!--@include: ../snippets/sdk-credentials.md-->
 
-| SDK     | The Data Plane                      | The credential            | The tenant                 | Prove the Data Plane       |
-| ------- | ----------------------------------- | ------------------------- | -------------------------- | -------------------------- |
-| Python  | `resource=`                         | `Credentials.from_env()`  | `EvaluateRequest(tenant=)` | `expect_identifier=True`   |
-| Go      | `WithResource`                      | `CredentialsFromEnv()`    | `EvaluateRequest.Tenant`   | `WithExpectIdentifier()`   |
-| Java    | `Client.Options.builder().resource` | `Credentials.fromEnv()`   | `.tenant(...)`             | `.expectIdentifier(true)`  |
-| .NET    | `ClientOptions.Resource`            | `Credentials.FromEnv()`   | `EvaluateRequest.Tenant`   | `ExpectIdentifier = true`  |
-| Node.js | `resource`                          | `Credentials.fromEnv()`   | `tenant`                   | `expectIdentifier: true`   |
-| Rust    | `with_resource`                     | `Credentials::from_env()` | `EvaluateRequest.tenant`   | `with_expect_identifier()` |
+| SDK     | The Data Plane                      | The credential               | The tenant                 | Prove the Data Plane       |
+| ------- | ----------------------------------- | ---------------------------- | -------------------------- | -------------------------- |
+| Python  | `resource=`                         | `Credential.from_env()`      | `EvaluateRequest(tenant=)` | `expect_identifier=True`   |
+| Go      | `WithResource`                      | `CredentialFromEnv()`        | `EvaluateRequest.Tenant`   | `WithExpectIdentifier()`   |
+| Java    | `Client.Options.builder().resource` | `Credential.fromEnv()`       | `.tenant(...)`             | `.expectIdentifier(true)`  |
+| .NET    | `ClientOptions.Resource`            | `Credential.FromEnv()`       | `EvaluateRequest.Tenant`   | `ExpectIdentifier = true`  |
+| Node.js | `resource`                          | `await Credential.fromEnv()` | `tenant`                   | `expectIdentifier: true`   |
+| Rust    | `with_resource`                     | `credential::from_env()`     | `EvaluateRequest.tenant`   | `with_expect_identifier()` |
 
 ## The credential, from the environment
 
-These are the only variables an SDK reads, the same in all six.
-`from_env` takes the one credential they name, and refuses none or more than one with the code `usage`.
+These are the only variables an SDK reads, the same in all six, and the same names a Host and the command line read for their own credential.
+`from_env` takes the one credential they name, and refuses none or more than one with the code `usage`, naming the variables.
 
-| Variable                                            | What it names                                                                       |
-| --------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `PERMGUARD_PLATFORM_ENDPOINT`                       | the Platform Plane, where the SDK reads which Authority Plane to ask and its issuer |
-| `PERMGUARD_TLS_CERT_FILE`, `PERMGUARD_TLS_KEY_FILE` | a certificate whose one URI SAN is the application's identifier, and its key        |
-| `SPIFFE_ENDPOINT_SOCKET`                            | the SPIFFE Workload API, which gives the application its X.509-SVID                 |
-| `PERMGUARD_SECRET_KEY_FILE`                         | a service account's key file, as `permguard authority keys create` wrote it         |
+| Variable                                                | What it names                                                                                                        |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `PERMGUARD_PLATFORM_ENDPOINT`                           | the Platform Plane, where the SDK reads which Authority Plane to ask and its issuer                                  |
+| `PERMGUARD_CREDENTIAL_CERT`, `PERMGUARD_CREDENTIAL_KEY` | a certificate of an `x509` Identity Source the application's identity admits, and its key                            |
+| `PERMGUARD_CREDENTIAL_CHAIN`                            | with the certificate, the intermediates up to the source's CA, when there are any                                    |
+| `PERMGUARD_CREDENTIAL_SPIFFE_SOCKET`                    | the SPIFFE Workload API, which gives the application its X.509-SVID                                                  |
+| `PERMGUARD_CREDENTIAL_SPIFFE_ID`                        | with the socket, the SPIFFE ID to take when it gives more than one SVID                                              |
+| `PERMGUARD_CREDENTIAL_JWT_FILE`                         | a file holding one JWT of an `oidc` Identity Source, read again for each token, which the issuer's agent keeps fresh |
 
 ```bash
 PERMGUARD_PLATFORM_ENDPOINT=https://platform.acme.com:11443
-PERMGUARD_TLS_CERT_FILE=/etc/orders/permguard/orders.pem
-PERMGUARD_TLS_KEY_FILE=/etc/orders/permguard/orders.key
+PERMGUARD_CREDENTIAL_CERT=/etc/orders/permguard/orders.pem
+PERMGUARD_CREDENTIAL_KEY=/etc/orders/permguard/orders.key
 ```
 
-In code, each SDK also builds a credential from files you name, from a socket and a SPIFFE ID when the socket gives more than one SVID, or from a token you got elsewhere.
-A given token is never renewed: it must be an access key's bearer for that one Data Plane, sent to a TLS listener only.
+`SPIFFE_ENDPOINT_SOCKET` alone is no credential: an application on a machine that runs a SPIFFE agent keeps the credential its environment names.
+
+## The credential, in code
+
+The credential is one open abstraction of each SDK, `Credential`, an interface, a trait or an abstract class in the language's idiom, the same shape in the six.
+The client asks it two things: the certificate to show on the connection, if any, and a token for `resource`, bound as the listener asks.
+
+| Built in    | Python                                          | What it is                                                                              |
+| ----------- | ----------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Certificate | `Credential.from_files(cert=…, key=…, chain=…)` | a certificate with its key, `chain` optional; the files are read again when they change |
+| SPIFFE      | `Credential.from_spiffe(socket=…, spiffe_id=…)` | an X.509-SVID from the Workload API; `spiffe_id` when the socket gives more than one    |
+| JWT         | `Credential.from_jwt_file(path)`                | a JWT of an `oidc` source in a file, read again for each token                          |
+| JWT         | `Credential.from_jwt_provider(provider)`        | a function of the application that returns a fresh JWT of an `oidc` source              |
+| Token given | `Credential.from_token(token, key)`             | a token you got elsewhere, with the key it is bound to; never renewed                   |
+| From env    | `Credential.from_env()`                         | the one credential the variables above name                                             |
+
+Each SDK writes them in its own idiom: `Credential.fromFiles(…)` in Java and Node.js, `Credential.FromFiles(…)` in .NET, `permguard.CredentialFromFiles(…)` in Go, `credential::from_files(…)` in Rust.
+A credential of your own, for another kind of Identity Source, implements the same abstraction in a package of yours, and the SDK takes it as it takes a built-in one, with no change to the SDK.
+
+A JWT is presented at the Authority Plane as a client assertion, with a DPoP proof of a key the SDK makes in memory, so its token is bound to that key.
+A given token comes with the key it is bound to: a DPoP token with the private key of its `cnf.jkt`, or a certificate-bound one with its certificate and key.
 
 Files are read again when they change, and an SVID once half its validity has passed: a new certificate gets a new token, shown on a new connection.
 
 ## Key files are checked
 
-A secret key file or a private key is read only as the Permguard CLI reads its own: the reader's file, named, not linked to, that nobody else may read (`chmod 600`), or a file root owns that its group may only read (`chmod 440`), as an orchestrator mounts a secret.
+A private key or a JWT file is read only as the Permguard CLI reads its own: the reader's file, named, not linked to, that nobody else may read (`chmod 600`), or a file root owns that its group may only read (`chmod 440`), as an orchestrator mounts a secret.
 Any other is refused, and the refusal says which `chmod` to run.
 
 On Windows the owner-only rule is the file's access list.
@@ -97,16 +118,17 @@ A certificate or an SVID is always offered on the wire, and the token takes the 
 | Credential          | Listener in TLS                                         | Listener in mutual TLS                                             |
 | ------------------- | ------------------------------------------------------- | ------------------------------------------------------------------ |
 | Certificate or SVID | `cnf.jkt`, `Authorization: DPoP`, a DPoP proof per call | `cnf.x5t#S256`, `Authorization: Bearer`, the same certificate      |
-| Access key          | a bearer token                                          | refused before anything is sent, `tls_client_certificate_required` |
-| Given token         | a bearer token, as given                                | refused, `tls_client_certificate_required`                         |
+| JWT                 | `cnf.jkt`, `Authorization: DPoP`, a DPoP proof per call | refused before anything is sent, `tls_client_certificate_required` |
+| Given DPoP token    | as given, with a DPoP proof by its key                  | refused before anything is sent, `tls_client_certificate_required` |
+| Given bound token   | refused: it needs its certificate on mutual TLS         | as given, beside its certificate                                   |
 
 A DPoP proof carries the nonce its connection's replica gave.
 Refused `use_dpop_nonce`, the call is signed again with the new nonce and sent once more on the same connection, and a second refusal is the answer.
-When the Authority Plane binds every token, as its `regulated` profile does, an access key's token is bound to a key the SDK makes and keeps in memory.
+Every token is bound to a key: the Authority Plane issues none without one, and a Plane refuses a token that carries none.
 
 ## Which Data Plane answered
 
-A client trusts a server by its DNS name, under the system's authorities or the PEM file you give it.
+A client trusts a server by its DNS name, under the system's trusted CAs or the PEM file you give it.
 Where a decision must be proved to come from that Data Plane, ask the SDK to check that the server's certificate names `resource` as its one URI SAN, the Data Plane's credential.
 Any other server is refused in the handshake, class `conflict`, code `identity_mismatch`, before a token is asked or a request sent.
 The Python SDK checks it over `https://` only, since its gRPC library shows no client the peer certificate: over `grpcs://` the option is refused, `usage`.
@@ -140,6 +162,6 @@ Another spelling, another resource profile than `native`, none where a zone foll
 ## Go deeper
 
 - [Data Plane](/data-plane): what it decides with, and where it runs.
-- [Authority Plane](/authority-plane): identifiers, rights and the token's profiles.
+- [Authority Plane](/authority-plane): identities, Identity Sources, permissions and the token's profiles.
 - [Platform Plane](/platform-plane): the document every SDK reads first.
 - [Getting Started](/how-it-works/getting-started): from an empty folder to the first answer.

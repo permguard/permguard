@@ -1,7 +1,7 @@
 ---
 pageClass: pg-page-concepts
 title: Release notes
-description: "The identity and access release: a first setup, what it brings, and every command, flag and setting it removes."
+description: "Identities, Identity Sources and Permissions: what this release brings, and what to prepare before installing it."
 ---
 
 <!-- Copyright (c) 2022 Nitro Agility S.r.l. -->
@@ -9,60 +9,35 @@ description: "The identity and access release: a first setup, what it brings, an
 
 <div class="pgx-doc-hero pgx-doc-hero--overview">
   <div class="pgx-kicker">Release notes</div>
-  <h1>A first setup.</h1>
-  <p>This release changes who a caller is, how it proves it, what a Plane trusts and how Hosts work together. It is installed from scratch.</p>
+  <h1>Identities, Identity Sources and Permissions.</h1>
+  <p>This release rebuilds the Authority Plane's management around three concepts: an Identity Source authenticates, an identity is who, a permission is what. The token keeps its meaning.</p>
 </div>
 
-This release replaces how Permguard names, proves and trusts every caller, so it is one breaking release.
-Nothing of an earlier installation is read, converted or kept as a fallback: install it on empty volumes and an empty database, and its first start is its first setup.
-The [Changelog](https://github.com/permguard/permguard/blob/main/CHANGELOG.md) lists every change in detail.
+Permguard keeps no secret of any identity: every caller proves itself with what its own source issued it, a certificate, a SPIFFE SVID or a JWT of an issuer, and every token is bound to its caller's key.
+The Authority Plane's store is laid out again as if first, so this release is one breaking release: nothing of an earlier Authority Plane is read, converted or kept as a fallback.
+Every route, method, command, operation, refusal code, setting and variable it renames is refused under its earlier name, never aliased; the [Changelog](https://github.com/permguard/permguard/blob/main/CHANGELOG.md) lists each earlier name beside the new one.
 
 ## What it brings
 
-| Area        | In this release                                                                                                                      |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Discovery   | The [Platform Plane](/platform-plane) names the partition's Authority, Audit and Inventory Plane; every Host and client starts there |
-| Identity    | Every caller has an identifier, `permguard://{org}/{partition}/{region}/{kind}/{name}`, proved by a certificate or a SPIFFE SVID     |
-| Rights      | A table by identifier and destination, with built-in roles, changed at runtime with `permguard authority rights`                     |
-| Authorities | The CAs and SPIFFE trust domains that attest identifiers, changed at runtime with `permguard authority attestations`                 |
-| Tokens      | One token per destination, bound to the caller's key by mutual TLS or DPoP, carrying `authorization_details`                         |
-| Tenants     | `administration` and `application`, a tenant on every zone, the resource profile `profile/native` in every selector                  |
-| Hosts       | A space per Plane; Hosts enroll and spaces register their keys; Data Planes join at start inside a grant                             |
-| Audit       | Every Host ships its trails to the partition's [Audit Plane](/audit-plane) and reports to its [Inventory Plane](/inventory-plane)    |
-| Fences      | `permguard tenants fence` suspends or deletes a tenant on its Control Plane and its Data Planes                                      |
-| Restore     | `permguard restore reconcile` replays every security change from the Audit Plane after a restore                                     |
-| Clients     | The CLI and the six SDKs read a credential from files, get their token and renew it themselves                                       |
-
-## What it removes
-
-Every form below is refused with the form that replaces it in the message; none is kept as an alias.
-
-| Removed                                                                        | Use instead                                                                                |
-| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
-| `authority scopes get`, `authority scopes set`                                 | `authority rights get`, `authority rights set`                                             |
-| `authority service-accounts create --scope`                                    | `authority service-accounts create --tenant`, then `authority rights set`                  |
-| `--authority-endpoint`, `auth.client.authority_endpoint`                       | `--platform-endpoint`, `auth.client.platform_endpoint`, with `auth.client.platform_anchor` |
-| `--endpoint`                                                                   | `--control-endpoint`, beside `control-plane.identifier`                                    |
-| `remote add <name> <url>`, `<remote>/<zone>/<ledger>`                          | `remote add <name> <identifier> [--url]`, references with the tenant and `profile/native`  |
-| `host identity pin add`, `list`, `remove`; `--pin-fingerprint`                 | Nothing: Hosts call each other with tokens and prove themselves by their attestations      |
-| `host members invite create`, `list`, `revoke`; `host members join`            | `host members grants`; a Data Plane joins at start                                         |
-| `host audit checkpoints --membership`                                          | `audit trails`, `records`, `export` and `query` at the Audit Plane                         |
-| The membership task `audit.checkpoints`                                        | `audit.ship`, the Host's job toward the Audit Plane                                        |
-| `authority`, `audit`, `inventory` in a Host's configuration                    | `platform` (`url`, `identifier`, `anchor`)                                                 |
-| `rights` and `attestation` under `authorityPlane`                              | `permguard authority rights`, `permguard authority attestations`                           |
-| `client_ca`, `allow`, `crl` on a listener; `client_auth: required`, `optional` | `client_auth: none` or `attestation`                                                       |
-| The chart's `dataPlane.groups[].join` and its invitation Secret                | Grants at the Control Plane                                                                |
-| `operations.audit.checkpoints.max_lag`                                         | `operations.audit.ship.max_lag`                                                            |
-| `objectives.checkpoint_export_lag`                                             | `objectives.audit_ingestion_lag`, `audit_acknowledgement_lag`, `audit_silence`             |
-| The development client certificate `tls/client.pem`                            | The development `administrator` and `developer` identities                                 |
-| Selectors `plane/<plane>/zone/…`                                               | `plane/<plane>/tenant/<tenant>/profile/native/zone/…`                                      |
-| Tokens with `sub` `sa:<name>`, `aud` `permguard` and `permguard_scopes`        | `sub` an identifier, `aud` one Plane, `authorization_details`                              |
-| A volume laid out by Plane kind, `data/` and `planes/`                         | A volume by space, `spaces/<plane_id>/`, started empty                                     |
-| `migrate plan`, `run`, `status`, `rollback`; the server binary's `migrate`     | Nothing: nothing migrates in a first setup; `migrate import` stays                         |
+| Area                    | In this release                                                                                                                                                  |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Identity Sources        | The CAs, SPIFFE trust domains and issuers of JWTs that vouch for callers, `x509`, `spiffe` and `oidc`, each of one tenant with its mapping rules                 |
+| Identities              | Who a caller is: a Permguard ID or a prefix, the Identity Sources it admits, and the permissions attached to it for each destination                             |
+| Permissions             | Permguard's catalogue, read-only, a versioned document of the contract, `contracts/permissions.json`                                                             |
+| No secret               | No identity has a credential Permguard made or keeps; `/token` admits a certificate or an SVID over mutual TLS, or a JWT as a client assertion with a DPoP proof |
+| Workloads               | A tenant's automation is a workload of the tenant, `…/authority-plane/tenants/<tenant>/workload/<name>`, its token carrying its tenant                           |
+| The first administrator | `permguard authority bootstrap --file <bundle>`, offline, a person proved by a certificate; run again, it recovers a lost administrator                          |
+| The credential          | What a Host, a Plane or a client proves itself with: `credential:`, `PERMGUARD_CREDENTIAL_*`, the chart's `credentials:`                                         |
+| The infrastructure      | `platformPlane.infrastructure.sources` names the Identity Sources that prove the partition's Hosts and Planes, and nothing else proves them                      |
+| The contract            | A runtime level every Plane and client needs, and a management level Permguard Admin and the CLI use; another product's Authority Plane plugs in unchanged       |
+| The API                 | Every resource under its tenant, `/authority/v1/tenants/{tenant}/…`, every action a `:verb` method, the same over REST and gRPC                                  |
+| Clients                 | The CLI takes a JWT of an `oidc` source as its credential; the six SDKs share one open `Credential`                                                              |
 
 ## Before you install
 
-- Issue a certificate for every Host and every Plane from your CA, with the identifier as its URI SAN, or give each workload a SPIFFE SVID: see [Authority Plane](/authority-plane).
-- Run the Platform Plane first, then the Authority, Audit and Inventory Planes, then the Hosts of the Control and Data Planes: see [Platform Plane](/platform-plane).
-- Give the first administrator its rights offline with `permguard authority rights bootstrap`, then everything else at runtime: see [Authority](/command-line/authority).
-- Move scripts that fetched a token by hand to a credential the CLI or an SDK reads itself: see [SDKs](/data-plane/sdks).
+- Recreate the Authority Plane's store empty: a database, a volume or a bucket that holds an earlier Authority Plane's state is refused at start, and the refusal says to recreate it.
+- Name the infrastructure's Identity Sources in the Platform Plane's configuration, `platformPlane.infrastructure.sources`, and give every Host and Plane a credential of one of their kinds: see [Platform Plane](/platform-plane#infrastructure-sources).
+- Write each Host's and each Plane's own credential under `credential:`, its files under `/etc/permguard/credentials/`, or the `PERMGUARD_CREDENTIAL_*` variables; with the Helm chart, under `credentials:` in its values, which it mounts at `/etc/permguard-credentials/<space>/`; an earlier name is refused at start, naming it.
+- Give the Authority Plane its first administrator offline, with the bootstrap bundle, before it issues any token: see [Authority commands](/command-line/authority); the Helm chart renders the bundle of its release.
+- Give every workload that held a secret a certificate, an SVID or a JWT of an `oidc` source, and create its identity: see [Authority Plane](/authority-plane).
+- Move application code to the SDKs' `Credential`, read from the `PERMGUARD_CREDENTIAL_*` variables: see [SDKs](/data-plane/sdks).

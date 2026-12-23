@@ -8,7 +8,7 @@
 ::: code-group
 
 ```python [app.py]
-from permguard import Action, Client, Credentials, Entity, EvaluateRequest
+from permguard import Action, Client, Credential, Entity, EvaluateRequest
 
 request = EvaluateRequest(
     tenant="application",
@@ -22,7 +22,7 @@ try:
     with Client(
         "grpcs://dp-01.billing.acme.internal:7443",
         resource="permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
-        credentials=Credentials.from_env(),
+        credential=Credential.from_env(),
     ) as pdp:
         permitted = pdp.evaluate(request).decision
 except Exception:
@@ -33,10 +33,10 @@ except Exception:
 import permguard "github.com/permguard/sdk-go"
 
 permitted := false // no answer is a no: fail closed
-if credentials, err := permguard.CredentialsFromEnv(); err == nil {
+if credential, err := permguard.CredentialFromEnv(); err == nil {
 	pdp, err := permguard.NewClient("grpcs://dp-01.billing.acme.internal:7443",
 		permguard.WithResource("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"),
-		permguard.WithCredentials(credentials))
+		permguard.WithCredential(credential))
 	if err == nil {
 		defer pdp.Close()
 		answer, err := pdp.Evaluate(ctx, &permguard.EvaluateRequest{
@@ -54,7 +54,7 @@ if credentials, err := permguard.CredentialsFromEnv(); err == nil {
 
 ```java [App.java]
 import com.permguard.Client;
-import com.permguard.Credentials;
+import com.permguard.Credential;
 import com.permguard.Pdp;
 
 var request = Pdp.EvaluateRequest.builder("quickstart", "policies")
@@ -67,7 +67,7 @@ boolean permitted;
 try {
     var options = Client.Options.builder()
             .resource("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01")
-            .credentials(Credentials.fromEnv())
+            .credential(Credential.fromEnv())
             .build();
     try (var pdp = new Client("grpcs://dp-01.billing.acme.internal:7443", options)) {
         permitted = pdp.evaluate(request).decision();
@@ -87,7 +87,7 @@ try
     await using var pdp = new Client("grpcs://dp-01.billing.acme.internal:7443", new ClientOptions
     {
         Resource = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
-        Credentials = Credentials.FromEnv(),
+        Credential = Credential.FromEnv(),
     });
     var answer = await pdp.EvaluateAsync(new EvaluateRequest("quickstart", "policies")
     {
@@ -105,14 +105,14 @@ catch (Exception)
 ```
 
 ```ts [app.ts]
-import { Client, Credentials } from "@permguard/permguard";
+import { Client, Credential } from "@permguard/permguard";
 
 let pdp: Client | undefined;
 let permitted: boolean;
 try {
   pdp = new Client("grpcs://dp-01.billing.acme.internal:7443", {
     resource: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
-    credentials: Credentials.fromEnv(),
+    credential: await Credential.fromEnv(),
   });
   const answer = await pdp.evaluate({
     tenant: "application",
@@ -131,7 +131,7 @@ try {
 ```
 
 ```rust [main.rs]
-use permguard::{Action, Client, ClientOptions, Credentials, Entity, EvaluateRequest};
+use permguard::{Action, Client, ClientOptions, Entity, EvaluateRequest, credential};
 
 let mut request = EvaluateRequest::new("quickstart", "policies");
 request.tenant = Some("application".to_owned());
@@ -140,12 +140,12 @@ request.action = Some(Action::new("read"));
 request.resource = Some(Entity::new("Document", "budget"));
 
 // no answer is a no: fail closed
-let pdp = Credentials::from_env().and_then(|credentials| {
+let pdp = credential::from_env().and_then(|credential| {
     Client::with_options(
         "grpcs://dp-01.billing.acme.internal:7443",
         ClientOptions::default()
             .with_resource("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01")
-            .with_credentials(credentials),
+            .with_credential(credential),
     )
 });
 let permitted = match pdp {

@@ -143,7 +143,7 @@ permguard --platform-endpoint https://platform.acme.com:11443 \
 platform:
   url: "https://platform.acme.com:11443"
   identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
-  # the certificate of the authority that attests the Platform Plane and the Authority Plane
+  # the CA certificate the Platform Plane's and the Authority Plane's credentials chain to
   anchor: /etc/permguard/credentials/chain.pem
 ```
 
@@ -162,6 +162,7 @@ platform:
   "platform": "permguard://acme.com/global/eu-west-1/platform-plane",
   "org": "acme.com",
   "partition": "global",
+  "infrastructure": { "sources": [{ "name": "acme-ca", "kind": "x509" }, { "name": "acme-spire", "kind": "spiffe" }] },
   "authority": { "identifier": "permguard://acme.com/global/eu-west-1/authority-plane", "url": "https://ap.acme.com:8443", "issuer": "https://ap.acme.com:8443" },
   "audit": { "identifier": "permguard://acme.com/global/eu-west-1/audit-plane", "peer": "https://audit.acme.internal:5445", "url": "https://audit.acme.com:9443", "history": [] },
   "inventory": { "identifier": "permguard://acme.com/global/eu-west-1/inventory-plane", "peer": "https://inventory.acme.internal:5445", "url": "https://inventory.acme.com:10443", "history": [] },
@@ -169,21 +170,22 @@ platform:
 }
 ```
 
-| Field      | What it says                                                                                      |
-| ---------- | ------------------------------------------------------------------------------------------------- |
-| `platform` | its own identifier, read from its credential: it gives the org and the partition, never a setting |
-| `issuer`   | the issuer every token of the Authority Plane carries: a Plane accepts no other                   |
-| `peer`     | where Hosts ship to the Audit Plane and report to the Inventory Plane: their Peer API             |
-| `url`      | where readers read: their public listener                                                         |
-| `history`  | the Audit or Inventory Planes that came before, newest first, each with its identifier and `url`  |
-| `digest`   | the SHA-256 of the document without it, so a Host tells a change from a refresh                   |
+| Field                    | What it says                                                                                      |
+| ------------------------ | ------------------------------------------------------------------------------------------------- |
+| `platform`               | its own identifier, read from its credential: it gives the org and the partition, never a setting |
+| `infrastructure.sources` | the Identity Sources that prove the partition's Hosts and Planes, by name and kind only           |
+| `issuer`                 | the issuer every token of the Authority Plane carries: a Plane accepts no other                   |
+| `peer`                   | where Hosts ship to the Audit Plane and report to the Inventory Plane: their Peer API             |
+| `url`                    | where readers read: their public listener                                                         |
+| `history`                | the Audit or Inventory Planes that came before, newest first, each with its identifier and `url`  |
+| `digest`                 | the SHA-256 of the document without it, so a Host tells a change from a refresh                   |
 
 </div>
     <p class="pgx-anatomy__note">It is a projection of named fields, never the file: no key, credential, database string, secret reference or Operations API address is ever in it.</p>
   </section>
 
   <section class="pgx-section pgx-section--tint" id="configure">
-    <div class="pgx-section-head"><div><div class="pgx-kicker">Configure</div><h2>The only place that names them.</h2></div><p>The Platform Plane's own configuration names the three shared Planes, each by identifier and address, all of its own org and partition. Anything else is refused at start.</p></div>
+    <div class="pgx-section-head"><div><div class="pgx-kicker">Configure</div><h2>The only place that names them.</h2></div><p>The Platform Plane's own configuration names the three shared Planes, each by identifier and address, all of its own org and partition, and the Identity Sources of the infrastructure. Anything else is refused at start.</p></div>
     <div class="vp-doc pgx-anatomy">
 
 ```yaml
@@ -194,6 +196,12 @@ platformPlane:
     chain: /etc/permguard/credentials/chain.pem
   public:
     http: { addr: 0.0.0.0:11443, public_url: "https://platform.acme.com:11443" }
+  # the Identity Sources that prove the partition's Hosts and Planes
+  infrastructure:
+    sources:
+      - { name: acme-ca, kind: x509 }
+      - { name: acme-spire, kind: spiffe }
+  # the partition's Authority Plane, Permguard's or another product's, named the same way
   authority:
     identifier: "permguard://acme.com/global/eu-west-1/authority-plane"
     url: "https://ap.acme.com:8443"
@@ -213,7 +221,25 @@ platformPlane:
     <p class="pgx-anatomy__note">A change is a deployment: the process restarts with the new file. It starts alone, before anything else; on a Host that also runs the Authority, Audit or Inventory Plane it serves first, and the others read it there. In development the all-in-one runs it first of its Planes, at <code>https://localhost:11443</code>, as <code>permguard://localhost/global/local/platform-plane</code>.</p>
   </section>
 
-  <section class="pgx-section" id="hosts">
+  <section class="pgx-section" id="infrastructure-sources">
+    <div class="pgx-section-head"><div><div class="pgx-kicker">The infrastructure's sources</div><h2>What proves a Host, named once.</h2></div><p>Registration, membership, shipping to the Audit Plane, reports to the Inventory Plane and ledger sync are proved by a workload credential, never a secret, from the sources the platform names.</p></div>
+    <div class="vp-doc pgx-anatomy">
+
+| Kind     | What it is                                                                      | What Permguard holds of it                                   |
+| -------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `x509`   | a private CA, or an organisation's own PKI, its chain through any intermediates | its CA certificates and its CRLs, given or read from a `url` |
+| `spiffe` | a SPIFFE trust domain                                                           | its bundle, from its endpoint or a fixed root                |
+
+</div>
+    <div class="pgx-principles">
+      <article><span>Required</span><h3>At least one.</h3><p>Each by its name at the Authority Plane, an Identity Source of <code>administration</code>, and its kind, <code>x509</code> or <code>spiffe</code>. Absent, the Platform Plane refuses to start; under <code>autogenerate</code> it is the development CA's, <code>{ name: local, kind: x509 }</code>.</p></article>
+      <article><span>Admitted</span><h3>Only these prove the infrastructure.</h3><p>Every identity that covers a Host or a Plane admits only these sources, and the Authority Plane refuses one that admits another, <code>infrastructure_mismatch</code>. At <code>/token</code> a Host proved any other way gets no token.</p></article>
+      <article><span>Checked</span><h3>A Host refuses the wrong kind.</h3><p>A Host whose credential, its own or a space's, is of a kind none of them has, a certificate where every one is <code>spiffe</code> or an SVID where every one is <code>x509</code>, refuses to start, naming the setting.</p></article>
+    </div>
+    <p class="pgx-anatomy__note">The document carries their names and kinds only: the CA certificates, the bundles and the mapping rules are the Identity Sources', at the <a :href="withBase('/authority-plane#identity-sources')">Authority Plane</a>. The Platform Plane, the Authority Plane and the Hosts that run them are the trust root: they prove themselves by a certificate under the platform anchor, never an SVID, whatever the sources; when its CA is not among them, their exact identities admit the built-in source <code>anchor</code>. To move from one source to another, add the new one first, to this configuration and to the identities, renew every Host's credential, and only then remove the old one. An application, the command line and Permguard Admin prove themselves with any source their identity admits, a JWT of an <code>oidc</code> source among them.</p>
+  </section>
+
+  <section class="pgx-section pgx-section--tint" id="hosts">
     <div class="pgx-section-head"><div><div class="pgx-kicker">On every Host</div><h2>Read once, kept, refreshed.</h2></div><p>A Host reads it for every space it runs, and keeps the last valid document as its platform record.</p></div>
     <div class="pgx-analogy" role="table" aria-label="How a Host uses the Platform Plane's document">
       <div class="pgx-analogy__head" role="row"><span role="columnheader">When</span><span role="columnheader">What the Host does</span><span role="columnheader">If it fails</span></div>
@@ -225,14 +251,14 @@ platformPlane:
     <p class="pgx-anatomy__note">A document that names another Authority Plane is another installation, and is never followed. A Host on a volume keeps its record in <code>host/platform.cbor</code>; a shared Host on PostgreSQL and S3 keeps it in its shared state.</p>
   </section>
 
-  <section class="pgx-section pgx-section--tint" id="changing">
+  <section class="pgx-section" id="changing">
     <div class="pgx-section-head"><div><div class="pgx-kicker">Changing a shared Plane</div><h2>One procedure, for the whole partition.</h2></div><p>The Audit or Inventory Plane changes, for a recovery or a move, by one deployment of the Platform Plane's configuration. Nothing is done on any Host. The Authority Plane is never changed.</p></div>
     <div class="vp-doc pgx-anatomy">
 
 | Step | Who                 | What happens                                                                                                                                                   |
 | ---: | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 |    1 | The operator        | Deploys the new Audit Plane with an identifier of its own, a name under its kind, such as `…/audit-plane/2027`                                                 |
-|    2 | The operator        | Gives the rights toward it that the old one has, `audit-member` and `host-member`: they issue nothing yet                                                      |
+|    2 | The operator        | Attaches the permissions toward it that the old one's identities hold, `audit-member` and `host-member`: they issue nothing yet                                |
 |    3 | The operator        | Deploys the Platform Plane's configuration naming the new one, the old one moved to the head of `audit.history`                                                |
 |    4 | The Authority Plane | Records the succession: no write token toward the old one from then, none toward the new one before a cutover barrier, a token's life and its clock tolerances |
 |    5 | Every Host          | Follows at its next refresh: hands each trail over from the last checkpoint the old one acknowledged, and ships from there                                     |
@@ -241,7 +267,7 @@ platformPlane:
     <p class="pgx-anatomy__note">So at most one Audit Plane accepts writes at any time, and nothing is lost: what the old one had not acknowledged is spooled on the Host and shipped to the new one. The old one stays, read only, for as long as its trails are kept, and the document's <code>history</code> tells readers where it is. The Inventory Plane changes the same way, with no handover: each Host sends its next report whole to the new one.</p>
   </section>
 
-  <section class="pgx-section">
+  <section class="pgx-section pgx-section--tint">
     <div class="pgx-section-head"><div><div class="pgx-kicker">Why it matters</div><h2>One entry point, nothing to copy.</h2></div><p>What each role gets from one document every Host reads.</p></div>
     <div class="pgx-principles">
       <article><span>Developers</span><h3>One address to know.</h3><p>The CLI and the SDKs need the Platform Plane's address, and find the Authority Plane and its issuer there.</p></article>
@@ -250,7 +276,7 @@ platformPlane:
     </div>
   </section>
 
-  <section class="pgx-section pgx-section--tint" id="faq">
+  <section class="pgx-section" id="faq">
     <div class="pgx-section-head"><div><div class="pgx-kicker">Questions</div><h2>What people ask first.</h2></div><p>Straight answers.</p></div>
     <div class="pgx-faq">
       <details><summary>Is it an orchestrator?</summary><p>No. It registers, starts and deletes no Plane, holds no tenant and decides nothing. It publishes what its configuration says.</p></details>
@@ -261,10 +287,10 @@ platformPlane:
     </div>
   </section>
 
-  <section class="pgx-section">
+  <section class="pgx-section pgx-section--tint">
     <div class="pgx-section-head"><div><div class="pgx-kicker">Go deeper</div><h2>The Planes it names.</h2></div><p>Each one in plain words.</p></div>
     <div class="pgx-cards pgx-cards--2">
-      <a class="pgx-card pgx-card--accent" :href="withBase('/authority-plane')"><span>Plane</span><h3>Authority Plane</h3><p>Credentials, rights and tokens.</p><b aria-hidden="true">→</b></a>
+      <a class="pgx-card pgx-card--accent" :href="withBase('/authority-plane')"><span>Plane</span><h3>Authority Plane</h3><p>Identities, Identity Sources, permissions and tokens.</p><b aria-hidden="true">→</b></a>
       <a class="pgx-card" :href="withBase('/audit-plane')"><span>Plane</span><h3>Audit Plane</h3><p>Where every Host ships its trails.</p><b aria-hidden="true">→</b></a>
       <a class="pgx-card" :href="withBase('/inventory-plane')"><span>Plane</span><h3>Inventory Plane</h3><p>What every Host reports it runs.</p><b aria-hidden="true">→</b></a>
       <a class="pgx-card" :href="withBase('/how-it-works/architecture')"><span>Concept</span><h3>Server, Host &amp; Planes</h3><p>Where every Plane runs.</p><b aria-hidden="true">→</b></a>

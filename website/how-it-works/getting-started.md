@@ -75,18 +75,20 @@ permguard authority whoami
 ```
 
 `inspect` lists the Platform, Control and Data Planes, each ready and proving its identifier.
-`whoami` shows the administrator, of the tenant `administration`, with the rights the first start gave it: `authority-admin@plane/authority`, toward the Authority Plane only.
-Give it the [rights](./glossary#rights) this quickstart needs, on the Control and Data Plane:
+`whoami` shows the administrator, an identity of the tenant `administration` proved by the volume's CA, the Identity Source `local`, with the permission the first start gave it: `authority-admin@plane/authority`, toward the Authority Plane only.
+Attach the [permissions](./glossary#permission) this quickstart needs, on the Control and Data Plane:
 
 ```sh
-ADMIN="$L/authority-plane/tenants/administration/identity/administrator"
+permguard authority identities permissions attach administrator --tenant administration \
+  --resource "$L/control-plane/local" \
+  --permission "zone-manager@plane/control/*" \
+  --permission "ledger-manager@plane/control/tenant/application/profile/native/*" \
+  --permission "ledger-pusher@plane/control/tenant/application/profile/native/*" \
+  --permission "evidence-reader@plane/control/tenant/application/profile/native/*"
 
-permguard authority rights set "$ADMIN" --resource "$L/control-plane/local" \
-  --scope "zone-manager@plane/control/*" \
-  --scope "ledger-manager,ledger-pusher,evidence-reader@plane/control/tenant/application/profile/native/*"
-
-permguard authority rights set "$ADMIN" --resource "$L/data-plane/local" \
-  --scope "evaluator@plane/data/tenant/application/profile/native/*"
+permguard authority identities permissions attach administrator --tenant administration \
+  --resource "$L/data-plane/local" \
+  --permission "evaluator@plane/data/tenant/application/profile/native/*"
 ```
 
 ## 3. Create a workspace

@@ -30,7 +30,7 @@ Every command takes a zone or a ledger by its name or by its id, and an id never
 | paging       | `zones list` pages by `--page-size <N>` (1 to 1000) and `--page-token`; `ledgers list` by `--page <N>` and `--size <N>`     |
 | archives     | an export is written to a new file, readable by its owner only                                                              |
 
-A zone is named by its id in every selector that reaches it, `plane/control/tenant/<tenant>/profile/native/zone/<zone id>/*`: a name given to `--zone` is resolved to its id before any right is checked.
+A zone is named by its id in every selector that reaches it, `plane/control/tenant/<tenant>/profile/native/zone/<zone id>/*`: a name given to `--zone` is resolved to its id before any permission is checked.
 A principal of the tenant `application` sees and changes only its own tenant's zones, and one naming another tenant is refused `tenant_forbidden`.
 
 ## zones
@@ -109,7 +109,7 @@ permguard ledgers import [OPTIONS] --as <ZONE/NAME> --mode <MODE> --bundle <FILE
 | `ledgers export`  | exports a ledger: the signed archive the plane's Host answers                                             | `catalog.read`                  |
 | `ledgers import`  | imports a one-ledger archive another Host exported, as `<zone>/<name>`: the zone exists, the name is free | `zones.write` and `policy.push` |
 
-Each operation is asked on the zone, `plane/control/tenant/<tenant>/profile/native/zone/<zone id>/*`: the roles `ledger-reader`, `ledger-pusher` and `ledger-manager` give them inside a tenant (see [Authority](./authority#roles)).
+Each operation is asked on the zone, `plane/control/tenant/<tenant>/profile/native/zone/<zone id>/*`: the permissions `ledger-reader`, `ledger-pusher` and `ledger-manager` give them inside a tenant (see [Authority](./authority#permissions)).
 
 ```sh
 permguard ledgers create --zone delivery release-pipeline

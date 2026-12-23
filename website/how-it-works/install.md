@@ -233,7 +233,7 @@ Each holds one binary that takes its configuration file as its argument, the sam
 | --------------------------------------- | --------------------------- | ------------------------------------------------ |
 | `permguard_all_in_one_<OS>_<arch>`      | `permguard-all-in-one`      | every Plane, in one process                      |
 | `permguard_platform_plane_<OS>_<arch>`  | `permguard-platform-plane`  | the Platform Plane, where every Host starts      |
-| `permguard_authority_plane_<OS>_<arch>` | `permguard-authority-plane` | the Authority Plane: rights and tokens           |
+| `permguard_authority_plane_<OS>_<arch>` | `permguard-authority-plane` | the Authority Plane: identities and tokens       |
 | `permguard_audit_plane_<OS>_<arch>`     | `permguard-audit-plane`     | the Audit Plane: every Host's audit trails       |
 | `permguard_inventory_plane_<OS>_<arch>` | `permguard-inventory-plane` | the Inventory Plane: what every Host runs        |
 | `permguard_control_plane_<OS>_<arch>`   | `permguard-control-plane`   | a Control Plane: policies, decision logs, events |

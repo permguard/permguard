@@ -31,7 +31,7 @@ runtime:
 platform:
   url: "https://platform.acme.com:11443"
   identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
-  # The certificate of the authority that attests the Platform Plane and the Authority Plane.
+  # The CA certificate the Platform Plane's and the Authority Plane's credentials chain to.
   anchor: /etc/permguard/credentials/chain.pem
   # Read again every `refresh`, 5 minutes unless stated: a new address applies at once, a new
   # Audit or Inventory Plane only as the succession its `history` declares.
@@ -92,7 +92,7 @@ peer:
 #   backend: postgresql-s3
 
 # The Host of this process enrolls here in process, at start and every `audit.ship_interval`,
-# with its own token: give its rights at the Authority Plane, `…/host/` toward
+# with its own token: attach its permissions at the Authority Plane, `…/host/` toward
 # `…/inventory-plane` as `host-member@plane/inventory/*`. Every `revocation.refresh` the Inventory
 # Plane reads the Hosts the Authority Plane revoked with its own token: give `…/inventory-plane`
 # `key-reporter@plane/authority` toward `…/authority-plane`, or past `revocation.max_staleness` it

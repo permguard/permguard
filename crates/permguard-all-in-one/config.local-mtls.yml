@@ -1,9 +1,9 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 
-# The all-in-one runtime with mutual TLS. Each plane keeps its role port; HTTP and gRPC share one
+# The all-in-one runtime with mutual TLS. Each plane keeps its own port; HTTP and gRPC share one
 # listener and one client-authentication policy on that port. At its first start the Authority
-# Plane registers the local CA provisioning made as the authority `local`, which attests the
+# Plane registers the local CA provisioning made as the Identity Source `local`, which proves the
 # development administrator and developer, tls/administrator.pem and tls/developer.pem: either
 # certificate gets a token at /token and proves its key on these listeners.
 development_mode: true

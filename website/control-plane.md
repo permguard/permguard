@@ -158,7 +158,7 @@ permguard ledgers create --zone delivery release-pipeline
 ```
 
 </div>
-      <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>How they are named</b><span>A reference names a ledger by the Control Plane that holds it; a selector names what a right reaches, a zone by its id.</span></div>
+      <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>How they are named</b><span>A reference names a ledger by the Control Plane that holds it; a selector names what a permission reaches, a zone by its id.</span></div>
 
 ```text
 permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline
@@ -215,7 +215,7 @@ permguard host members list --space permguard://acme.com/global/eu-west-1/contro
 ```
 
 </div>
-      <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>A task file</b><span><code>mirror.json</code>: the Data Planes pull the zone's ledgers from the Control Plane. <code>ship.json</code> is the same with <code>decisions.ship</code>, the roles the other way round, on <code>plane/data/…</code>.</span></div>
+      <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>A task file</b><span><code>mirror.json</code>: the Data Planes pull the zone's ledgers from the Control Plane. <code>ship.json</code> is the same with <code>decisions.ship</code>, the sides the other way round, on <code>plane/data/…</code>.</span></div>
 
 ```json
 [
@@ -243,7 +243,7 @@ permguard host members list --space permguard://acme.com/global/eu-west-1/contro
 </div>
     </div>
     <div class="pgx-principles">
-      <article><span>Rights first</span><h3>Who may join is the Authority Plane's.</h3><p>Each Data Plane's own rights entry gives it <code>data-plane-member</code> toward one Control Plane: a Data Plane of <code>payments</code> gets no token to join <code>billing</code>, whatever a grant says.</p></article>
+      <article><span>Identity first</span><h3>Who may join is the Authority Plane's.</h3><p>Each Data Plane's own identity holds <code>data-plane-member</code> toward one Control Plane: a Data Plane of <code>payments</code> gets no token to join <code>billing</code>, whatever a grant says.</p></article>
       <article><span>Tasks</span><h3>Every task is an operation.</h3><p><code>policy.mirror</code>, <code>decisions.ship</code>, <code>events.ship</code>, <code>events.import</code>, <code>zone.secrets</code>: a task's session opens only when the member's token holds that operation on its selector.</p></article>
       <article><span>Narrowed</span><h3>Every layer at once.</h3><p>What a member may do is its token's scopes, its grant, its membership and its task, all at once. Revoking or narrowing a grant reaches everything under it at the next check.</p></article>
     </div>
@@ -251,20 +251,20 @@ permguard host members list --space permguard://acme.com/global/eu-west-1/contro
   </section>
 
   <section class="pgx-section pgx-section--tint" id="moving">
-    <div class="pgx-section-head"><div><div class="pgx-kicker">Moving a Data Plane</div><h2>Another cluster, the same identifier.</h2></div><p>No identifier names a cluster, so a Data Plane keeps its own when it moves. What moves is its right toward a Control Plane, its memberships and its mirrors, in this order.</p></div>
+    <div class="pgx-section-head"><div><div class="pgx-kicker">Moving a Data Plane</div><h2>Another cluster, the same identifier.</h2></div><p>No identifier names a cluster, so a Data Plane keeps its own when it moves. What moves is its permissions toward a Control Plane, its memberships and its mirrors, in this order.</p></div>
     <div class="vp-doc pgx-anatomy">
 
-| Step | Who                   | What                                                                                                                       |
-| ---: | --------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-|    1 | An operator           | Stops sending it decisions, waits until its Host has shipped everything to the old Control Plane, and stops it             |
-|    2 | An administrator      | `authority rights delete <data plane> --resource <old Control Plane>`: its tokens there are revoked, and the move recorded |
-|    3 | The old cluster       | `host members revoke plan` and `run`, `--space <old Control Plane>`, for each membership naming the Data Plane itself      |
-|    4 | An administrator      | `authority rights set <data plane> --resource <new Control Plane> --barrier stopped` or `--barrier expired`                |
-|    5 | An operator           | Changes `control.url` and `control.identifier` of its space and starts it: it drops everything of the old cluster          |
-|    6 | The Data Plane's Host | Joins the new Control Plane at start, inside a grant there                                                                 |
+| Step | Who                   | What                                                                                                                                                                  |
+| ---: | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+|    1 | An operator           | Stops sending it decisions, waits until its Host has shipped everything to the old Control Plane, and stops it                                                        |
+|    2 | An administrator      | `authority identities permissions detach <data plane> --tenant administration --resource <old Control Plane>`: its tokens there are revoked, and the move recorded    |
+|    3 | The old cluster       | `host members revoke plan` and `run`, `--space <old Control Plane>`, for each membership naming the Data Plane itself                                                 |
+|    4 | An administrator      | `authority identities permissions attach <data plane> --tenant administration --resource <new Control Plane> --permission … --barrier stopped` or `--barrier expired` |
+|    5 | An operator           | Changes `control.url` and `control.identifier` of its space and starts it: it drops everything of the old cluster                                                     |
+|    6 | The Data Plane's Host | Joins the new Control Plane at start, inside a grant there                                                                                                            |
 
 </div>
-    <p class="pgx-anatomy__note">The barrier comes before the new right, so the old and the new cluster are never served at once: <code>stopped</code>, every replica stopped, stated by the operator and recorded; or <code>expired</code>, once enough time has passed that no replica can still serve the old one. Without a barrier that holds the change is refused <code>barrier_unmet</code>. The Inventory Plane may show the Data Plane as <code>cluster_split</code> until it reports the new Control Plane only.</p>
+    <p class="pgx-anatomy__note">The barrier comes before the new permissions, so the old and the new cluster are never served at once: <code>stopped</code>, every replica stopped, stated by the operator and recorded; or <code>expired</code>, once enough time has passed that no replica can still serve the old one. Without a barrier that holds the change is refused <code>barrier_unmet</code>. The Inventory Plane may show the Data Plane as <code>cluster_split</code> until it reports the new Control Plane only.</p>
   </section>
 
   <section class="pgx-section">
@@ -293,7 +293,7 @@ permguard host members list --space permguard://acme.com/global/eu-west-1/contro
       <details><summary>Does the Control Plane decide anything?</summary><p>No. It publishes policy and keeps the decision logs and events that come back. Decisions are made by the <a :href="withBase('/data-plane')">Data Plane</a>, with the version the Control Plane signed.</p></details>
       <details><summary>What happens if it is down?</summary><p>New versions wait until it is back. Every Data Plane keeps deciding with the version it already mirrored and verified.</p></details>
       <details><summary>Can a published version be changed?</summary><p>No. A change is always a new version; the old one stays as it was, so the history cannot be rewritten.</p></details>
-      <details><summary>Which Data Planes may follow it?</summary><p>Those of its own org and partition, from any region, that its grants admit and whose rights give them a token toward it. A Data Plane follows one Control Plane only.</p></details>
+      <details><summary>Which Data Planes may follow it?</summary><p>Those of its own org and partition, from any region, that its grants admit and whose identities give them a token toward it. A Data Plane follows one Control Plane only.</p></details>
       <details><summary>Can a tenant see another tenant's zones?</summary><p>No. A principal of the tenant <code>application</code> lists and reaches its own zones only, at the Control Plane and at every Data Plane.</p></details>
       <details><summary>Which policy languages does it hold?</summary><p>Cedar and Rego, side by side in the same ledger. See <a :href="withBase('/how-it-works/policy-languages')">Policy as Code</a>.</p></details>
       <details><summary>Where does it run?</summary><p>On port <code>6443</code>, for HTTP and gRPC alike: in the all-in-one image beside the other planes, or on its own. See <a :href="withBase('/how-it-works/container-images')">Containers</a>.</p></details>

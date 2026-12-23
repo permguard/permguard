@@ -3,11 +3,12 @@
 
 # The Authority Plane (`req1-iam-community.md` Authority Plane): one per partition, the one its
 # Platform Plane names, `permguard://{org}/{partition}/{region}/authority-plane`. It turns a
-# certificate or an SVID into a token for one destination, signed with its own keys,
-# and is the only one that signs tokens. Recommended in production: alone on its Host, two replicas
-# over one PostgreSQL database. What it trusts and who may do what is its runtime state, changed
-# through its API (`permguard authority attestations`, `permguard authority rights`), never this
-# file: a `rights` or an authority in a configuration is refused at start.
+# certificate, an SVID or a JWT of an issuer into a token for one destination, signed with its own
+# keys, and is the only one that signs tokens. Recommended in production: alone on its Host, two
+# replicas over one PostgreSQL database. What it trusts and who may do what is its runtime state,
+# changed through its API (`permguard authority identity-sources`, `permguard authority
+# identities`), never this file: an Identity Source, an identity or a permission in a configuration
+# is an unknown key, refused at start.
 development_mode: false
 autogenerate: false
 
@@ -32,7 +33,7 @@ runtime:
 platform:
   url: "https://platform.acme.com:11443"
   identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
-  # The certificate of the authority that attests the Platform Plane and the Authority Plane.
+  # The CA certificate the Platform Plane's and the Authority Plane's credentials chain to.
   anchor: /etc/permguard/credentials/chain.pem
   # Read again every `refresh`, 5 minutes unless stated.
   # refresh: "5m"
@@ -89,7 +90,7 @@ authorityPlane:
   # egress:
   #   allow: [10.20.0.0/16]
   # Its listener asks for a client certificate without requiring one, verified against the
-  # authorities it registered, so `client_auth: credential` is refused on it. `public_url` is the issuer its tokens name, the
+  # Identity Sources it holds, so `client_auth: credential` is refused on it. `public_url` is the issuer its tokens name, the
   # `url` the Platform Plane publishes for it.
   public:
     http:
