@@ -18,7 +18,7 @@ use permguard_client::tls::Credential;
 use super::host::{Reserved, idempotency_key, render_json, rooted_file, volume_of};
 use crate::args::{
     AuthorityAction, AuthorityPlansAction, Globals, IdentitiesAction, IdentityPermissionsAction,
-    IdentitySourcesAction, PermissionsAction, PlanArgs, RightsAction, TokenAction, TokensAction,
+    IdentitySourcesAction, PermissionsAction, PlanArgs, TokenAction, TokensAction,
 };
 use crate::failure::{EXIT_READY, Failure};
 use crate::trace::Trace;
@@ -49,7 +49,7 @@ fn authority(
 }
 
 /// The Authority Plane's management the Platform Plane names, over `tls`, its server proved as the
-/// Platform Plane's anchor says.
+/// Platform Plane's anchor says, once its discovery declares that it serves it.
 fn authority_over(
     globals: &Globals,
     store: &crate::settings::Store,
@@ -62,12 +62,74 @@ fn authority_over(
         expect_identifier: anchored.expect_identifier,
         ..tls
     };
+    managed_there(globals, record.authority(), &tls, trace)?;
     permguard_client::authority::management(
         &record.authority().url,
         &tls,
         crate::narrator::for_run(globals.verbose),
     )
     .map_err(Failure::usage)
+}
+
+/// Whether the Authority Plane serves the management level, read from its discovery before a
+/// management command sends anything else, its token included (`req1-iam-community.md` The
+/// contract of an Authority Plane, D18, SEC-056): a document of a contract this build does not
+/// read is refused naming both versions; one that declares no management is answered
+/// `management_external`, naming where its identities, Identity Sources and permissions are
+/// managed, and nothing is sent there.
+fn managed_there(
+    globals: &Globals,
+    authority: &permguard_core::platform::AuthorityPlane,
+    tls: &permguard_client::tls::TlsOptions,
+    trace: &Trace,
+) -> Result<(), Failure> {
+    use permguard_authority_contract::discovery::{Discovery, MANAGEMENT};
+
+    // Discovery is public: read without the credential's token.
+    let bare = permguard_client::tls::TlsOptions {
+        token: None,
+        authorizer: None,
+        ..tls.clone()
+    };
+    let document = permguard_client::documents::client(
+        &authority.url,
+        permguard_client::documents::Plane::Authority,
+        &bare,
+        crate::narrator::for_run(globals.verbose),
+    )
+    .map_err(Failure::usage)?
+    .configuration()
+    .map_err(failed)?;
+    let discovery: Discovery = serde_json::from_value(document).map_err(|error| {
+        Failure::usage(format!(
+            "the Authority Plane {} answers a discovery document this build does not read: \
+             {error}",
+            authority.identifier
+        ))
+    })?;
+    discovery.contract.check().map_err(|error| {
+        Failure::usage(format!(
+            "the Authority Plane {}: {error}",
+            authority.identifier
+        ))
+    })?;
+    if discovery.contract.serves(MANAGEMENT) {
+        trace.say(format!(
+            "the Authority Plane {} serves the management level, contract {}",
+            authority.identifier, discovery.contract.version
+        ));
+        return Ok(());
+    }
+    Err(Failure::usage(format!(
+        "managed elsewhere: the Authority Plane {} serves no management, and its identities, \
+         Identity Sources and permissions are managed at {}; nothing was sent to it",
+        authority.identifier,
+        discovery.contract.managed_at.as_deref().unwrap_or_default()
+    ))
+    .named(
+        "validation",
+        permguard_core::codes::client::MANAGEMENT_EXTERNAL,
+    ))
 }
 
 /// Without a credential and without `--token-file`, there is no token in use.
@@ -119,24 +181,19 @@ fn destination(resource: Option<String>) -> Result<Option<String>, Failure> {
 fn whoami(globals: &Globals, resource: Option<String>, trace: &Trace) -> Result<ExitCode, Failure> {
     let store = crate::session::open_store(globals, trace)?;
     let resource = destination(resource)?;
-    let (token, kept_in, explaining, client) =
+    // The token in use: a token given, sent with its key, or the client's, kept or obtained now.
+    let (token, kept_in, given, client) =
         match crate::client_token::configured(globals, &store, trace)? {
             Some(crate::client_token::Configured::TokenFile(given)) => {
                 let mut tls = crate::client_token::authority_tls(globals, &store, trace)?;
                 let token = given.sent_on(&mut tls, trace)?;
-                let explaining = authority_over(globals, &store, tls, trace)?;
-                (token, None, explaining, None)
+                (token, None, Some(tls), None)
             }
             Some(_) => {
                 let client =
                     crate::client_token::client(globals, &store, trace)?.ok_or_else(no_client)?;
                 let (issued, kept_in) = client.token(resource.as_deref(), client.listener())?;
-                (
-                    issued.token,
-                    kept_in,
-                    authority(globals, trace)?,
-                    Some(client),
-                )
+                (issued.token, kept_in, None, Some(client))
             }
             None => return Err(no_client()),
         };
@@ -155,19 +212,27 @@ fn whoami(globals: &Globals, resource: Option<String>, trace: &Trace) -> Result<
     let tenant = claims[permguard_authority_contract::claims::TENANT]["id"]
         .as_str()
         .unwrap_or("administration");
+    let unread = |read: Failure| Failure {
+        message: format!(
+            "the permissions of {subject} toward {audience} could not be read from its own \
+             identity: {}",
+            read.message
+        ),
+        ..read
+    };
+    let explaining = match given {
+        Some(tls) => authority_over(globals, &store, tls, trace),
+        None => authority(globals, trace),
+    }
+    .map_err(unread)?;
     let own = explaining
         .whoami(tenant, Some(audience))
-        .map_err(|failure| {
-            let read = Failure::from_client(&failure);
-            Failure {
-                message: format!(
-                    "the permissions of {subject} toward {audience} could not be read from its own \
-                 identity: {}",
-                    read.message
-                ),
-                ..read
-            }
-        })?;
+        .map_err(|failure| unread(Failure::from_client(&failure)))?;
+    let token_from = if client.is_some() {
+        "client"
+    } else {
+        "token file"
+    };
     // The token in use once its own identity is read: a kept token refused there was dropped and
     // another asked (D-WP41-3), and that one is what this command names.
     let (claims, kept_in) = match &client {
@@ -205,15 +270,7 @@ fn whoami(globals: &Globals, resource: Option<String>, trace: &Trace) -> Result<
             issued_at: time_of(&claims, "iat"),
             expires_at: time_of(&claims, "exp"),
             expires_in,
-            source: if kept_in.is_some()
-                || !matches!(
-                    crate::client_token::configured(globals, &store, trace)?,
-                    Some(crate::client_token::Configured::TokenFile(_))
-                ) {
-                "client"
-            } else {
-                "token file"
-            },
+            token_from,
             kept_in: kept_in.map(|path| path.display().to_string()),
         },
         globals.output,
@@ -239,7 +296,8 @@ struct WhoamiReport {
     issued_at: Option<String>,
     expires_at: Option<String>,
     expires_in: Option<u64>,
-    source: &'static str,
+    /// Where the token in use came from: the `client`'s credential, or a `token file`.
+    token_from: &'static str,
     kept_in: Option<String>,
 }
 
@@ -366,20 +424,10 @@ pub fn authority_command(
         AuthorityAction::Identities { action } => identities(globals, action, trace),
         AuthorityAction::Permissions { action } => permissions(globals, action, trace),
         AuthorityAction::Tokens { action } => tokens(globals, action, trace),
-        AuthorityAction::Rights {
-            action:
-                RightsAction::Bootstrap {
-                    server_config,
-                    identifier,
-                    authority,
-                },
-        } => bootstrap(
-            globals,
-            server_config.as_deref(),
-            &identifier,
-            authority.as_deref(),
-            trace,
-        ),
+        AuthorityAction::Bootstrap {
+            server_config,
+            file,
+        } => bootstrap(globals, server_config.as_deref(), &file, trace),
         AuthorityAction::Plans { action } => plans(globals, action, trace),
         AuthorityAction::Whoami { resource } => whoami(globals, resource, trace),
         AuthorityAction::Token {
@@ -1073,18 +1121,18 @@ fn identity_permissions(
         }
         IdentityPermissionsAction::Detach {
             name,
+            assignment,
             tenant,
-            id,
             resource,
             expected_revision,
             allow_widen,
         } => {
-            let detached = match (id, resource) {
+            let detached = match (assignment, resource) {
                 (Some(id), _) => Detached::Assignment(id),
                 (None, Some(resource)) => Detached::Destination(resource),
                 (None, None) => {
                     return Err(Failure::usage(
-                        "name what is detached: one assignment with --id, or a destination with \
+                        "name what is detached: one assignment by its id, or a destination with \
                          --resource",
                     ));
                 }
@@ -1136,95 +1184,35 @@ fn permissions(
     Ok(ExitCode::from(EXIT_READY))
 }
 
-/// `authority rights bootstrap`, offline, every replica stopped: on the volume, or on the
-/// `postgresql-s3` backend the stopped server's configuration names.
+/// `authority bootstrap --file <bundle>` (`req1-iam-community.md` Manage identities and
+/// permissions, `bootstrap`; SEC-061), offline, every replica stopped: the bootstrap bundle, in the
+/// format `identity-sources apply` and `identities apply` read, applied in one change to the state
+/// of the Authority Plane on the volume, or on the `postgresql-s3` backend the stopped server's
+/// configuration names; run again with an administrator and its source, the recovery of a lost
+/// one. Its namespace is read from the Authority Plane's own credential, never from the bundle,
+/// and the Authority Plane checks everything the bundle gives.
 fn bootstrap(
     globals: &Globals,
     server_config: Option<&Path>,
-    identifier: &str,
-    authority_path: Option<&Path>,
+    file: &Path,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
-    use permguard_authority_plane::authority::{DestinationDocument, IdentityDocument, SourceBody};
     use permguard_authority_plane::bootstrap::{self, Bundle, Stores};
     use permguard_authority_plane::identities::local::LocalDirectory;
     use permguard_authority_plane::identity_sources::{self, local::LocalSources};
-    use permguard_core::identifier::{Identifier, Kind, SCHEME};
 
-    let asked = Identifier::parse(identifier.trim())
-        .map_err(|error| Failure::usage(format!("--identifier: {error}")))?;
-    if asked.kind() != Kind::AuthorityPlane || asked.principal().is_none() {
-        return Err(Failure::usage(format!(
-            "{asked} is not a principal of an Authority Plane: bootstrap gives the permissions of \
-             the Authority Plane to an identity of `administration`"
-        )));
-    }
-    let own = Identifier::parse(&format!(
-        "{SCHEME}{}/{}/{}/{}",
-        asked.org(),
-        asked.partition(),
-        asked.region(),
-        Kind::AuthorityPlane.as_str()
-    ))
-    .map_err(|error| Failure::usage(error.to_string()))?;
-    let trusted = match authority_path {
-        None => None,
-        Some(path) => {
-            let source = source_file(globals, path)?;
-            if source.kind != identity_sources::X509 {
-                return Err(Failure::usage(format!(
-                    "{}: `authority rights bootstrap` sets the source that proves a person, an \
-                     `x509` one: an SVID never proves a person",
-                    path.display()
-                )));
-            }
-            Some(SourceBody {
-                name: source.name,
-                kind: source.kind,
-                state: None,
-                settings: source.settings,
-            })
-        }
-    };
-    // The bootstrap bundle: the administrator, proved by the source the file names.
-    let Some(source) = trusted else {
-        return Err(Failure::usage(
-            "bootstrap gives an administrator with the Identity Source that proves them: name it \
-             with --authority <file>",
-        ));
-    };
-    let bundle = Bundle {
-        version: 1,
-        tenant: "administration".to_owned(),
-        identities: vec![IdentityDocument {
-            name: asked
-                .name()
-                .map(|name| name.as_str().to_owned())
-                .unwrap_or_default(),
-            identifier: asked.to_string(),
-            subject: Some(asked.to_string()),
-            sources: vec![source.name.clone()],
-            state: None,
-            description: None,
-            permissions: vec![DestinationDocument {
-                resource: own.to_string(),
-                assignments: vec!["authority-admin@plane/authority".to_owned()],
-            }],
-        }],
-        identity_sources: vec![source],
-    };
+    let path = rooted_file(globals, file);
+    let bytes = crate::confirm::read_named(&path, "--file", "bootstrap bundle", MOST_READ)?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| Failure::usage(format!("{}: not UTF-8", path.display())))?;
+    let bundle: Bundle = serde_norway::from_str(text)
+        .map_err(|error| Failure::usage(format!("{}: {error}", path.display())))?;
     let shared = server_config.is_some()
         && (globals.volume.is_none() || super::shared::keeps_no_volume(server_config)?);
     let bootstrapped = if shared {
         let config = super::shared::config_of(server_config)?;
         let configured =
             permguard_authority_plane::plane::own_identifier(&config).map_err(Failure::usage)?;
-        if configured != own {
-            return Err(Failure::usage(format!(
-                "{asked} is not a principal of {configured}, the Authority Plane the configuration \
-                 attests"
-            )));
-        }
         let Some(backend) = super::shared::open(&config)? else {
             return Err(Failure::usage(
                 "the configuration keeps its state on a volume: name it with --volume <dir>",
@@ -1289,7 +1277,7 @@ fn bootstrap(
                 issuing,
             },
             mutations,
-            own,
+            configured,
             bundle,
         )
     } else {
@@ -1313,12 +1301,6 @@ fn bootstrap(
                  read: {error}; name its configuration with --server-config <file>"
             ))
         })?;
-        if attested != own {
-            return Err(Failure::usage(format!(
-                "{asked} is not a principal of {attested}, the Authority Plane the credential \
-                 names"
-            )));
-        }
         let held = super::host::claim(&volume, trace)?;
         let (space, plane_dir) = authority_space(&held, &volume)?;
         let dir = Dir::open(&plane_dir)
@@ -1395,7 +1377,7 @@ fn bootstrap(
                 issuing: permguard_authority_plane::issuing::Issuing::volume(),
             },
             mutations,
-            own,
+            attested,
             bundle,
         );
         drop(held);

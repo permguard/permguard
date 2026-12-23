@@ -6,6 +6,7 @@
 //! processes of their own ([`hosts`]).
 
 pub mod hosts;
+pub mod identities;
 pub mod ports;
 
 /// The identifier of the Platform Plane the tests run.

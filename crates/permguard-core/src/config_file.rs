@@ -2650,7 +2650,7 @@ mod tests {
             (
                 "admin:\n  tls:\n    crl: ca.crl\n",
                 "admin.tls.crl",
-                "permguard authority attestations",
+                "permguard authority identity-sources",
             ),
             (
                 "admin:\n  allow: [\"cn:ops\"]\n",

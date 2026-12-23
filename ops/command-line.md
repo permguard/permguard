@@ -190,7 +190,7 @@ Permguard keeps no secret of any identity: no command makes or prints one.
 | `authority token forget`                  | none                        | present |     |
 | `authority token revoke`                  | its own token               | present |     |
 | `authority whoami`                        | its own identity            | present |     |
-| `authority rights bootstrap`              | offline                     | present |     |
+| `authority bootstrap`                     | offline                     | present |     |
 | `authority plans get`                     | the planner, or an approver | present |     |
 | `authority plans approve`                 | the change's operation      | present |     |
 

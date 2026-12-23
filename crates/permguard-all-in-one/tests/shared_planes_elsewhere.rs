@@ -34,6 +34,8 @@ use permguard_audit_plane::store::Store as _;
 use permguard_core::identifier::Kind;
 use permguard_inventory_plane::hosts::HostStore as _;
 
+#[path = "support/identities.rs"]
+mod identities;
 #[path = "support/ports.rs"]
 mod ports;
 
@@ -232,7 +234,7 @@ fn logged(dir: &Path) -> String {
 }
 
 /// The CLI as the development administrator, through the Platform Plane; a refusal fails the test.
-fn cli(dir: &Path, ports: Ports, args: &[&str]) {
+fn cli(dir: &Path, ports: Ports, args: &[&str]) -> serde_json::Value {
     let tls = dir.join("tls");
     let path = |name: &str| tls.join(name).display().to_string();
     let platform = format!("https://localhost:{}", ports.platform);
@@ -268,6 +270,7 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) {
         String::from_utf8_lossy(&captured.stderr),
         logged(dir)
     );
+    serde_json::from_slice(&captured.stdout).unwrap_or(serde_json::Value::Null)
 }
 
 /// The rights of the specification's table the test needs.
@@ -304,19 +307,11 @@ fn give_rights(dir: &Path, ports: Ports) {
             "key-reporter@plane/authority",
         ),
     ] {
-        cli(
-            dir,
-            ports,
-            &[
-                "authority",
-                "rights",
-                "set",
-                identifier,
-                "--resource",
-                resource,
-                "--scope",
-                scope,
-            ],
+        identities::attach(
+            &|args| cli(dir, ports, args),
+            identifier,
+            resource,
+            &[scope],
         );
     }
 }
@@ -368,7 +363,6 @@ fn wait_for<T>(dirs: &[&Path], what: &str, mut done: impl FnMut() -> Option<T>) 
 
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn arch_009_sec_047_a_host_ships_and_reports_to_its_shared_planes_elsewhere_with_the_platform_plane_stopped()
  {
     let root = std::env::temp_dir().join(format!(

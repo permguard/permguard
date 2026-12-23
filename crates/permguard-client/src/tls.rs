@@ -295,14 +295,14 @@ impl TlsOptions {
         }
         if !tls {
             return Err(
-                "a bearer token is sent only over verified TLS: this endpoint is in the clear; \
+                "a token is sent only over verified TLS: this endpoint is in the clear; \
                  use https:// or grpcs://, or drop --token-file"
                     .to_owned(),
             );
         }
         if self.skip_verify {
             return Err(
-                "a bearer token is sent only over verified TLS: --tls-skip-verify would hand it \
+                "a token is sent only over verified TLS: --tls-skip-verify would hand it \
                  to whoever answered; trust the authority with --tls-ca-file instead"
                     .to_owned(),
             );

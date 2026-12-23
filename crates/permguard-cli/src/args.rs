@@ -95,15 +95,82 @@ fn rfc3339_instant(text: &str) -> Result<String, String> {
 /// edition is two contracts. Both spell the same help, on every command in the
 /// tree, and the flag says so: "Print help".
 pub fn command() -> clap::Command {
-    command_with([])
+    command_with(|tree| tree)
 }
 
-/// The command tree with a program's own commands after this CLI's, each given the same help as
-/// the rest: the caller has checked that no name is taken twice.
-pub fn command_with(extra: impl IntoIterator<Item = clap::Command>) -> clap::Command {
+/// The commands this CLI declares, as a program names a path among them: no help, no command of
+/// a program.
+pub fn declared() -> clap::Command {
+    Cli::command()
+}
+
+/// The command tree as a program shapes it, its own commands added, a command withheld or
+/// replaced, then given the same help as the rest: the caller has checked every path it names.
+pub fn command_with(shape: impl FnOnce(clap::Command) -> clap::Command) -> clap::Command {
     // The program is `permguard` on every platform: clap otherwise names it after `argv[0]`,
     // `permguard.exe` on Windows, in some help and not in the rest.
-    one_help(Cli::command().bin_name("permguard").subcommands(extra))
+    one_help(shape(Cli::command().bin_name("permguard")))
+}
+
+/// `command`, named `named`, without its subcommand `child`, every other part of it kept: clap
+/// adds a subcommand and never takes one away, so the command is built again, its texts,
+/// arguments, groups and the settings this CLI's commands use as they were, and every other
+/// subcommand in its order. A command withheld is so gone from the help, the completion and the
+/// parser alike, as if never declared.
+pub fn without(command: &clap::Command, named: &'static str, child: &str) -> clap::Command {
+    let mut rebuilt = clap::Command::new(named)
+        .hide(command.is_hide_set())
+        .subcommand_required(command.is_subcommand_required_set())
+        .arg_required_else_help(command.is_arg_required_else_help_set())
+        .args_conflicts_with_subcommands(command.is_args_conflicts_with_subcommands_set())
+        .subcommand_negates_reqs(command.is_subcommand_negates_reqs_set())
+        .subcommand_precedence_over_arg(command.is_subcommand_precedence_over_arg_set())
+        .allow_external_subcommands(command.is_allow_external_subcommands_set())
+        .disable_help_flag(command.is_disable_help_flag_set())
+        .disable_help_subcommand(command.is_disable_help_subcommand_set())
+        .disable_version_flag(command.is_disable_version_flag_set())
+        .propagate_version(command.is_propagate_version_set())
+        .flatten_help(command.is_flatten_help_set())
+        .next_line_help(command.is_next_line_help_set())
+        .color(command.get_color())
+        .styles(command.get_styles().clone())
+        .display_order(command.get_display_order())
+        .args(command.get_arguments().cloned())
+        .groups(command.get_groups().cloned())
+        .subcommands(
+            command
+                .get_subcommands()
+                .filter(|subcommand| subcommand.get_name() != child)
+                .cloned(),
+        );
+    if let Some(text) = command.get_about() {
+        rebuilt = rebuilt.about(text.clone());
+    }
+    if let Some(text) = command.get_long_about() {
+        rebuilt = rebuilt.long_about(text.clone());
+    }
+    if let Some(text) = command.get_before_help() {
+        rebuilt = rebuilt.before_help(text.clone());
+    }
+    if let Some(text) = command.get_before_long_help() {
+        rebuilt = rebuilt.before_long_help(text.clone());
+    }
+    if let Some(text) = command.get_after_help() {
+        rebuilt = rebuilt.after_help(text.clone());
+    }
+    if let Some(text) = command.get_after_long_help() {
+        rebuilt = rebuilt.after_long_help(text.clone());
+    }
+    if let Some(text) = command.get_overridden_usage() {
+        rebuilt = rebuilt.override_usage(text.clone());
+    }
+    if let Some(name) = command.get_bin_name() {
+        rebuilt = rebuilt.bin_name(name.to_owned());
+    }
+    if let Some(name) = command.get_display_name() {
+        rebuilt = rebuilt.display_name(name.to_owned());
+    }
+    rebuilt
 }
 
 /// `-h` and `--help` print the same help — the compact one, with the banner
@@ -475,7 +542,9 @@ pub enum Command {
         #[command(subcommand)]
         action: HostAction,
     },
-    /// The Authority Plane: rights, roles, authorities, service accounts and tokens.
+    /// The Authority Plane: its Identity Sources, identities and permissions, tokens and plans.
+    ///
+    /// The permission catalogue is read-only; `bootstrap` applies the bootstrap bundle offline.
     Authority {
         #[command(subcommand)]
         action: AuthorityAction,
@@ -3665,10 +3734,22 @@ Examples:\n  permguard authority token --out ~/.permguard/cli/token\n  permguard
         #[command(subcommand)]
         action: TokensAction,
     },
-    /// The first administrator, offline, every replica stopped.
-    Rights {
-        #[command(subcommand)]
-        action: RightsAction,
+    /// Apply the bootstrap bundle offline, every replica stopped, the first administrator among it.
+    ///
+    /// The Identity Sources and identities a cluster needs itself; run again, the recovery of a
+    /// lost administrator.
+    #[command(
+        after_help = "The bundle is the file the chart renders, in the format `identity-sources apply` and `identities apply` read: `version: 1`, `tenant: administration`, its `identity_sources` and its `identities` with their permissions. At least one administrator, a person of `administration` given `authority-admin@plane/authority`, proved by an `x509` source of the bundle with the certificate its subject names.
+
+Examples:\n  permguard authority bootstrap --volume /var/lib/permguard --file bootstrap.yaml\n  permguard authority bootstrap --server-config /etc/permguard/authority-plane.yml --file bootstrap.yaml -o json"
+    )]
+    Bootstrap {
+        /// The stopped server's configuration, on `postgresql-s3`, in place of --volume.
+        #[arg(long, value_name = "FILE")]
+        server_config: Option<PathBuf>,
+        /// The bootstrap bundle.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
     },
 }
 
@@ -4044,21 +4125,21 @@ Examples:\n  permguard authority identities permissions attach billing --tenant 
     /// Detach one assignment by its id, or every assignment toward a destination, printing what
     /// applies after it.
     #[command(
-        after_help = "Examples:\n  permguard authority identities permissions detach billing --tenant application --id 0198f2aa-0000-7000-8000-000000000001\n  permguard authority identities permissions detach billing-dp-01 --tenant administration --resource permguard://acme.com/global/eu-west-1/control-plane/billing --allow-widen"
+        after_help = "Examples:\n  permguard authority identities permissions detach billing 0198f2aa-0000-7000-8000-000000000001 --tenant application\n  permguard authority identities permissions detach billing-dp-01 --tenant administration --resource permguard://acme.com/global/eu-west-1/control-plane/billing --allow-widen"
     )]
     Detach {
         /// The identity's name.
         name: String,
-        /// The identity's tenant.
-        #[arg(long)]
-        tenant: String,
         /// One assignment, by the id `permissions list` shows.
         #[arg(
-            long,
+            value_name = "ASSIGNMENT-ID",
             required_unless_present = "resource",
             conflicts_with = "resource"
         )]
-        id: Option<String>,
+        assignment: Option<String>,
+        /// The identity's tenant.
+        #[arg(long)]
+        tenant: String,
         /// Every assignment toward this destination.
         #[arg(long, value_name = "DESTINATION")]
         resource: Option<String>,
@@ -4108,27 +4189,6 @@ pub struct PlanArgs {
     /// approve <plan>`).
     #[arg(long, value_name = "PLAN")]
     pub plan: Option<String>,
-}
-
-/// `permguard authority rights …`: the first administrator, given offline.
-#[derive(Debug, Subcommand)]
-pub enum RightsAction {
-    /// Give the first administrator the Authority Plane's rights, offline, every replica stopped.
-    #[command(
-        after_help = "Examples:\n  permguard authority rights bootstrap --volume /var/lib/permguard --authority acme-ca.yml --identifier permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario\n  permguard authority rights bootstrap --server-config /etc/permguard/authority-plane.yml --identifier permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/mario"
-    )]
-    Bootstrap {
-        /// The stopped server's configuration, on `postgresql-s3`, in place of --volume.
-        #[arg(long, value_name = "FILE")]
-        server_config: Option<PathBuf>,
-        /// The identity given the rights: `…/authority-plane/tenants/administration/identity/<name>`.
-        #[arg(long, value_name = "IDENTIFIER")]
-        identifier: String,
-        /// The Identity Source that proves it, an `x509` one, as `identity-sources create` reads
-        /// it.
-        #[arg(long, value_name = "FILE")]
-        authority: Option<PathBuf>,
-    },
 }
 
 /// `permguard authority plans …`: the changes `operations.dual_control` holds.

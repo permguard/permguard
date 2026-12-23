@@ -44,6 +44,8 @@ use permguard_core::security::SecuritySeq;
 use permguard_host::restore::RestoreStore as _;
 use permguard_host::spaces::PlaneId;
 
+#[path = "support/identities.rs"]
+mod identities;
 #[path = "support/ports.rs"]
 mod ports;
 
@@ -774,19 +776,11 @@ fn restored_through(name: &str, handover: bool) -> Restored {
         ),
         (ADMINISTRATOR, AUDIT_PLANE, "auditor@plane/audit/*"),
     ] {
-        ok(
-            &shared_dir,
-            ports,
-            &[
-                "authority",
-                "rights",
-                "set",
-                identifier,
-                "--resource",
-                resource,
-                "--scope",
-                scope,
-            ],
+        identities::attach(
+            &|args| ok(&shared_dir, ports, args),
+            identifier,
+            resource,
+            &[scope],
         );
     }
 
@@ -908,34 +902,18 @@ fn restored_through(name: &str, handover: bool) -> Restored {
             (INVENTORY_PLANE, "audit-member@plane/audit/*"),
             (ADMINISTRATOR, "auditor@plane/audit/*"),
         ] {
-            ok(
-                &world.shared_dir,
-                ports,
-                &[
-                    "authority",
-                    "rights",
-                    "set",
-                    identifier,
-                    "--resource",
-                    SUCCESSOR,
-                    "--scope",
-                    scope,
-                ],
+            identities::attach(
+                &|args| ok(&world.shared_dir, ports, args),
+                identifier,
+                SUCCESSOR,
+                &[scope],
             );
         }
-        ok(
-            &world.shared_dir,
-            ports,
-            &[
-                "authority",
-                "rights",
-                "set",
-                SUCCESSOR,
-                "--resource",
-                AUTHORITY_PLANE,
-                "--scope",
-                "key-reporter@plane/authority",
-            ],
+        identities::attach(
+            &|args| ok(&world.shared_dir, ports, args),
+            SUCCESSOR,
+            AUTHORITY_PLANE,
+            &["key-reporter@plane/authority"],
         );
         world.platform.take().expect("the Platform Plane").stop();
         configure_platform(&platform_dir, ports, true);
@@ -1088,7 +1066,6 @@ fn restored_through(name: &str, handover: bool) -> Restored {
 /// state after them: the zone taken away is not brought back.
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn sec_027_sec_010_a_space_restored_dr_is_reconciled_from_the_audit_plane_end_to_end() {
     let world = restored("reconcile-end-to-end");
 
@@ -1171,7 +1148,6 @@ fn sec_027_sec_010_a_space_restored_dr_is_reconciled_from_the_audit_plane_end_to
 /// state past the snapshot. Runs past the barrier, T + 10 minutes + 60 s + `time.max_clock_skew`.
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn sec_027_sec_047_a_space_restored_dr_is_reconciled_through_a_handover_end_to_end() {
     let world = restored_through("reconcile-through-handover", true);
     let successor_dir = world.successor_dir.clone().expect("the successor");
@@ -1258,7 +1234,6 @@ fn sec_027_sec_047_a_space_restored_dr_is_reconciled_through_a_handover_end_to_e
 /// by name, settles it as `risk_accepted`, recorded and never shown as reconciled.
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn sec_010_a_restore_against_a_lost_audit_plane_is_recovery_uncertain_and_never_reconciled() {
     let mut world = restored("reconcile-lost-audit-plane");
 
@@ -1434,7 +1409,6 @@ fn kept_starts(dir: &Path, host_id: &[u8; 16]) -> Option<Vec<TrailStart>> {
 /// other read.
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space() {
     let root = std::env::temp_dir().join(format!("permguard-whole-host-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -1515,19 +1489,11 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
         ),
         (ADMINISTRATOR, AUDIT_PLANE, "auditor@plane/audit/*"),
     ] {
-        ok(
-            &whole_dir,
-            ports,
-            &[
-                "authority",
-                "rights",
-                "set",
-                identifier,
-                "--resource",
-                resource,
-                "--scope",
-                scope,
-            ],
+        identities::attach(
+            &|args| ok(&whole_dir, ports, args),
+            identifier,
+            resource,
+            &[scope],
         );
     }
     let zones = |args: &[&str]| {
@@ -1640,19 +1606,11 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
 
     // Past the snapshot: the Control and the Authority Plane each change, shipped and sealed.
     zones(&["zones", "create", "after"]);
-    ok(
-        &whole_dir,
-        ports,
-        &[
-            "authority",
-            "rights",
-            "set",
-            ADMINISTRATOR,
-            "--resource",
-            INVENTORY_PLANE,
-            "--scope",
-            "inventory-reader@plane/inventory/*",
-        ],
+    identities::attach(
+        &|args| ok(&whole_dir, ports, args),
+        ADMINISTRATOR,
+        INVENTORY_PLANE,
+        &["inventory-reader@plane/inventory/*"],
     );
     for (space, what) in [
         (control_id, "the Control Plane"),

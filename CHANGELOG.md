@@ -41,6 +41,11 @@ is cut.
 - `authorityPlane.enabled: false` in the Helm chart runs no Authority Plane, beside the control plane or in the all-in-one: the release takes its tokens at the one `platformPlane.authority` names, which imports the bundle.
   The chart refuses at render the infrastructure's sources the Platform Plane refuses, and a workload's credential of a kind none of them has.
 - PostgreSQL: the table `permguard_authority_assertions` holds the spent `jti`s, in migration `0001`; on a volume they are `assertion.spend` transitions of the tenant's `tokens/` journal, label 21 of `contracts/cbor/authority.json`.
+- **`permguard authority bootstrap (--volume <dir> | --server-config <file>) --file <bundle>` applies the bootstrap bundle offline, every replica stopped.**
+  The bundle is the format `identity-sources apply` and `identities apply` read, the chart's; its first administrator is a person proved by an `x509` source of the bundle; run again, it recovers a lost administrator.
+- **A management command reads the Authority Plane's discovery first.**
+  Toward one that declares no management it sends nothing, its token included, and answers `management_external`, exit `64`, naming where its identities, Identity Sources and permissions are managed; a contract of another major version is refused naming both.
+- The command line's extension point withholds a command, `Extensions::withhold("authority identities")`, gone from the help, the completion and the parser, and replaces one, `Extensions::replace(path, command, handler)`, which keeps its path; a path the command line does not have, one named twice or a replacement named otherwise stops the program before it parses, exit `70`.
 
 ### Changed
 

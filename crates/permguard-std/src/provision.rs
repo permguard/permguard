@@ -43,7 +43,7 @@
 //!
 //! The local authority attests the two people (`req1-iam-community.md` What goes away): the
 //! Authority Plane registers it as `local` at its first start, with this CRL, and gives the
-//! administrator the rights `authority rights bootstrap` gives and the developer every zone role of
+//! administrator what `authority bootstrap` gives one and the developer every zone permission of
 //! `application`. A person exchanges the certificate for a token at `/token`; no certificate is
 //! anybody's principal anywhere else.
 //!

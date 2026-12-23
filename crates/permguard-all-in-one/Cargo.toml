@@ -70,8 +70,8 @@ permguard-host-postgres = { workspace = true, features = ["test-support"] }
 permguard-postgres = { workspace = true, features = ["test-support"] }
 permguard-s3 = { workspace = true, features = ["backend", "test-support"] }
 # Certificate-bound tokens (iteration 06, D16): a PKI of the test's own, and the certificate's
-# thumbprint the token must name; the rights table the attested workload's entry is seeded in,
-# offline, as `authority rights bootstrap` writes one.
+# thumbprint the token must name; the identities the attested workload's is seeded in, offline,
+# as `authority bootstrap` writes one.
 permguard-authority-plane.workspace = true
 # A Host whose shared Planes run in another process (`tests/shared_planes_elsewhere.rs`): what
 # the Audit and the Inventory Plane keep of it, read on their volume.

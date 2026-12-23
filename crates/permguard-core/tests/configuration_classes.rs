@@ -233,7 +233,7 @@ fn a_retired_listener_variable_fails_startup_naming_what_replaces_it() {
         ("PERMGUARD_PUBLIC_TLS_CLIENT_CA", "client_auth: credential"),
         (
             "PERMGUARD_ADMIN_TLS_CRL",
-            "permguard authority attestations",
+            "permguard authority identity-sources",
         ),
         ("PERMGUARD_DATA_GRPC_TLS_ALLOW", "authorization_details"),
         ("PERMGUARD_ADMIN_ALLOW", "authorization_details"),

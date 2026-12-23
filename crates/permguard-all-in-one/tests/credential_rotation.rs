@@ -16,14 +16,21 @@
 
 mod support;
 
+/// The test the offline command lines run in.
+const OFFLINE: &str = "an_offline_command_line_in_a_process_of_its_own";
+
+#[test]
+fn an_offline_command_line_in_a_process_of_its_own() {
+    support::hosts::offline_entry();
+}
+
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
 
 use base64::Engine as _;
-use permguard_authority_plane::state::files::FileTable;
-use permguard_client::authority::{IdentitySource, NewIdentity, SourceTerms};
+use permguard_client::authority::{Attach, NewIdentity};
 use permguard_client::credentials::{CredentialFiles, Listener};
 use permguard_client::narrate::Silent;
 use permguard_client::tls::{Credential, TlsOptions};
@@ -120,6 +127,17 @@ fn pki(dir: &Path) -> Pki {
         )
     };
     let _ = issue("server", vec!["localhost".to_owned()], None);
+    // The development administrator's, under the volume's local authority, which this test's is:
+    // the Authority Plane's first start makes its identity, never its certificate.
+    let _ = issue(
+        "administrator",
+        Vec::new(),
+        Some(
+            permguard_host::credential::DEVELOPMENT_PEOPLE[0]
+                .identifier
+                .to_owned(),
+        ),
+    );
     // The Authority Plane's own credential, under the test's authority: provisioning makes none
     // beside a PKI it did not make.
     let _ = issue(
@@ -257,25 +275,6 @@ fn start(dir: &Path) -> Running {
     running
 }
 
-/// Gives the attested workload `client-one` `zone-manager` on the Control Plane's tree, as
-/// `authority rights bootstrap` writes an entry: offline, the runtime stopped.
-fn seed_rights(dir: &Path) {
-    let volume = permguard_host::storage::volume::hold(dir).expect("the volume is held");
-    let plane = permguard_host::storage::Dir::open(
-        &permguard_host::spaces::state_at(dir, permguard_core::identifier::Kind::AuthorityPlane)
-            .expect("the space registry")
-            .expect("the Authority Plane's space"),
-    )
-    .expect("the Authority Plane's directory");
-    let options = volume.journal_options(permguard_host::storage::journal::Options::default());
-    seed_identity(
-        &plane,
-        options,
-        &format!("{ATTESTED}client-one"),
-        &[(CONTROL_PLANE, "zone-manager@plane/control/*")],
-    );
-}
-
 fn tls(pki: &Pki, client: Option<&(PathBuf, PathBuf, Vec<u8>)>) -> TlsOptions {
     TlsOptions {
         ca_file: Some(pki.ca.clone()),
@@ -313,7 +312,6 @@ fn replace(pki: &Pki, (certificate, key, _): &(PathBuf, PathBuf, Vec<u8>)) {
 }
 
 #[test]
-#[ignore = "WP-07: the test reaches the Authority Plane as the administrator of `tls/administrator.key`, which no longer exists, and seeds identities admitting the development's source; the client's calls are the routes WP-04 serves"]
 fn sec_020_a_certificate_its_token_and_its_connection_rotate_together() {
     let dir = std::env::temp_dir().join(format!("permguard-rotation-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -324,7 +322,6 @@ fn sec_020_a_certificate_its_token_and_its_connection_rotate_together() {
     let (renewed, expired) = (pki.renewed.clone(), pki.expired.clone());
     let ports = configure(&scratch.0);
     first_start(&scratch.0, &pki, ports);
-    seed_rights(&scratch.0);
     let _running = start(&scratch.0);
     for (scheme, transport) in [("https", "REST"), ("grpcs", "gRPC")] {
         replace(&pki, &first);
@@ -397,9 +394,19 @@ fn keep(
     kept
 }
 
-/// Starts the runtime once, trusts the test's authority for the workloads under [`ATTESTED`]
-/// with the development administrator's token, asked with its certificate, and stops it.
+/// Starts the runtime once, bootstraps its administrator offline, proved by the test's authority
+/// as the Identity Source `test-ca`, then with the administrator's token, asked with its
+/// certificate, registers `client-one`'s identity admitting it, which reads the Control Plane's
+/// catalogue; then stops it.
 fn first_start(dir: &Path, pki: &Pki, ports: Ports) {
+    // The first start makes the Authority Plane's space and no identity: its first
+    // administrator comes from `authority bootstrap`, offline, proved by the test's authority.
+    drop(start(dir));
+    support::hosts::authority_bootstrap(
+        OFFLINE,
+        dir,
+        &support::hosts::administrator_bundle("test-ca", &pki.ca),
+    );
     let running = start(dir);
     let endpoint = format!("https://localhost:{}", ports.authority);
     let none = tls(pki, None);
@@ -426,131 +433,37 @@ fn first_start(dir: &Path, pki: &Pki, ports: Ports) {
                     .access_token
                     .into_bytes(),
             )),
-            ..none.clone()
+            // Bound to the certificate, the token travels beside it.
+            ..administrator.clone()
         },
         Box::new(Silent),
     )
     .expect("the Authority Plane's client");
-    let mut settings = serde_json::Map::new();
-    settings.insert(
-        "anchor".to_owned(),
-        serde_json::json!({ "pem": std::fs::read_to_string(&pki.ca).expect("the CA reads") }),
-    );
-    admin
-        .create_identity_source(
-            "",
-            "administration",
-            &IdentitySource {
-                name: "test-ca".to_owned(),
-                kind: "x509".to_owned(),
-                state: None,
-                settings,
-            },
-            &SourceTerms::default(),
-        )
-        .unwrap_or_else(|failure| panic!("the source is registered: {}", failure.detail));
     admin
         .create_identity(
             "",
             "administration",
             &NewIdentity {
-                name: "applications".to_owned(),
+                name: "client-one".to_owned(),
                 sources: vec!["test-ca".to_owned()],
-                identifier: Some(ATTESTED.to_owned()),
+                subject: Some(format!("{ATTESTED}client-one")),
                 ..NewIdentity::default()
             },
         )
-        .unwrap_or_else(|failure| panic!("the identity admitting it: {}", failure.detail));
-    drop(running);
-}
-
-/// Writes, as `authority bootstrap` writes an identity, offline, the runtime stopped, the
-/// assignments `(destination, <permission>@<selector>)` of the identity of `identifier`: one held
-/// keeps its name, its sources and its credentials; a new one admits the development's `local`
-/// source, or its tenant's `permguard` for a service account.
-fn seed_identity(
-    plane: &permguard_host::storage::Dir,
-    options: permguard_host::storage::journal::Options,
-    identifier: &str,
-    assignments: &[(&str, &str)],
-) {
-    use permguard_authority_plane::identities::{self, Assignment, Identity, IdentityState};
-    use permguard_authority_plane::identity_sources::SourceRef;
-    use permguard_authority_plane::key::Key;
-    use permguard_authority_plane::ports::{IdentitiesChange, IdentityDirectory as _};
-
-    let (table, _) = FileTable::<Identity>::of_tenants(plane, identities::DIRECTORY, options)
-        .expect("the identities open");
-    let directory = identities::local::LocalDirectory::new(table);
-    let key = Key::parse(identifier).expect("a key");
-    let now = permguard_core::time::unix_now();
-    let assignments: Vec<Assignment> = assignments
-        .iter()
-        .enumerate()
-        .map(|(at, (resource, written))| {
-            let (permission, selector) = written.split_once('@').expect("an assignment");
-            Assignment {
-                id: format!("0198f2b1-0000-7000-8000-{:012}", at + 1),
-                resource: Key::parse(resource).expect("a destination"),
-                permission: permission.to_owned(),
-                selector: selector.to_owned(),
-            }
-        })
-        .collect();
-    let held = directory
-        .all()
-        .expect("the identities read")
-        .into_iter()
-        .find(|held| held.identifier == key);
-    let written = match held {
-        Some(held) => Identity {
-            assignments,
-            ..held
-        },
-        None => {
-            let tenant = identities::owner_of(&key);
-            let service_account = matches!(&key, Key::Identifier(exact)
-                if exact.principal() == Some(permguard_core::identifier::Principal::Workload));
-            let name = identifier
-                .trim_end_matches('/')
-                .rsplit('/')
-                .next()
-                .unwrap_or_default()
-                .to_owned();
-            Identity {
-                tenant,
-                name,
-                subject: (!service_account && !identifier.ends_with('/'))
-                    .then(|| identifier.to_owned()),
-                sources: vec![if service_account {
-                    SourceRef {
-                        tenant,
-                        name: "permguard".to_owned(),
-                    }
-                } else {
-                    SourceRef {
-                        tenant: permguard_core::identifier::Tenant::Administration,
-                        name: "local".to_owned(),
-                    }
-                }],
-                identifier: key,
-                state: IdentityState::Active,
-                description: String::new(),
-                assignments,
-                created_at: now,
-                updated_at: now,
-            }
-        }
-    };
-    directory
-        .change(
-            None,
-            IdentitiesChange {
-                written: vec![written],
-                removed: Vec::new(),
+        .unwrap_or_else(|failure| panic!("client-one's identity: {}", failure.detail));
+    admin
+        .attach_permission(
+            "",
+            "administration",
+            "client-one",
+            &Attach {
+                resource: CONTROL_PLANE.to_owned(),
+                assignments: vec![
+                    "ledger-reader@plane/control/tenant/application/profile/native/*".to_owned(),
+                ],
+                ..Attach::default()
             },
-            "test",
-            now,
         )
-        .expect("seeded");
+        .unwrap_or_else(|failure| panic!("client-one's permission: {}", failure.detail));
+    drop(running);
 }

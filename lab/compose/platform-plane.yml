@@ -46,6 +46,12 @@ platformPlane:
     chain: /lab/pki/ca.crt
   public:
     http: { addr: 0.0.0.0:11443, public_url: "https://platform-plane:11443" }
+  # The infrastructure's Identity Source: the lab's CA, which proves every Host and Plane, the
+  # source `local` the Authority Plane holds. The SPIFFE path names `local-spire` beside it
+  # (`permguard-lab serve`, LAB_INFRASTRUCTURE).
+  infrastructure:
+    sources:
+      - { name: local, kind: x509 }
   authority:
     identifier: "permguard://permguard.lab/global/local/authority-plane"
     url: "https://authority-plane:8443"

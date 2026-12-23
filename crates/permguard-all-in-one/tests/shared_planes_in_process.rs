@@ -329,19 +329,11 @@ fn give_rights(dir: &Path, ports: Ports) {
             "key-reporter@plane/authority",
         ),
     ] {
-        cli(
-            dir,
-            ports,
-            &[
-                "authority",
-                "rights",
-                "set",
-                identifier,
-                "--resource",
-                resource,
-                "--scope",
-                scope,
-            ],
+        support::identities::attach(
+            &|args| cli(dir, ports, args),
+            identifier,
+            resource,
+            &[scope],
         );
     }
 }
@@ -396,7 +388,6 @@ fn acknowledged(dir: &Path, registering: &[(PlaneId, Identifier)]) -> bool {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_reported_once_revoked() {
     let dir = std::env::temp_dir().join(format!("permguard-shared-planes-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -496,17 +487,11 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
     // Inventory Plane, its key denied, reads nothing more. So the Audit Plane's read is taken away
     // first, and given back once the Inventory Plane has learnt the Host revoked: each learns it in
     // turn, whichever of their passes comes first.
-    cli(
-        &dir,
-        ports,
-        &[
-            "authority",
-            "rights",
-            "delete",
-            AUDIT_PLANE,
-            "--resource",
-            AUTHORITY_PLANE,
-        ],
+    support::identities::detach(
+        &|args| cli(&dir, ports, args),
+        AUDIT_PLANE,
+        AUTHORITY_PLANE,
+        &[],
     );
 
     // The Host is revoked at the Authority Plane.
@@ -533,19 +518,11 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
             .is_some_and(|held| held.revoked_at.is_some())
     });
 
-    cli(
-        &dir,
-        ports,
-        &[
-            "authority",
-            "rights",
-            "set",
-            AUDIT_PLANE,
-            "--resource",
-            AUTHORITY_PLANE,
-            "--scope",
-            "key-reporter@plane/authority",
-        ],
+    support::identities::attach(
+        &|args| cli(&dir, ports, args),
+        AUDIT_PLANE,
+        AUTHORITY_PLANE,
+        &["key-reporter@plane/authority"],
     );
 
     // SEC-003: the Audit Plane learns it, refuses the Host from then on, and reports every
@@ -605,7 +582,6 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
 /// registers again at once, the next in its chain under the claim held.
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn sec_007_sec_019_a_host_started_again_while_its_last_boot_ships_is_a_clone_until_that_session_ends()
  {
     let dir = std::env::temp_dir().join(format!(
@@ -706,7 +682,6 @@ fn sec_007_sec_019_a_host_started_again_while_its_last_boot_ships_is_a_clone_unt
 /// keeps the window (the test above).
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn a_host_stopped_gracefully_registers_its_next_boot_at_once() {
     let dir = std::env::temp_dir().join(format!(
         "permguard-shared-planes-graceful-{}",
@@ -752,19 +727,11 @@ fn a_host_stopped_gracefully_registers_its_next_boot_at_once() {
     // A change of the Hosts' rights revokes every token of theirs (Revocation): once the Audit
     // Plane holds the revocation, past `revocation.refresh`, the Host's last word at the stop is
     // refused with the token it holds, and asks a new one.
-    cli(
-        &dir,
-        ports,
-        &[
-            "authority",
-            "rights",
-            "set",
-            &format!("{PREFIX}/host/"),
-            "--resource",
-            &format!("{PREFIX}/control-plane/local"),
-            "--scope",
-            "hosts.enroll@plane/control/*",
-        ],
+    support::identities::attach(
+        &|args| cli(&dir, ports, args),
+        &format!("{PREFIX}/host/"),
+        &format!("{PREFIX}/control-plane/local"),
+        &["hosts.enroll@plane/control/*"],
     );
     std::thread::sleep(Duration::from_secs(6));
 

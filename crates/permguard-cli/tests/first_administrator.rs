@@ -84,3 +84,34 @@ fn no_flag_or_setting_names_an_access_key() {
         assert!(!refused.status.success(), "{key}");
     }
 }
+
+/// The management of before is no command (`req1-iam-community.md` CLI, D7, D33): the first
+/// administrator is `authority bootstrap --file`, the Identity Sources `authority
+/// identity-sources`, the identities and their permissions `authority identities`, the catalogue
+/// `authority permissions`; each removed form is refused before anything is read.
+#[test]
+fn no_command_of_the_management_of_before_remains() {
+    for args in [
+        &[
+            "authority",
+            "rights",
+            "bootstrap",
+            "--volume",
+            "volume",
+            "--identifier",
+            "x",
+        ][..],
+        &["authority", "rights", "set", "x", "--resource", "y"],
+        &["authority", "attestations", "list"],
+        &["authority", "service-accounts", "list"],
+        &["authority", "roles", "list"],
+    ] {
+        let refused = permguard(args, &[]);
+        assert_eq!(refused.status.code(), Some(64), "{args:?}");
+        assert!(
+            stderr(&refused).contains("unrecognized subcommand"),
+            "{args:?}: {}",
+            stderr(&refused)
+        );
+    }
+}

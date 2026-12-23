@@ -235,6 +235,7 @@
     "client.NOT_READY": "not_ready",
     "client.RESOLVE_FAILED": "resolve_failed",
     "client.TIMEOUT": "timeout",
+    "client.MANAGEMENT_EXTERNAL": "management_external",
     "client.TLS_CLIENT_CERTIFICATE_REQUIRED": "tls_client_certificate_required",
     "client.TLS_CLIENT_IDENTITY_INCOMPLETE": "tls_client_identity_incomplete",
     "client.TLS_CLIENT_IDENTITY_REJECTED": "tls_client_identity_rejected",

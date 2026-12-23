@@ -190,8 +190,8 @@ pub fn retired_listener_setting(member: &str) -> Option<&'static str> {
              token, `authorization_details`",
         ),
         "crl" => Some(
-            "a listener holds no revocation list: each authority's CRL is kept at the Authority \
-             Plane (`permguard authority attestations`)",
+            "a listener holds no revocation list: each Identity Source's CRL is kept at the \
+             Authority Plane (`permguard authority identity-sources`)",
         ),
         _ => None,
     }
@@ -400,7 +400,7 @@ mod tests {
         assert!(
             retired_listener_setting("crl")
                 .expect("retired")
-                .contains("permguard authority attestations")
+                .contains("permguard authority identity-sources")
         );
         assert_eq!(retired_listener_setting("cert"), None);
     }

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # The Compose lab's gate (TD-3): start a profile, let the lab's authority attest it and its
-# administrator give the rights, the catalog and the grants, run what the profile must prove, tear
+# administrator give the permissions, the catalog and the grants, run what the profile must prove, tear
 # it down. The same script, the same assertions, on Linux and on macOS.
 #
 #   scripts/compose-lab.sh [profile ...]
@@ -22,8 +22,8 @@
 # of a failed profile, and what each run proved, are written under ARTIFACTS (default
 # `target/compose-lab`). ROTATION=1 runs the all-in-one with keys replaced every two minutes
 # (`docker-compose.lab.rotation.yml`) and proves its decisions keep reaching its Control Plane
-# across the rotations (BUG-0195). Every all-in-one run also proves the Authority Plane: a service
-# account, its key and its rights, a token revoked and the tokens key set rotated. SPIFFE=1 runs
+# across the rotations (BUG-0195). Every all-in-one run also proves the Authority Plane: a workload
+# with its certificate and its permissions, a token revoked and the tokens key set rotated. SPIFFE=1 runs
 # the split-plane profile with its Data Plane's Host proved by X.509-SVIDs from a SPIRE agent
 # (`docker-compose.lab.spiffe.yml`). BACKEND=postgresql-s3 runs the split-plane profile with its
 # Control Plane and its Authority Plane on PostgreSQL and S3 (`docker-compose.lab.postgresql-s3.yml`,
@@ -106,7 +106,7 @@ run_profile() {
         dc logs --no-color --timestamps >"${artifacts}/${profile}.log" 2>&1 || true
         echo "FAIL: ${profile}: $* (logs in ${artifacts}/${profile}.log)" >&2
         # The lab's administrator first, then whatever a Host refused: the lines that say why.
-        dc logs --no-color lab-rights lab-catalog lab-enroll 2>/dev/null | tail -n 20 >&2 || true
+        dc logs --no-color lab-permissions lab-catalog lab-enroll 2>/dev/null | tail -n 20 >&2 || true
         grep -v -e '"level":"INFO"' -e '^lab-' "${artifacts}/${profile}.log" | tail -n 20 >&2 || true
         [ "${KEEP:-0}" = 1 ] || dc down -v --remove-orphans >/dev/null 2>&1 || true
         exit 1
@@ -293,12 +293,12 @@ run_profile() {
     dc down -v --remove-orphans >/dev/null 2>&1 || true
     dc up -d 2>/dev/null || failed "the profile did not start"
     # The one-shot services are the lab's administrator: each must have finished, and cleanly.
-    local jobs=(lab-rights lab-catalog)
+    local jobs=(lab-permissions lab-catalog)
     [ "${profile}" = all-in-one ] || jobs+=(lab-enroll)
     for job in "${jobs[@]}"; do
         finished "${job}" || failed "${job} did not finish cleanly"
     done
-    dc logs --no-color lab-rights lab-catalog lab-enroll 2>/dev/null | sed -n 's/^[^|]*| //p' || true
+    dc logs --no-color lab-permissions lab-catalog lab-enroll 2>/dev/null | sed -n 's/^[^|]*| //p' || true
 
     step "${profile}: the end to end"
     dc run --rm lab assert "${profile}" e2e 2>&1 | tee "${artifacts}/${profile}${SPIFFE:+-spiffe}-${BACKEND:-files}.e2e" ||

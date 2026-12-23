@@ -2712,10 +2712,11 @@ fn refusal(output: &Output) -> (String, String) {
 
 /// `req1-iam-community.md` CL CLI ("Every form of today the table changes is refused with the
 /// target form in the message; nothing of today stays as an alias"; `authority scopes get`, `set`:
-/// an identity's permissions; `service-accounts create --scope`: a workload's identity), D-1042:
-/// each form exits 64 before anything is sent, naming what replaces it.
+/// an identity's permissions), D-1042: each form exits 64 before anything is sent, naming what
+/// replaces it. The service accounts are gone with their commands (D33): a line that names one is
+/// a command that does not exist, refused before anything is sent.
 #[test]
-fn the_scopes_the_account_scope_and_the_endpoint_flag_of_today_are_refused_naming_the_target() {
+fn the_scopes_and_the_endpoint_flag_of_today_are_refused_naming_the_target() {
     let stub = serve_owned(HashMap::new());
     let endpoint = format!("http://{}", stub.address);
     let dir = scratch("removed-scopes");
@@ -2745,21 +2746,6 @@ fn the_scopes_the_account_scope_and_the_endpoint_flag_of_today_are_refused_namin
             "permguard authority identities permissions attach",
         ),
         (
-            vec![
-                "--control-endpoint",
-                &endpoint,
-                "authority",
-                "service-accounts",
-                "create",
-                "billing",
-                "--tenant",
-                "application",
-                "--scope",
-                "catalog.read",
-            ],
-            "permguard authority identities create",
-        ),
-        (
             vec!["--endpoint", &endpoint, "zones", "list"],
             "--control-plane <identifier>",
         ),
@@ -2782,6 +2768,27 @@ fn the_scopes_the_account_scope_and_the_endpoint_flag_of_today_are_refused_namin
         assert!(message.contains("is removed"), "{args:?}: {message}");
         assert!(message.contains(said), "{args:?}: {message}");
     }
+    let gone = run(
+        &dir,
+        &[
+            "-o",
+            "json",
+            "--control-endpoint",
+            &endpoint,
+            "authority",
+            "service-accounts",
+            "create",
+            "billing",
+            "--tenant",
+            "application",
+            "--scope",
+            "catalog.read",
+        ],
+    );
+    assert_eq!(gone.status.code(), Some(64), "{}", stderr(&gone));
+    let (code, message) = refusal(&gone);
+    assert_eq!(code, "usage", "{message}");
+    assert!(message.contains("unrecognized subcommand"), "{message}");
     assert!(
         stub.requests.lock().unwrap().is_empty(),
         "nothing is sent: {:?}",

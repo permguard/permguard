@@ -299,6 +299,17 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) -> Answered {
     }
 }
 
+/// A command line that succeeds, and its report: the first call after a change of permissions may
+/// meet the token it revoked, dropped, and the next asks a new one.
+fn ok(dir: &Path, ports: Ports, args: &[&str]) -> serde_json::Value {
+    let mut answered = cli(dir, ports, args);
+    if answered.status != 0 && answered.code == "unauthenticated" {
+        answered = cli(dir, ports, args);
+    }
+    assert_eq!(answered.status, 0, "{args:?}: {}", answered.said);
+    answered.report
+}
+
 /// A command toward the Control Plane `identifier` at `port`: the first call after a change of
 /// rights may meet the token it revoked, dropped, and the next asks a new one.
 fn toward(dir: &Path, ports: Ports, identifier: &str, port: u16, args: &[&str]) -> Answered {
@@ -482,25 +493,14 @@ fn two_control_planes(dir: &Path, storage: &str) -> Served {
         Some(PAYMENTS)
     );
 
-    // The administrator's rights toward each Control Plane, by its identifier.
-    // A change of rights revokes the tokens it changes: the next call meets the one it revoked,
-    // dropped, and asks a new one.
+    // The administrator's permissions toward each Control Plane, by its identifier.
     for control in [BILLING, PAYMENTS] {
-        let line = [
-            "authority",
-            "rights",
-            "set",
+        support::identities::attach(
+            &|args| ok(dir, ports, args),
             ADMINISTRATOR,
-            "--resource",
             control,
-            "--scope",
-            "zone-manager@plane/control/*",
-        ];
-        let mut set = cli(dir, ports, &line);
-        if set.status != 0 && set.code == "unauthenticated" {
-            set = cli(dir, ports, &line);
-        }
-        assert_eq!(set.status, 0, "{control}: {}", set.said);
+            &["zone-manager@plane/control/*"],
+        );
     }
 
     // A zone on each, through its own listener and a token for it alone.
@@ -555,7 +555,6 @@ fn two_control_planes(dir: &Path, storage: &str) -> Served {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state() {
     let dir = std::env::temp_dir().join(format!(
         "permguard-several-control-planes-{}",
@@ -591,20 +590,20 @@ fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state() {
             space.identifier()
         );
     }
-    // Files on the volume (Authority Plane: `spaces/<plane_id>/data/{rights, lists, trust}`;
-    // D-613): its root stores are grouped by the decision they record, none at the data's root.
+    // Files on the volume (Authority Plane: `spaces/<plane_id>/data/{lists, trust, tenants}`;
+    // D-613): its root stores are grouped by the decision they record, a tenant's under its own
+    // directory, none at the data's root.
     let (_, authority_data) = permguard_host::spaces::testing::registered(&dir, AUTHORITY)
         .expect("the Authority Plane's space");
     for grouped in [
-        "rights",
-        "rights/moves",
         "lists",
-        "identity-sources",
-        "identities",
+        "trust/moves",
         "trust/published",
         "trust/plans",
         "trust/revocations",
         "trust/successions",
+        "tenants/administration/identity-sources",
+        "tenants/administration/identities",
     ] {
         assert!(
             authority_data.join(grouped).is_dir(),
@@ -613,7 +612,8 @@ fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state() {
         );
     }
     for loose in [
-        "authorities",
+        "identity-sources",
+        "identities",
         "published",
         "plans",
         "revocations",
@@ -710,7 +710,6 @@ fn shared_storage(
 /// catalog and audit trails under its own plane id, never the other's.
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state_on_postgresql_and_s3() {
     let test =
         "sec_018_two_control_planes_of_one_host_each_serve_their_own_state_on_postgresql_and_s3";
@@ -997,7 +996,6 @@ fn decided(
 /// refuses before deciding anything.
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn sec_018_two_data_planes_of_one_host_each_decide_in_their_own_space() {
     let dir = std::env::temp_dir().join(format!(
         "permguard-two-data-planes-serving-{}",
@@ -1060,23 +1058,15 @@ fn sec_018_two_data_planes_of_one_host_each_decide_in_their_own_space() {
     let running = start(&dir);
 
     // A zone and a ledger on the Control Plane, made by the administrator.
-    let line = [
-        "authority",
-        "rights",
-        "set",
+    support::identities::attach(
+        &|args| ok(&dir, ports, args),
         ADMINISTRATOR,
-        "--resource",
         LOCAL_CONTROL,
-        "--scope",
-        "zone-manager@plane/control/*",
-        "--scope",
-        "ledger-manager@plane/control/tenant/application/profile/native/*",
-    ];
-    let mut set = cli(&dir, ports, &line);
-    if set.status != 0 && set.code == "unauthenticated" {
-        set = cli(&dir, ports, &line);
-    }
-    assert_eq!(set.status, 0, "{}", set.said);
+        &[
+            "zone-manager@plane/control/*",
+            "ledger-manager@plane/control/tenant/application/profile/native/*",
+        ],
+    );
     let created = toward(
         &dir,
         ports,

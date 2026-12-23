@@ -215,7 +215,7 @@ fn source(dir: &Path, ports: Ports, stem: &str) -> Arc<TokenSource> {
 
 /// The CLI as the development administrator, finding the Authority Plane through the Platform
 /// Plane; a refusal fails the test.
-fn cli(dir: &Path, ports: Ports, args: &[&str]) {
+fn cli(dir: &Path, ports: Ports, args: &[&str]) -> serde_json::Value {
     let tls = dir.join("tls");
     let path = |name: &str| tls.join(name).display().to_string();
     let platform = format!("https://localhost:{}", ports.platform);
@@ -251,6 +251,7 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) {
         String::from_utf8_lossy(&captured.stderr),
         logged(dir)
     );
+    serde_json::from_slice(&captured.stdout).unwrap_or(serde_json::Value::Null)
 }
 
 /// The rights of the specification's table (Rights) the test needs: the Host toward the Audit and
@@ -293,19 +294,11 @@ fn give_rights(dir: &Path, ports: Ports) {
             "key-reporter@plane/authority",
         ),
     ] {
-        cli(
-            dir,
-            ports,
-            &[
-                "authority",
-                "rights",
-                "set",
-                identifier,
-                "--resource",
-                resource,
-                "--scope",
-                scope,
-            ],
+        support::identities::attach(
+            &|args| cli(dir, ports, args),
+            identifier,
+            resource,
+            &[scope],
         );
     }
 }
@@ -416,7 +409,6 @@ fn code_of(status: &tonic::Status) -> String {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn sec_047_the_audit_and_inventory_plane_take_shipping_and_reports_on_the_peer_api() {
     let dir = std::env::temp_dir().join(format!(
         "permguard-shared-planes-peer-{}",

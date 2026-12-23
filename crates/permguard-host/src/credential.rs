@@ -145,8 +145,8 @@ pub struct Person {
 }
 
 /// The two people of development: the administrator of `administration`, given at the Authority
-/// Plane's first start what `authority rights bootstrap` gives, then the developer of
-/// `application`, given every zone role of its tenant.
+/// Plane's first start what `authority bootstrap` gives one, then the developer of
+/// `application`, given every zone permission of its tenant.
 pub const DEVELOPMENT_PEOPLE: [Person; 2] = [
     Person {
         development: ("tls/administrator.pem", "tls/administrator.key"),

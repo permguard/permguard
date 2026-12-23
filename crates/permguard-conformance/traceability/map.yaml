@@ -4819,7 +4819,7 @@ sections:
       - crates/permguard-server/src/plane/mod.rs
     tests:
       - crates/permguard-all-in-one/tests/first_administrator.rs::a_fresh_host_makes_no_administrator_of_its_own_and_the_certificate_administers
-      - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked
+      - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_revoked
   "2-security/8-security-authority.md#service-accounts":
     paths:
       - crates/permguard-authority-plane/src/identities.rs
@@ -4827,7 +4827,7 @@ sections:
     tests:
       - crates/permguard-authority-plane/src/identities/local.rs::the_local_directory_keeps_the_contract_of_its_port
       - crates/permguard-authority-plane/src/identities/check.rs::an_identity_admits_the_sources_its_kind_and_its_tenant_allow
-      - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked
+      - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_revoked
   "2-security/8-security-authority.md#access-keys":
     paths:
       - crates/permguard-authority-plane-server/src/http.rs
@@ -4967,7 +4967,7 @@ sections:
       - crates/permguard-host/src/authz/access_tokens.rs::every_step_refuses_what_it_checks
       - crates/permguard-host/src/authz/testing.rs::a_minted_token_verifies_until_it_is_revoked
       - crates/permguard-control-plane-server/tests/authorization.rs::a_token_revoked_between_negotiation_and_commit_refuses_the_commit
-      - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked
+      - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_revoked
   "2-security/9-security-token-status.md#evidence":
     paths:
       - crates/permguard-data-plane/src/authz/signing.rs
@@ -5001,7 +5001,7 @@ sections:
       - crates/permguard-authority-plane-server/src/grpc.rs
       - contracts/openapi/authority.json
     tests:
-      - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked
+      - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_revoked
       - crates/permguard-authority-plane/src/identities/check.rs::an_identity_admits_the_sources_its_kind_and_its_tenant_allow
   "2-security/5-security-management-api.md#access-keys":
     paths:
@@ -5026,7 +5026,7 @@ sections:
       - crates/permguard-authority-plane-server/src/http.rs
       - crates/permguard-authority-plane-server/src/grpc.rs
     tests:
-      - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked
+      - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_revoked
       - crates/permguard-authority-plane/src/tokens/files.rs::a_token_draws_an_entry_its_status_changes_and_both_survive_a_reopen
   "2-security/6-security-api-protection.md#every-route-behind-a-scope":
     paths:
@@ -5050,7 +5050,7 @@ sections:
       - crates/permguard-cli/src/commands/authority.rs
       - crates/permguard-cli/src/args.rs
     tests:
-      - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked
+      - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_revoked
       - crates/permguard-cli/src/commands/authority.rs::a_source_file_sends_its_anchor_and_its_crls_never_their_paths
   "2-security/7-security-command-line.md#the-client":
     paths:
@@ -5058,18 +5058,18 @@ sections:
       - crates/permguard-client/src/token_source.rs
     tests:
       - crates/permguard-client/src/token_source.rs::a_source_refuses_the_clear_and_an_unverified_authority
-      - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked
+      - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_revoked
   "2-security/7-security-command-line.md#tokens":
     paths:
       - crates/permguard-cli/src/commands/authority.rs
     tests:
-      - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked
+      - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_revoked
   "6-command-line/2-command-line-commands.md#service-accounts-and-access-tokens":
     paths:
       - crates/permguard-cli/src/commands/authority.rs
       - ops/command-line.md
     tests:
-      - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked
+      - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_revoked
       - crates/permguard-cli/tests/first_administrator.rs::no_command_makes_or_recovers_a_credential
       - crates/permguard-cli/tests/cli.rs::the_host_identity_members_and_authority_command_families_are_complete
   "7-contracts/8-contract-host-api.md#service-accounts-and-tokens":

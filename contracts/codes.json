@@ -255,6 +255,12 @@
       "kind": "local",
       "class": "unavailable"
     },
+    "client.MANAGEMENT_EXTERNAL": {
+      "code": "management_external",
+      "contract": "6-command-line/1-command-line.md",
+      "kind": "local",
+      "class": "validation"
+    },
     "client.NOT_LIVE": {
       "code": "not_live",
       "contract": "6-command-line/1-command-line.md",

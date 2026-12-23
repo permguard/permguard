@@ -135,7 +135,7 @@ fn every_profile_the_blueprint_names_runs_its_hosts_and_the_lab_authority() {
             members.extend(shared.iter().map(|plane| (*plane).to_owned()));
         }
         assert_eq!(served, members, "{profile}: the Hosts it starts");
-        for job in ["lab-ca", "lab-rights", "lab-catalog"] {
+        for job in ["lab-ca", "lab-permissions", "lab-catalog"] {
             assert!(started.contains(job), "{profile}: {job}");
         }
         assert_eq!(
@@ -351,10 +351,13 @@ fn the_partitions_planes_start_in_order_the_platform_plane_first() {
     let order: [(&str, &[&str]); 5] = [
         ("platform-plane", &["lab-ca"]),
         ("authority-plane", &["lab-ca", "platform-plane"]),
-        ("audit-plane", &["lab-ca", "authority-plane", "lab-rights"]),
+        (
+            "audit-plane",
+            &["lab-ca", "authority-plane", "lab-permissions"],
+        ),
         (
             "inventory-plane",
-            &["lab-ca", "authority-plane", "lab-rights"],
+            &["lab-ca", "authority-plane", "lab-permissions"],
         ),
         (
             "control-plane",
@@ -366,7 +369,7 @@ fn the_partitions_planes_start_in_order_the_platform_plane_first() {
         assert_eq!(waits(service), before, "{service}");
         for name in &before {
             // The rights are given once, by a job; every Plane before it is waited on serving.
-            let condition = if name == "lab-rights" {
+            let condition = if name == "lab-permissions" {
                 "service_completed_successfully"
             } else {
                 "service_healthy"

@@ -53,16 +53,16 @@ dataPlane:
   control:
     url: "https://control-plane:5445"
     identifier: "permguard://permguard.lab/global/local/control-plane/main"
-  # The decision interface, TLS, under the Data Plane's credential: an application's access-key
-  # token as a bearer, or a certificate's token with a DPoP proof. Its public URL is the service's
+  # The decision interface, mutual TLS, under the Data Plane's credential: an application shows
+  # its certificate, of the lab's CA, and its token bound to it. Its public URL is the service's
   # name, which `permguard-lab serve` sets.
   public:
     http:
       addr: 0.0.0.0:7443
-      tls: { cert: /var/lib/permguard/credential/data-plane.crt, key: /var/lib/permguard/credential/data-plane.key }
+      tls: { cert: /var/lib/permguard/credential/data-plane.crt, key: /var/lib/permguard/credential/data-plane.key, client_auth: credential }
     grpc:
       addr: 0.0.0.0:7443
-      tls: { cert: /var/lib/permguard/credential/data-plane.crt, key: /var/lib/permguard/credential/data-plane.key }
+      tls: { cert: /var/lib/permguard/credential/data-plane.crt, key: /var/lib/permguard/credential/data-plane.key, client_auth: credential }
   # The ledgers the membership's `policy.mirror` task names, and nothing else.
   mirrors: { enabled: "true", interval: 5s }
   # Every answered decision has a durable record, shipped over the `decisions.ship` task.

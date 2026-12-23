@@ -190,7 +190,6 @@ fn files(dir: &Path) -> Vec<String> {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-07: it gives the Host and Plane identities their assignments with `authority rights set`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_end_to_end() {
     let scratch = Scratch::new("two-data-planes-clusters");
     let (first, second, member) = (
@@ -324,18 +323,18 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
             "inventory-reader@plane/inventory/*",
         ),
     ] {
-        cli.rights(identifier, resource, &[scope]);
+        cli.attach(identifier, resource, &[scope]);
     }
 
     for cluster in &mut clusters {
-        // The rights of the specification's table, each Data Plane toward its own Control Plane
+        // The permissions of the specification's table, each Data Plane toward its own Control Plane
         // on both Plane trees.
-        cli.rights(
+        cli.attach(
             &format!("{PREFIX}/host/"),
             cluster.control,
             &["hosts.enroll@plane/control/*"],
         );
-        cli.rights(
+        cli.attach(
             cluster.data_plane,
             cluster.control,
             &[
@@ -343,14 +342,17 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
                 "data-plane-member@plane/data/tenant/application/profile/native/*",
             ],
         );
-        cli.rights(
+        cli.attach(
             ADMINISTRATOR,
             cluster.control,
             &[
                 "zone-manager@plane/control/*",
-                "ledger-manager,ledger-pusher@plane/control/tenant/application/profile/native/*",
-                "membership-manager,membership.read@plane/control/tenant/application/*",
-                "membership-manager,membership.read@plane/data/tenant/application/*",
+                "ledger-manager@plane/control/tenant/application/profile/native/*",
+                "ledger-pusher@plane/control/tenant/application/profile/native/*",
+                "membership-manager@plane/control/tenant/application/*",
+                "membership.read@plane/control/tenant/application/*",
+                "membership-manager@plane/data/tenant/application/*",
+                "membership.read@plane/data/tenant/application/*",
             ],
         );
         // A zone and a ledger, the example's policies pushed into it through a workspace remote

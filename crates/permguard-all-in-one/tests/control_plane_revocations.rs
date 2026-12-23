@@ -146,7 +146,7 @@ fn control_plane_logged(dir: &Path, event: &str) -> usize {
 
 /// Runs the CLI with `args` as the development administrator, finding the Authority Plane through
 /// the Platform Plane; a refusal fails the test.
-fn cli(dir: &Path, platform: u16, args: &[&str]) {
+fn cli(dir: &Path, platform: u16, args: &[&str]) -> serde_json::Value {
     let tls = dir.join("tls");
     let path = |name: &str| tls.join(name).display().to_string();
     let platform = format!("https://localhost:{platform}");
@@ -181,11 +181,11 @@ fn cli(dir: &Path, platform: u16, args: &[&str]) {
         "{args:?}: {}",
         String::from_utf8_lossy(&captured.stderr)
     );
+    serde_json::from_slice(&captured.stdout).unwrap_or(serde_json::Value::Null)
 }
 
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn sec_008_a_control_plane_reads_its_revocations_under_the_development_configuration() {
     let dir = std::env::temp_dir().join(format!("permguard-cp-revocations-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -207,17 +207,11 @@ fn sec_008_a_control_plane_reads_its_revocations_under_the_development_configura
 
     // 2. The read taken away: the Control Plane's token toward the Authority Plane is revoked
     //    with it, and no new one is issued, so past `revocation.max_staleness` it fails closed.
-    cli(
-        &dir,
-        platform,
-        &[
-            "authority",
-            "rights",
-            "delete",
-            CONTROL_PLANES,
-            "--resource",
-            AUTHORITY_PLANE,
-        ],
+    support::identities::detach(
+        &|args| cli(&dir, platform, args),
+        CONTROL_PLANES,
+        AUTHORITY_PLANE,
+        &[],
     );
     let deadline = Instant::now() + MAX_STALENESS * 2;
     while control_plane_logged(&dir, "revocations.degraded") == 0 {

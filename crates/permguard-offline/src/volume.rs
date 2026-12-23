@@ -19,7 +19,7 @@ use permguard_host::storage::volume::Volume;
 /// The configuration `serve` reads from `file` and the environment, validated as an offline
 /// command needs it: no listen address is required, as nothing is bound (BUG-0085). Of the Planes'
 /// sections only each Plane's credential is read, the space's own credential an offline command
-/// reads: the Authority Plane's namespace at `authority rights bootstrap`, a key the custody holds;
+/// reads: the Authority Plane's namespace at `authority bootstrap`, a key the custody holds;
 /// the rest is left unread. With no `file` it is the environment over the defaults, the
 /// `development` custody's plaintext files included.
 pub fn config(version: &'static str, file: Option<&Path>) -> Result<Config> {
@@ -325,7 +325,7 @@ mod tests {
     }
 
     /// An offline command reads each Plane's own credential from the server's configuration file,
-    /// as `authority rights bootstrap` reads the Authority Plane's namespace from it; the rest of
+    /// as `authority bootstrap` reads the Authority Plane's namespace from it; the rest of
     /// a Plane's section stays unread.
     #[test]
     fn an_offline_command_reads_each_planes_credential_from_the_file() {

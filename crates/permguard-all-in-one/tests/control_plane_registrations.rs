@@ -239,7 +239,7 @@ fn attest(dir: &Path, stem: &str, identifier: &str) {
 
 /// Runs the CLI with `args` as the development administrator, finding the Authority Plane through
 /// the Platform Plane; a refusal fails the test.
-fn cli(dir: &Path, ports: Ports, args: &[&str]) {
+fn cli(dir: &Path, ports: Ports, args: &[&str]) -> serde_json::Value {
     let tls = dir.join("tls");
     let path = |name: &str| tls.join(name).display().to_string();
     let platform = format!("https://localhost:{}", ports.platform);
@@ -275,6 +275,7 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) {
         String::from_utf8_lossy(&captured.stderr),
         logged(dir)
     );
+    serde_json::from_slice(&captured.stdout).unwrap_or(serde_json::Value::Null)
 }
 
 /// The Authority Plane's REST API, as the development administrator calls it with its token.
@@ -336,7 +337,6 @@ fn wait_until(dir: &Path, what: &str, mut done: impl FnMut() -> bool) {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-07: it gives the Host and Plane identities their assignments with `authority rights set`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn sec_019_sec_003_sec_047_data_planes_register_at_their_control_plane_over_the_peer_api() {
     let dir = std::env::temp_dir().join(format!(
         "permguard-control-registrations-{}",
@@ -379,19 +379,11 @@ fn sec_019_sec_003_sec_047_data_planes_register_at_their_control_plane_over_the_
             "key-reporter@plane/authority",
         ),
     ] {
-        cli(
-            &dir,
-            ports,
-            &[
-                "authority",
-                "rights",
-                "set",
-                identifier,
-                "--resource",
-                resource,
-                "--scope",
-                scope,
-            ],
+        support::identities::attach(
+            &|args| cli(&dir, ports, args),
+            identifier,
+            resource,
+            &[scope],
         );
     }
 

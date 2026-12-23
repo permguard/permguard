@@ -108,18 +108,77 @@ impl Invocation<'_> {
     }
 }
 
-/// The commands a program adds to this CLI's own, for [`run_with`]: parsed by the same parser,
-/// listed in the same help, and run by the program that added them.
+/// What a program changes of this CLI, for [`run_with`] (`req1-iam-community.md` Extension points
+/// for Enterprise, CLI): the commands it adds beside the CLI's own, parsed by the same parser and
+/// listed in the same help; the commands of the CLI it withholds, gone from the help, the completion
+/// and the parser as if never declared; and those it replaces, each keeping its path and run by the
+/// program in place of the CLI's.
 ///
 /// Each handler is given the matches of its own command, the global flags included, and nothing
-/// of the CLI's own commands is run. A name or an alias the CLI already answers to, one of its
-/// own or one added before, is refused before the command line is parsed, with `70`: the program
-/// is wrong, not the command line. The forms the CLI refuses as removed, `--endpoint` among
-/// them, are refused on every command line, an added command's included.
+/// of the CLI's own commands is run. The program is wrong, not the command line, and so it is
+/// refused before the command line is parsed, with `70`, when a command it adds takes a name or an
+/// alias the CLI already answers to, one of its own or one added before; when it withholds or
+/// replaces a path the CLI does not have; when it names a path twice, or one inside another it
+/// names; or when the command it puts at a path is named otherwise. The forms the CLI refuses as
+/// removed, `--endpoint` among them, are refused on every command line, an added command's
+/// included.
 #[derive(Default)]
 pub struct Extensions {
     commands: Vec<(clap::Command, Box<Handler>)>,
+    withheld: Vec<&'static str>,
+    replaced: Vec<(&'static str, clap::Command, Box<Handler>)>,
     title: Option<&'static str>,
+}
+
+/// The name of the command tree's root.
+const ROOT: &str = "permguard";
+
+/// The command names a path is written with, `authority identities`.
+fn words(path: &'static str) -> Vec<&'static str> {
+    path.split_whitespace().collect()
+}
+
+/// The command at `path` of `tree`, by name, aliases aside.
+fn at<'a>(tree: &'a clap::Command, path: &[&str]) -> Option<&'a clap::Command> {
+    path.iter().try_fold(tree, |command, name| {
+        command
+            .get_subcommands()
+            .find(|subcommand| subcommand.get_name() == *name)
+    })
+}
+
+/// `tree`, named `named`, without the command at `path` below it: its parent built again without
+/// it.
+fn withheld(mut tree: clap::Command, named: &'static str, path: &[&'static str]) -> clap::Command {
+    match path {
+        [] => tree,
+        [name] => args::without(&tree, named, name),
+        [first, rest @ ..] => {
+            if let Some(child) = tree
+                .get_subcommands_mut()
+                .find(|subcommand| subcommand.get_name() == *first)
+            {
+                *child = withheld(child.clone(), first, rest);
+            }
+            tree
+        }
+    }
+}
+
+/// `tree` with `command` at `path`, in the place and the order of the one it replaces.
+fn replaced(mut tree: clap::Command, path: &[&str], command: &clap::Command) -> clap::Command {
+    let mut slot = Some(&mut tree);
+    for name in path {
+        slot = slot.and_then(|parent| {
+            parent
+                .get_subcommands_mut()
+                .find(|subcommand| subcommand.get_name() == *name)
+        });
+    }
+    if let Some(slot) = slot {
+        *slot = command.clone().display_order(slot.get_display_order());
+    }
+    tree
 }
 
 impl Extensions {
@@ -155,6 +214,29 @@ impl Extensions {
         self
     }
 
+    /// Withholds the CLI's command at `path`, its names separated by spaces, `authority
+    /// identities`: it and every command under it are gone from the help, the completion and the
+    /// parser, and a command line that names it is answered as one naming a command that does not
+    /// exist.
+    #[must_use]
+    pub fn withhold(mut self, path: &'static str) -> Self {
+        self.withheld.push(path);
+        self
+    }
+
+    /// Replaces the CLI's command at `path` with `command`, run by `handler`: it keeps the path,
+    /// so `command` is named as the path's last command is, and the CLI's is never run.
+    #[must_use]
+    pub fn replace(
+        mut self,
+        path: &'static str,
+        command: clap::Command,
+        handler: impl Fn(&Invocation<'_>) -> Result<ExitCode, Failure> + 'static,
+    ) -> Self {
+        self.replaced.push((path, command, Box::new(handler)));
+        self
+    }
+
     /// The first name or alias of an added command that the tree before it already answers to.
     fn taken(&self) -> Option<String> {
         if self.commands.is_empty() {
@@ -173,17 +255,92 @@ impl Extensions {
         None
     }
 
-    /// The whole command tree: the CLI's own commands, then the added ones.
-    fn tree(&self) -> clap::Command {
-        args::command_with(self.commands.iter().map(|(command, _)| command.clone()))
+    /// What is wrong with the paths the program withholds and replaces: one the CLI does not
+    /// have, one named twice or inside another, or a replacement named otherwise than its path.
+    fn wrong_path(&self) -> Option<String> {
+        let declared = args::declared();
+        let named = self
+            .withheld
+            .iter()
+            .map(|path| (path, "withholds", None))
+            .chain(
+                self.replaced
+                    .iter()
+                    .map(|(path, command, _)| (path, "replaces", Some(command))),
+            );
+        let mut seen: Vec<Vec<&str>> = Vec::new();
+        for (path, verb, command) in named {
+            let path_words = words(path);
+            if path_words.is_empty() || at(&declared, &path_words).is_none() {
+                return Some(format!(
+                    "`{path}`, which this program {verb}, is not a command of the CLI"
+                ));
+            }
+            if let Some(before) = seen.iter().find(|before| {
+                path_words.starts_with(before.as_slice()) || before.starts_with(&path_words)
+            }) {
+                return Some(format!(
+                    "`{path}`, which this program {verb}, is named beside `{}`: name each \
+                     command once",
+                    before.join(" ")
+                ));
+            }
+            if let (Some(command), Some(last)) = (command, path_words.last())
+                && command.get_name() != *last
+            {
+                return Some(format!(
+                    "the command this program puts at `{path}` is named `{}`: it keeps the \
+                     path's name, `{last}`",
+                    command.get_name()
+                ));
+            }
+            seen.push(path_words);
+        }
+        None
     }
 
-    /// The handler of the added command `name`, by the name the parser matched.
-    fn handler(&self, name: &str) -> Option<&Handler> {
-        self.commands
-            .iter()
-            .find(|(command, _)| command.get_name() == name)
-            .map(|(_, handler)| handler.as_ref())
+    /// The whole command tree: the CLI's own commands, those withheld taken away and those
+    /// replaced put in place, then the added ones.
+    fn tree(&self) -> clap::Command {
+        args::command_with(|mut tree| {
+            for path in &self.withheld {
+                tree = withheld(tree, ROOT, &words(path));
+            }
+            for (path, command, _) in &self.replaced {
+                tree = replaced(tree, &words(path), command);
+            }
+            tree.subcommands(self.commands.iter().map(|(command, _)| command.clone()))
+        })
+    }
+
+    /// The handler of the command the command line matched, an added or a replaced one, with its
+    /// own matches: the deepest of the line's commands a program answers.
+    fn handler<'m>(
+        &self,
+        matches: &'m clap::ArgMatches,
+    ) -> Option<(&Handler, &'m clap::ArgMatches)> {
+        let mut path: Vec<&str> = Vec::new();
+        let mut current = matches;
+        while let Some((name, own)) = current.subcommand() {
+            path.push(name);
+            if let [name] = path.as_slice()
+                && let Some((_, handler)) = self
+                    .commands
+                    .iter()
+                    .find(|(command, _)| command.get_name() == *name)
+            {
+                return Some((handler.as_ref(), own));
+            }
+            if let Some((_, _, handler)) = self
+                .replaced
+                .iter()
+                .find(|(replaced, _, _)| words(replaced) == path)
+            {
+                return Some((handler.as_ref(), own));
+            }
+            current = own;
+        }
+        None
     }
 }
 
@@ -268,6 +425,9 @@ fn run_line(args: Vec<std::ffi::OsString>, extensions: &Extensions) -> ExitCode 
     if let Some(wrong) = extensions.wrong_title() {
         return ExitCode::from(Failure::internal(wrong).report(asked));
     }
+    if let Some(wrong) = extensions.wrong_path() {
+        return ExitCode::from(Failure::internal(wrong).report(asked));
+    }
     if let Some(name) = extensions.taken() {
         return ExitCode::from(
             Failure::internal(format!(
@@ -305,11 +465,9 @@ fn run_line(args: Vec<std::ffi::OsString>, extensions: &Extensions) -> ExitCode 
         return print_help(&path, extensions, asked);
     }
 
-    // A command a program added is the program's to run, on its own matches; `--version` beside
-    // it is answered as beside any other command, with the version.
-    let added = matches
-        .subcommand()
-        .and_then(|(name, own)| Some((extensions.handler(name)?, own)));
+    // A command a program added or replaced is the program's to run, on its own matches;
+    // `--version` beside it is answered as beside any other command, with the version.
+    let added = extensions.handler(&matches);
     let parsed = match added {
         Some((handler, own)) if !matches.get_flag("version") => {
             let format = matches
@@ -482,16 +640,6 @@ fn removed_command(words: &[&str]) -> Option<String> {
         return Some(
             "`authority scopes` is removed: an identity's permissions are attached to it, \
              `permguard authority identities permissions list <name> --tenant <tenant>` and \
-             `permguard authority identities permissions attach <name> --tenant <tenant> \
-             --resource <destination> --permission <permission>@<selector>`"
-                .to_owned(),
-        );
-    }
-    if follows(&["authority", "service-accounts", "create"]).is_some() && flag("--scope") {
-        return Some(
-            "`authority service-accounts create --scope` is removed: a tenant's workload is an \
-             identity, created with `permguard authority identities create <name> --tenant \
-             <tenant> --source <source> --subject <subject>`, and its permissions attached by \
              `permguard authority identities permissions attach <name> --tenant <tenant> \
              --resource <destination> --permission <permission>@<selector>`"
                 .to_owned(),
@@ -929,10 +1077,7 @@ fn target_of(command: &Command) -> (&'static str, crate::target::Class) {
         Command::Platform { .. } => ("platform", Class::Planes),
         Command::Inventory { .. } => ("inventory", Class::Planes),
         Command::Authority {
-            action:
-                crate::args::AuthorityAction::Rights {
-                    action: crate::args::RightsAction::Bootstrap { .. },
-                },
+            action: crate::args::AuthorityAction::Bootstrap { .. },
         } => ("authority", Class::Volume),
         Command::Authority { .. } => ("authority", Class::Host),
         Command::Host { action, .. } => {
@@ -1279,6 +1424,248 @@ mod tests {
             assert_eq!(captured.status, EXIT_SOFTWARE, "{title:?}");
             assert!(captured.stdout.is_empty(), "{title:?}");
             assert!(text(&captured.stderr).contains(said), "{title:?}");
+        }
+    }
+
+    /// A command rebuilt without a subcommand it does not have is the command it was: the same
+    /// help, the same usage and the same settings, for every command of the tree, so a command
+    /// a program withholds takes nothing else away.
+    #[test]
+    fn a_command_rebuilt_without_nothing_is_the_command_it_was() {
+        fn same(command: &clap::Command, path: &str) {
+            let named: &'static str = Box::leak(command.get_name().to_owned().into_boxed_str());
+            let mut rebuilt = args::without(command, named, "\u{0}");
+            let mut original = command.clone();
+            assert_eq!(
+                rebuilt.render_long_help().to_string(),
+                original.render_long_help().to_string(),
+                "{path}"
+            );
+            assert_eq!(
+                rebuilt.render_usage().to_string(),
+                original.render_usage().to_string(),
+                "{path}"
+            );
+            assert_eq!(
+                (
+                    rebuilt.is_subcommand_required_set(),
+                    rebuilt.is_arg_required_else_help_set(),
+                    rebuilt.is_args_conflicts_with_subcommands_set(),
+                    rebuilt.is_subcommand_negates_reqs_set(),
+                    rebuilt.get_display_order(),
+                    rebuilt.get_subcommands().count(),
+                    rebuilt.get_all_aliases().count(),
+                    rebuilt.get_subcommand_value_name().is_some(),
+                    rebuilt.get_subcommand_help_heading().is_some(),
+                ),
+                (
+                    original.is_subcommand_required_set(),
+                    original.is_arg_required_else_help_set(),
+                    original.is_args_conflicts_with_subcommands_set(),
+                    original.is_subcommand_negates_reqs_set(),
+                    original.get_display_order(),
+                    original.get_subcommands().count(),
+                    original.get_all_aliases().count(),
+                    original.get_subcommand_value_name().is_some(),
+                    original.get_subcommand_help_heading().is_some(),
+                ),
+                "{path}"
+            );
+            for subcommand in command.get_subcommands() {
+                same(subcommand, &format!("{path} {}", subcommand.get_name()));
+            }
+        }
+        let mut tree = args::command();
+        tree.build();
+        same(&tree, "permguard");
+    }
+
+    /// What the Enterprise CLI withholds (`req1-iam-community.md` Extension points for
+    /// Enterprise; SEC-057).
+    fn enterprise() -> Extensions {
+        Extensions::default()
+            .withhold("authority identities")
+            .withhold("authority identity-sources")
+            .withhold("authority permissions")
+    }
+
+    /// SEC-057: a withheld command is gone from the help, the completion and the parser, and a
+    /// line that names it is answered as one naming no command, with the usage status; every
+    /// other command of its parent is as it was.
+    #[test]
+    fn sec_057_a_withheld_command_is_gone_from_help_completion_and_parsing() {
+        let run = |line: &[&str]| {
+            capture(
+                line.iter().map(std::ffi::OsString::from).collect(),
+                false,
+                &enterprise(),
+            )
+        };
+        let help = run(&["permguard", "authority", "--help"]);
+        assert_eq!(help.status, EXIT_READY);
+        let listed: Vec<String> = text(&help.stdout)
+            .lines()
+            .filter_map(|line| line.split_whitespace().next().map(str::to_owned))
+            .collect();
+        for gone in ["identities", "identity-sources", "permissions"] {
+            assert!(
+                !listed.iter().any(|word| word == gone),
+                "{gone}: {listed:?}"
+            );
+        }
+        for kept in ["whoami", "token", "tokens", "plans", "bootstrap"] {
+            assert!(listed.iter().any(|word| word == kept), "{kept}: {listed:?}");
+        }
+        for line in [
+            &["permguard", "authority", "identities", "list"][..],
+            &[
+                "permguard",
+                "authority",
+                "identity-sources",
+                "list",
+                "--help",
+            ],
+            &["permguard", "authority", "permissions", "-h"],
+            &["permguard", "help", "authority", "identities"],
+        ] {
+            let refused = run(line);
+            assert_eq!(refused.status, EXIT_USAGE, "{line:?}");
+            assert!(refused.stdout.is_empty(), "{line:?}");
+            assert!(
+                text(&refused.stderr).contains("unrecognized subcommand"),
+                "{line:?}: {}",
+                text(&refused.stderr)
+            );
+        }
+        let json = run(&["permguard", "-o", "json", "authority", "identities", "list"]);
+        let document: serde_json::Value = serde_json::from_slice(&json.stderr).unwrap_or_default();
+        assert_eq!(document["code"], "usage", "{document}");
+        let kept = run(&["permguard", "authority", "whoami", "--help"]);
+        assert_eq!(kept.status, EXIT_READY);
+        let tree = enterprise().tree();
+        assert!(at(&tree, &["authority", "identities"]).is_none());
+        assert!(at(&tree, &["authority", "whoami"]).is_some());
+        assert!(at(&args::command(), &["authority", "identities"]).is_some());
+    }
+
+    /// SEC-057: the shell completion a program's CLI writes names no withheld command.
+    #[cfg(feature = "cli-bin")]
+    #[test]
+    fn sec_057_the_completion_names_no_withheld_command() {
+        for shell in [clap_complete::Shell::Bash, clap_complete::Shell::Zsh] {
+            let mut script = Vec::new();
+            clap_complete::generate(shell, &mut enterprise().tree(), "permguard", &mut script);
+            let script = text(&script);
+            assert!(!script.contains("identity-sources"), "{shell}");
+            assert!(script.contains("whoami"), "{shell}");
+            let mut community = Vec::new();
+            clap_complete::generate(shell, &mut args::command(), "permguard", &mut community);
+            assert!(text(&community).contains("identity-sources"), "{shell}");
+        }
+    }
+
+    /// A program's command in place of the CLI's keeps its path and its place in the help, and is
+    /// run by the program with its own matches, the CLI's never; the commands beside it are the
+    /// CLI's.
+    #[test]
+    fn a_replaced_command_keeps_its_path_and_runs_the_programs_handler() {
+        let seen = Seen::default();
+        let ran = seen.clone();
+        let extensions = Extensions::default().replace(
+            "authority whoami",
+            clap::Command::new("whoami")
+                .about("Say who is signed in, from the program's own directory")
+                .arg(clap::Arg::new("account").long("account")),
+            move |invocation| {
+                let account = invocation
+                    .matches()
+                    .get_one::<String>("account")
+                    .cloned()
+                    .unwrap_or_default();
+                ran.borrow_mut().push(format!("whoami {account}"));
+                invocation.emit(&Person("anna"))?;
+                Ok(ExitCode::from(EXIT_READY))
+            },
+        );
+        let run = |line: &[&str]| {
+            capture(
+                line.iter().map(std::ffi::OsString::from).collect(),
+                false,
+                &extensions,
+            )
+        };
+        let answered = run(&["permguard", "authority", "whoami", "--account", "acme"]);
+        assert_eq!(answered.status, EXIT_READY, "{}", text(&answered.stderr));
+        assert_eq!(text(&answered.stdout), "person: anna\n");
+        assert_eq!(*seen.borrow(), ["whoami acme"]);
+        let help = text(&run(&["permguard", "authority", "--help"]).stdout);
+        assert!(help.contains("from the program's own directory"), "{help}");
+        let asked = run(&["permguard", "help", "authority", "whoami"]);
+        assert!(text(&asked.stdout).contains("--account"));
+        // The CLI's own flag of the command it replaced is no flag of the program's.
+        let theirs = run(&["permguard", "authority", "whoami", "--resource", "x"]);
+        assert_eq!(theirs.status, EXIT_USAGE);
+        assert_eq!(seen.borrow().len(), 1);
+    }
+
+    /// SEC-057: a path the CLI does not have, one named twice or inside another, or a command put
+    /// at a path under another name, stops the program before the line is parsed, with `70`, as a
+    /// name taken twice does; nothing runs.
+    #[test]
+    fn sec_057_a_path_the_cli_does_not_have_stops_the_program_with_70() {
+        let handler = |_: &Invocation<'_>| Ok(ExitCode::from(EXIT_READY));
+        for (extensions, said) in [
+            (
+                Extensions::default().withhold("authority accounts"),
+                "`authority accounts`, which this program withholds, is not a command of the CLI",
+            ),
+            (
+                Extensions::default().withhold(""),
+                "``, which this program withholds, is not a command of the CLI",
+            ),
+            (
+                Extensions::default().replace(
+                    "tenants create",
+                    clap::Command::new("create"),
+                    handler,
+                ),
+                "`tenants create`, which this program replaces, is not a command of the CLI",
+            ),
+            (
+                Extensions::default()
+                    .withhold("authority identities")
+                    .withhold("authority identities"),
+                "is named beside `authority identities`",
+            ),
+            (
+                Extensions::default().withhold("authority").replace(
+                    "authority whoami",
+                    clap::Command::new("whoami"),
+                    handler,
+                ),
+                "is named beside `authority`",
+            ),
+            (
+                Extensions::default().replace(
+                    "authority whoami",
+                    clap::Command::new("me"),
+                    handler,
+                ),
+                "is named `me`: it keeps the path's name, `whoami`",
+            ),
+        ] {
+            let captured = capture(
+                vec!["permguard".into(), "version".into()],
+                false,
+                &extensions,
+            );
+            assert_eq!(captured.status, EXIT_SOFTWARE, "{said}");
+            assert!(captured.stdout.is_empty(), "{said}");
+            assert!(
+                text(&captured.stderr).contains(said),
+                "{said}: {}",
+                text(&captured.stderr)
+            );
         }
     }
 }

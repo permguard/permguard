@@ -42,6 +42,11 @@ platformPlane:
     chain: /lab/pki/ca.crt
   public:
     http: { addr: 0.0.0.0:11443, public_url: "https://all-in-one-platform:11443" }
+  # The infrastructure's Identity Source: the lab's CA, which proves every Host and Plane, the
+  # source `local` the Authority Plane holds.
+  infrastructure:
+    sources:
+      - { name: local, kind: x509 }
   authority:
     identifier: "permguard://permguard.lab/global/local/authority-plane"
     url: "https://all-in-one-authority:8443"
@@ -56,8 +61,10 @@ platformPlane:
     url: "https://all-in-one-inventory:10443"
     history: []
 
-# Its authorities and rights live in its state: the lab's authority and the first administrator are
-# given once, offline, before the first start (`permguard-lab serve`), everything else by its API.
+# Its Identity Sources, identities and their permissions live in its state: the bootstrap bundle,
+# the lab's CA as the source `local`, the identities of the Hosts and Planes and the first
+# administrator, is applied once, offline, before the first start (`permguard-lab serve`),
+# everything else by its API.
 authorityPlane:
   credential:
     cert: /var/lib/permguard/credential/authority-plane.crt
@@ -131,16 +138,16 @@ dataPlane:
     cert: /var/lib/permguard/credential/data-plane.crt
     key: /var/lib/permguard/credential/data-plane.key
     chain: /lab/pki/ca.crt
-  # TLS: an application's access-key token as a bearer, or a certificate's with a DPoP proof.
+  # Mutual TLS: an application shows its certificate and its token bound to it.
   public:
     http:
       addr: 0.0.0.0:7443
       public_url: "https://all-in-one:7443"
-      tls: { cert: /var/lib/permguard/credential/data-plane.crt, key: /var/lib/permguard/credential/data-plane.key }
+      tls: { cert: /var/lib/permguard/credential/data-plane.crt, key: /var/lib/permguard/credential/data-plane.key, client_auth: credential }
     grpc:
       addr: 0.0.0.0:7443
       public_url: "https://all-in-one:7443"
-      tls: { cert: /var/lib/permguard/credential/data-plane.crt, key: /var/lib/permguard/credential/data-plane.key }
+      tls: { cert: /var/lib/permguard/credential/data-plane.crt, key: /var/lib/permguard/credential/data-plane.key, client_auth: credential }
   # The baseline has no membership: its Data Plane follows its own Control Plane in-process, every
   # zone and ledger it holds.
   mirrors: { enabled: "true", interval: 5s }

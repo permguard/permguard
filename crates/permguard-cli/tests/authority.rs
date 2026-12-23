@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `permguard authority …` against a real Authority Plane, composed on a Host as a Server composes
-//! it and served over TLS, REST and gRPC on one port: the administrator made at the first start
-//! manages a service account of a tenant and its access key over either transport, the secret
-//! going to a private file and never to the output; the account obtains a token for the
-//! destination it asks, carrying what its entry in the rights gives there, which the Host verifies
-//! until the token is revoked; and an account the rights do not give the administration is
+//! it and served over TLS, REST and gRPC on one port. Its administrator, `admin`, is a person of
+//! `administration` proved by a certificate of the test's operators' CA, the `x509` Identity
+//! Source `operators`, as `authority bootstrap` gives one: it manages Identity Sources, identities
+//! and their permissions over either transport; a workload it registers proves itself with a
+//! certificate the CA issued, Permguard making and keeping no credential of it, obtains a token
+//! for the destination it asks, carrying what its permissions give there, which the Host verifies
+//! until the token is revoked; and a workload its permissions do not give the administration is
 //! refused it.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -31,18 +33,24 @@ use serde_json::Value;
 const ISSUER: &str = "https://localhost:8443";
 /// The Authority Plane's identifier, the one URI SAN of its credential.
 const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
-/// Its region, where the workloads the tests give rights to are named.
+/// Its region, where the workloads the tests give permissions to are named.
 const AUTHORITY_PLANE_ROOT: &str = "permguard://localhost/global/local";
-/// The Data Plane the accounts' tokens are asked for.
+/// The Data Plane the workloads' tokens are asked for.
 const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/local";
+/// The Identity Source of the test's operators' CA, of `administration`.
+const OPERATORS: &str = "operators";
+
+/// The administrator, as `authority bootstrap` gives one: `authority-admin@plane/authority`.
+const ADMIN: &str =
+    "permguard://localhost/global/local/authority-plane/tenants/administration/identity/admin";
 
 /// An operator attested by a certificate `acme-ca` issued (`req1-iam-community.md` Example 3).
 const MARIO: &str =
     "permguard://localhost/global/local/authority-plane/tenants/administration/identity/mario";
 
-/// The identifier of the account `name` of `administration`.
-fn account_identifier(name: &str) -> String {
-    format!("{AUTHORITY_PLANE}/tenants/administration/workload/{name}")
+/// The identifier of the workload `name` of the tenant `tenant`.
+fn workload(tenant: &str, name: &str) -> String {
+    format!("{AUTHORITY_PLANE}/tenants/{tenant}/workload/{name}")
 }
 
 /// The Authority Plane's credential under `dir`: a certificate whose one URI SAN is
@@ -63,9 +71,94 @@ fn credential(dir: &Path) -> (PathBuf, PathBuf) {
     (cert, key_file)
 }
 
-/// The entries of the accounts the tests make, written offline as `authority rights bootstrap`
-/// writes one: the audit trail of the Authority Plane toward it, which is not its administration,
-/// and evaluation toward the Data Planes.
+/// A certificate authority of people and workloads: its certificate, what an `x509` Identity
+/// Source holds, and the client certificates it issues, each with one URI SAN, the identifier it
+/// proves. Permguard holds none of its keys.
+struct Ca {
+    params: rcgen::CertificateParams,
+    key: rcgen::KeyPair,
+    pem: String,
+}
+
+/// A certificate a [`Ca`] issued, written as `<name>.pem` and `<name>.key`, owner-only.
+struct Issued {
+    certificate: PathBuf,
+    key: PathBuf,
+    der: Vec<u8>,
+}
+
+impl Issued {
+    fn certificate(&self) -> &str {
+        self.certificate.to_str().expect("a UTF-8 path")
+    }
+
+    fn key(&self) -> &str {
+        self.key.to_str().expect("a UTF-8 path")
+    }
+
+    /// The connection's peer that presented it, as a listener asking a certificate records one.
+    fn peer(&self) -> permguard_core::PeerIdentity {
+        let digest = ring::digest::digest(&ring::digest::SHA256, &self.der);
+        let hex: String = digest
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        permguard_core::PeerIdentity::new("CN=client", None, hex, "01")
+            .with_chain(vec![self.der.clone()])
+    }
+}
+
+impl Ca {
+    fn new(name: &str) -> Self {
+        let mut params = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, name);
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+        let pem = params.self_signed(&key).expect("self-signed").pem();
+        Self { params, key, pem }
+    }
+
+    /// Writes its certificate as `<name>.pem` under `dir`.
+    fn write(&self, dir: &Path, name: &str) -> PathBuf {
+        let path = dir.join(format!("{name}.pem"));
+        std::fs::write(&path, &self.pem).expect("written");
+        path
+    }
+
+    /// A client certificate of `identifier`, its one URI SAN, written as `<name>.pem` and
+    /// `<name>.key` under `dir`.
+    fn issue(&self, dir: &Path, identifier: &str, name: &str) -> Issued {
+        let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
+        let mut params = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
+        params.subject_alt_names = vec![rcgen::SanType::URI(
+            rcgen::string::Ia5String::try_from(identifier).expect("a URI"),
+        )];
+        params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+        let certificate = params.signed_by(&key, &issuer).expect("signed");
+        let (certificate_file, key_file) = (
+            dir.join(format!("{name}.pem")),
+            dir.join(format!("{name}.key")),
+        );
+        std::fs::write(&certificate_file, certificate.pem()).expect("written");
+        std::fs::write(&key_file, key.serialize_pem()).expect("written");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))
+                .expect("0600");
+        }
+        Issued {
+            certificate: certificate_file,
+            key: key_file,
+            der: certificate.der().to_vec(),
+        }
+    }
+}
+
 /// The Authority Plane's space on `volume`, recorded in the Host's registry as a start records it.
 fn authority_space(volume: &Volume) -> permguard_host::spaces::Space {
     let identifier =
@@ -82,13 +175,20 @@ fn authority_space(volume: &Volume) -> permguard_host::spaces::Space {
     .expect("its space")
 }
 
-fn seed_rights(volume: &Volume, root: &Path) {
+/// The state `authority bootstrap` leaves, written offline through the Authority Plane's stores:
+/// the `x509` source [`OPERATORS`] of `administration`, its CA `operators`, and the administrator
+/// [`ADMIN`] it proves, given `authority-admin@plane/authority` toward the Authority Plane.
+fn seed(volume: &Volume, root: &Path, operators: &Ca) {
     use permguard_authority_plane::identities::{
         self, Assignment, Identity, IdentityState, local::LocalDirectory,
     };
-    use permguard_authority_plane::identity_sources::SourceRef;
+    use permguard_authority_plane::identity_sources::{
+        self as sources, IdentitySource, SourceRef, SourceState, local::LocalSources,
+    };
     use permguard_authority_plane::key::Key;
-    use permguard_authority_plane::ports::{IdentitiesChange, IdentityDirectory as _};
+    use permguard_authority_plane::ports::{
+        IdentitiesChange, IdentityDirectory as _, IdentitySourceRegistry as _, SourcesChange,
+    };
     use permguard_core::identifier::Tenant;
     // Laid out at version 1 first, as the Authority Plane's first start lays it out.
     permguard_host::storage::layout::Layout::open(
@@ -104,75 +204,74 @@ fn seed_rights(volume: &Volume, root: &Path) {
     .expect("laid out");
     let plane = permguard_host::spaces::state_dir(root, &authority_space(volume))
         .expect("the Authority Plane's directory");
+    let options = volume.journal_options(permguard_host::storage::journal::Options::default());
+    let now = permguard_core::time::unix_now();
     let (table, _) = permguard_authority_plane::state::files::FileTable::<Identity>::of_tenants(
         &plane,
         identities::DIRECTORY,
-        volume.journal_options(permguard_host::storage::journal::Options::default()),
+        options,
     )
     .expect("the identities open");
-    let directory = LocalDirectory::new(table);
-    let assignment = |id: u32, resource: &str, permission: &str, selector: &str| Assignment {
-        id: format!("0198f2b1-0000-7000-8000-{id:012}"),
-        resource: Key::parse(resource).expect("a destination"),
-        permission: permission.to_owned(),
-        selector: selector.to_owned(),
-    };
-    let now = permguard_core::time::unix_now();
-    let identity =
-        |name: &str, identifier: &str, source: SourceRef, subject, assignments| Identity {
-            tenant: Tenant::Administration,
-            name: name.to_owned(),
-            identifier: Key::parse(identifier).expect("a key"),
-            subject,
-            sources: vec![source],
-            state: IdentityState::Active,
-            description: String::new(),
-            assignments,
-            created_at: now,
-            updated_at: now,
-        };
-    // The Authority Plane is reached over https alone: the service account, its audit trail and
-    // evaluation toward the Data Planes.
-    let billing = identity(
-        "billing-https",
-        &account_identifier("billing-https"),
-        SourceRef {
-            tenant: Tenant::Administration,
-            name: "permguard".to_owned(),
-        },
-        None,
-        vec![
-            assignment(1, AUTHORITY_PLANE, "auditor", "plane/authority"),
-            assignment(
-                2,
-                "permguard://localhost/global/local/data-plane/",
-                "evaluator",
-                "plane/data/*",
-            ),
-        ],
-    );
-    // The operator proved by a certificate (Example 3): the audit trail of the Authority Plane.
-    let mario = identity(
-        "mario",
-        MARIO,
-        SourceRef {
-            tenant: Tenant::Administration,
-            name: "acme-ca".to_owned(),
-        },
-        Some(MARIO.to_owned()),
-        vec![assignment(3, AUTHORITY_PLANE, "auditor", "plane/authority")],
-    );
-    directory
+    LocalDirectory::new(table)
         .change(
             None,
             IdentitiesChange {
-                written: vec![billing, mario],
+                written: vec![Identity {
+                    tenant: Tenant::Administration,
+                    name: "admin".to_owned(),
+                    identifier: Key::parse(ADMIN).expect("a key"),
+                    subject: Some(ADMIN.to_owned()),
+                    sources: vec![SourceRef {
+                        tenant: Tenant::Administration,
+                        name: OPERATORS.to_owned(),
+                    }],
+                    state: IdentityState::Active,
+                    description: "the administrator".to_owned(),
+                    assignments: vec![Assignment {
+                        id: "0198f2b1-0000-7000-8000-000000000001".to_owned(),
+                        resource: Key::parse(AUTHORITY_PLANE).expect("a destination"),
+                        permission: "authority-admin".to_owned(),
+                        selector: "plane/authority".to_owned(),
+                    }],
+                    created_at: now,
+                    updated_at: now,
+                }],
                 removed: Vec::new(),
             },
             "test",
             now,
         )
-        .expect("seeded");
+        .expect("the administrator is seeded");
+    let (table, _) =
+        permguard_authority_plane::state::files::FileTable::<IdentitySource>::of_tenants(
+            &plane,
+            sources::STORE,
+            options,
+        )
+        .expect("the Identity Sources open");
+    let mut settings = serde_json::Map::new();
+    settings.insert(
+        "anchor".to_owned(),
+        serde_json::json!({ "pem": operators.pem }),
+    );
+    LocalSources::new(table)
+        .change(
+            None,
+            SourcesChange {
+                written: vec![IdentitySource {
+                    tenant: Tenant::Administration,
+                    name: OPERATORS.to_owned(),
+                    kind: sources::X509.to_owned(),
+                    state: SourceState::Active,
+                    settings,
+                    material: None,
+                }],
+                removed: Vec::new(),
+            },
+            "test",
+            now,
+        )
+        .expect("the operators' source is seeded");
 }
 
 fn scratch(tag: &str) -> PathBuf {
@@ -302,13 +401,18 @@ fn platform_document(port: u16) -> Vec<u8> {
 /// Serves the Authority Plane over TLS on a loopback port; when `asking`, its listener asks for a
 /// client certificate without requiring one, verified against the authorities the Authority Plane
 /// holds, as a server composes it (`req1-iam-community.md` Who can use mTLS).
-fn serve(
-    dir: &Path,
-    certificate: &Path,
-    key: &Path,
-    asking: bool,
-) -> (std::net::SocketAddr, Arc<AuthorityTrust>) {
+fn serve(dir: &Path, certificate: &Path, key: &Path, asking: bool) -> Served {
     serve_with(dir, certificate, key, asking, false)
+}
+
+/// An Authority Plane served: where it listens, the trust a Host verifies its tokens with, the
+/// operators' CA its source [`OPERATORS`] holds, and the administrator's certificate, `admin.pem`
+/// and `admin.key` under the test's directory.
+struct Served {
+    address: std::net::SocketAddr,
+    trust: Arc<AuthorityTrust>,
+    operators: Ca,
+    admin: Issued,
 }
 
 /// [`serve`], under `operations.dual_control` when `dual_control`, added to the `development`
@@ -319,10 +423,12 @@ fn serve_with(
     key: &Path,
     asking: bool,
     dual_control: bool,
-) -> (std::net::SocketAddr, Arc<AuthorityTrust>) {
+) -> Served {
     let root = dir.join("volume");
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
-    seed_rights(&volume, &root);
+    let operators = Ca::new("operators");
+    let admin = operators.issue(dir, ADMIN, "admin");
+    seed(&volume, &root, &operators);
     let (attested, attested_key) = credential(dir);
     let keys = permguard_core::planes::settings::AUTHORITY_CREDENTIAL;
     let identity = Arc::new(
@@ -408,8 +514,7 @@ fn serve_with(
                         permguard_server::plane::SETTING_AUTHORITY_HTTP_PUBLIC_URL.to_owned(),
                         ISSUER.to_owned(),
                     ),
-                    // `development`: an access key, `admin`'s included, holds no privileged operation
-                    // from `production` up (Configure), and this test manages accounts with it.
+                    // `development`, as every profile serves a certificate's token.
                     (
                         permguard_core::config::SETTING_ASSURANCE_PROFILE.to_owned(),
                         "development".to_owned(),
@@ -554,7 +659,12 @@ fn serve_with(
             drop(surface);
         });
     });
-    (address.recv().expect("the plane started"), trust)
+    Served {
+        address: address.recv().expect("the plane started"),
+        trust,
+        operators,
+        admin,
+    }
 }
 
 /// The CLI, without the `PERMGUARD_*` variables of the shell running the tests, its home and its
@@ -587,11 +697,44 @@ fn jti_of(token: &str) -> String {
         .to_owned()
 }
 
-/// Whether `output` printed a secret key or a token: what it must never do.
+/// Whether `output` printed a private key or a token: what it must never do.
 fn printed_a_secret(output: &Output) -> bool {
     let printed = String::from_utf8_lossy(&output.stdout).into_owned()
         + String::from_utf8_lossy(&output.stderr).as_ref();
-    printed.contains("pgsk_") || printed.contains("eyJ")
+    printed.contains("PRIVATE KEY") || printed.contains("eyJ")
+}
+
+/// The CLI under `-o json` with `issued` as its credential, finding the Authority Plane through
+/// the Platform Plane at `endpoint`, the planes' authority `ca`.
+fn as_holder(dir: &Path, endpoint: &str, ca: &str, issued: &Issued, args: &[&str]) -> Output {
+    let mut full = vec![
+        "-o",
+        "json",
+        "--platform-endpoint",
+        endpoint,
+        "--tls-ca-file",
+        ca,
+        "--credential-cert",
+        issued.certificate(),
+        "--credential-key",
+        issued.key(),
+    ];
+    full.extend_from_slice(args);
+    let output = cli(dir, &full);
+    assert!(!printed_a_secret(&output), "{args:?}: {output:?}");
+    output
+}
+
+/// What a command that succeeded answered.
+fn answered(output: &Output) -> Value {
+    assert!(output.status.success(), "{output:?}");
+    serde_json::from_slice::<Value>(&output.stdout).expect("the CLI answers JSON")
+}
+
+/// What a command that was refused said: its JSON refusal.
+fn refusal(output: &Output) -> Value {
+    assert!(!output.status.success(), "{output:?}");
+    serde_json::from_slice::<Value>(&output.stderr).expect("a JSON refusal")
 }
 
 /// BUG-0487: a Host verifying the tokens in another process fetches the key set with no
@@ -601,7 +744,7 @@ fn printed_a_secret(output: &Output) -> bool {
 fn a_verifier_elsewhere_holds_the_key_set_of_the_listener_that_asks_a_certificate() {
     let dir = scratch("asking");
     let (ca, certificate, key) = pki(&dir);
-    let (address, _) = serve(&dir, &certificate, &key, true);
+    let address = serve(&dir, &certificate, &key, true).address;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -668,82 +811,112 @@ fn a_verifier_elsewhere_holds_the_key_set_of_the_listener_that_asks_a_certificat
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `req1-iam-community.md` Who can use mTLS: the Authority Plane's own listener asks for a client
-/// certificate without requiring one, so an access key reaches its API with no certificate, its
-/// token a bearer, as a service account of the CLI does.
+/// `req1-iam-community.md` Who can use mTLS, Accept or refuse: the Authority Plane's own listener
+/// asks for a client certificate without requiring one, so a certificate reaches its API with
+/// nothing else, its token bound to it, while a token given bound to a key, which travels with a
+/// DPoP proof to listeners without mutual TLS only, is refused before anything is sent, saying
+/// what works there (D-374).
 #[test]
-#[ignore = "WP-07: it reaches the Authority Plane with an access key, which WP-21 removed (D33), and read the caller's own entry from `/authority/v1/rights/explain`, removed with the rights table; `whoami` reads `…/identities:whoami`, and the test's move onto a certificate is WP-07's"]
-fn an_access_key_reaches_the_authority_plane_whose_listener_asks_a_certificate() {
+fn a_certificate_reaches_the_authority_plane_whose_listener_asks_one_and_a_key_bound_token_does_not()
+ {
+    use base64::Engine as _;
     let dir = scratch("asking-key");
     let (ca, certificate, key) = pki(&dir);
-    let (address, _) = serve(&dir, &certificate, &key, true);
-    let (_, admin_key) = admin_of(&dir);
-    let output = cli(
+    let served = serve(&dir, &certificate, &key, true);
+    let endpoint = format!("https://localhost:{}", served.address.port());
+    let ca = ca.to_str().expect("a UTF-8 path").to_owned();
+    let whoami = answered(&as_holder(
+        &dir,
+        &endpoint,
+        &ca,
+        &served.admin,
+        &["authority", "whoami"],
+    ));
+    assert_eq!(whoami["subject"], ADMIN, "{whoami}");
+    assert_eq!(whoami["identity_source"]["name"], OPERATORS, "{whoami}");
+    assert_eq!(
+        whoami["identity_source"]["method"], "tls_client_auth",
+        "{whoami}"
+    );
+
+    let encode = |value: serde_json::Value| {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
+    };
+    let token = format!(
+        "{}.{}.c2lnbmF0dXJl",
+        encode(serde_json::json!({ "alg": "EdDSA", "typ": "at+jwt" })),
+        encode(serde_json::json!({
+            "jti": "j-1",
+            "sub": ADMIN,
+            "aud": AUTHORITY_PLANE,
+            "iss": ISSUER,
+            "exp": 4_000_000_000_u64,
+            "cnf": { "jkt": "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I" },
+        }))
+    );
+    let file = dir.join("given.jwt");
+    std::fs::write(&file, &token).expect("written");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("0600");
+    }
+    let given = cli(
         &dir,
         &[
             "-o",
             "json",
             "--platform-endpoint",
-            &format!("https://localhost:{}", address.port()),
+            &endpoint,
             "--tls-ca-file",
-            ca.to_str().expect("a UTF-8 path"),
-            "--secret-key-file",
-            admin_key.to_str().expect("a UTF-8 path"),
+            &ca,
+            "--token-file",
+            file.to_str().expect("a UTF-8 path"),
+            "--token-key-file",
+            served.admin.key(),
             "authority",
             "whoami",
         ],
     );
-    assert!(output.status.success(), "{output:?}");
-    let answer: Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    assert_eq!(given.status.code(), Some(64), "{given:?}");
+    let refused = refusal(&given);
+    assert_eq!(
+        refused["code"], "tls_client_certificate_required",
+        "{refused}"
+    );
     assert!(
-        answer["subject"]
-            .as_str()
-            .is_some_and(|subject| subject.ends_with("/service-account/admin")),
-        "{answer}"
+        refused["message"].as_str().unwrap_or_default().contains(
+            "asks for a client certificate, and this client sends a token bound to a key"
+        ),
+        "{refused}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// BUG-0494: an Authority Plane reached under a name its certificate does not carry is checked
-/// against `--authority-tls-server-name`, its own, over both transports, for the token and the
-/// `authority` commands alike; the planes' `--tls-server-name` is never applied to it.
+/// against `--authority-tls-server-name`, its own, for the token and the `authority` commands
+/// alike; the planes' `--tls-server-name` is never applied to it.
 #[test]
-#[ignore = "WP-07: it reaches the Authority Plane with `authority service-accounts list`, whose route WP-03 removed with the accounts; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn the_authority_plane_is_checked_against_its_own_server_name() {
     let dir = scratch("server-name");
     let (ca, certificate, key) = pki(&dir);
-    let (address, _trust) = serve(&dir, &certificate, &key, false);
-    let admin_key = permguard_host::spaces::state_at(
-        &dir.join("volume"),
-        permguard_core::identifier::Kind::AuthorityPlane,
-    )
-    .expect("the space registry")
-    .expect("the Authority Plane's space")
-    .join("admin.key");
+    let served = serve(&dir, &certificate, &key, true);
     let ca = ca.to_str().expect("a UTF-8 path").to_owned();
-    let admin_key = admin_key.to_str().expect("a UTF-8 path").to_owned();
     // The Authority Plane is reached over https alone.
     {
         let scheme = "https";
         // The certificate names `localhost`; the address is reached by its IP.
-        let endpoint = format!("{scheme}://127.0.0.1:{}", address.port());
+        let endpoint = format!("{scheme}://127.0.0.1:{}", served.address.port());
         let run = |extra: &[&str]| {
-            let mut args = vec![
-                "-o",
-                "json",
-                "--platform-endpoint",
-                &endpoint,
-                "--tls-ca-file",
-                &ca,
-                "--secret-key-file",
-                &admin_key,
-            ];
-            args.extend_from_slice(extra);
-            args.extend_from_slice(&["authority", "service-accounts", "list"]);
-            cli(&dir, &args)
+            let mut args = extra.to_vec();
+            args.extend_from_slice(&["authority", "identities", "list"]);
+            as_holder(&dir, &endpoint, &ca, &served.admin, &args)
         };
-        let named = run(&["--authority-tls-server-name", "localhost"]);
-        assert!(named.status.success(), "{scheme}: {named:?}");
+        let named = answered(&run(&["--authority-tls-server-name", "localhost"]));
+        assert!(
+            named.to_string().contains(ADMIN),
+            "{scheme}: the administrator is listed: {named}"
+        );
         for unnamed in [&[][..], &["--tls-server-name", "localhost"][..]] {
             let refused = run(unnamed);
             assert_eq!(
@@ -751,7 +924,7 @@ fn the_authority_plane_is_checked_against_its_own_server_name() {
                 Some(64),
                 "{scheme} {unnamed:?}: {refused:?}"
             );
-            let failure: Value = serde_json::from_slice(&refused.stderr).expect("a JSON failure");
+            let failure = refusal(&refused);
             assert_eq!(
                 failure["code"], "tls_handshake_failed",
                 "{scheme}: {failure}"
@@ -765,10 +938,10 @@ fn the_authority_plane_is_checked_against_its_own_server_name() {
 /// the server is; audit G-3): under `auth.client.platform_anchor` the CLI reads the Platform Plane
 /// only from a server proved to be `auth.client.platform`, and asks its tokens only of a server
 /// proved to be the Authority Plane the document names. One attested as another identifier, under
-/// the same anchor and with the same DNS name, is refused at the handshake, the access key never
-/// sent; a Platform Plane that proves another identifier is refused the same way.
+/// the same anchor and with the same DNS name, is refused at the handshake, its discovery never
+/// read and no token asked of it; a Platform Plane that proves another identifier is refused the
+/// same way.
 #[test]
-#[ignore = "WP-07: it reaches the Authority Plane with `authority service-accounts list`, whose route WP-03 removed with the accounts; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn sec_021_under_the_anchor_the_authority_plane_is_proved_before_any_credential() {
     let dir = scratch("anchored");
     let ca = permguard_host::x509::testing::Ca::new("the test's platform anchor", None);
@@ -788,9 +961,8 @@ fn sec_021_under_the_anchor_the_authority_plane_is_proved_before_any_credential(
         let at = dir.join(if proved { "proved" } else { "impostor" });
         std::fs::create_dir_all(&at).expect("a directory");
         let (certificate, key) = attested(&at, &ca, &identifier, "server");
-        let (address, _) = serve(&at, &certificate, &key, false);
-        let (_, admin_key) = admin_of(&at);
-        let platform_at = serve_platform(&platform_cert, &platform_key, address.port());
+        let served = serve(&at, &certificate, &key, true);
+        let platform_at = serve_platform(&platform_cert, &platform_key, served.address.port());
         let output = cli(
             &at,
             &[
@@ -802,10 +974,12 @@ fn sec_021_under_the_anchor_the_authority_plane_is_proved_before_any_credential(
                 &platform,
                 "--platform-anchor",
                 &anchor,
-                "--secret-key-file",
-                admin_key.to_str().expect("a UTF-8 path"),
+                "--credential-cert",
+                served.admin.certificate(),
+                "--credential-key",
+                served.admin.key(),
                 "authority",
-                "service-accounts",
+                "identities",
                 "list",
             ],
         );
@@ -814,7 +988,7 @@ fn sec_021_under_the_anchor_the_authority_plane_is_proved_before_any_credential(
             continue;
         }
         assert_eq!(output.status.code(), Some(64), "{output:?}");
-        let failure: Value = serde_json::from_slice(&output.stderr).expect("a JSON failure");
+        let failure = refusal(&output);
         assert_eq!(failure["code"], "tls_handshake_failed", "{failure}");
         assert!(
             !at.join("tokens").exists(),
@@ -842,7 +1016,7 @@ fn sec_021_under_the_anchor_the_authority_plane_is_proved_before_any_credential(
         ],
     );
     assert_eq!(output.status.code(), Some(64), "{output:?}");
-    let failure: Value = serde_json::from_slice(&output.stderr).expect("a JSON failure");
+    let failure = refusal(&output);
     assert_eq!(failure["code"], "tls_handshake_failed", "{failure}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -917,37 +1091,29 @@ fn platform_show_prints_the_document_the_platform_plane_publishes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `req1-iam-community.md` Manage identities and permissions, A tenant's workloads, CLI: the
+/// `authority` commands over the Authority Plane's REST API, as its administrator proved by a
+/// certificate. An identity is made, read, explained and deleted, every change answering its
+/// revision and revocations; the catalogue is read. A workload is registered with no credential
+/// made for it, its certificate the operators' CA's; it obtains a token for the destination it
+/// asks, carrying what its permissions give there, which the Host verifies with the certificate
+/// it is bound to until it is revoked, and a token toward the Authority Plane that reads only its
+/// own identity; a suspension ends its tokens for good; and it goes with its identity.
 #[test]
-#[ignore = "WP-07: it manages a service account with `authority service-accounts` and gives it assignments with `authority rights set`, whose routes WP-03 removed with the accounts and the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
-fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked() {
+fn the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_revoked() {
     let dir = scratch("commands");
     let (ca, certificate, key) = pki(&dir);
-    let (address, trust) = serve(&dir, &certificate, &key, false);
-    let admin_key = permguard_host::spaces::state_at(
-        &dir.join("volume"),
-        permguard_core::identifier::Kind::AuthorityPlane,
-    )
-    .expect("the space registry")
-    .expect("the Authority Plane's space")
-    .join("admin.key");
-    let admin_access_key = std::fs::read_to_string(&admin_key)
-        .expect("the administrator's key file is written at the first start")
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix("access_key:")
-                .map(str::trim)
-                .map(str::to_owned)
-        })
-        .expect("its access key");
+    let served = serve(&dir, &certificate, &key, true);
     let ca = ca.to_str().expect("a UTF-8 path").to_owned();
     // The Data Plane the tokens are asked for: the audience its listener answers as.
     let audiences =
         [permguard_core::identifier::Identifier::parse(DATA_PLANE).expect("an identifier")];
     fn on<'a>(
+        peer: &'a permguard_core::PeerIdentity,
         token: Option<&'a str>,
         audiences: &'a [permguard_core::identifier::Identifier],
     ) -> Presented<'a> {
-        Presented::new(None, token).on(ListenerProfile::Tls, audiences)
+        Presented::new(Some(peer), token).on(ListenerProfile::Credential, audiences)
     }
     let verifier = TokenAuthenticator {
         dpop: std::sync::Arc::new(permguard_host::authz::dpop::Replica::new(
@@ -955,575 +1121,541 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
             permguard_core::Metrics::none(),
             0,
         )),
-        trust: Arc::clone(&trust) as Arc<dyn Trust>,
+        trust: Arc::clone(&served.trust) as Arc<dyn Trust>,
         inner: Arc::new(PrincipalMapper::empty()),
         time: Arc::new(permguard_host::time::TimeGuard::system(
             Duration::from_secs(30),
         )),
     };
 
-    let mut admins = Vec::new();
     // The Authority Plane is reached over https alone.
-    {
-        let scheme = "https";
-        let endpoint = format!("{scheme}://localhost:{}", address.port());
-        let run = |access_key: &str, secret: &Path, args: &[&str]| {
-            let mut full = vec![
-                "-o",
-                "json",
-                "--platform-endpoint",
-                &endpoint,
-                "--tls-ca-file",
-                &ca,
-                "--access-key",
-                access_key,
-                "--secret-key-file",
-                secret.to_str().expect("a UTF-8 path"),
-            ];
-            full.extend_from_slice(args);
-            let output = cli(&dir, &full);
-            assert!(!printed_a_secret(&output), "{scheme}: {output:?}");
-            output
-        };
-        let as_admin = |args: &[&str]| {
-            let output = run(&admin_access_key, &admin_key, args);
-            assert!(output.status.success(), "{scheme} {args:?}: {output:?}");
-            serde_json::from_slice::<Value>(&output.stdout).expect("the CLI answers JSON")
-        };
-        let account = format!("billing-{scheme}");
+    let scheme = "https";
+    let endpoint = format!("{scheme}://localhost:{}", served.address.port());
+    let as_admin = |args: &[&str]| answered(&as_holder(&dir, &endpoint, &ca, &served.admin, args));
+    let name = format!("billing-{scheme}");
+    let identifier = workload("administration", &name);
 
-        // The rights table and the roles, over this transport (Manage the rights): an entry set,
-        // read, explained and removed, every change answering its revision and revocations.
-        let orders = format!("{AUTHORITY_PLANE_ROOT}/application/orders-{scheme}");
-        let dataplanes = format!("{AUTHORITY_PLANE_ROOT}/data-plane/");
-        let zone_scope = "evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
-        let set = as_admin(&[
+    // An identity and the catalogue, over this transport (Manage identities and permissions):
+    // one made, given a permission, read, explained and removed, every change answering its
+    // revision and revocations.
+    let orders = format!("{AUTHORITY_PLANE_ROOT}/application/orders-{scheme}");
+    let dataplanes = format!("{AUTHORITY_PLANE_ROOT}/data-plane/");
+    let zone_permission = "evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
+    let created = as_admin(&[
+        "authority",
+        "identities",
+        "create",
+        "orders",
+        "--tenant",
+        "administration",
+        "--source",
+        OPERATORS,
+        "--subject",
+        &orders,
+    ]);
+    assert_eq!(created["answer"]["state"], "committed", "{created}");
+    assert_eq!(
+        created["identity"]["identifier"],
+        orders.as_str(),
+        "{created}"
+    );
+    let attached = as_admin(&[
+        "authority",
+        "identities",
+        "permissions",
+        "attach",
+        "orders",
+        "--tenant",
+        "administration",
+        "--resource",
+        &dataplanes,
+        "--permission",
+        zone_permission,
+    ]);
+    assert_eq!(attached["answer"]["state"], "committed", "{attached}");
+    assert_eq!(
+        attached["assignments"][0]["assignment"], zone_permission,
+        "{attached}"
+    );
+    let got = as_admin(&[
+        "authority",
+        "identities",
+        "get",
+        "orders",
+        "--tenant",
+        "administration",
+    ]);
+    assert_eq!(
+        got["permissions"][0]["assignments"][0]["assignment"], zone_permission,
+        "{got}"
+    );
+    let explained = as_admin(&[
+        "authority",
+        "identities",
+        "explain",
+        "orders",
+        "--tenant",
+        "administration",
+        "--resource",
+        &format!("{AUTHORITY_PLANE_ROOT}/data-plane/billing-dp-01"),
+    ]);
+    assert_eq!(explained["destination"], dataplanes.as_str(), "{explained}");
+    let catalogue = as_admin(&["authority", "permissions", "list"]);
+    assert!(
+        catalogue.as_array().is_some_and(|listed| listed.len() > 10),
+        "{catalogue}"
+    );
+    let removed = as_admin(&[
+        "authority",
+        "identities",
+        "delete",
+        "orders",
+        "--tenant",
+        "administration",
+    ]);
+    assert_eq!(removed["changes"][0]["action"], "removed", "{removed}");
+    let unknown = as_holder(
+        &dir,
+        &endpoint,
+        &ca,
+        &served.admin,
+        &["authority", "permissions", "get", "root"],
+    );
+    assert_eq!(
+        refusal(&unknown)["code"],
+        "permission_unknown",
+        "{unknown:?}"
+    );
+
+    // The workload: its identity made with no credential, its permissions attached.
+    let created = as_admin(&[
+        "authority",
+        "identities",
+        "create",
+        &name,
+        "--tenant",
+        "administration",
+        "--source",
+        OPERATORS,
+        "--subject",
+        &identifier,
+    ]);
+    assert_eq!(created["identity"]["name"], name.as_str(), "{created}");
+    assert_eq!(
+        created["identity"]["identifier"],
+        identifier.as_str(),
+        "{created}"
+    );
+    assert_eq!(created["answer"]["state"], "committed", "{created}");
+    assert_eq!(created["answer"]["propagation"], "bounded", "{created}");
+    for (resource, permission) in [
+        (AUTHORITY_PLANE, "auditor@plane/authority"),
+        (dataplanes.as_str(), "evaluator@plane/data/*"),
+    ] {
+        as_admin(&[
             "authority",
-            "rights",
-            "set",
-            &orders,
+            "identities",
+            "permissions",
+            "attach",
+            &name,
+            "--tenant",
+            "administration",
             "--resource",
-            &dataplanes,
-            "--scope",
-            zone_scope,
+            resource,
+            "--permission",
+            permission,
         ]);
-        assert_eq!(set["answer"]["state"], "committed", "{set}");
-        let got = as_admin(&["authority", "rights", "get", &orders]);
-        assert_eq!(got["entry"]["grants"][0]["scopes"][0], zone_scope, "{got}");
-        let explained = as_admin(&[
-            "authority",
-            "rights",
-            "explain",
-            &orders,
-            "--resource",
-            &format!("{AUTHORITY_PLANE_ROOT}/data-plane/billing-dp-01"),
-        ]);
-        assert_eq!(explained["destination"], dataplanes.as_str(), "{explained}");
-        let roles = as_admin(&["authority", "roles", "list"]);
-        assert!(
-            roles["roles"]
-                .as_array()
-                .is_some_and(|roles| roles.len() > 10),
-            "{roles}"
-        );
-        let removed = as_admin(&["authority", "rights", "delete", &orders]);
-        assert_eq!(removed["changes"][0]["action"], "removed", "{removed}");
-        let unknown = run(
-            &admin_access_key,
-            &admin_key,
-            &["authority", "roles", "get", "root"],
-        );
-        assert!(!unknown.status.success());
-        assert!(
-            String::from_utf8_lossy(&unknown.stderr).contains("permission_unknown"),
-            "{unknown:?}"
-        );
+    }
+    let admin = as_admin(&[
+        "authority",
+        "identities",
+        "get",
+        "admin",
+        "--tenant",
+        "administration",
+    ]);
+    assert_eq!(admin["name"], "admin", "{admin}");
+    // Its certificate: the operators' CA's, which Permguard never sees the key of.
+    let holder = served.operators.issue(&dir, &identifier, &name);
+    let as_workload = |args: &[&str]| as_holder(&dir, &endpoint, &ca, &holder, args);
+    let peer = holder.peer();
 
-        let created = as_admin(&[
-            "authority",
-            "service-accounts",
-            "create",
-            &account,
-            "--tenant",
-            "administration",
-        ]);
-        assert_eq!(created["account"]["name"], account.as_str(), "{created}");
-        assert_eq!(
-            created["account"]["identifier"],
-            account_identifier(&account).as_str(),
-            "{created}"
-        );
-        assert_eq!(created["answer"]["state"], "committed", "{created}");
-        assert_eq!(created["answer"]["propagation"], "bounded", "{created}");
-        admins.push(as_admin(&[
-            "authority",
-            "service-accounts",
-            "get",
-            "admin",
-            "--tenant",
-            "administration",
-        ]));
-
-        let secret = dir.join(format!("{account}.key"));
-        let key_created = as_admin(&[
-            "authority",
-            "keys",
-            "create",
-            &account,
-            "--tenant",
-            "administration",
-            "--secret-out",
-            secret.to_str().expect("a UTF-8 path"),
-        ]);
-        assert_eq!(key_created["answer"]["state"], "committed", "{key_created}");
-        let access_key = key_created["key"]["access_key"]
-            .as_str()
-            .expect("the new access key")
-            .to_owned();
-        assert!(access_key.starts_with("pgak_"), "{key_created}");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(&secret)
-                .expect("written")
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o077, 0, "{scheme}: the secret is its owner's alone");
-        }
-
-        // The account obtains its token for a Data Plane, and the Host verifies it within what
-        // the rights give there.
-        let token_file = dir.join(format!("{account}.jwt"));
-        let issued = run(
-            &access_key,
-            &secret,
-            &[
-                "authority",
-                "token",
-                "--resource",
-                DATA_PLANE,
-                "--out",
-                token_file.to_str().expect("a UTF-8 path"),
-            ],
-        );
-        assert!(issued.status.success(), "{scheme}: {issued:?}");
-        let token = std::fs::read_to_string(&token_file).expect("the token is written");
-        let Actor::Authenticated(context) = verifier
-            .authenticate(&on(Some(token.trim()), &audiences))
-            .expect("the Host verifies the token")
-        else {
-            panic!("{scheme}: authenticated");
-        };
-        assert_eq!(
-            context.authorization_principal().to_string(),
-            account_identifier(&account)
-        );
-        let grant = context.token().expect("a token's bearer");
-        assert!(grant.permits(
-            "decision.evaluate",
-            &Resource::ledger(
-                "data",
-                permguard_core::identifier::Tenant::Application,
-                "zone",
-                "ledger"
-            )
-        ));
-        assert!(!grant.permits("catalog.read", &Resource::plane("control")));
-
-        // The rights give it no administration, so its token for the Authority Plane is refused
-        // it.
-        let refused = run(
-            &access_key,
-            &secret,
-            &["authority", "service-accounts", "list"],
-        );
-        assert!(!refused.status.success(), "{scheme}: {refused:?}");
-
-        // A key file names its access key, so `--secret-key-file` alone is enough: each key
-        // file keeps its own token, and the account never acts with the administrator's, kept
-        // the command before.
-        let alone = |secret: &Path, args: &[&str]| {
-            let mut full = vec![
-                "-o",
-                "json",
-                "--platform-endpoint",
-                &endpoint,
-                "--tls-ca-file",
-                &ca,
-                "--secret-key-file",
-                secret.to_str().expect("a UTF-8 path"),
-            ];
-            full.extend_from_slice(args);
-            let output = cli(&dir, &full);
-            assert!(!printed_a_secret(&output), "{scheme}: {output:?}");
-            output
-        };
-        let listed = alone(&admin_key, &["authority", "service-accounts", "list"]);
-        assert!(listed.status.success(), "{scheme}: {listed:?}");
-        let refused = alone(&secret, &["authority", "service-accounts", "list"]);
-        assert!(!refused.status.success(), "{scheme}: {refused:?}");
-        // The refusal names who, what and where, and a denial has no class.
-        let denied: Value = serde_json::from_slice(&refused.stderr).expect("a JSON failure");
-        assert_eq!(denied["code"], "forbidden", "{denied}");
-        assert!(denied.get("class").is_none(), "{denied}");
-        assert_eq!(
-            denied["message"],
-            format!(
-                "the token of `{}` carries no scope for `identities.read` on the resource asked",
-                account_identifier(&account)
-            ),
-            "{denied}"
-        );
-
-        // A wrong secret names the access key and every cause `invalid_client` covers.
-        let wrong = dir.join(format!("{account}-wrong.key"));
-        std::fs::write(
-            &wrong,
-            format!(
-                "access_key: {access_key}\nsecret_key: pgsk_{}\n",
-                "A".repeat(43)
-            ),
+    // The workload obtains its token for a Data Plane, bound to its certificate, and the Host
+    // verifies it with that certificate within what its permissions give there.
+    let token_file = dir.join(format!("{name}.jwt"));
+    answered(&as_workload(&[
+        "authority",
+        "token",
+        "--resource",
+        DATA_PLANE,
+        "--out",
+        token_file.to_str().expect("a UTF-8 path"),
+    ]));
+    let token = std::fs::read_to_string(&token_file).expect("the token is written");
+    let Actor::Authenticated(context) = verifier
+        .authenticate(&on(&peer, Some(token.trim()), &audiences))
+        .expect("the Host verifies the token")
+    else {
+        panic!("{scheme}: authenticated");
+    };
+    assert_eq!(context.authorization_principal().to_string(), identifier);
+    let grant = context.token().expect("a token's bearer");
+    assert!(grant.permits(
+        "decision.evaluate",
+        &Resource::ledger(
+            "data",
+            permguard_core::identifier::Tenant::Application,
+            "zone",
+            "ledger"
         )
-        .expect("written");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&wrong, std::fs::Permissions::from_mode(0o600)).expect("0600");
-        }
-        let unaccepted = alone(&wrong, &["authority", "whoami"]);
-        assert!(!unaccepted.status.success(), "{scheme}: {unaccepted:?}");
-        let unaccepted: Value = serde_json::from_slice(&unaccepted.stderr).expect("JSON");
-        assert_eq!(unaccepted["code"], "invalid_client", "{unaccepted}");
-        assert_eq!(
-            unaccepted["message"],
-            format!(
-                "the Authority Plane did not accept the access key {access_key}: its secret key \
-                 does not match, the key is unknown, expired or deleted, or its account is \
-                 suspended"
-            ),
-            "{unaccepted}"
-        );
-        // Wrong secrets past the key's 60 a minute never use up its budget: each stays
-        // `invalid_client`, and the right secret obtains its token after them (BUG-0334).
-        for attempt in 0..61 {
-            let refused = alone(&wrong, &["authority", "whoami"]);
-            let refused: Value = serde_json::from_slice(&refused.stderr).expect("JSON");
-            assert_eq!(
-                refused["code"], "invalid_client",
-                "{scheme}: attempt {attempt}: {refused}"
-            );
-        }
+    ));
+    assert!(!grant.permits("catalog.read", &Resource::plane("control")));
+    // The same identifier in a certificate of another CA: one the Authority Plane holds as the
+    // source `acme-ca`, which the workload's identity does not admit.
+    let acme = Ca::new("acme-ca");
+    let acme_file = authority_yaml(&dir, "acme-ca", &acme.write(&dir, "acme-ca"));
+    as_admin(&[
+        "authority",
+        "identity-sources",
+        "create",
+        "--file",
+        acme_file.to_str().expect("a UTF-8 path"),
+        "--tenant",
+        "administration",
+    ]);
+    let elsewhere = acme.issue(&dir, &identifier, "elsewhere");
+    assert!(
+        verifier
+            .authenticate(&on(&elsewhere.peer(), Some(token.trim()), &audiences))
+            .is_err(),
+        "{scheme}: a token bound to a certificate is refused beside another"
+    );
 
-        // `whoami` names the token in use, never shows it.
-        let whoami = |secret: &Path| {
-            let output = alone(secret, &["authority", "whoami"]);
-            assert!(output.status.success(), "{scheme}: {output:?}");
-            serde_json::from_slice::<Value>(&output.stdout).expect("JSON")
-        };
-        let kept = whoami(&secret);
-        assert_eq!(
-            kept["subject"],
-            account_identifier(&account).as_str(),
-            "{kept}"
-        );
-        assert_eq!(kept["tenant"]["id"], "administration", "{kept}");
-        assert_eq!(kept["client_id"], access_key.as_str(), "{kept}");
-        assert_eq!(kept["resource"], AUTHORITY_PLANE, "{kept}");
-        assert_eq!(kept["source"], "client", "{kept}");
-        assert_eq!(
-            kept["authorization_details"][0]["selector"], "plane/authority",
-            "{kept}"
-        );
-        // From its own entry, read without `identities.read`: the roles that give those elements.
-        assert_eq!(
-            kept["entry"],
-            account_identifier(&account).as_str(),
-            "{kept}"
-        );
-        assert_eq!(kept["scopes"][0], "auditor@plane/authority", "{kept}");
-        assert!(
-            kept["expires_in"].as_u64().is_some_and(|left| left > 60),
-            "{kept}"
-        );
-        let kept_in = PathBuf::from(kept["kept_in"].as_str().expect("where it is kept"));
-        assert!(kept_in.is_file(), "{scheme}: {kept}");
-        // Beside the configuration file the command reads, `PERMGUARD_CONFIG` here, not under the
-        // home directory's own (BUG-0338).
-        assert_eq!(
-            kept_in.parent(),
-            Some(dir.join("tokens").as_path()),
-            "{kept}"
-        );
-        assert!(
-            !dir.join(".permguard").join("cli").join("tokens").exists(),
-            "{scheme}"
-        );
-        let kept_jti = kept["jti"].as_str().expect("a jti").to_owned();
+    // Its permissions give it no administration: the listing is refused, naming who, what and
+    // where, and a denial has no class.
+    let listed = as_admin(&["authority", "identities", "list"]);
+    assert!(listed.to_string().contains(&identifier), "{listed}");
+    let denied = refusal(&as_workload(&["authority", "identities", "list"]));
+    assert_eq!(denied["code"], "forbidden", "{denied}");
+    assert!(denied.get("class").is_none(), "{denied}");
+    assert_eq!(
+        denied["message"],
+        format!(
+            "the token of `{identifier}` carries no scope for `identities.read` on the resource \
+             asked"
+        ),
+        "{denied}"
+    );
 
-        // `req1-iam-community.md` CLI, Roles (Who reads the role): `whoami --resource` asks the
-        // token toward that destination and prints its subject, tenant, attestation, destination,
-        // elements and operations, and, from its own entry, the roles that give them; a token
-        // toward one destination is kept apart from the Authority Plane's.
-        let toward = alone(&secret, &["authority", "whoami", "--resource", DATA_PLANE]);
-        assert!(toward.status.success(), "{scheme}: {toward:?}");
-        let toward: Value = serde_json::from_slice(&toward.stdout).expect("JSON");
-        assert_eq!(
-            toward["subject"],
-            account_identifier(&account).as_str(),
-            "{toward}"
-        );
-        assert_eq!(toward["tenant"]["type"], "administration", "{toward}");
-        assert_eq!(toward["resource"], DATA_PLANE, "{toward}");
-        assert_eq!(
-            toward["authorization_details"],
-            serde_json::json!([{
-                "type": "https://permguard.com/authorization-details/scope",
-                "selector": "plane/data/*",
-                "actions": ["decision.evaluate"],
-            }]),
-            "{toward}"
-        );
-        assert_eq!(
-            toward["operations"],
-            serde_json::json!(["decision.evaluate"]),
-            "{toward}"
-        );
-        assert_eq!(
-            toward["scopes"],
-            serde_json::json!(["evaluator@plane/data/*"]),
-            "{toward}"
-        );
-        assert_ne!(toward["kept_in"], kept["kept_in"], "{toward}");
-        let mut terminal = vec![
-            "--platform-endpoint",
+    // A certificate of a source its identity does not admit is refused `invalid_client`, naming no
+    // source and every cause it covers (SEC-053); refused past the budget a minute gives, each
+    // stays `invalid_client`, and the certificate its source vouches for obtains its token after
+    // them (BUG-0334).
+    let unaccepted = refusal(&as_holder(
+        &dir,
+        &endpoint,
+        &ca,
+        &elsewhere,
+        &["authority", "whoami"],
+    ));
+    assert_eq!(unaccepted["code"], "invalid_client", "{unaccepted}");
+    assert_eq!(
+        unaccepted["message"],
+        format!(
+            "the Authority Plane did not accept the credential of {identifier}: the certificate \
+             chains to no active Identity Source its identity admits, is outside its dates, or is \
+             revoked"
+        ),
+        "{unaccepted}"
+    );
+    for attempt in 0..61 {
+        let refused = refusal(&as_holder(
+            &dir,
             &endpoint,
-            "--tls-ca-file",
             &ca,
-            "--secret-key-file",
-            secret.to_str().expect("a UTF-8 path"),
+            &elsewhere,
+            &["authority", "whoami"],
+        ));
+        assert_eq!(
+            refused["code"], "invalid_client",
+            "{scheme}: attempt {attempt}: {refused}"
+        );
+    }
+
+    // `whoami` names the token in use, never shows it.
+    let whoami = || answered(&as_workload(&["authority", "whoami"]));
+    let kept = whoami();
+    assert_eq!(kept["subject"], identifier.as_str(), "{kept}");
+    assert_eq!(kept["tenant"]["id"], "administration", "{kept}");
+    assert_eq!(kept["client_id"], identifier.as_str(), "{kept}");
+    assert_eq!(kept["identity_source"]["name"], OPERATORS, "{kept}");
+    assert_eq!(
+        kept["identity_source"]["method"], "tls_client_auth",
+        "{kept}"
+    );
+    assert_eq!(kept["resource"], AUTHORITY_PLANE, "{kept}");
+    assert_eq!(kept["token_from"], "client", "{kept}");
+    assert_eq!(
+        kept["authorization_details"][0]["selector"], "plane/authority",
+        "{kept}"
+    );
+    // From its own identity, read without `identities.read`: the permissions that give those
+    // elements.
+    assert_eq!(kept["identity"], identifier.as_str(), "{kept}");
+    assert_eq!(kept["permissions"][0], "auditor@plane/authority", "{kept}");
+    assert!(
+        kept["expires_in"].as_u64().is_some_and(|left| left > 60),
+        "{kept}"
+    );
+    let kept_in = PathBuf::from(kept["kept_in"].as_str().expect("where it is kept"));
+    assert!(kept_in.is_file(), "{scheme}: {kept}");
+    // Beside the configuration file the command reads, `PERMGUARD_CONFIG` here, not under the
+    // home directory's own (BUG-0338).
+    assert_eq!(
+        kept_in.parent(),
+        Some(dir.join("tokens").as_path()),
+        "{kept}"
+    );
+    assert!(
+        !dir.join(".permguard").join("cli").join("tokens").exists(),
+        "{scheme}"
+    );
+    let kept_jti = kept["jti"].as_str().expect("a jti").to_owned();
+
+    // `req1-iam-community.md` CLI (`authority whoami`): `--resource` asks the token toward that
+    // destination and prints its subject, tenant, source, destination, elements and operations,
+    // and, from its own identity, the permissions that give them; a token toward one destination
+    // is kept apart from the Authority Plane's.
+    let toward = answered(&as_workload(&[
+        "authority",
+        "whoami",
+        "--resource",
+        DATA_PLANE,
+    ]));
+    assert_eq!(toward["subject"], identifier.as_str(), "{toward}");
+    assert_eq!(toward["tenant"]["type"], "administration", "{toward}");
+    assert_eq!(toward["resource"], DATA_PLANE, "{toward}");
+    assert_eq!(
+        toward["authorization_details"],
+        serde_json::json!([{
+            "type": "https://permguard.com/authorization-details/scope",
+            "selector": "plane/data/*",
+            "actions": ["decision.evaluate"],
+        }]),
+        "{toward}"
+    );
+    assert_eq!(
+        toward["operations"],
+        serde_json::json!(["decision.evaluate"]),
+        "{toward}"
+    );
+    assert_eq!(
+        toward["permissions"],
+        serde_json::json!(["evaluator@plane/data/*"]),
+        "{toward}"
+    );
+    assert_ne!(toward["kept_in"], kept["kept_in"], "{toward}");
+    let mut terminal = vec![
+        "--platform-endpoint",
+        &endpoint,
+        "--tls-ca-file",
+        &ca,
+        "--credential-cert",
+        holder.certificate(),
+        "--credential-key",
+        holder.key(),
+        "authority",
+        "whoami",
+        "--resource",
+        DATA_PLANE,
+    ];
+    let printed = cli(&dir, &terminal);
+    let printed = String::from_utf8_lossy(&printed.stdout).into_owned();
+    for line in [
+        format!("sub:         {identifier}"),
+        "tenant:      administration, type administration".to_owned(),
+        format!("source:      {OPERATORS}, tls_client_auth"),
+        format!("resource:    {DATA_PLANE}"),
+        "permissions: evaluator@plane/data/*".to_owned(),
+        "operations:  decision.evaluate".to_owned(),
+    ] {
+        assert!(printed.contains(&line), "{scheme}: `{line}` in {printed}");
+    }
+    terminal.truncate(terminal.len() - 2);
+    let printed = cli(&dir, &terminal);
+    let printed = String::from_utf8_lossy(&printed.stdout).into_owned();
+    assert!(
+        printed.contains(&format!("resource:    {AUTHORITY_PLANE}"))
+            && printed.contains("permissions: auditor@plane/authority"),
+        "{scheme}: {printed}"
+    );
+
+    // Its own bearer revokes it, without `tokens.revoke`, and it is kept no more.
+    let revoked = answered(&as_workload(&["authority", "token", "revoke"]));
+    assert_eq!(revoked["token"]["jti"], kept_jti.as_str(), "{revoked}");
+    assert_eq!(revoked["token"]["status"], "invalid", "{revoked}");
+    assert_eq!(revoked["answer"]["tokens_revoked"], 1, "{revoked}");
+    assert!(!kept_in.exists(), "{scheme}: a revoked token is not kept");
+
+    // The next command obtains another; forgetting drops it, once.
+    let renewed = whoami();
+    assert_ne!(renewed["jti"], kept_jti.as_str(), "{renewed}");
+    // Another token's `jti` stays `tokens.revoke`'s: refused, and nothing about that token
+    // is told (BUG-0333 AC4). The kept token asks, so no token is obtained.
+    let other = jti_of(token.trim());
+    let foreign = as_workload(&["authority", "tokens", "revoke", &other]);
+    assert!(!foreign.status.success(), "{scheme}: {foreign:?}");
+    let foreign_said = String::from_utf8_lossy(&foreign.stderr).into_owned();
+    assert!(
+        foreign_said.contains("forbidden"),
+        "{scheme}: {foreign_said}"
+    );
+    assert!(!foreign_said.contains(&other), "{scheme}: {foreign_said}");
+    for forgotten in [true, false] {
+        let output = answered(&as_workload(&["authority", "token", "forget"]));
+        assert_eq!(output["forgotten"], forgotten, "{output}");
+    }
+    let nothing = answered(&as_workload(&["authority", "token", "revoke"]));
+    assert!(nothing["revoked"].is_null(), "{nothing}");
+
+    // A kept token revoked elsewhere is refused, the refusal drops it, and the call is sent
+    // once more with a new token (D-WP41-3): what answers is that token's permissions, which give
+    // this workload no `identities.read`.
+    let again = whoami();
+    let again_jti = again["jti"].as_str().expect("a jti").to_owned();
+    as_admin(&["authority", "tokens", "revoke", &again_jti]);
+    let refused = refusal(&as_workload(&["authority", "identities", "list"]));
+    assert_eq!(refused["code"], "forbidden", "{refused}");
+    assert!(kept_in.exists(), "{scheme}: the new token is kept");
+    let renewed = whoami();
+    let renewed_jti = renewed["jti"].as_str().expect("a jti").to_owned();
+    assert_ne!(renewed_jti, again_jti);
+
+    // The token the CLI keeps revoked by a change elsewhere: the next command meets `the
+    // access token is not valid`, drops it, asks a new one once, and succeeds (D-WP41-3).
+    as_admin(&["authority", "tokens", "revoke", &renewed_jti]);
+    let succeeded = whoami();
+    assert_ne!(succeeded["jti"], renewed_jti.as_str(), "{succeeded}");
+
+    // Listed by its identity, never shown; revoked by its `jti`, and the Host refuses it.
+    // Seven: the one written to the file, the one the refused call obtained and its own bearer
+    // revoked, the one `whoami --resource` asked toward the Data Plane, the one forgotten,
+    // the one revoked elsewhere, the one the refused call obtained again, revoked in turn, and
+    // the one `whoami` obtained once it was refused.
+    let listed = as_admin(&[
+        "authority",
+        "tokens",
+        "list",
+        "--tenant",
+        "administration",
+        "--identity",
+        &name,
+    ]);
+    let tokens = listed.as_array().expect("a list of tokens");
+    assert_eq!(tokens.len(), 7, "{listed}");
+    let jti = jti_of(token.trim());
+    assert!(
+        tokens.iter().any(|listed| listed["jti"] == jti.as_str()),
+        "{listed}"
+    );
+    as_admin(&["authority", "tokens", "revoke", &jti]);
+    assert!(
+        verifier
+            .authenticate(&on(&peer, Some(token.trim()), &audiences))
+            .is_err(),
+        "{scheme}: a revoked token is refused at once on this Host"
+    );
+    let invalid = as_admin(&["authority", "tokens", "list", "--status", "invalid"]);
+    assert!(invalid.to_string().contains(&jti), "{invalid}");
+
+    let obtain = |tag: &str| {
+        let file = dir.join(format!("{name}-{tag}.jwt"));
+        answered(&as_workload(&[
             "authority",
-            "whoami",
+            "token",
             "--resource",
             DATA_PLANE,
-        ];
-        let printed = cli(&dir, &terminal);
-        let printed = String::from_utf8_lossy(&printed.stdout).into_owned();
-        for line in [
-            format!("sub:        {}", account_identifier(&account)),
-            "tenant:     administration, type administration".to_owned(),
-            format!("attested:   an access key, {access_key}"),
-            format!("resource:   {DATA_PLANE}"),
-            "scopes:     evaluator@plane/data/*".to_owned(),
-            "operations: decision.evaluate".to_owned(),
-        ] {
-            assert!(printed.contains(&line), "{scheme}: `{line}` in {printed}");
-        }
-        terminal.truncate(terminal.len() - 2);
-        let printed = cli(&dir, &terminal);
-        let printed = String::from_utf8_lossy(&printed.stdout).into_owned();
-        assert!(
-            printed.contains(&format!("resource:   {AUTHORITY_PLANE}"))
-                && printed.contains("scopes:     auditor@plane/authority"),
-            "{scheme}: {printed}"
-        );
+            "--out",
+            file.to_str().expect("a UTF-8 path"),
+        ]));
+        std::fs::read_to_string(&file)
+            .expect("the token is written")
+            .trim()
+            .to_owned()
+    };
+    let verifies = |token: &str| {
+        verifier
+            .authenticate(&on(&peer, Some(token), &audiences))
+            .is_ok()
+    };
 
-        // Its own bearer revokes it, without `tokens.revoke`, and it is kept no more.
-        let revoked = alone(&secret, &["authority", "token", "revoke"]);
-        assert!(revoked.status.success(), "{scheme}: {revoked:?}");
-        let revoked: Value = serde_json::from_slice(&revoked.stdout).expect("JSON");
-        assert_eq!(revoked["token"]["jti"], kept_jti.as_str(), "{revoked}");
-        assert_eq!(revoked["token"]["status"], "invalid", "{revoked}");
-        assert_eq!(revoked["answer"]["tokens_revoked"], 1, "{revoked}");
-        assert!(!kept_in.exists(), "{scheme}: a revoked token is not kept");
+    // A suspension's tokens end for good: resuming obtains new ones and never brings the
+    // old back (BUG-0340).
+    let before = obtain("before-suspension");
+    assert!(verifies(&before), "{scheme}");
+    as_admin(&[
+        "authority",
+        "identities",
+        "suspend",
+        &name,
+        "--tenant",
+        "administration",
+    ]);
+    assert!(!verifies(&before), "{scheme}: suspended");
+    as_admin(&[
+        "authority",
+        "identities",
+        "resume",
+        &name,
+        "--tenant",
+        "administration",
+    ]);
+    assert!(
+        !verifies(&before),
+        "{scheme}: still refused after the resume"
+    );
+    assert!(
+        verifies(&obtain("after-resume")),
+        "{scheme}: a new token serves"
+    );
 
-        // The next command obtains another; forgetting drops it, once.
-        let renewed = whoami(&secret);
-        assert_ne!(renewed["jti"], kept_jti.as_str(), "{renewed}");
-        // Another token's `jti` stays `tokens.revoke`'s: refused, and nothing about that token
-        // is told (BUG-0333 AC4). The kept token asks, so no token is obtained.
-        let other = jti_of(token.trim());
-        let foreign = alone(&secret, &["authority", "tokens", "revoke", &other]);
-        assert!(!foreign.status.success(), "{scheme}: {foreign:?}");
-        let foreign_said = String::from_utf8_lossy(&foreign.stderr).into_owned();
-        assert!(
-            foreign_said.contains("forbidden"),
-            "{scheme}: {foreign_said}"
-        );
-        assert!(!foreign_said.contains(&other), "{scheme}: {foreign_said}");
-        for forgotten in [true, false] {
-            let output = alone(&secret, &["authority", "token", "forget"]);
-            assert!(output.status.success(), "{scheme}: {output:?}");
-            let output: Value = serde_json::from_slice(&output.stdout).expect("JSON");
-            assert_eq!(output["forgotten"], forgotten, "{output}");
-        }
-        let nothing = alone(&secret, &["authority", "token", "revoke"]);
-        assert!(nothing.status.success(), "{scheme}: {nothing:?}");
-        let nothing: Value = serde_json::from_slice(&nothing.stdout).expect("JSON");
-        assert!(nothing["revoked"].is_null(), "{nothing}");
-
-        // A kept token revoked elsewhere is refused, the refusal drops it, and the call is sent
-        // once more with a new token (D-WP41-3): what answers is that token's rights, which give
-        // this account no `identities.read`.
-        let again = whoami(&secret);
-        let again_jti = again["jti"].as_str().expect("a jti").to_owned();
-        as_admin(&["authority", "tokens", "revoke", &again_jti]);
-        let refused = alone(&secret, &["authority", "service-accounts", "list"]);
-        assert!(!refused.status.success(), "{scheme}: {refused:?}");
-        let refused: Value = serde_json::from_slice(&refused.stderr).expect("JSON");
-        assert_eq!(refused["code"], "forbidden", "{refused}");
-        assert!(kept_in.exists(), "{scheme}: the new token is kept");
-        let renewed = whoami(&secret);
-        let renewed_jti = renewed["jti"].as_str().expect("a jti").to_owned();
-        assert_ne!(renewed_jti, again_jti);
-
-        // The token the CLI keeps revoked by a change elsewhere: the next command meets `the
-        // access token is not valid`, drops it, asks a new one once, and succeeds (D-WP41-3).
-        as_admin(&["authority", "tokens", "revoke", &renewed_jti]);
-        let succeeded = whoami(&secret);
-        assert_ne!(succeeded["jti"], renewed_jti.as_str(), "{succeeded}");
-
-        // Listed by its account, never shown; revoked by its `jti`, and the Host refuses it.
-        // Seven: the one written to the file, the one the refused call obtained and its own bearer
-        // revoked, the one `whoami --resource` asked toward the Data Plane, the one forgotten,
-        // the one revoked elsewhere, the one the refused call obtained again, revoked in turn, and
-        // the one `whoami` obtained once it was refused.
-        let listed = as_admin(&[
+    // The workload goes with its identity, and its certificate obtains nothing more.
+    as_admin(&[
+        "authority",
+        "identities",
+        "delete",
+        &name,
+        "--tenant",
+        "administration",
+    ]);
+    let gone = as_holder(
+        &dir,
+        &endpoint,
+        &ca,
+        &served.admin,
+        &[
             "authority",
-            "tokens",
-            "list",
+            "identities",
+            "get",
+            &name,
             "--tenant",
             "administration",
-            "--account",
-            &account,
-        ]);
-        let tokens = listed.as_array().expect("a list of tokens");
-        assert_eq!(tokens.len(), 7, "{listed}");
-        let jti = jti_of(token.trim());
-        assert!(
-            tokens.iter().any(|listed| listed["jti"] == jti.as_str()),
-            "{listed}"
-        );
-        as_admin(&["authority", "tokens", "revoke", &jti]);
-        assert!(
-            verifier
-                .authenticate(&on(Some(token.trim()), &audiences))
-                .is_err(),
-            "{scheme}: a revoked token is refused at once on this Host"
-        );
-        let invalid = as_admin(&["authority", "tokens", "list", "--status", "invalid"]);
-        assert!(invalid.to_string().contains(&jti), "{invalid}");
-
-        let obtain = |name: &str| {
-            let file = dir.join(format!("{account}-{name}.jwt"));
-            let issued = run(
-                &access_key,
-                &secret,
-                &[
-                    "authority",
-                    "token",
-                    "--resource",
-                    DATA_PLANE,
-                    "--out",
-                    file.to_str().expect("a UTF-8 path"),
-                ],
-            );
-            assert!(issued.status.success(), "{scheme}: {issued:?}");
-            std::fs::read_to_string(&file)
-                .expect("the token is written")
-                .trim()
-                .to_owned()
-        };
-        let verifies = |token: &str| verifier.authenticate(&on(Some(token), &audiences)).is_ok();
-
-        // A suspension's tokens end for good: resuming obtains new ones and never brings the
-        // old back (BUG-0340).
-        let before = obtain("before-suspension");
-        assert!(verifies(&before), "{scheme}");
-        as_admin(&[
-            "authority",
-            "service-accounts",
-            "suspend",
-            &account,
-            "--tenant",
-            "administration",
-        ]);
-        assert!(!verifies(&before), "{scheme}: suspended");
-        as_admin(&[
-            "authority",
-            "service-accounts",
-            "resume",
-            &account,
-            "--tenant",
-            "administration",
-        ]);
-        assert!(
-            !verifies(&before),
-            "{scheme}: still refused after the resume"
-        );
-        assert!(
-            verifies(&obtain("after-resume")),
-            "{scheme}: a new token serves"
-        );
-
-        // The account goes with its keys.
-        as_admin(&[
-            "authority",
-            "service-accounts",
-            "delete",
-            &account,
-            "--tenant",
-            "administration",
-        ]);
-        let gone = run(
-            &admin_access_key,
-            &admin_key,
-            &[
-                "authority",
-                "service-accounts",
-                "get",
-                &account,
-                "--tenant",
-                "administration",
-            ],
-        );
-        assert!(!gone.status.success(), "{scheme}: {gone:?}");
-    }
-    assert_eq!(admins[0]["name"], "admin");
+        ],
+    );
+    assert_eq!(refusal(&gone)["code"], "not_found", "{gone:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The administrator's access key and the file of its secret, as the first start wrote them.
-fn admin_of(dir: &Path) -> (String, PathBuf) {
-    let admin_key = permguard_host::spaces::state_at(
-        &dir.join("volume"),
-        permguard_core::identifier::Kind::AuthorityPlane,
-    )
-    .expect("the space registry")
-    .expect("the Authority Plane's space")
-    .join("admin.key");
-    let access_key = std::fs::read_to_string(&admin_key)
-        .expect("the administrator's key file is written at the first start")
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix("access_key:")
-                .map(str::trim)
-                .map(str::to_owned)
-        })
-        .expect("its access key");
-    (access_key, admin_key)
-}
-
-/// `authority rights` over REST and gRPC (Manage the rights): a removal that widens is refused
-/// `assignment_widening` naming what would apply, passes with `--allow-widen`; a moved Data Plane gets
-/// its new Control Plane only through `--barrier`; and the table exported is applied back, with
-/// `--dry-run` applying nothing, `--prune` removing what the file lacks, and an export moved on
-/// refused.
+/// `authority identities` over REST (Manage identities and permissions): a removal that widens is
+/// refused `assignment_widening` naming what would apply, passes with `--allow-widen`; a moved
+/// Data Plane gets its new Control Plane only through `--barrier`; and the identities exported are
+/// applied back, with `--dry-run` applying nothing, `--prune` removing what the file lacks, and an
+/// export moved on refused.
 #[test]
-#[ignore = "WP-07: it drives `authority rights`, whose routes WP-03 removed with the rights table; the assignments' routes are served, the test's move onto their commands and a certificate is WP-07's"]
-fn the_rights_commands_widen_cross_a_barrier_export_and_apply_over_both_transports() {
-    let dir = scratch("rights");
+fn the_identities_commands_widen_cross_a_barrier_export_and_apply() {
+    let dir = scratch("identities");
     let (ca, certificate, key) = pki(&dir);
-    let (address, _) = serve(&dir, &certificate, &key, false);
-    let (admin_access_key, admin_key) = admin_of(&dir);
+    let served = serve(&dir, &certificate, &key, true);
     let ca = ca.to_str().expect("a UTF-8 path").to_owned();
     let zone = "0198f2aa-0000-7000-8000-000000000010";
     let dataplanes = format!("{AUTHORITY_PLANE_ROOT}/data-plane/");
@@ -1533,223 +1665,321 @@ fn the_rights_commands_widen_cross_a_barrier_export_and_apply_over_both_transpor
     let native = "evaluator@plane/data/tenant/application/profile/native/*";
     let member =
         format!("data-plane-member@plane/control/tenant/application/profile/native/zone/{zone}/*");
+    let platform_source = format!("administration/{OPERATORS}");
     // The Authority Plane is reached over https alone.
-    {
-        let scheme = "https";
-        let endpoint = format!("{scheme}://localhost:{}", address.port());
-        let run = |args: &[&str]| {
-            let mut full = vec![
-                "-o",
-                "json",
-                "--platform-endpoint",
-                &endpoint,
-                "--tls-ca-file",
-                &ca,
-                "--access-key",
-                &admin_access_key,
-                "--secret-key-file",
-                admin_key.to_str().expect("a UTF-8 path"),
-            ];
-            full.extend_from_slice(args);
-            cli(&dir, &full)
-        };
-        let ok = |args: &[&str]| {
-            let output = run(args);
-            assert!(output.status.success(), "{scheme} {args:?}: {output:?}");
-            serde_json::from_slice::<Value>(&output.stdout).expect("the CLI answers JSON")
-        };
-        let refused = |args: &[&str]| {
-            let output = run(args);
-            assert!(!output.status.success(), "{scheme} {args:?}: {output:?}");
-            String::from_utf8_lossy(&output.stderr).into_owned()
-        };
+    let scheme = "https";
+    let endpoint = format!("{scheme}://localhost:{}", served.address.port());
+    let run = |args: &[&str]| as_holder(&dir, &endpoint, &ca, &served.admin, args);
+    let ok = |args: &[&str]| answered(&run(args));
+    let refused = |args: &[&str]| {
+        let output = run(args);
+        assert!(!output.status.success(), "{scheme} {args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let attach = |name: &str, tenant: &str, resource: &str, permission: &str| {
+        ok(&[
+            "authority",
+            "identities",
+            "permissions",
+            "attach",
+            name,
+            "--tenant",
+            tenant,
+            "--resource",
+            resource,
+            "--permission",
+            permission,
+        ])
+    };
 
-        // Widening: every application of the tenant reads billing's ledgers, invoices did not.
-        let invoices = format!("{applications}invoices-{scheme}");
-        ok(&[
-            "authority",
-            "rights",
-            "set",
-            &applications,
-            "--resource",
-            &dataplanes,
-            "--scope",
-            native,
-        ]);
-        ok(&[
-            "authority",
-            "rights",
-            "set",
-            &applications,
-            "--resource",
-            &billing,
-            "--scope",
-            "ledger-reader@plane/control/tenant/application/profile/native/*",
-        ]);
-        ok(&[
-            "authority",
-            "rights",
-            "set",
-            &invoices,
-            "--resource",
-            &dataplanes,
-            "--scope",
-            native,
-        ]);
-        let widening = refused(&["authority", "rights", "delete", &invoices]);
-        assert!(
-            widening.contains("assignment_widening"),
-            "{scheme}: {widening}"
-        );
-        assert!(widening.contains(&billing), "{scheme}: {widening}");
-        let widened = ok(&["authority", "rights", "delete", &invoices, "--allow-widen"]);
-        let toward_billing = widened["changes"]
-            .as_array()
-            .expect("changes")
-            .iter()
-            .find(|change| change["resource"] == billing.as_str())
-            .unwrap_or_else(|| panic!("{scheme}: billing, before and after: {widened}"))
-            .clone();
-        assert_eq!(
-            toward_billing["replaced_by"],
-            applications.as_str(),
-            "{widened}"
-        );
+    // Widening: every application of the tenant reads billing's ledgers, invoices did not.
+    let invoices = format!("{applications}invoices-{scheme}");
+    ok(&[
+        "authority",
+        "identities",
+        "create",
+        "applications",
+        "--tenant",
+        "application",
+        "--source",
+        &platform_source,
+        "--identifier",
+        &applications,
+    ]);
+    attach("applications", "application", &dataplanes, native);
+    attach(
+        "applications",
+        "application",
+        &billing,
+        "ledger-reader@plane/control/tenant/application/profile/native/*",
+    );
+    ok(&[
+        "authority",
+        "identities",
+        "create",
+        "invoices",
+        "--tenant",
+        "application",
+        "--source",
+        &platform_source,
+        "--subject",
+        &invoices,
+    ]);
+    attach("invoices", "application", &dataplanes, native);
+    let delete = [
+        "authority",
+        "identities",
+        "delete",
+        "invoices",
+        "--tenant",
+        "application",
+    ];
+    let widening = refused(&delete);
+    assert!(
+        widening.contains("assignment_widening"),
+        "{scheme}: {widening}"
+    );
+    assert!(widening.contains(&billing), "{scheme}: {widening}");
+    let mut widen = delete.to_vec();
+    widen.push("--allow-widen");
+    let widened = ok(&widen);
+    let toward_billing = widened["changes"]
+        .as_array()
+        .expect("changes")
+        .iter()
+        .find(|change| change["resource"] == billing.as_str())
+        .unwrap_or_else(|| panic!("{scheme}: billing, before and after: {widened}"))
+        .clone();
+    assert_eq!(
+        toward_billing["replaced_by"],
+        applications.as_str(),
+        "{widened}"
+    );
 
-        // A Data Plane moved: its new Control Plane only through a barrier that holds.
-        let dp = format!("{AUTHORITY_PLANE_ROOT}/data-plane/billing-dp-{scheme}");
-        ok(&[
-            "authority",
-            "rights",
-            "set",
-            &dp,
-            "--resource",
-            &billing,
-            "--scope",
-            &member,
-        ]);
-        ok(&["authority", "rights", "delete", &dp, "--resource", &billing]);
-        let unmet = refused(&[
-            "authority",
-            "rights",
-            "set",
-            &dp,
-            "--resource",
-            &payments,
-            "--scope",
-            &member,
-        ]);
-        assert!(unmet.contains("barrier_unmet"), "{scheme}: {unmet}");
-        let early = refused(&[
-            "authority",
-            "rights",
-            "set",
-            &dp,
-            "--resource",
-            &payments,
-            "--scope",
-            &member,
-            "--barrier",
-            "expired",
-            "--expire-after",
-            "600",
-        ]);
-        assert!(early.contains("barrier_unmet"), "{scheme}: {early}");
-        let moved = ok(&[
-            "authority",
-            "rights",
-            "set",
-            &dp,
-            "--resource",
-            &payments,
-            "--scope",
-            &member,
-            "--barrier",
-            "stopped",
-        ]);
-        assert_eq!(moved["answer"]["state"], "committed", "{moved}");
+    // A Data Plane moved: its new Control Plane only through a barrier that holds.
+    let dp = format!("{AUTHORITY_PLANE_ROOT}/data-plane/billing-dp-{scheme}");
+    let dp_name = format!("billing-dp-{scheme}");
+    ok(&[
+        "authority",
+        "identities",
+        "create",
+        &dp_name,
+        "--tenant",
+        "administration",
+        "--source",
+        OPERATORS,
+        "--subject",
+        &dp,
+    ]);
+    attach(&dp_name, "administration", &billing, &member);
+    ok(&[
+        "authority",
+        "identities",
+        "permissions",
+        "detach",
+        &dp_name,
+        "--tenant",
+        "administration",
+        "--resource",
+        &billing,
+    ]);
+    let to_payments = [
+        "authority",
+        "identities",
+        "permissions",
+        "attach",
+        &dp_name,
+        "--tenant",
+        "administration",
+        "--resource",
+        &payments,
+        "--permission",
+        &member,
+    ];
+    let unmet = refused(&to_payments);
+    assert!(unmet.contains("barrier_unmet"), "{scheme}: {unmet}");
+    let mut early = to_payments.to_vec();
+    early.extend(["--barrier", "expired", "--expire-after", "600"]);
+    let early = refused(&early);
+    assert!(early.contains("barrier_unmet"), "{scheme}: {early}");
+    let mut stopped = to_payments.to_vec();
+    stopped.extend(["--barrier", "stopped"]);
+    let moved = ok(&stopped);
+    assert_eq!(moved["answer"]["state"], "committed", "{moved}");
 
-        // Exported, applied back: a dry run applies nothing, `--prune` removes what the file lacks.
-        let file = dir.join(format!("rights-{scheme}.yaml"));
-        let exported = ok(&[
-            "authority",
-            "rights",
-            "export",
-            "--out",
-            file.to_str().expect("a UTF-8 path"),
-        ]);
-        assert!(
-            exported["entries"]
-                .as_u64()
-                .is_some_and(|entries| entries > 0),
-            "{exported}"
-        );
-        let text = std::fs::read_to_string(&file).expect("the export is written");
-        assert!(text.contains("version: 1"), "{text}");
-        let dry = ok(&[
-            "authority",
-            "rights",
-            "apply",
-            "--file",
-            file.to_str().expect("a UTF-8 path"),
-            "--prune",
-            "--dry-run",
-        ]);
-        assert_eq!(dry["answer"]["state"], "dry_run", "{dry}");
-        assert!(
-            dry["changes"].as_array().is_some_and(Vec::is_empty),
-            "{dry}"
-        );
-        let mut document: serde_json::Value =
-            serde_norway::from_str(&text).expect("the export reads back");
-        document["rights"]
-            .as_array_mut()
-            .expect("entries")
-            .retain(|entry| entry["identifier"] != dp.as_str());
-        let pruned_file = dir.join(format!("rights-{scheme}-pruned.yaml"));
-        std::fs::write(
-            &pruned_file,
-            serde_norway::to_string(&document).expect("YAML"),
-        )
-        .expect("written");
-        let pruned = ok(&[
-            "authority",
-            "rights",
-            "apply",
-            "--file",
-            pruned_file.to_str().expect("a UTF-8 path"),
-            "--prune",
-        ]);
-        assert!(
-            pruned["changes"].as_array().is_some_and(|changes| {
-                changes.iter().all(|change| {
+    // One assignment detached by its id: the one the move attached.
+    let listed = ok(&[
+        "authority",
+        "identities",
+        "permissions",
+        "list",
+        &dp_name,
+        "--tenant",
+        "administration",
+    ]);
+    let id = listed["permissions"][0]["assignments"][0]["id"]
+        .as_str()
+        .expect("the assignment's id")
+        .to_owned();
+    let detached = ok(&[
+        "authority",
+        "identities",
+        "permissions",
+        "detach",
+        &dp_name,
+        &id,
+        "--tenant",
+        "administration",
+    ]);
+    assert_eq!(detached["answer"]["state"], "committed", "{detached}");
+    let listed = ok(&[
+        "authority",
+        "identities",
+        "permissions",
+        "list",
+        &dp_name,
+        "--tenant",
+        "administration",
+    ]);
+    assert!(
+        listed["permissions"].as_array().is_some_and(Vec::is_empty),
+        "{listed}"
+    );
+    ok(&stopped);
+
+    // Exported, applied back: a dry run applies nothing, `--prune` removes what the file lacks.
+    let file = dir.join(format!("identities-{scheme}.yaml"));
+    let exported = ok(&[
+        "authority",
+        "identities",
+        "export",
+        "--tenant",
+        "administration",
+        "--out",
+        file.to_str().expect("a UTF-8 path"),
+    ]);
+    assert!(
+        exported["identities"]
+            .as_u64()
+            .is_some_and(|identities| identities > 1),
+        "{exported}"
+    );
+    let text = std::fs::read_to_string(&file).expect("the export is written");
+    assert!(text.contains("version: 1"), "{text}");
+    let dry = ok(&[
+        "authority",
+        "identities",
+        "apply",
+        "--tenant",
+        "administration",
+        "--file",
+        file.to_str().expect("a UTF-8 path"),
+        "--prune",
+        "--dry-run",
+    ]);
+    assert_eq!(dry["answer"]["state"], "dry_run", "{dry}");
+    assert!(
+        dry["changes"].as_array().is_some_and(Vec::is_empty),
+        "{dry}"
+    );
+    let mut document: serde_json::Value =
+        serde_norway::from_str(&text).expect("the export reads back");
+    document["identities"]
+        .as_array_mut()
+        .expect("identities")
+        .retain(|identity| identity["identifier"] != dp.as_str());
+    let pruned_file = dir.join(format!("identities-{scheme}-pruned.yaml"));
+    std::fs::write(
+        &pruned_file,
+        serde_norway::to_string(&document).expect("YAML"),
+    )
+    .expect("written");
+    let pruned = ok(&[
+        "authority",
+        "identities",
+        "apply",
+        "--tenant",
+        "administration",
+        "--file",
+        pruned_file.to_str().expect("a UTF-8 path"),
+        "--prune",
+    ]);
+    assert!(
+        pruned["changes"].as_array().is_some_and(|changes| {
+            !changes.is_empty()
+                && changes.iter().all(|change| {
                     change["identifier"] == dp.as_str() && change["action"] == "removed"
                 })
-            }),
-            "{scheme}: {pruned}"
-        );
-        let gone = refused(&["authority", "rights", "get", &dp]);
-        assert!(gone.contains("not_found"), "{scheme}: {gone}");
-        let moved_on = refused(&[
-            "authority",
-            "rights",
-            "apply",
-            "--file",
-            file.to_str().expect("a UTF-8 path"),
-        ]);
-        assert!(
-            moved_on.contains("revision_conflict"),
-            "{scheme}: {moved_on}"
-        );
-    }
+        }),
+        "{scheme}: {pruned}"
+    );
+    let gone = refused(&[
+        "authority",
+        "identities",
+        "get",
+        &dp_name,
+        "--tenant",
+        "administration",
+    ]);
+    assert!(gone.contains("not_found"), "{scheme}: {gone}");
+    let moved_on = refused(&[
+        "authority",
+        "identities",
+        "apply",
+        "--tenant",
+        "administration",
+        "--file",
+        file.to_str().expect("a UTF-8 path"),
+    ]);
+    assert!(
+        moved_on.contains("revision_conflict"),
+        "{scheme}: {moved_on}"
+    );
+    // A file of another tenant is refused before anything is sent.
+    let other = refused(&[
+        "authority",
+        "identities",
+        "apply",
+        "--tenant",
+        "application",
+        "--file",
+        file.to_str().expect("a UTF-8 path"),
+    ]);
+    assert!(
+        other.contains("holds the identities of `administration`, not of `application`"),
+        "{other}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `authority rights bootstrap --volume`, offline (Manage the rights, `bootstrap`): the first
-/// administrator and the Identity Source that proves him, inside the Authority Plane's own
-/// namespace read from its credential, never another trust domain's identifier nor a service
-/// account, and never a retired source.
+/// The bootstrap bundle under `dir`, named `<file>.yaml`: the `x509` source `localhost-ca` whose
+/// CA is `ca`, and the person `name` of `identifier` it proves, given `authority-admin` toward the
+/// Authority Plane.
+fn bundle(dir: &Path, file: &str, ca: &Path, name: &str, identifier: &str) -> PathBuf {
+    let path = dir.join(format!("{file}.yaml"));
+    let pem = serde_json::to_string(&std::fs::read_to_string(ca).expect("the CA reads"))
+        .expect("a JSON string");
+    std::fs::write(
+        &path,
+        format!(
+            "version: 1\ntenant: administration\nidentity_sources:\n  - name: localhost-ca\n    \
+             kind: x509\n    anchor: {{ pem: {pem} }}\nidentities:\n  - name: {name}\n    \
+             identifier: {identifier}\n    subject: {identifier}\n    sources: [ localhost-ca ]\n    \
+             permissions:\n      - resource: {AUTHORITY_PLANE}\n        assignments: [ \
+             \"authority-admin@plane/authority\" ]\n"
+        ),
+    )
+    .expect("written");
+    path
+}
+
+/// `authority bootstrap --volume --file`, offline (Manage identities and permissions,
+/// `bootstrap`; SEC-061): the bootstrap bundle, its first administrator and the Identity Source
+/// that proves him, applied inside the Authority Plane's own namespace read from its credential,
+/// never another trust domain's identifier nor a workload as its administrator, and never a
+/// retired source.
 #[test]
-fn rights_bootstrap_gives_the_first_administrator_offline_inside_its_namespace() {
+fn bootstrap_applies_the_bundle_offline_inside_its_namespace() {
     use permguard_authority_plane::identity_sources::local::LocalSources;
     use permguard_authority_plane::identity_sources::{IdentitySource, SourceRef, SourceState};
     use permguard_authority_plane::ports::{IdentitySourceRegistry as _, SourcesChange};
@@ -1794,47 +2024,48 @@ fn rights_bootstrap_gives_the_first_administrator_offline_inside_its_namespace()
     std::fs::create_dir_all(development.parent().expect("a directory")).expect("created");
     std::fs::copy(&attested, &development).expect("copied");
     let (ca, _, _) = pki(&dir);
-    let authority = dir.join("localhost-ca.yml");
-    std::fs::write(
-        &authority,
-        format!(
-            "name: localhost-ca\nkind: x509\nanchor: {{ file: {} }}\n",
-            ca.display()
-        ),
-    )
-    .expect("written");
-    let bootstrap = |identifier: &str| {
+    let bootstrap = |file: &Path| {
         cli(
             &dir,
             &[
                 "-o",
                 "json",
                 "authority",
-                "rights",
                 "bootstrap",
-                "--identifier",
-                identifier,
-                "--authority",
-                authority.to_str().expect("a UTF-8 path"),
+                "--file",
+                file.to_str().expect("a UTF-8 path"),
                 "--volume",
                 root.to_str().expect("a UTF-8 path"),
             ],
         )
     };
     let mario = format!("{AUTHORITY_PLANE}/tenants/administration/identity/mario");
-    let elsewhere = bootstrap(
+    let elsewhere = bootstrap(&bundle(
+        &dir,
+        "elsewhere",
+        &ca,
+        "mario",
         "permguard://pluto.com/global/local/authority-plane/tenants/administration/identity/mario",
-    );
-    assert!(!elsewhere.status.success(), "{elsewhere:?}");
+    ));
+    assert_eq!(elsewhere.status.code(), Some(64), "{elsewhere:?}");
     assert!(
-        String::from_utf8_lossy(&elsewhere.stderr).contains("not a principal of"),
+        String::from_utf8_lossy(&elsewhere.stderr).contains("subject_outside_source"),
         "{elsewhere:?}"
     );
-    let account = bootstrap(&format!(
-        "{AUTHORITY_PLANE}/tenants/administration/workload/ops"
+    let ops = bootstrap(&bundle(
+        &dir,
+        "workload",
+        &ca,
+        "ops",
+        &workload("administration", "ops"),
     ));
-    assert!(!account.status.success(), "{account:?}");
-    let given = bootstrap(&mario);
+    assert_eq!(ops.status.code(), Some(64), "{ops:?}");
+    assert!(
+        String::from_utf8_lossy(&ops.stderr).contains("invalid_argument"),
+        "{ops:?}"
+    );
+    let mario_bundle = bundle(&dir, "mario", &ca, "mario", &mario);
+    let given = bootstrap(&mario_bundle);
     assert!(given.status.success(), "{given:?}");
     let given: Value = serde_json::from_slice(&given.stdout).expect("JSON");
     assert_eq!(
@@ -1945,166 +2176,129 @@ fn rights_bootstrap_gives_the_first_administrator_offline_inside_its_namespace()
         )
         .expect("retired");
     drop((identities, sources, volume));
-    let retired = bootstrap(&mario);
+    let retired = bootstrap(&mario_bundle);
     assert!(!retired.status.success(), "{retired:?}");
     assert!(
         String::from_utf8_lossy(&retired.stderr).contains("retired"),
         "{retired:?}"
     );
+    // A file that is no bundle is refused before the volume is touched.
+    let wrong = dir.join("wrong.yaml");
+    std::fs::write(&wrong, "version: 1\ntenant: administration\nrights: []\n").expect("written");
+    let refused = bootstrap(&wrong);
+    assert_eq!(refused.status.code(), Some(64), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("wrong.yaml"),
+        "{refused:?}"
+    );
 }
 
 /// `acme-ca`, an authority of the operators' certificates, and the certificate it issued to
-/// [`MARIO`], its one URI SAN his identifier: the CA's path, the certificate's, its key's and its
-/// DER.
-fn acme_ca(dir: &Path) -> (PathBuf, PathBuf, PathBuf, Vec<u8>) {
-    let mut params = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
-    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    params
-        .distinguished_name
-        .push(rcgen::DnType::CommonName, "acme-ca");
-    let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
-    let ca = params.self_signed(&ca_key).expect("self-signed");
-    let issuer = rcgen::Issuer::from_params(&params, &ca_key);
-    let mut operator = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
-    operator.subject_alt_names = vec![rcgen::SanType::URI(
-        rcgen::string::Ia5String::try_from(MARIO).expect("a URI"),
-    )];
-    operator.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
-    let certificate = operator.signed_by(&key, &issuer).expect("signed");
-    let write = |name: &str, text: &str| {
-        let path = dir.join(name);
-        std::fs::write(&path, text).expect("written");
-        path
-    };
-    let key_file = write("mario.key", &key.serialize_pem());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).expect("0600");
-    }
-    (
-        write("acme-ca.pem", &ca.pem()),
-        write("mario.pem", &certificate.pem()),
-        key_file,
-        certificate.der().to_vec(),
-    )
+/// [`MARIO`], its one URI SAN his identifier.
+fn acme_ca(dir: &Path) -> (PathBuf, Issued) {
+    let acme = Ca::new("acme-ca");
+    (acme.write(dir, "acme-ca"), acme.issue(dir, MARIO, "mario"))
 }
 
 /// `req1-iam-community.md` Example 3 and CL CLI ("Use `credential.cert`, `credential.key` and
-/// `credential.key_ref` as the credential at the token endpoint"): with `--credential-cert` and
-/// `--credential-key` alone, the CLI obtains its token from the Authority Plane with the certificate,
-/// bound to it by `cnf.x5t#S256` on a listener that asks for a certificate, and the call made with
-/// it succeeds: `authority whoami` prints the operator, attested by `acme-ca` with
-/// `tls_client_auth`, and his roles, at the Authority Plane the Platform Plane names.
+/// `credential.key_ref` as the credential at the token endpoint"): the administrator registers
+/// `acme-ca` as an Identity Source and mario's identity proved by it, with no credential made for
+/// him; with `--credential-cert` and `--credential-key` alone, the CLI obtains mario's token from
+/// the Authority Plane with his certificate, bound to it by `cnf.x5t#S256` on a listener that asks
+/// for a certificate, and the call made with it succeeds: `authority whoami` prints the operator,
+/// proved by `acme-ca` with `tls_client_auth`, and his permissions, at the Authority Plane the
+/// Platform Plane names.
 #[test]
-#[ignore = "WP-07: it reaches the Authority Plane as an administrator whose key file the first start no longer writes (D33); the test's move onto a certificate and the CLI's `identity-sources` commands is WP-07's"]
 fn example_3_a_certificate_obtains_a_token_bound_to_it_and_the_call_succeeds() {
     use base64::Engine as _;
     let dir = scratch("certificate");
     let (ca, certificate, key) = pki(&dir);
-    let (address, _) = serve(&dir, &certificate, &key, true);
-    let (acme, mario, mario_key, mario_der) = acme_ca(&dir);
+    let served = serve(&dir, &certificate, &key, true);
+    let (acme, mario) = acme_ca(&dir);
     let ca = ca.to_str().expect("a UTF-8 path").to_owned();
+    let scheme = "https";
+    let endpoint = format!("{scheme}://localhost:{}", served.address.port());
 
-    // Once, as the administrator: the Authority Plane trusts acme-ca for its operators, the
-    // administrator's token asked and sent by the client library, as a Host's would be.
-    {
-        use permguard_client::authority::{IdentitySource, SourceTerms};
-        use permguard_client::narrate::Silent;
-        use permguard_client::tls::{Credential, TlsOptions};
-        let endpoint = format!("https://localhost:{}", address.port());
-        let none = TlsOptions {
-            ca_file: Some(PathBuf::from(&ca)),
-            ..TlsOptions::default()
-        };
-        let token = admin_token(&endpoint, &ca, &dir);
-        let mut settings = serde_json::Map::new();
-        settings.insert(
-            "anchor".to_owned(),
-            serde_json::json!({ "pem": std::fs::read_to_string(&acme).expect("the CA reads") }),
-        );
-        permguard_client::authority::management(
-            &endpoint,
-            &TlsOptions {
-                token: Some(Credential::new(token.into_bytes())),
-                ..none
-            },
-            Box::new(Silent),
-        )
-        .expect("the Authority Plane's management")
-        .create_identity_source(
-            "",
-            "administration",
-            &IdentitySource {
-                name: "acme-ca".to_owned(),
-                kind: "x509".to_owned(),
-                state: None,
-                settings,
-            },
-            &SourceTerms::default(),
-        )
-        .unwrap_or_else(|failure| panic!("acme-ca is registered: {}", failure.detail));
-    }
+    // Once, as the administrator: the Authority Plane trusts acme-ca for its operators, and mario
+    // is an identity it proves.
+    let as_admin = |args: &[&str]| answered(&as_holder(&dir, &endpoint, &ca, &served.admin, args));
+    let file = authority_yaml(&dir, "acme-ca", &acme);
+    let created = as_admin(&[
+        "authority",
+        "identity-sources",
+        "create",
+        "--file",
+        file.to_str().expect("a UTF-8 path"),
+        "--tenant",
+        "administration",
+    ]);
+    assert_eq!(created["identity_source"]["state"], "active", "{created}");
+    let identity = as_admin(&[
+        "authority",
+        "identities",
+        "create",
+        "mario",
+        "--tenant",
+        "administration",
+        "--source",
+        "acme-ca",
+        "--subject",
+        MARIO,
+    ]);
+    assert_eq!(identity["identity"]["identifier"], MARIO, "{identity}");
+    assert!(
+        !identity.to_string().contains("BEGIN"),
+        "no credential: {identity}"
+    );
+    as_admin(&[
+        "authority",
+        "identities",
+        "permissions",
+        "attach",
+        "mario",
+        "--tenant",
+        "administration",
+        "--resource",
+        AUTHORITY_PLANE,
+        "--permission",
+        "auditor@plane/authority",
+    ]);
 
     let thumbprint = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .encode(ring::digest::digest(&ring::digest::SHA256, &mario_der));
+        .encode(ring::digest::digest(&ring::digest::SHA256, &mario.der));
     // The Authority Plane is reached over https alone, where the Platform Plane names it.
-    {
-        let scheme = "https";
-        let endpoint = format!("{scheme}://localhost:{}", address.port());
-        let as_mario = |args: &[&str]| {
-            let mut full = vec![
-                "-o",
-                "json",
-                "--platform-endpoint",
-                &endpoint,
-                "--tls-ca-file",
-                &ca,
-                "--credential-cert",
-                mario.to_str().expect("a UTF-8 path"),
-                "--credential-key",
-                mario_key.to_str().expect("a UTF-8 path"),
-            ];
-            full.extend_from_slice(args);
-            let output = cli(&dir, &full);
-            assert!(output.status.success(), "{scheme} {args:?}: {output:?}");
-            assert!(!printed_a_secret(&output), "{scheme}: {output:?}");
-            output
-        };
-        let file = dir.join(format!("mario-{scheme}.jwt"));
-        as_mario(&[
-            "authority",
-            "token",
-            "--out",
-            file.to_str().expect("a UTF-8 path"),
-        ]);
-        let token = std::fs::read_to_string(&file).expect("the token is written");
-        let claims =
-            permguard_host::authz::access_tokens::claims_of(token.trim()).expect("the claims read");
-        assert_eq!(claims["sub"], MARIO, "{scheme}: {claims}");
-        assert_eq!(claims["aud"], AUTHORITY_PLANE, "{scheme}: {claims}");
-        assert_eq!(
-            claims["cnf"],
-            serde_json::json!({ "x5t#S256": thumbprint }),
-            "{scheme}: bound to the certificate it was asked with: {claims}"
-        );
+    let as_mario = |args: &[&str]| answered(&as_holder(&dir, &endpoint, &ca, &mario, args));
+    let file = dir.join(format!("mario-{scheme}.jwt"));
+    as_mario(&[
+        "authority",
+        "token",
+        "--out",
+        file.to_str().expect("a UTF-8 path"),
+    ]);
+    let token = std::fs::read_to_string(&file).expect("the token is written");
+    let claims =
+        permguard_host::authz::access_tokens::claims_of(token.trim()).expect("the claims read");
+    assert_eq!(claims["sub"], MARIO, "{scheme}: {claims}");
+    assert_eq!(claims["aud"], AUTHORITY_PLANE, "{scheme}: {claims}");
+    assert_eq!(
+        claims["cnf"],
+        serde_json::json!({ "x5t#S256": thumbprint }),
+        "{scheme}: bound to the certificate it was asked with: {claims}"
+    );
 
-        let whoami = as_mario(&["authority", "whoami"]);
-        let whoami: Value = serde_json::from_slice(&whoami.stdout).expect("JSON");
-        assert_eq!(whoami["subject"], MARIO, "{scheme}: {whoami}");
-        assert_eq!(whoami["attestation"]["authority"], "acme-ca", "{whoami}");
-        assert_eq!(
-            whoami["attestation"]["method"], "tls_client_auth",
-            "{whoami}"
-        );
-        assert_eq!(whoami["resource"], AUTHORITY_PLANE, "{whoami}");
-        assert_eq!(
-            whoami["scopes"],
-            serde_json::json!(["auditor@plane/authority"]),
-            "{scheme}: his roles, read from his own entry with the bound token: {whoami}"
-        );
-    }
+    let whoami = as_mario(&["authority", "whoami"]);
+    assert_eq!(whoami["subject"], MARIO, "{scheme}: {whoami}");
+    assert_eq!(whoami["identity_source"]["name"], "acme-ca", "{whoami}");
+    assert_eq!(
+        whoami["identity_source"]["method"], "tls_client_auth",
+        "{whoami}"
+    );
+    assert_eq!(whoami["resource"], AUTHORITY_PLANE, "{whoami}");
+    assert_eq!(
+        whoami["permissions"],
+        serde_json::json!(["auditor@plane/authority"]),
+        "{scheme}: his permissions, read from his own identity with the bound token: {whoami}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2185,28 +2379,26 @@ fn whoami_fails_when_its_own_identity_cannot_be_read() {
     );
 }
 
-/// The development administrator's token, asked with its certificate by the client library, as a
-/// Host's would be: what the library's calls over gRPC carry, bound to that certificate.
-fn admin_token(endpoint: &str, ca: &str, dir: &Path) -> String {
+/// The administrator's token, asked with its certificate by the client library, as a Host's
+/// would be: what the library's calls over gRPC carry, bound to that certificate, which the
+/// connection shows beside it.
+fn admin_token(endpoint: &str, ca: &str, admin: &Issued) -> String {
     use permguard_client::authority::TokenAsk;
     use permguard_client::narrate::Silent;
     use permguard_client::tls::TlsOptions;
-    let tls = dir.join("volume").join("tls");
     permguard_client::authority::client(
         endpoint,
         &TlsOptions {
             ca_file: Some(PathBuf::from(ca)),
-            cert_file: Some(tls.join("administrator.pem")),
-            key_file: Some(tls.join("administrator.key")),
+            cert_file: Some(admin.certificate.clone()),
+            key_file: Some(admin.key.clone()),
             ..TlsOptions::default()
         },
         Box::new(Silent),
     )
     .expect("the Authority Plane's client")
     .issue_token(&TokenAsk {
-        client_id: permguard_host::credential::DEVELOPMENT_PEOPLE[0]
-            .identifier
-            .to_owned(),
+        client_id: ADMIN.to_owned(),
         ..TokenAsk::default()
     })
     .unwrap_or_else(|failure| panic!("the administrator's token: {}", failure.detail))
@@ -2228,48 +2420,25 @@ fn authority_yaml(dir: &Path, name: &str, anchor: &Path) -> PathBuf {
     file
 }
 
-/// `req1-iam-community.md` Trust the CA at the Authority Plane (owners, states, No fallback, export
-/// and `--prune`), CL CLI (`authority attestations …`: "New: … Trust the CA at the Authority
-/// Plane"), CL Authority Plane (`AttestationService`, `/authority/v1/attestations`): the family
-/// through the CLI over REST, and the same routes over gRPC through the client library, each
-/// answering what it changed: an authority set, listed, read, disabled, enabled, retired once its
-/// prefixes may pass on; exported to a new file and applied back, a dry run changing nothing and
-/// `--prune` retiring what the file lacks; `trust_widening`, `identity_source_forbidden` and
-/// `revision_conflict` answered by their codes.
+/// `req1-iam-community.md` Register the CA as an Identity Source (states, a tenant's source,
+/// export and `--prune`), CL CLI (`authority identity-sources …`), the Identity Sources' API: the
+/// family through the CLI over REST, and the same routes over gRPC through the client library,
+/// each answering what it changed: a source created, listed, read, disabled, enabled; refused when
+/// a tenant's maps outside its tenant; exported to a new file and applied back, a dry run changing
+/// nothing; retired, but never the one that proves the last administrator; a retired source never
+/// brought back by an apply; `revision_conflict` answered by its code; and `--prune` retiring what
+/// a file lacks.
 #[test]
-#[ignore = "WP-07: it reaches the Authority Plane as an administrator whose key file the first start no longer writes (D33); the test's move onto a certificate and the CLI's `identity-sources` commands is WP-07's"]
-fn the_attestations_commands_set_disable_retire_export_and_apply_over_both_transports() {
+fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_both_transports() {
     use permguard_client::authority::{ApplyTerms, IdentitySource, SourceTerms};
-    use permguard_host::x509::testing::Ca;
-    let dir = scratch("attestations");
+    let dir = scratch("identity-sources");
     let (ca, certificate, key) = pki(&dir);
-    let (address, _) = serve(&dir, &certificate, &key, false);
-    let (admin_access_key, admin_key) = admin_of(&dir);
+    let served = serve(&dir, &certificate, &key, true);
     let ca = ca.to_str().expect("a UTF-8 path").to_owned();
-    let (acme, _, _, _) = acme_ca(&dir);
-    let operators = format!("{AUTHORITY_PLANE}/tenants/administration/identity/");
-    let endpoint = format!("https://localhost:{}", address.port());
-    let run = |args: &[&str]| {
-        let mut full = vec![
-            "-o",
-            "json",
-            "--platform-endpoint",
-            &endpoint,
-            "--tls-ca-file",
-            &ca,
-            "--access-key",
-            &admin_access_key,
-            "--secret-key-file",
-            admin_key.to_str().expect("a UTF-8 path"),
-        ];
-        full.extend_from_slice(args);
-        cli(&dir, &full)
-    };
-    let ok = |args: &[&str]| {
-        let output = run(args);
-        assert!(output.status.success(), "{args:?}: {output:?}");
-        serde_json::from_slice::<Value>(&output.stdout).expect("the CLI answers JSON")
-    };
+    let (acme, _) = acme_ca(&dir);
+    let endpoint = format!("https://localhost:{}", served.address.port());
+    let run = |args: &[&str]| as_holder(&dir, &endpoint, &ca, &served.admin, args);
+    let ok = |args: &[&str]| answered(&run(args));
     let refused = |args: &[&str], code: &str| {
         let output = run(args);
         assert!(!output.status.success(), "{args:?}: {output:?}");
@@ -2277,77 +2446,136 @@ fn the_attestations_commands_set_disable_retire_export_and_apply_over_both_trans
         assert!(said.contains(code), "{args:?}: {said}");
     };
     let path = |file: &Path| file.to_str().expect("a UTF-8 path").to_owned();
+    fn with_tenant<'a>(args: &[&'a str]) -> Vec<&'a str> {
+        let mut line = args.to_vec();
+        line.extend_from_slice(&["--tenant", "administration"]);
+        line
+    }
 
-    // Over REST, through the CLI: the operators' CA beside a shorter one of the whole tenant.
-    let root = Ca::new("acme root", None);
-    let root_pem = dir.join("acme-root.pem");
-    std::fs::write(&root_pem, root.pem()).expect("written");
-    let set = ok(&[
+    // Over REST, through the CLI: the operators' CA beside a root of the whole company.
+    let root = Ca::new("acme root");
+    let root_pem = root.write(&dir, "acme-root");
+    let created = ok(&with_tenant(&[
         "authority",
-        "attestations",
-        "set",
+        "identity-sources",
+        "create",
         "--file",
         &path(&authority_yaml(&dir, "acme-root", &root_pem)),
-    ]);
-    assert_eq!(set["answer"]["state"], "committed", "{set}");
-    let set = ok(&[
+    ]));
+    assert_eq!(created["answer"]["state"], "committed", "{created}");
+    let created = ok(&with_tenant(&[
         "authority",
-        "attestations",
-        "set",
+        "identity-sources",
+        "create",
         "--file",
         &path(&authority_yaml(&dir, "acme-ca", &acme)),
-    ]);
-    assert_eq!(set["authority"]["state"], "active", "{set}");
-    let revision = set["answer"]["revision"].as_u64().expect("a revision");
-    let listed = ok(&["authority", "attestations", "list"]);
-    let ids: Vec<&str> = listed["authorities"]
-        .as_array()
-        .expect("authorities")
-        .iter()
-        .filter_map(|authority| authority["id"].as_str())
-        .collect();
-    assert!(
-        ids.contains(&"acme-ca") && ids.contains(&"acme-root"),
-        "{listed}"
+    ]));
+    assert_eq!(created["identity_source"]["state"], "active", "{created}");
+    // The same request again is a success; another source under the name, `conflict`.
+    let again = ok(&with_tenant(&[
+        "authority",
+        "identity-sources",
+        "create",
+        "--file",
+        &path(&authority_yaml(&dir, "acme-ca", &acme)),
+    ]));
+    assert_eq!(
+        again["identity_source"], created["identity_source"],
+        "{again}"
     );
-    let got = ok(&["authority", "attestations", "get", "acme-ca"]);
-    assert_eq!(got["authority"]["prefixes"][0], operators.as_str(), "{got}");
+    let revision = again["answer"]["revision"].as_u64().expect("a revision");
+    refused(
+        &with_tenant(&[
+            "authority",
+            "identity-sources",
+            "create",
+            "--file",
+            &path(&authority_yaml(&dir, "acme-ca", &root_pem)),
+        ]),
+        "conflict",
+    );
+    let listed = ok(&["authority", "identity-sources", "list"]);
+    let names: Vec<(&str, &str)> = listed
+        .as_array()
+        .expect("the sources")
+        .iter()
+        .filter_map(|source| Some((source["tenant"].as_str()?, source["name"].as_str()?)))
+        .collect();
+    for name in ["acme-ca", "acme-root", OPERATORS] {
+        assert!(names.contains(&("administration", name)), "{listed}");
+    }
+    let got = ok(&with_tenant(&[
+        "authority",
+        "identity-sources",
+        "get",
+        "acme-ca",
+    ]));
+    assert_eq!(got["identity_source"]["kind"], "x509", "{got}");
+    assert!(
+        got["identity_source"]["anchor"]["pem"]
+            .as_str()
+            .is_some_and(|pem| pem.contains("BEGIN CERTIFICATE")),
+        "the certificate, never its path: {got}"
+    );
     assert_eq!(got["revision"], revision, "{got}");
 
     // A change made against a revision moved on is refused; disabled and enabled again.
     refused(
-        &[
+        &with_tenant(&[
             "authority",
-            "attestations",
+            "identity-sources",
             "disable",
             "acme-ca",
             "--expected-revision",
             &(revision - 1).to_string(),
-        ],
+        ]),
         "revision_conflict",
     );
-    let disabled = ok(&[
+    let disabled = ok(&with_tenant(&[
         "authority",
-        "attestations",
+        "identity-sources",
         "disable",
         "acme-ca",
         "--expected-revision",
         &revision.to_string(),
-    ]);
-    assert_eq!(disabled["authority"]["state"], "disabled", "{disabled}");
-    let got = ok(&["authority", "attestations", "get", "acme-ca"]);
-    assert_eq!(got["authority"]["state"], "disabled", "{got}");
-    let enabled = ok(&["authority", "attestations", "enable", "acme-ca"]);
-    assert_eq!(enabled["authority"]["state"], "active", "{enabled}");
+    ]));
+    assert_eq!(
+        disabled["identity_source"]["state"], "disabled",
+        "{disabled}"
+    );
+    let got = ok(&with_tenant(&[
+        "authority",
+        "identity-sources",
+        "get",
+        "acme-ca",
+    ]));
+    assert_eq!(got["identity_source"]["state"], "disabled", "{got}");
+    let enabled = ok(&with_tenant(&[
+        "authority",
+        "identity-sources",
+        "enable",
+        "acme-ca",
+    ]));
+    assert_eq!(enabled["identity_source"]["state"], "active", "{enabled}");
 
-    // A tenant's authority holds prefixes of its tenant only.
+    // A tenant's source maps only inside its tenant.
+    let corporate = dir.join("corporate-ca.yml");
+    std::fs::write(
+        &corporate,
+        format!(
+            "name: corporate-ca\nkind: x509\nanchor: {{ file: {} }}\nmap:\n  - {{ dns: \
+             \"{{name}}.corp.example\", permguard: \"{AUTHORITY_PLANE_ROOT}/data-plane/{{name}}\" }}\n",
+            root_pem.display()
+        ),
+    )
+    .expect("written");
     refused(
         &[
             "authority",
-            "attestations",
-            "set",
+            "identity-sources",
+            "create",
             "--file",
-            &path(&authority_yaml(&dir, "corporate-ca", &root_pem)),
+            &path(&corporate),
             "--tenant",
             "application",
         ],
@@ -2355,82 +2583,76 @@ fn the_attestations_commands_set_disable_retire_export_and_apply_over_both_trans
     );
 
     // Exported to a new file, never over one; applied back: a dry run changes nothing.
-    let exported_file = dir.join("platform-authorities.yaml");
-    let exported = ok(&[
+    let exported_file = dir.join("administration-sources.yaml");
+    let exported = ok(&with_tenant(&[
         "authority",
-        "attestations",
+        "identity-sources",
         "export",
         "--out",
         &path(&exported_file),
-    ]);
-    assert_eq!(exported["authorities"], 2, "{exported}");
-    assert_eq!(exported["owner"], "platform", "{exported}");
-    let again = run(&[
+    ]));
+    assert_eq!(exported["identity_sources"], 3, "{exported}");
+    assert_eq!(exported["tenant"], "administration", "{exported}");
+    let again = run(&with_tenant(&[
         "authority",
-        "attestations",
+        "identity-sources",
         "export",
         "--out",
         &path(&exported_file),
-    ]);
+    ]));
     assert_eq!(again.status.code(), Some(64), "{again:?}");
-    let dry = ok(&[
+    let dry = ok(&with_tenant(&[
         "authority",
-        "attestations",
+        "identity-sources",
         "apply",
         "--file",
         &path(&exported_file),
         "--dry-run",
-    ]);
+    ]));
     assert_eq!(dry["answer"]["state"], "dry_run", "{dry}");
     assert!(
         dry["changes"].as_array().is_some_and(Vec::is_empty),
         "{dry}"
     );
 
-    // Retiring the operators' CA with its prefixes released passes them to the shorter one:
-    // refused without `--allow-widen`, retired with it.
+    // The source that proves the last administrator is never retired: `bootstrap` is the way
+    // back. Another is, for good.
     refused(
-        &[
-            "authority",
-            "attestations",
-            "retire",
-            "acme-ca",
-            "--release",
-        ],
-        "trust_widening",
+        &with_tenant(&["authority", "identity-sources", "retire", OPERATORS]),
+        "admin_lockout",
     );
-    let retired = ok(&[
+    let retired = ok(&with_tenant(&[
         "authority",
-        "attestations",
+        "identity-sources",
         "retire",
         "acme-ca",
-        "--release",
-        "--allow-widen",
-    ]);
-    assert_eq!(retired["authority"]["state"], "retired", "{retired}");
-    assert_eq!(
-        retired["prefixes"][0]["after"], "platform/acme-root",
-        "{retired}"
+    ]));
+    assert_eq!(retired["identity_source"]["state"], "retired", "{retired}");
+    refused(
+        &with_tenant(&["authority", "identity-sources", "enable", "acme-ca"]),
+        "retired",
     );
 
-    // The export of before, applied back: a retired authority is never brought back.
+    // The export of before, applied back: a retired source is never brought back.
     refused(
-        &[
+        &with_tenant(&[
             "authority",
-            "attestations",
+            "identity-sources",
             "apply",
             "--file",
             &path(&exported_file),
-        ],
+        ]),
         "apply never brings it back",
     );
 
     // Over gRPC, through the client library: the same calls, the same answers.
-    let token = admin_token(&endpoint, &ca, &dir);
+    let token = admin_token(&endpoint, &ca, &served.admin);
     let grpc = permguard_client::authority::management(
-        &format!("grpcs://localhost:{}", address.port()),
+        &format!("grpcs://localhost:{}", served.address.port()),
         &permguard_client::tls::TlsOptions {
             ca_file: Some(PathBuf::from(&ca)),
+            cert_file: Some(served.admin.certificate.clone()),
+            key_file: Some(served.admin.key.clone()),
             token: Some(permguard_client::tls::Credential::new(token.into_bytes())),
             ..permguard_client::tls::TlsOptions::default()
         },
@@ -2458,7 +2680,7 @@ fn the_attestations_commands_set_disable_retire_export_and_apply_over_both_trans
     let mut settings = serde_json::Map::new();
     settings.insert(
         "anchor".to_owned(),
-        serde_json::json!({ "pem": Ca::new("acme grpc", None).pem() }),
+        serde_json::json!({ "pem": Ca::new("acme grpc").pem }),
     );
     let narrow = IdentitySource {
         name: "acme-grpc".to_owned(),
@@ -2505,22 +2727,30 @@ fn the_attestations_commands_set_disable_retire_export_and_apply_over_both_trans
         )
         .expect_err("a revision moved on");
     assert_eq!(stale.reason, "revision_conflict", "{}", stale.detail);
+    let mut outside = serde_json::Map::new();
+    outside.insert("anchor".to_owned(), serde_json::json!({ "pem": root.pem }));
+    outside.insert(
+        "map".to_owned(),
+        serde_json::json!([{
+            "dns": "{name}.corp.example",
+            "permguard": format!("{AUTHORITY_PLANE_ROOT}/data-plane/{{name}}"),
+        }]),
+    );
     let forbidden = grpc
         .create_identity_source(
             "grpc-set-2",
             "application",
             &IdentitySource {
                 name: "corporate-ca".to_owned(),
-                ..narrow.clone()
+                kind: "x509".to_owned(),
+                state: None,
+                settings: outside,
             },
             &SourceTerms::default(),
         )
-        .expect_err("the same CA in another tenant names no identifier of it");
-    assert!(
-        matches!(
-            forbidden.reason.as_str(),
-            "identity_source_forbidden" | "forbidden"
-        ),
+        .expect_err("a tenant's source maps nothing outside its tenant");
+    assert_eq!(
+        forbidden.reason, "identity_source_forbidden",
         "{}",
         forbidden.detail
     );
@@ -2552,122 +2782,85 @@ fn the_attestations_commands_set_disable_retire_export_and_apply_over_both_trans
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// D-875 (settled), D-196; `req1-iam-community.md` Trust the CA at the Authority Plane (Who:
-/// `operations.dual_control`): under dual control a change of the authorities is planned and
+/// D-875 (settled), D-196; `req1-iam-community.md` Manage identities and permissions (dual
+/// control): under `operations.dual_control` a change of the Identity Sources is planned and
 /// refused `plan_approvals_missing` naming its plan; `authority plans get` shows it, its planner
 /// may not approve it, another principal holding the change's operation does with `authority
 /// plans approve`, and the planner runs the same change with `--plan`, once.
 #[test]
-#[ignore = "WP-07: it reaches the Authority Plane as an administrator whose key file the first start no longer writes (D33); the test's move onto a certificate and the CLI's `identity-sources` commands is WP-07's"]
 fn d_875_a_dual_controlled_change_runs_once_another_principal_approved_its_plan() {
     let dir = scratch("plans");
     let (ca, certificate, key) = pki(&dir);
-    let (address, _) = serve_with(&dir, &certificate, &key, false, true);
-    let (admin_access_key, admin_key) = admin_of(&dir);
+    let served = serve_with(&dir, &certificate, &key, true, true);
     let ca = ca.to_str().expect("a UTF-8 path").to_owned();
-    let (acme, _, _, _) = acme_ca(&dir);
-    let endpoint = format!("https://localhost:{}", address.port());
-    let run = |access_key: &str, secret: &Path, args: &[&str]| {
-        let mut full = vec![
-            "-o",
-            "json",
-            "--platform-endpoint",
-            &endpoint,
-            "--tls-ca-file",
-            &ca,
-            "--access-key",
-            access_key,
-            "--secret-key-file",
-            secret.to_str().expect("a UTF-8 path"),
-        ];
-        full.extend_from_slice(args);
-        cli(&dir, &full)
-    };
-    let ok = |access_key: &str, secret: &Path, args: &[&str]| {
-        let output = run(access_key, secret, args);
-        assert!(output.status.success(), "{args:?}: {output:?}");
-        serde_json::from_slice::<Value>(&output.stdout).expect("the CLI answers JSON")
-    };
+    let (acme, _) = acme_ca(&dir);
+    let endpoint = format!("https://localhost:{}", served.address.port());
+    let as_admin = |args: &[&str]| as_holder(&dir, &endpoint, &ca, &served.admin, args);
 
-    // A second principal of the administration, holding the authorities' administration.
-    ok(
-        &admin_access_key,
-        &admin_key,
-        &[
-            "authority",
-            "service-accounts",
-            "create",
-            "approver",
-            "--tenant",
-            "administration",
-        ],
-    );
-    let approver_key = dir.join("approver.key");
-    let created = ok(
-        &admin_access_key,
-        &admin_key,
-        &[
-            "authority",
-            "keys",
-            "create",
-            "approver",
-            "--tenant",
-            "administration",
-            "--secret-out",
-            approver_key.to_str().expect("a UTF-8 path"),
-        ],
-    );
-    let approver = created["key"]["access_key"]
-        .as_str()
-        .expect("its access key")
-        .to_owned();
-    ok(
-        &admin_access_key,
-        &admin_key,
-        &[
-            "authority",
-            "rights",
-            "set",
-            &account_identifier("approver"),
-            "--resource",
-            AUTHORITY_PLANE,
-            "--scope",
-            "authority-admin@plane/authority",
-        ],
-    );
+    // A second person of the administration, holding the administration of its sources.
+    let approver_identifier = format!("{AUTHORITY_PLANE}/tenants/administration/identity/approver");
+    answered(&as_admin(&[
+        "authority",
+        "identities",
+        "create",
+        "approver",
+        "--tenant",
+        "administration",
+        "--source",
+        OPERATORS,
+        "--subject",
+        &approver_identifier,
+    ]));
+    answered(&as_admin(&[
+        "authority",
+        "identities",
+        "permissions",
+        "attach",
+        "approver",
+        "--tenant",
+        "administration",
+        "--resource",
+        AUTHORITY_PLANE,
+        "--permission",
+        "authority-admin@plane/authority",
+    ]));
+    let approver = served
+        .operators
+        .issue(&dir, &approver_identifier, "approver");
 
     // The change, planned and refused, naming its plan.
     let file = authority_yaml(&dir, "acme-ca", &acme);
     let file = file.to_str().expect("a UTF-8 path");
-    let planned = run(
-        &admin_access_key,
-        &admin_key,
-        &["authority", "attestations", "set", "--file", file],
-    );
-    assert!(!planned.status.success(), "{planned:?}");
-    let refusal: Value = serde_json::from_slice(&planned.stderr).expect("a JSON refusal");
-    assert_eq!(refusal["code"], "plan_approvals_missing", "{refusal}");
-    let message = refusal["message"].as_str().expect("a message");
+    let change = [
+        "authority",
+        "identity-sources",
+        "create",
+        "--file",
+        file,
+        "--tenant",
+        "administration",
+    ];
+    let refused = refusal(&as_admin(&change));
+    assert_eq!(refused["code"], "plan_approvals_missing", "{refused}");
+    let message = refused["message"].as_str().expect("a message");
     let plan = message
         .split("plan ")
         .nth(1)
         .and_then(|rest| rest.split_whitespace().next())
         .expect("the plan named")
         .to_owned();
-    let listed = ok(
-        &admin_access_key,
-        &admin_key,
-        &["authority", "attestations", "list"],
-    );
+    let listed = answered(&as_admin(&[
+        "authority",
+        "identity-sources",
+        "list",
+        "--tenant",
+        "administration",
+    ]));
     assert!(
-        listed["authorities"].as_array().is_some_and(Vec::is_empty),
+        !listed.to_string().contains("acme-ca"),
         "nothing applied: {listed}"
     );
-    let got = ok(
-        &admin_access_key,
-        &admin_key,
-        &["authority", "plans", "get", &plan],
-    );
+    let got = answered(&as_admin(&["authority", "plans", "get", &plan]));
     assert_eq!(
         got["plan"]["plan_id"].as_str().or(got["plan_id"].as_str()),
         Some(plan.as_str()),
@@ -2675,59 +2868,23 @@ fn d_875_a_dual_controlled_change_runs_once_another_principal_approved_its_plan(
     );
 
     // Its planner may not approve it; another principal does, once; then it runs, once.
-    let own = run(
-        &admin_access_key,
-        &admin_key,
-        &["authority", "plans", "approve", &plan],
-    );
+    let own = as_admin(&["authority", "plans", "approve", &plan]);
     assert!(!own.status.success(), "{own:?}");
-    let early = run(
-        &admin_access_key,
-        &admin_key,
-        &[
-            "authority",
-            "attestations",
-            "set",
-            "--file",
-            file,
-            "--plan",
-            &plan,
-        ],
-    );
+    let mut planned = change.to_vec();
+    planned.extend(["--plan", &plan]);
+    let early = as_admin(&planned);
     assert!(!early.status.success(), "no approval yet: {early:?}");
-    ok(
+    answered(&as_holder(
+        &dir,
+        &endpoint,
+        &ca,
         &approver,
-        &approver_key,
         &["authority", "plans", "approve", &plan],
-    );
-    let ran = ok(
-        &admin_access_key,
-        &admin_key,
-        &[
-            "authority",
-            "attestations",
-            "set",
-            "--file",
-            file,
-            "--plan",
-            &plan,
-        ],
-    );
+    ));
+    let ran = answered(&as_admin(&planned));
     assert_eq!(ran["answer"]["state"], "committed", "{ran}");
-    assert_eq!(ran["authority"]["id"], "acme-ca", "{ran}");
-    let twice = run(
-        &admin_access_key,
-        &admin_key,
-        &[
-            "authority",
-            "attestations",
-            "set",
-            "--file",
-            file,
-            "--plan",
-            &plan,
-        ],
-    );
+    assert_eq!(ran["identity_source"]["name"], "acme-ca", "{ran}");
+    let twice = as_admin(&planned);
     assert!(
         String::from_utf8_lossy(&twice.stderr).contains("plan_expired"),
         "a plan runs once: {twice:?}"
@@ -2736,20 +2893,17 @@ fn d_875_a_dual_controlled_change_runs_once_another_principal_approved_its_plan(
 }
 
 /// `req1-iam-community.md` CL CLI (`auth.client.scope`: "narrows the scopes of the destination's
-/// token, never widens them"; `authority token --scope`): an account whose rights give two
-/// operations toward the Data Planes gets, with `auth.client.scope` set to one, a token holding
-/// that one alone; asked an operation its rights do not give, no token, `invalid_scope`; with the
-/// setting reset, both.
+/// token, never widens them"): a workload whose permissions give two operations toward the Data
+/// Planes gets, with `auth.client.scope` set to one, a token holding that one alone; asked an
+/// operation its permissions do not give, no token, `invalid_scope`; with the setting reset, both.
 #[test]
-#[ignore = "WP-07: it makes its service account with `authority service-accounts create`, whose route WP-03 removed with the accounts; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn the_client_scope_narrows_the_token_and_never_widens_it() {
     let dir = scratch("scope");
     let (ca, certificate, key) = pki(&dir);
-    let (address, _) = serve(&dir, &certificate, &key, false);
-    let (admin_access_key, admin_key) = admin_of(&dir);
+    let served = serve(&dir, &certificate, &key, true);
     let ca = ca.to_str().expect("a UTF-8 path").to_owned();
-    let endpoint = format!("https://localhost:{}", address.port());
-    let run = |access_key: &str, secret: &Path, args: &[&str]| {
+    let endpoint = format!("https://localhost:{}", served.address.port());
+    let run = |issued: &Issued, args: &[&str]| {
         let mut full = vec![
             "-o",
             "json",
@@ -2757,71 +2911,53 @@ fn the_client_scope_narrows_the_token_and_never_widens_it() {
             &endpoint,
             "--authority-tls-ca-file",
             &ca,
-            "--access-key",
-            access_key,
-            "--secret-key-file",
-            secret.to_str().expect("a UTF-8 path"),
+            "--credential-cert",
+            issued.certificate(),
+            "--credential-key",
+            issued.key(),
         ];
         full.extend_from_slice(args);
         cli(&dir, &full)
     };
-    let ok = |access_key: &str, secret: &Path, args: &[&str]| {
-        let output = run(access_key, secret, args);
-        assert!(output.status.success(), "{args:?}: {output:?}");
-        serde_json::from_slice::<Value>(&output.stdout).unwrap_or(Value::Null)
-    };
-    ok(
-        &admin_access_key,
-        &admin_key,
+    let scoped = workload("administration", "scoped");
+    answered(&run(
+        &served.admin,
         &[
             "authority",
-            "service-accounts",
+            "identities",
             "create",
             "scoped",
             "--tenant",
             "administration",
+            "--source",
+            OPERATORS,
+            "--subject",
+            &scoped,
         ],
-    );
-    let secret = dir.join("scoped.key");
-    let created = ok(
-        &admin_access_key,
-        &admin_key,
+    ));
+    answered(&run(
+        &served.admin,
         &[
             "authority",
-            "keys",
-            "create",
+            "identities",
+            "permissions",
+            "attach",
             "scoped",
             "--tenant",
             "administration",
-            "--secret-out",
-            secret.to_str().expect("a UTF-8 path"),
-        ],
-    );
-    let access_key = created["key"]["access_key"]
-        .as_str()
-        .expect("its access key")
-        .to_owned();
-    ok(
-        &admin_access_key,
-        &admin_key,
-        &[
-            "authority",
-            "rights",
-            "set",
-            &account_identifier("scoped"),
             "--resource",
             &format!("{AUTHORITY_PLANE_ROOT}/data-plane/"),
-            "--scope",
+            "--permission",
             "evaluator@plane/data/*",
-            "--scope",
+            "--permission",
             "evidence-reader@plane/data/*",
         ],
-    );
+    ));
+    let holder = served.operators.issue(&dir, &scoped, "scoped");
     let actions = |tag: &str| -> std::collections::BTreeSet<String> {
         let file = dir.join(format!("scoped-{tag}.jwt"));
-        ok(
-            &access_key,
-            &secret,
+        let output = run(
+            &holder,
             &[
                 "authority",
                 "token",
@@ -2831,6 +2967,7 @@ fn the_client_scope_narrows_the_token_and_never_widens_it() {
                 file.to_str().expect("a UTF-8 path"),
             ],
         );
+        assert!(output.status.success(), "{output:?}");
         let token = std::fs::read_to_string(&file).expect("the token is written");
         let claims =
             permguard_host::authz::access_tokens::claims_of(token.trim()).expect("the claims");
@@ -2862,8 +2999,7 @@ fn the_client_scope_narrows_the_token_and_never_widens_it() {
     ]);
     let file = dir.join("scoped-widened.jwt");
     let widened = run(
-        &access_key,
-        &secret,
+        &holder,
         &[
             "authority",
             "token",
@@ -2886,147 +3022,119 @@ fn the_client_scope_narrows_the_token_and_never_widens_it() {
             "decision.evaluate".to_owned(),
             "evidence.read".to_owned()
         ]),
-        "unset: what the rights give"
+        "unset: what the permissions give"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `req1-iam-community.md` Roles (Who reads the role: `whoami` reads the caller's own entry, which
-/// any principal reads for itself without `identities.read`) and Rights (Its own entry, No entry no
-/// grant): a service account whose only destination is every Data Plane runs `authority whoami`
-/// and reads its own entry, toward the Authority Plane and toward a Data Plane. The token it holds
-/// toward the Authority Plane reads that entry over REST and over gRPC and is refused on every
-/// other route, its own revocation included; an account with no entry still gets `invalid_target`.
+/// `req1-iam-community.md` Identities and permissions (Its own identity, No assignment no token),
+/// Permissions (Who reads the permission: `whoami` reads the caller's own, which any principal
+/// reads for itself without `identities.read`), D-420: a workload of `application` whose only
+/// destination is every Data Plane runs `authority whoami` and reads its own identity, toward the
+/// Authority Plane and toward a Data Plane. The token it holds toward the Authority Plane reads
+/// its own identity at `…/identities:whoami` over REST and over gRPC, another tenant's being
+/// `not_found`, and is refused on every other route, its own identity by name and its own
+/// revocation included; a workload with no assignment toward a destination gets no token for it,
+/// `invalid_target`.
 #[test]
-#[ignore = "WP-07: it makes its service account with `authority service-accounts create`, whose route WP-03 removed with the accounts; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
-fn whoami_of_an_account_with_no_destination_at_the_authority_plane_reads_only_its_own_entry() {
+fn whoami_of_a_workload_with_no_destination_at_the_authority_plane_reads_only_its_own_identity() {
     use permguard_client::authority::TokenAsk;
     use permguard_client::narrate::Silent;
     use permguard_client::tls::{Credential, TlsOptions};
 
-    let dir = scratch("whoami-own-entry");
+    let dir = scratch("whoami-own-identity");
     let (ca, certificate, key) = pki(&dir);
-    let (address, _) = serve(&dir, &certificate, &key, false);
-    let (admin_access_key, admin_key) = admin_of(&dir);
+    let served = serve(&dir, &certificate, &key, true);
     let ca = ca.to_str().expect("a UTF-8 path").to_owned();
-    let endpoint = format!("https://localhost:{}", address.port());
-    let run = |access_key: &str, secret: &Path, args: &[&str]| {
-        let mut full = vec![
-            "-o",
-            "json",
-            "--platform-endpoint",
-            &endpoint,
-            "--tls-ca-file",
-            &ca,
-            "--access-key",
-            access_key,
-            "--secret-key-file",
-            secret.to_str().expect("a UTF-8 path"),
-        ];
-        full.extend_from_slice(args);
-        let output = cli(&dir, &full);
-        assert!(!printed_a_secret(&output), "{output:?}");
-        output
-    };
-    let answer = |output: Output| {
-        assert!(output.status.success(), "{output:?}");
-        serde_json::from_slice::<Value>(&output.stdout).expect("the CLI answers JSON")
-    };
-    let as_admin = |args: &[&str]| answer(run(&admin_access_key, &admin_key, args));
-    // An account of the tenant `application` with an access key.
-    let account = |name: &str| {
+    let endpoint = format!("https://localhost:{}", served.address.port());
+    let as_admin = |args: &[&str]| answered(&as_holder(&dir, &endpoint, &ca, &served.admin, args));
+    // A workload of the tenant `application`, proved by the platform's operators' CA.
+    let registered = |name: &str| {
+        let identifier = workload("application", name);
         as_admin(&[
             "authority",
-            "service-accounts",
+            "identities",
             "create",
             name,
             "--tenant",
             "application",
+            "--source",
+            &format!("administration/{OPERATORS}"),
+            "--subject",
+            &identifier,
         ]);
-        let secret = dir.join(format!("{name}.key"));
-        let created = as_admin(&[
-            "authority",
-            "keys",
-            "create",
-            name,
-            "--tenant",
-            "application",
-            "--secret-out",
-            secret.to_str().expect("a UTF-8 path"),
-        ]);
-        let access_key = created["key"]["access_key"]
-            .as_str()
-            .expect("the new access key")
-            .to_owned();
-        (
-            format!("{AUTHORITY_PLANE}/tenants/application/workload/{name}"),
-            access_key,
-            secret,
-        )
+        let issued = served.operators.issue(&dir, &identifier, name);
+        (identifier, issued)
     };
-    let (reader, reader_key, reader_secret) = account("reader");
-    let scope = "evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
+    let (reader, reader_holder) = registered("reader");
+    let permission = "evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
     let dataplanes = format!("{AUTHORITY_PLANE_ROOT}/data-plane/");
     as_admin(&[
         "authority",
-        "rights",
-        "set",
-        &reader,
+        "identities",
+        "permissions",
+        "attach",
+        "reader",
+        "--tenant",
+        "application",
         "--resource",
         &dataplanes,
-        "--scope",
-        scope,
+        "--permission",
+        permission,
     ]);
 
-    // `whoami`, toward the Authority Plane its entry names nothing at, and toward a Data Plane.
-    let itself = answer(run(&reader_key, &reader_secret, &["authority", "whoami"]));
+    // `whoami`, toward the Authority Plane its identity names nothing at, and toward a Data Plane.
+    let itself = answered(&as_holder(
+        &dir,
+        &endpoint,
+        &ca,
+        &reader_holder,
+        &["authority", "whoami"],
+    ));
     assert_eq!(itself["subject"], reader.as_str(), "{itself}");
     assert_eq!(itself["resource"], AUTHORITY_PLANE, "{itself}");
-    assert_eq!(itself["entry"], reader.as_str(), "{itself}");
-    assert_eq!(itself["scopes"], serde_json::json!([]), "{itself}");
+    assert_eq!(itself["identity"], reader.as_str(), "{itself}");
+    assert_eq!(itself["permissions"], serde_json::json!([]), "{itself}");
     assert_eq!(
         itself["operations"],
         serde_json::json!([permguard_core::authz::WHOAMI]),
         "{itself}"
     );
-    let toward = answer(run(
-        &reader_key,
-        &reader_secret,
+    let toward = answered(&as_holder(
+        &dir,
+        &endpoint,
+        &ca,
+        &reader_holder,
         &["authority", "whoami", "--resource", DATA_PLANE],
     ));
     assert_eq!(toward["resource"], DATA_PLANE, "{toward}");
-    assert_eq!(toward["entry"], reader.as_str(), "{toward}");
-    assert_eq!(toward["scopes"], serde_json::json!([scope]), "{toward}");
+    assert_eq!(toward["identity"], reader.as_str(), "{toward}");
+    assert_eq!(
+        toward["permissions"],
+        serde_json::json!([permission]),
+        "{toward}"
+    );
     assert_eq!(
         toward["operations"],
         serde_json::json!(["decision.evaluate"]),
         "{toward}"
     );
 
-    // The token itself: one element, inside the account's tenant, no right of its entry.
-    let reader_secret_key = std::fs::read_to_string(&reader_secret)
-        .expect("the account's key")
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix("secret_key:")
-                .map(str::trim)
-                .map(str::to_owned)
+    // The token itself: one element, inside the workload's tenant, no permission of its
+    // identity; bound to its certificate, shown beside it.
+    let shown = TlsOptions {
+        ca_file: Some(PathBuf::from(&ca)),
+        cert_file: Some(reader_holder.certificate.clone()),
+        key_file: Some(reader_holder.key.clone()),
+        ..TlsOptions::default()
+    };
+    let issued = permguard_client::authority::client(&endpoint, &shown, Box::new(Silent))
+        .expect("the Authority Plane's client")
+        .issue_token(&TokenAsk {
+            client_id: reader.clone(),
+            ..TokenAsk::default()
         })
-        .expect("its secret");
-    let issued = permguard_client::authority::client(
-        &endpoint,
-        &TlsOptions {
-            ca_file: Some(PathBuf::from(&ca)),
-            ..TlsOptions::default()
-        },
-        Box::new(Silent),
-    )
-    .expect("the Authority Plane's client")
-    .issue_token(&TokenAsk {
-        client_id: format!("{reader_key}{}", reader_secret_key.len()),
-        ..TokenAsk::default()
-    })
-    .unwrap_or_else(|failure| panic!("the account's token: {}", failure.detail));
+        .unwrap_or_else(|failure| panic!("the workload's token: {}", failure.detail));
     assert_eq!(issued.scope, permguard_core::authz::WHOAMI);
     assert_eq!(issued.authorization_details.len(), 1);
     assert_eq!(
@@ -3037,34 +3145,19 @@ fn whoami_of_an_account_with_no_destination_at_the_authority_plane_reads_only_it
     let jti = jti_of(&token);
     for url in [
         endpoint.clone(),
-        format!("grpcs://localhost:{}", address.port()),
+        format!("grpcs://localhost:{}", served.address.port()),
     ] {
         let authority = permguard_client::authority::management(
             &url,
             &TlsOptions {
-                ca_file: Some(PathBuf::from(&ca)),
                 token: Some(Credential::new(token.clone().into_bytes())),
-                ..TlsOptions::default()
+                ..shown.clone()
             },
             Box::new(Silent),
         )
         .expect("the Authority Plane's management");
-        let mine = permguard_client::authority::IdentityFilter {
-            identifier: Some(reader.clone()),
-            source: None,
-        };
-        let listed = authority
-            .identities("application", &mine, None)
-            .unwrap_or_else(|failure| panic!("{url}: its own identity: {failure:?}"));
-        let name = listed
-            .tenants
-            .iter()
-            .flat_map(|tenant| &tenant.identities)
-            .find(|identity| identity.longest_match)
-            .map(|identity| identity.name.clone())
-            .unwrap_or_else(|| panic!("{url}: its own identity applies"));
         let own = authority
-            .explain_identity("application", &name, AUTHORITY_PLANE)
+            .whoami("application", None)
             .unwrap_or_else(|failure| panic!("{url}: its own identity: {failure:?}"));
         assert_eq!(own.identifier, reader, "{url}");
         assert!(
@@ -3072,14 +3165,25 @@ fn whoami_of_an_account_with_no_destination_at_the_authority_plane_reads_only_it
             "{url}"
         );
         let there = authority
-            .explain_identity("application", &name, DATA_PLANE)
+            .whoami("application", Some(DATA_PLANE))
             .unwrap_or_else(|failure| panic!("{url}: its own identity: {failure:?}"));
         assert_eq!(there.destination, dataplanes, "{url}");
-        assert_eq!(there.permissions, vec![scope.to_owned()], "{url}");
-        authority
-            .identity("application", &name)
-            .unwrap_or_else(|failure| panic!("{url}: its own identity by name: {failure:?}"));
+        assert_eq!(there.permissions, vec![permission.to_owned()], "{url}");
+        let elsewhere = authority
+            .whoami("administration", None)
+            .expect_err("another tenant's identity");
+        assert_eq!(elsewhere.reason, "not_found", "{url}: {elsewhere:?}");
         let refusals = [
+            (
+                "its own identity by name",
+                authority.identity("application", "reader").map(drop),
+            ),
+            (
+                "its own explanation",
+                authority
+                    .explain_identity("application", "reader", DATA_PLANE)
+                    .map(drop),
+            ),
             (
                 "another's identity",
                 authority.identity("administration", "admin").map(drop),
@@ -3094,7 +3198,7 @@ fn whoami_of_an_account_with_no_destination_at_the_authority_plane_reads_only_it
                 "the identities",
                 authority
                     .identities(
-                        "administration",
+                        "application",
                         &permguard_client::authority::IdentityFilter::default(),
                         None,
                     )
@@ -3113,7 +3217,7 @@ fn whoami_of_an_account_with_no_destination_at_the_authority_plane_reads_only_it
             ),
             (
                 "its own token's revocation",
-                authority.revoke_token("own-entry-1", &jti).map(drop),
+                authority.revoke_token("own-identity-1", &jti).map(drop),
             ),
         ];
         for (what, refused) in refusals {
@@ -3122,12 +3226,192 @@ fn whoami_of_an_account_with_no_destination_at_the_authority_plane_reads_only_it
         }
     }
 
-    // No entry, no token: `invalid_target` stays.
-    let (_, stranger_key, stranger_secret) = account("stranger");
-    let refused = run(&stranger_key, &stranger_secret, &["authority", "whoami"]);
+    // No assignment toward a destination, no token for it: `invalid_target` stays.
+    let (_, stranger) = registered("stranger");
+    let refused = as_holder(
+        &dir,
+        &endpoint,
+        &ca,
+        &stranger,
+        &["authority", "whoami", "--resource", DATA_PLANE],
+    );
     assert!(!refused.status.success(), "{refused:?}");
     assert!(
         String::from_utf8_lossy(&refused.stderr).contains("invalid_target"),
         "{refused:?}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// SEC-056, D18: toward an Authority Plane whose discovery declares no management, a management
+/// command sends nothing, its token included, and answers `management_external`, exit 64, naming
+/// where its identities, Identity Sources and permissions are managed; a token is still asked of
+/// its runtime level.
+#[test]
+fn sec_056_a_management_command_toward_an_authority_plane_managed_elsewhere_sends_nothing() {
+    let dir = scratch("managed-elsewhere");
+    let (ca, certificate, key) = pki(&dir);
+    let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&asked);
+    let discovery = |levels: serde_json::Value, managed_at: Option<&str>| {
+        let mut contract = serde_json::json!({ "version": "1.0", "levels": levels });
+        if let Some(link) = managed_at {
+            contract["managed_at"] = serde_json::json!(link);
+        }
+        serde_json::json!({
+            "plane": "authority-plane",
+            "state": "ready",
+            "edition": "community",
+            "issuer": ISSUER,
+            "jwks_uri": format!("{ISSUER}/authority/v1/keys"),
+            "token_endpoint": format!("{ISSUER}/authority/v1/token"),
+            "status_lists_endpoint": format!("{ISSUER}/authority/v1/status-lists"),
+            "authorization_server_metadata": format!("{ISSUER}/.well-known/oauth-authorization-server"),
+            "grant_types_supported": ["client_credentials"],
+            "contract": contract,
+            "identity_source_kinds": [],
+            "transports": { "http": true, "grpc": false },
+        })
+    };
+    let documents = Arc::new(std::sync::Mutex::new(discovery(
+        serde_json::json!(["runtime"]),
+        Some("https://iam.example.com/permguard"),
+    )));
+    let served = Arc::clone(&documents);
+    let router = axum::Router::new()
+        .route(
+            "/.well-known/server-configuration",
+            axum::routing::get(move || {
+                let served = Arc::clone(&served);
+                async move {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        served.lock().expect("held").to_string(),
+                    )
+                }
+            }),
+        )
+        .fallback(move |uri: axum::http::Uri| {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.lock().expect("held").push(uri.path().to_owned());
+                axum::http::StatusCode::NOT_FOUND
+            }
+        });
+    let settings = TlsSettings::new(&certificate, &key);
+    let (bound, address) = std::sync::mpsc::channel();
+    let document: Arc<std::sync::OnceLock<Vec<u8>>> = Arc::default();
+    let platform = Arc::clone(&document);
+    let router = router.route(
+        permguard_host::platform::document::WELL_KNOWN_PATH,
+        axum::routing::get(move || {
+            let platform = Arc::clone(&platform);
+            async move { platform.get().cloned().unwrap_or_default() }
+        }),
+    );
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("the plane's runtime starts");
+        runtime.block_on(async move {
+            let surface =
+                permguard_transport::Surface::listener("authority-plane", "127.0.0.1:0", router)
+                    .tls(Some(&settings))
+                    .readable_by_anyone(vec!["/".to_owned()])
+                    .start()
+                    .await
+                    .expect("the plane binds");
+            document
+                .set(platform_document(surface.address().port()))
+                .expect("set once");
+            bound.send(surface.address()).expect("the test waits");
+            std::future::pending::<()>().await;
+            drop(surface);
+        });
+    });
+    let address: std::net::SocketAddr = address.recv().expect("the plane started");
+    let operators = Ca::new("operators");
+    let admin = operators.issue(&dir, ADMIN, "admin");
+    let endpoint = format!("https://localhost:{}", address.port());
+    let ca = ca.to_str().expect("a UTF-8 path").to_owned();
+    for command in [
+        &["authority", "identities", "list"][..],
+        &[
+            "authority",
+            "identity-sources",
+            "get",
+            "acme-ca",
+            "--tenant",
+            "administration",
+        ],
+        &["authority", "permissions", "list"],
+        &["authority", "tokens", "list"],
+        &[
+            "authority",
+            "plans",
+            "approve",
+            "0198f2aa00007000800000000000004a",
+        ],
+    ] {
+        let output = as_holder(&dir, &endpoint, &ca, &admin, command);
+        assert_eq!(output.status.code(), Some(64), "{command:?}: {output:?}");
+        let refused = refusal(&output);
+        assert_eq!(refused["code"], "management_external", "{refused}");
+        assert_eq!(refused["class"], "validation", "{refused}");
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("managed at https://iam.example.com/permguard"),
+            "{refused}"
+        );
+    }
+    assert_eq!(
+        *asked.lock().expect("held"),
+        Vec::<String>::new(),
+        "nothing but discovery was sent, no token asked"
+    );
+    // A contract of another major version is refused naming both.
+    *documents.lock().expect("held") =
+        discovery(serde_json::json!(["runtime", "management"]), None);
+    documents.lock().expect("held")["contract"]["version"] = serde_json::json!("2.0");
+    let output = as_holder(
+        &dir,
+        &endpoint,
+        &ca,
+        &admin,
+        &["authority", "identities", "list"],
+    );
+    let refused = refusal(&output);
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("serves contract 2.0, and this build reads contract 1.0"),
+        "{refused}"
+    );
+    assert!(asked.lock().expect("held").is_empty());
+    // Serving management, the command is sent: here to a server that has no such route.
+    *documents.lock().expect("held") =
+        discovery(serde_json::json!(["runtime", "management"]), None);
+    let output = as_holder(
+        &dir,
+        &endpoint,
+        &ca,
+        &admin,
+        &["authority", "identities", "list"],
+    );
+    assert!(!output.status.success(), "{output:?}");
+    assert_ne!(
+        refusal(&output)["code"],
+        "management_external",
+        "{output:?}"
+    );
+    assert!(
+        !asked.lock().expect("held").is_empty(),
+        "the management command is sent once management is served"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

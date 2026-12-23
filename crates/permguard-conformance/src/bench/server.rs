@@ -7,9 +7,9 @@
 //! operator takes, not a shortcut into the planes' internals.
 //!
 //! The CLI proves each Plane it talks to under the volume's development authority, the Platform
-//! Plane's anchor, and acts with the development administrator's certificate, which gives itself
-//! `zone-manager` on the Control Plane and creates the zone, then with the developer's, which
-//! holds every zone role of `application` and does the rest, as the README's first steps do. The
+//! Plane's anchor, and acts with the development administrator's certificate, which attaches
+//! itself `zone-manager` on the Control Plane and creates the zone, then with the developer's, which
+//! holds every zone permission of `application` and does the rest, as the README's first steps do. The
 //! Data Plane under measurement is served in the clear, where every caller may ask a decision.
 
 use std::collections::BTreeMap;
@@ -444,10 +444,10 @@ fn cli(binaries: &Binaries, directory: &Path, args: &[&str]) -> Result<String, S
 /// Who the CLI acts as: one of the people the development volume's authority attests.
 #[derive(Debug, Clone, Copy)]
 enum Person {
-    /// `…/tenants/administration/identity/administrator`, which `authority rights bootstrap`
-    /// gives `authority-admin`.
+    /// `…/tenants/administration/identity/administrator`, given `authority-admin` as
+    /// `authority bootstrap` gives one.
     Administrator,
-    /// `…/tenants/application/identity/developer`, with every zone role of `application`.
+    /// `…/tenants/application/identity/developer`, with every zone permission of `application`.
     Developer,
 }
 
@@ -511,7 +511,7 @@ fn as_person(server: &Server, person: Person) -> Vec<String> {
 }
 
 /// Applies the example at `example` to the server's Control Plane, as `bench/main`: the
-/// administrator gives itself `zone-manager` there and creates the zone, the developer creates the
+/// administrator attaches itself `zone-manager` there and creates the zone, the developer creates the
 /// ledger and applies the workspace through a remote named by the Control Plane's identifier,
 /// checked out in the native reference form.
 pub fn apply(
@@ -533,12 +533,15 @@ pub fn apply(
         Person::Administrator,
         &[
             "authority",
-            "rights",
-            "set",
-            &format!("{PARTITION}/authority-plane/tenants/administration/identity/administrator"),
+            "identities",
+            "permissions",
+            "attach",
+            "administrator",
+            "--tenant",
+            "administration",
             "--resource",
             &control,
-            "--scope",
+            "--permission",
             "zone-manager@plane/control/*",
         ],
     )?;

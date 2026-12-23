@@ -5,9 +5,10 @@
 # Host, as production recommends, started once the Platform Plane serves. It exchanges every
 # credential for a token and is the only one that signs tokens.
 #
-# Its authorities and rights live in its state, never in this file: the lab's authority and the
-# first administrator are given once, offline, before its first start (`permguard authority rights
-# bootstrap --authority`, run by `permguard-lab serve`), and everything after through its API.
+# Its Identity Sources, identities and their permissions live in its state, never in this file: the
+# lab's CA as the source `local`, the identities of the Hosts and Planes and the first
+# administrator are given once, offline, before its first start (`permguard authority bootstrap
+# --file`, run by `permguard-lab serve`), and everything after through its API.
 #
 # A lab, on its own network: the development profile and a test authority. Never a template for a
 # deployment.
@@ -36,7 +37,7 @@ credential:
 
 # Its listener serves its credential, `…/authority-plane`, which every Host and client proves
 # under the anchor; it asks a client certificate without requiring one: certificates and SVIDs
-# come with one, access keys without.
+# come with one, a JWT of an `oidc` source without.
 authorityPlane:
   credential:
     cert: /var/lib/permguard/credential/authority-plane.crt

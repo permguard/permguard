@@ -336,6 +336,10 @@ pub mod client {
     pub const TLS_CLIENT_IDENTITY_REJECTED: &str = "tls_client_identity_rejected";
     pub const TLS_CLIENT_IDENTITY_INCOMPLETE: &str = "tls_client_identity_incomplete";
     pub const TLS_CLIENT_CERTIFICATE_REQUIRED: &str = "tls_client_certificate_required";
+    /// A management command toward an Authority Plane whose discovery declares no management:
+    /// nothing is sent, and the answer names where it is managed (`req1-iam-community.md` The
+    /// contract of an Authority Plane, SEC-056).
+    pub const MANAGEMENT_EXTERNAL: &str = "management_external";
     /// A decision export file that cannot be read, does not parse, declares another format, or
     /// ends before its last page (WP-6.3b, owner decision of 2026-10-20).
     pub const DECISION_EXPORT_MALFORMED: &str = "decision_export_malformed";
@@ -968,6 +972,7 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         client::TLS_CLIENT_IDENTITY_REJECTED,
         client::TLS_CLIENT_IDENTITY_INCOMPLETE,
         client::TLS_CLIENT_CERTIFICATE_REQUIRED,
+        client::MANAGEMENT_EXTERNAL,
         client::DECISION_EXPORT_MALFORMED,
         client::DECISION_EXPORT_TRUNCATED,
         client::DECISION_EXPORT_TYPE_UNSUPPORTED,

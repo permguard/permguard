@@ -388,20 +388,26 @@ impl Cli {
         self.run(&line)
     }
 
-    /// `rights set`, the destination `resource` of the entry `identifier` given `scopes`.
-    pub fn rights(&self, identifier: &str, resource: &str, scopes: &[&str]) {
-        let mut line = vec![
-            "authority",
-            "rights",
-            "set",
+    /// Attaches `permissions` toward `resource` to the identity of `identifier`, made first when
+    /// the Authority Plane holds none ([`super::identities::attach`]).
+    pub fn attach(&self, identifier: &str, resource: &str, permissions: &[&str]) {
+        super::identities::attach(&|args| self.ok(args), identifier, resource, permissions);
+    }
+
+    /// Detaches every assignment toward `resource` of the identity of `identifier`.
+    pub fn detach(&self, identifier: &str, resource: &str) {
+        super::identities::detach(&|args| self.ok(args), identifier, resource, &[]);
+    }
+
+    /// Detaches the one assignment `assignment` toward `resource` of the identity of
+    /// `identifier`.
+    pub fn detach_assignment(&self, identifier: &str, resource: &str, assignment: &str) {
+        super::identities::detach_assignment(
+            &|args| self.ok(args),
             identifier,
-            "--resource",
             resource,
-        ];
-        for scope in scopes {
-            line.extend(["--scope", scope]);
-        }
-        self.ok(&line);
+            assignment,
+        );
     }
 }
 
@@ -443,29 +449,80 @@ pub fn offline_entry() {
     std::process::exit(i32::from(captured.status));
 }
 
-/// Commits the recovery principal of the stopped Host on `dir`, the administrator's certificate,
-/// in a process of its own, `test` being the binary's test that calls [`offline_entry`]: an
-/// offline command claims the volume, and its claim ends with its process.
-pub fn bootstrap(test: &str, dir: &Path, administrator: &Path) {
-    let line = serde_json::json!([
-        "permguard",
-        "host",
-        "grants",
-        "bootstrap",
-        "--volume",
-        dir.display().to_string(),
-        "--fingerprint",
-        fingerprint(administrator)
-    ]);
+/// Runs the command line `line` on the volume `dir` in a process of its own, `test` being the
+/// binary's test that calls [`offline_entry`]: an offline command claims the volume, and its claim
+/// ends with its process. It runs in the server's environment, its working directory the volume,
+/// as an operator runs it beside the stopped server.
+pub fn offline(test: &str, dir: &Path, line: &serde_json::Value) {
     let output = Command::new(std::env::current_exe().expect("this test binary"))
         .args([test, "--exact", "--nocapture"])
         .env(OFFLINE_LINE, line.to_string())
+        .env("PERMGUARD_WORKING_DIR", dir)
         .output()
         .expect("the offline command runs");
     assert!(
         output.status.success(),
-        "{}",
+        "{line}: {}",
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Commits the recovery principal of the stopped Host on `dir`, the administrator's certificate,
+/// offline ([`offline`]).
+pub fn bootstrap(test: &str, dir: &Path, administrator: &Path) {
+    offline(
+        test,
+        dir,
+        &serde_json::json!([
+            "permguard",
+            "host",
+            "grants",
+            "bootstrap",
+            "--volume",
+            dir.display().to_string(),
+            "--fingerprint",
+            fingerprint(administrator)
+        ]),
+    );
+}
+
+/// The bootstrap bundle that gives the development administrator `authority-admin` toward the
+/// Authority Plane, proved by the `x509` Identity Source `source` whose CA is the PEM file `ca`
+/// (`req1-iam-community.md` Manage identities and permissions, `bootstrap`).
+pub fn administrator_bundle(source: &str, ca: &Path) -> String {
+    let pem = serde_json::to_string(&std::fs::read_to_string(ca).expect("the CA reads"))
+        .expect("a JSON string");
+    format!(
+        "version: 1\ntenant: administration\nidentity_sources:\n  - name: {source}\n    kind: x509\n    \
+         anchor: {{ pem: {pem} }}\nidentities:\n  - name: administrator\n    identifier: \
+         {ADMINISTRATOR}\n    subject: {ADMINISTRATOR}\n    sources: [ {source} ]\n    \
+         permissions:\n      - resource: {AUTHORITY}\n        assignments: [ \
+         \"authority-admin@plane/authority\" ]\n"
+    )
+}
+
+/// Applies `bundle`, the bootstrap bundle, to the stopped Authority Plane of the volume `dir`,
+/// read through its configuration `config.yml` there, offline ([`offline`]), as an operator does
+/// with `permguard authority bootstrap` before the Authority Plane serves anybody (SEC-061).
+pub fn authority_bootstrap(test: &str, dir: &Path, bundle: &str) {
+    let file = dir.join("bootstrap.yaml");
+    std::fs::write(&file, bundle).expect("the bundle is written");
+    offline(
+        test,
+        dir,
+        &serde_json::json!([
+            "permguard",
+            "-o",
+            "json",
+            "authority",
+            "bootstrap",
+            "--volume",
+            dir.display().to_string(),
+            "--server-config",
+            dir.join("config.yml").display().to_string(),
+            "--file",
+            file.display().to_string()
+        ]),
     );
 }
 

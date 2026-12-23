@@ -20,6 +20,14 @@
 
 mod support;
 
+/// The test the offline command lines run in.
+const OFFLINE: &str = "an_offline_command_line_in_a_process_of_its_own";
+
+#[test]
+fn an_offline_command_line_in_a_process_of_its_own() {
+    support::hosts::offline_entry();
+}
+
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -27,7 +35,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use permguard_authority_plane::state::files::FileTable;
-use permguard_client::authority::{IdentitySource, NewIdentity, SourceTerms, TokenAsk};
+use permguard_client::authority::{Attach, NewIdentity, TokenAsk};
 use permguard_client::credentials::{Attested, Authorizer, CredentialFiles, Listener};
 use permguard_client::failure::Failure;
 use permguard_client::narrate::Silent;
@@ -139,6 +147,17 @@ fn pki(dir: &Path) -> Pki {
         )
     };
     let _ = issue("server", vec!["localhost".to_owned()], None);
+    // The development administrator's, under the volume's local authority, which this test's is:
+    // the Authority Plane's first start makes its identity, never its certificate.
+    let _ = issue(
+        "administrator",
+        Vec::new(),
+        Some(
+            permguard_host::credential::DEVELOPMENT_PEOPLE[0]
+                .identifier
+                .to_owned(),
+        ),
+    );
     let _ = issue(
         "authority-plane",
         Vec::new(),
@@ -315,12 +334,21 @@ fn anchors(pki: &Pki) -> TlsOptions {
     }
 }
 
-/// Starts the runtime once, trusts the test's authority for the workloads under [`ATTESTED`] as the
-/// development administrator, by its certificate, and stops.
+/// Starts the runtime once, bootstraps its administrator offline, proved by the test's authority
+/// as the Identity Source `test-ca`, then as that administrator, by its certificate, registers the
+/// identity of the workload `orders` admitting it, which reads the Control Plane's catalogue and
+/// evaluates on the Data Plane; then stops.
 fn first_start(dir: &Path, pki: &Pki, ports: Ports) {
+    // The first start makes the Authority Plane's space and no identity: its first
+    // administrator comes from `authority bootstrap`, offline, proved by the test's authority.
+    drop(start(dir));
+    support::hosts::authority_bootstrap(
+        OFFLINE,
+        dir,
+        &support::hosts::administrator_bundle("test-ca", &pki.ca),
+    );
     let running = start(dir);
     let endpoint = format!("https://localhost:{}", ports.authority);
-    let none = anchors(pki);
     let token =
         permguard_client::authority::client(&endpoint, &administrator(dir, pki), Box::new(Silent))
             .expect("the Authority Plane's client")
@@ -336,68 +364,53 @@ fn first_start(dir: &Path, pki: &Pki, ports: Ports) {
         &endpoint,
         &TlsOptions {
             token: Some(Credential::new(token.into_bytes())),
-            ..none
+            // Bound to the certificate, the token travels beside it.
+            ..administrator(dir, pki)
         },
         Box::new(Silent),
     )
     .expect("the Authority Plane's client");
-    let mut settings = serde_json::Map::new();
-    settings.insert(
-        "anchor".to_owned(),
-        serde_json::json!({ "pem": std::fs::read_to_string(&pki.ca).expect("the CA reads") }),
-    );
-    client
-        .create_identity_source(
-            "",
-            "administration",
-            &IdentitySource {
-                name: "test-ca".to_owned(),
-                kind: "x509".to_owned(),
-                state: None,
-                settings,
-            },
-            &SourceTerms::default(),
-        )
-        .unwrap_or_else(|failure| panic!("the source is registered: {}", failure.detail));
     client
         .create_identity(
             "",
             "administration",
             &NewIdentity {
-                name: "applications".to_owned(),
+                name: "orders".to_owned(),
                 sources: vec!["test-ca".to_owned()],
-                identifier: Some(ATTESTED.to_owned()),
+                subject: Some(format!("{ATTESTED}orders")),
                 ..NewIdentity::default()
             },
         )
-        .unwrap_or_else(|failure| panic!("the identity admitting it: {}", failure.detail));
+        .unwrap_or_else(|failure| panic!("orders's identity: {}", failure.detail));
+    client
+        .attach_permission(
+            "",
+            "administration",
+            "orders",
+            &Attach {
+                resource: CONTROL_PLANE.to_owned(),
+                assignments: vec![
+                    "ledger-reader@plane/control/tenant/application/profile/native/*".to_owned(),
+                ],
+                ..Attach::default()
+            },
+        )
+        .unwrap_or_else(|failure| panic!("orders's permission: {}", failure.detail));
+    client
+        .attach_permission(
+            "",
+            "administration",
+            "orders",
+            &Attach {
+                resource: DATA_PLANE.to_owned(),
+                assignments: vec![
+                    "evaluator@plane/data/tenant/application/profile/native/*".to_owned(),
+                ],
+                ..Attach::default()
+            },
+        )
+        .unwrap_or_else(|failure| panic!("orders's permission: {}", failure.detail));
     drop(running);
-}
-
-/// Gives the workload `zone-manager` on the Control Plane and `evaluator` on the Data Plane, as
-/// `authority rights bootstrap` writes entries: offline, the runtime stopped.
-fn seed_rights(dir: &Path) {
-    let volume = permguard_host::storage::volume::hold(dir).expect("the volume is held");
-    let plane = permguard_host::storage::Dir::open(
-        &permguard_host::spaces::state_at(dir, permguard_core::identifier::Kind::AuthorityPlane)
-            .expect("the space registry")
-            .expect("the Authority Plane's space"),
-    )
-    .expect("the Authority Plane's directory");
-    let options = volume.journal_options(permguard_host::storage::journal::Options::default());
-    seed_identity(
-        &plane,
-        options,
-        &format!("{ATTESTED}orders"),
-        None,
-        &[
-            (CONTROL_PLANE, "zone-manager@plane/control/*"),
-            (
-                DATA_PLANE,
-                "evaluator@plane/data/tenant/application/profile/native/*",
-            ),
-        ],
-    );
 }
 
 /// A source's requests toward one destination, recording the nonce each request was signed with:
@@ -483,7 +496,6 @@ fn catalog(url: &str, tls: &TlsOptions) -> Box<dyn permguard_client::catalog::Ca
 }
 
 #[test]
-#[ignore = "WP-07: the test reaches the Authority Plane as the administrator of `tls/administrator.key`, which no longer exists, and seeds identities admitting the development's source; the client's calls are the routes WP-04 serves"]
 fn sec_017_a_dpop_bound_token_from_token_end_to_end_on_both_protocols() {
     let dir = std::env::temp_dir().join(format!("permguard-dpop-e2e-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -492,7 +504,6 @@ fn sec_017_a_dpop_bound_token_from_token_end_to_end_on_both_protocols() {
     let pki = pki(&scratch.0);
     let ports = configure(&scratch.0);
     first_start(&scratch.0, &pki, ports);
-    seed_rights(&scratch.0);
     let _running = start(&scratch.0);
     let connections = counting(ports.front, ports.control);
 

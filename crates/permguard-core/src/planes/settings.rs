@@ -719,8 +719,9 @@ pub fn plane_settings(value: &Value, keys: PlaneSettingKeys) -> Result<Vec<(Stri
     // Governance is runtime state, never a file: no `rights` under any Plane (target).
     if section.rights.is_some() {
         anyhow::bail!(
-            "`{}Plane.rights` is refused: the rights live in the Authority Plane's state, changed at \
-             runtime with `permguard authority rights`, never in a configuration",
+            "`{}Plane.rights` is refused: identities and their permissions live in the Authority \
+             Plane's state, changed at runtime with `permguard authority identities`, never in a \
+             configuration",
             keys.id
         );
     }
@@ -732,8 +733,8 @@ pub fn plane_settings(value: &Value, keys: PlaneSettingKeys) -> Result<Vec<(Stri
                 if keys.id == "authority" {
                     format!(
                         "`{block}` is the Authority Plane's own credential, `cert`, `key` and \
-                         `chain` or `spiffe`: the authorities it trusts live in its state, set at \
-                         runtime with `permguard authority attestations`"
+                         `chain` or `spiffe`: the Identity Sources it trusts live in its state, \
+                         set at runtime with `permguard authority identity-sources`"
                     )
                 } else {
                     format!("parsing `{block}`")
@@ -1813,7 +1814,7 @@ mod tests {
                     .expect_err("an authority it trusts")
             );
             assert!(
-                refused.contains("`permguard authority attestations`"),
+                refused.contains("`permguard authority identity-sources`"),
                 "{refused}"
             );
         }
@@ -1826,7 +1827,7 @@ mod tests {
                 .expect_err("rights are runtime state")
                 .to_string();
             assert!(
-                refused.contains("`permguard authority rights`"),
+                refused.contains("`permguard authority identities`"),
                 "{refused}"
             );
         }

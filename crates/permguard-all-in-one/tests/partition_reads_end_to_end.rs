@@ -263,7 +263,6 @@ fn ok(answered: &Answered, what: &str) {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-07: it gives the Host and Plane identities their assignments with `authority rights set`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_protocols() {
     let scratch = Scratch::new("partition-reads");
     let (first, second) = (scratch.volume("first"), scratch.volume("second"));
@@ -291,26 +290,27 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
     };
 
     // The administrator's reads of the shared Planes, and its operations on the first Host and on
-    // its spaces, each on the Plane of its destination (Rights, Effective details); the members'
-    // rows are the development Authority Plane's own.
-    cli.rights(ADMINISTRATOR, AUDIT_PLANE, &["auditor@plane/audit/*"]);
-    cli.rights(
+    // its spaces, each on the Plane of its destination (Identities and permissions, Effective
+    // details); the members' identities are the development Authority Plane's own.
+    cli.attach(ADMINISTRATOR, AUDIT_PLANE, &["auditor@plane/audit/*"]);
+    cli.attach(
         ADMINISTRATOR,
         INVENTORY_PLANE,
         &["inventory-reader@plane/inventory/*"],
     );
-    cli.rights(
+    cli.attach(
         ADMINISTRATOR,
         &format!("{PREFIX}/host/"),
         &["operator@host"],
     );
-    cli.rights(ADMINISTRATOR, DATA_PLANE, &["operator@plane/data/*"]);
-    cli.rights(
+    cli.attach(ADMINISTRATOR, DATA_PLANE, &["operator@plane/data/*"]);
+    cli.attach(
         ADMINISTRATOR,
         BILLING,
         &[
             "zone-manager@plane/control/*",
-            "membership-manager,operator@plane/control/*",
+            "membership-manager@plane/control/*",
+            "operator@plane/control/*",
             "operator@plane/control",
         ],
     );
