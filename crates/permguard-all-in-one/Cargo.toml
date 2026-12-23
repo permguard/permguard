@@ -86,8 +86,13 @@ x509-parser.workspace = true
 # (`tests/several_control_planes.rs`).
 async-stream.workspace = true
 # The Audit and Inventory Planes' reads over gRPC (`tests/partition_reads_end_to_end.rs`), beside
-# the REST answers the CLI reads.
-permguard-contracts = { workspace = true, features = ["audit-client", "inventory-client"] }
+# the REST answers the CLI reads; the Authority Plane's services, asked beside its routes
+# (`tests/authority_api.rs`).
+permguard-contracts = { workspace = true, features = [
+    "audit-client",
+    "authority-client",
+    "inventory-client",
+] }
 futures-core.workspace = true
 http.workspace = true
 tonic.workspace = true

@@ -58,7 +58,7 @@ pub enum Revoked {
     Key {
         thumbprint: String,
         /// The Identity Source, `<tenant>/<name>`, whose CRL revoked a certificate of the key.
-        authority: String,
+        identity_source: String,
         /// That certificate's serial number, lower-case hex.
         serial: String,
         /// When, in seconds.
@@ -119,7 +119,7 @@ pub enum Revocation {
     /// A key denied, as [`Revoked::Key`].
     Key {
         thumbprint: String,
-        authority: String,
+        identity_source: String,
         serial: String,
         at: u64,
     },
@@ -140,12 +140,12 @@ impl From<&Revoked> for Revocation {
             Revoked::Host { identifier, at } => Self::Host { identifier, at },
             Revoked::Key {
                 thumbprint,
-                authority,
+                identity_source,
                 serial,
                 at,
             } => Self::Key {
                 thumbprint,
-                authority,
+                identity_source,
                 serial,
                 at,
             },
@@ -348,7 +348,7 @@ impl Standing {
             }
             denied.entry(key.clone()).or_insert_with(|| Revoked::Key {
                 thumbprint: key.clone(),
-                authority: source.clone(),
+                identity_source: source.clone(),
                 serial: serial.clone(),
                 at: now,
             });
@@ -417,7 +417,7 @@ mod tests {
             r#"{"revoked":"host","identifier":"permguard://acme.com/global/eu-west-1/host/x","at":1}"#,
             r#"{"revoked":"host","identifier":"permguard://ACME.com/global/eu-west-1/host/x","at":1}"#,
             r#"{"revoked":"tenant","identifier":"x","at":1}"#,
-            r#"{"revoked":"key","thumbprint":"t","authority":"platform/a","serial":"01","at":1,"x":2}"#,
+            r#"{"revoked":"key","thumbprint":"t","identity_source":"administration/a","serial":"01","at":1,"x":2}"#,
         ] {
             assert!(
                 serde_json::from_str::<Revoked>(refused).is_err(),

@@ -1157,12 +1157,8 @@ fn always_open(path: &str, grpc: bool) -> bool {
                 (service, method),
                 (
                     services::AUTHORITY_TOKEN_SERVICE,
-                    "GetMetadata"
-                        | "GetKeys"
-                        | "GetAuthorities"
-                        | "ListStatusLists"
-                        | "GetStatusList"
-                )
+                    "GetMetadata" | "GetKeys" | "ListStatusLists" | "GetStatusList"
+                ) | (services::AUTHORITY_IDENTITY_SOURCE_SERVICE, "GetPublished")
             )
             || matches!(
                 (service, method),
@@ -1428,7 +1424,7 @@ mod tests {
             "/decisions/v1/batches",
             "/v1/decide",
             "/authority/v1/token",
-            "/authority/v1/service-accounts",
+            "/authority/v1/tenants/administration/identities",
             // A domain route whose last segment happens to read `keys` or `signers`.
             "/catalog/v1/zones/keys",
             "/events/v1alpha1/zones/z/ledgers/l/records/signers",
@@ -1467,6 +1463,7 @@ mod tests {
             "/grpc.health.v1.Health/Check",
             "/permguard.authority.v1.TokenService/GetKeys",
             "/permguard.authority.v1.TokenService/GetStatusList",
+            "/permguard.authority.v1.IdentitySourceService/GetPublished",
         ] {
             assert!(always_open(open, true), "{open}");
         }
@@ -1477,7 +1474,8 @@ mod tests {
             "/permguard.control.v1.GitLikeStore/GetRef",
             "/permguard.data.v1.TemporalPolicyDecisionPoint/GetSigners",
             "/permguard.authority.v1.TokenService/IssueToken",
-            "/permguard.authority.v1.ServiceAccountService/ListServiceAccounts",
+            "/permguard.authority.v1.IdentityService/ListIdentities",
+            "/permguard.authority.v1.IdentitySourceService/ListIdentitySources",
             "/malformed",
         ] {
             assert!(!always_open(closed, true), "{closed}");

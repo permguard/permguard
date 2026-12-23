@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 /// A Host revoked: its tokens marked revoked, and no token for it again.
 pub const HOST: &str = "host";
-/// A key denied: by its authority's CRL, or reported by a coordinator for a Host revoked.
+/// A key denied: by its Identity Source's CRL, or reported by a coordinator for a Host revoked.
 pub const KEY: &str = "key";
 
 /// A Host revoked or a key denied.
@@ -23,9 +23,9 @@ pub struct RevocationView {
     /// The key's RFC 7638 thumbprint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbprint: Option<String>,
-    /// The authority, `<owner>/<id>`, whose CRL revoked a certificate of the key.
+    /// The Identity Source, `<tenant>/<name>`, whose CRL revoked a certificate of the key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub authority: Option<String>,
+    pub identity_source: Option<String>,
     /// That certificate's serial number, hex.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub serial: Option<String>,
@@ -57,7 +57,7 @@ mod tests {
                     revoked: HOST.to_owned(),
                     identifier: Some("permguard://acme.com/global/eu-west-1/host/h1".to_owned()),
                     thumbprint: None,
-                    authority: None,
+                    identity_source: None,
                     serial: None,
                     revoked_at: "2026-12-23T10:00:00Z".to_owned(),
                 },
@@ -65,7 +65,7 @@ mod tests {
                     revoked: KEY.to_owned(),
                     identifier: None,
                     thumbprint: Some("NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs".to_owned()),
-                    authority: Some("platform/acme-ca".to_owned()),
+                    identity_source: Some("administration/acme-ca".to_owned()),
                     serial: Some("0a1b".to_owned()),
                     revoked_at: "2026-12-23T10:01:00Z".to_owned(),
                 },

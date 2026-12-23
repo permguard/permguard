@@ -119,12 +119,12 @@ pub fn apply(
                 Revocation::Host { identifier, at } => Revoked::Host { identifier, at },
                 Revocation::Key {
                     thumbprint,
-                    authority,
+                    identity_source,
                     serial,
                     at,
                 } => Revoked::Key {
                     thumbprint,
-                    authority,
+                    identity_source,
                     serial,
                     at,
                 },

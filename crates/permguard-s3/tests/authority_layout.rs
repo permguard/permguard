@@ -62,7 +62,7 @@ fn state_of_before(connected: &Connected) {
         vec![permguard_authority_plane::state::Written::put(
             permguard_authority_plane::revocations::Revoked::Key {
                 thumbprint: "f00d".repeat(16),
-                authority: "administration/acme-ca".to_owned(),
+                identity_source: "administration/acme-ca".to_owned(),
                 serial: "0a1b".to_owned(),
                 at: NOW,
             },

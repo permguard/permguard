@@ -1,0 +1,955 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Authority Plane's API on a running all-in-one (`req1-iam-community.md` Manage identities
+//! and permissions, Register the CA as an Identity Source, Management APIs; D9, D10): every
+//! resource under its tenant, every action a `:verb` method, REST and gRPC answering the same, and
+//! every route and service of before gone.
+//!
+//! | Test                                                 | What it proves                                          |
+//! | ---------------------------------------------------- | ------------------------------------------------------- |
+//! | `identity_sources_answer_the_same_over_both`         | list, get, export, `-` for every tenant                 |
+//! | `identities_and_assignments_answer_the_same_over_both` | create, get, update, attach, detach, explain, suspend, resume, export, apply, delete |
+//! | `permissions_and_tokens_answer_the_same_over_both`   | the catalogue, its holders, an identity's tokens, `:revoke` |
+//! | `a_tenant_s_identity_source_changes_the_same_over_both` | create, disable, enable, retire, delete           |
+//! | `every_route_of_before_is_gone`                      | `404` over REST, `UNIMPLEMENTED` over gRPC              |
+//!
+//! The caller is the development administrator, `administrator` of `administration`, proved by
+//! the certificate the local CA issued it, as `autogenerate` provisions it.
+
+#![allow(clippy::expect_used)]
+
+mod support;
+
+use std::io::Read as _;
+use std::path::PathBuf;
+use std::process::{Child, Command};
+use std::sync::Arc;
+use std::time::Duration;
+
+use permguard_client::Endpoint;
+use permguard_client::credentials::CredentialFiles;
+use permguard_client::grpc::GrpcChannel;
+use permguard_client::http::Client as RestClient;
+use permguard_client::narrate::Silent;
+use permguard_client::tls::TlsOptions;
+use permguard_client::token_source::{AuthorityPlane, Credentials, Renewal, TokenSource};
+use permguard_contracts::authority::v1 as proto;
+use serde_json::{Value, json};
+
+/// The development Authority Plane, as provisioning attests it.
+const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
+/// A Control Plane an assignment is attached toward.
+const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/local";
+/// A workload of the tenant `application`, which the local CA's source maps as its SAN URI.
+const BILLING: &str =
+    "permguard://localhost/global/local/authority-plane/tenants/application/workload/billing";
+
+fn binary() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-all-in-one"));
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("PERMGUARD_") {
+            command.env_remove(name);
+        }
+    }
+    command
+}
+
+/// The runtime on a scratch directory: stopped, and its directory removed, when dropped.
+struct Running {
+    child: Child,
+    dir: PathBuf,
+    port: u16,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Starts the Platform and the Authority Plane, the latter on both transports over TLS, its
+/// listener asking for a certificate by itself, and waits until it serves.
+fn start(tag: &str) -> Running {
+    let dir = std::env::temp_dir().join(format!(
+        "permguard-authority-api-{tag}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the scratch directory is created");
+    let (port, host) = (support::ports::free_port(), support::ports::free_port());
+    let tls =
+        "tls: { cert: tls/authority-plane.pem, key: tls/authority-plane.key, client_auth: none }";
+    std::fs::write(
+        dir.join("config.yml"),
+        format!(
+            "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n\
+             log:\n  level: info\n  format: json\n\
+             host:\n  addr: 127.0.0.1:{host}\n\
+             runtime:\n  planes: [platform, authority]\n\
+             {}\
+             authorityPlane:\n  public:\n    \
+             http: {{ enabled: true, addr: 127.0.0.1:{port}, {tls} }}\n    \
+             grpc: {{ enabled: true, addr: 127.0.0.1:{port}, {tls} }}\n\
+             operations:\n\
+             \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
+             \x20 secrets: {{ provider: directory }}\n",
+            support::platform(
+                support::ports::free_port(),
+                &format!("https://localhost:{port}"),
+                &support::SHARED
+            ),
+        ),
+    )
+    .expect("the config writes");
+    let mut child = binary()
+        .arg(dir.join("config.yml"))
+        .env("PERMGUARD_WORKING_DIR", &dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::fs::File::create(dir.join("stderr.log")).expect("a log"))
+        .spawn()
+        .expect("the runtime starts");
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let mut seen = String::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let mut buffer = [0u8; 4096];
+    while std::time::Instant::now() < deadline && !seen.contains("server.started") {
+        match stdout.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => seen.push_str(&String::from_utf8_lossy(&buffer[..read])),
+        }
+    }
+    let running = Running { child, dir, port };
+    assert!(
+        seen.contains("server.started"),
+        "{seen}\n{}",
+        std::fs::read_to_string(running.dir.join("stderr.log")).unwrap_or_default()
+    );
+    std::thread::spawn(move || std::io::copy(&mut stdout, &mut std::io::sink()));
+    running
+}
+
+/// The Authority Plane's API as the development administrator asks it, over both transports.
+struct Api {
+    rest: RestClient,
+    endpoint: Endpoint,
+    grpc: GrpcChannel,
+}
+
+impl Api {
+    fn of(running: &Running) -> Self {
+        let tls_dir = running.dir.join("tls");
+        let verified = TlsOptions {
+            ca_file: Some(tls_dir.join("ca.pem")),
+            ..TlsOptions::default()
+        };
+        let url = format!("https://localhost:{}", running.port);
+        let source = Arc::new(
+            TokenSource::new(
+                AuthorityPlane::at(&url),
+                Credentials::Certificate(CredentialFiles::new(
+                    tls_dir.join("administrator.pem"),
+                    tls_dir.join("administrator.key"),
+                )),
+                None,
+                Renewal::Cli,
+                verified.clone(),
+            )
+            .expect("the administrator's token source"),
+        );
+        let tls = TlsOptions {
+            authorizer: Some(source.toward(None)),
+            ..verified
+        };
+        Self {
+            rest: RestClient::new(Duration::from_secs(20), tls.clone(), true)
+                .expect("the REST client"),
+            endpoint: Endpoint::parse(&url).expect("the endpoint"),
+            grpc: GrpcChannel::connect(
+                &format!("grpcs://localhost:{}", running.port),
+                &tls,
+                Box::new(Silent),
+            )
+            .expect("the gRPC channel"),
+        }
+    }
+
+    /// What REST answers `method` on `path` with `body`: its status and its JSON, `null` when it
+    /// is none.
+    fn rest(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        let text = body.map(|body| body.to_string());
+        let answered = self
+            .rest
+            .request(&self.endpoint, method, path, text.as_deref())
+            .unwrap_or_else(|error| panic!("{method} {path}: {error}"));
+        let read = serde_json::from_str(&answered.body).unwrap_or(Value::Null);
+        (answered.status, read)
+    }
+
+    /// The JSON REST answers, asserting `status`.
+    fn ok(&self, status: u16, method: &str, path: &str, body: Option<Value>) -> Value {
+        let (answered, read) = self.rest(method, path, body);
+        assert_eq!(answered, status, "{method} {path}: {read}");
+        read
+    }
+
+    fn sources(
+        &self,
+    ) -> proto::identity_source_service_client::IdentitySourceServiceClient<
+        permguard_client::grpc::AuthChannel,
+    > {
+        proto::identity_source_service_client::IdentitySourceServiceClient::new(self.grpc.channel())
+    }
+
+    fn identities(
+        &self,
+    ) -> proto::identity_service_client::IdentityServiceClient<permguard_client::grpc::AuthChannel>
+    {
+        proto::identity_service_client::IdentityServiceClient::new(self.grpc.channel())
+    }
+
+    fn permissions(
+        &self,
+    ) -> proto::permission_service_client::PermissionServiceClient<
+        permguard_client::grpc::AuthChannel,
+    > {
+        proto::permission_service_client::PermissionServiceClient::new(self.grpc.channel())
+    }
+
+    fn tokens(
+        &self,
+    ) -> proto::token_service_client::TokenServiceClient<permguard_client::grpc::AuthChannel> {
+        proto::token_service_client::TokenServiceClient::new(self.grpc.channel())
+    }
+}
+
+/// The names a list of objects holds under `member`.
+fn names(listed: &Value, member: &str) -> Vec<String> {
+    listed
+        .as_array()
+        .unwrap_or_else(|| panic!("a list: {listed}"))
+        .iter()
+        .map(|item| item[member].as_str().expect("a name").to_owned())
+        .collect()
+}
+
+#[test]
+fn identity_sources_answer_the_same_over_both() {
+    let running = start("sources");
+    let api = Api::of(&running);
+    let base = "/authority/v1/tenants/administration/identity-sources";
+
+    let listed = api.ok(200, "GET", base, None);
+    let over_grpc = api
+        .grpc
+        .run(
+            "ListIdentitySources",
+            api.sources()
+                .list_identity_sources(proto::ListIdentitySourcesRequest {
+                    tenant: "administration".to_owned(),
+                    ..Default::default()
+                }),
+        )
+        .expect("the sources over gRPC");
+    let rest_names = names(&listed["identity_sources"], "name");
+    assert!(rest_names.contains(&"local".to_owned()), "{listed}");
+    assert_eq!(
+        rest_names,
+        over_grpc
+            .identity_sources
+            .iter()
+            .map(|source| source.name.clone())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(listed["revision"], over_grpc.revision);
+
+    // One source: the REST body flattens its settings beside its name, kind and state; gRPC
+    // carries the same settings as one JSON object.
+    let got = api.ok(200, "GET", &format!("{base}/local"), None);
+    let over_grpc = api
+        .grpc
+        .run(
+            "GetIdentitySource",
+            api.sources()
+                .get_identity_source(proto::GetIdentitySourceRequest {
+                    tenant: "administration".to_owned(),
+                    name: "local".to_owned(),
+                }),
+        )
+        .expect("the source over gRPC");
+    let source = over_grpc.identity_source.expect("a source");
+    assert_eq!(got["identity_source"]["kind"], "x509");
+    assert_eq!(got["identity_source"]["kind"], source.kind.as_str());
+    assert_eq!(got["identity_source"]["state"], source.state.as_str());
+    let mut flattened = got["identity_source"].clone();
+    for member in ["name", "kind", "state"] {
+        flattened.as_object_mut().expect("an object").remove(member);
+    }
+    let settings: Value = serde_json::from_str(&source.settings_json).expect("JSON settings");
+    assert_eq!(flattened, settings);
+    assert!(settings["anchor"]["pem"].is_string(), "{settings}");
+    assert_eq!(got["revision"], over_grpc.revision);
+
+    // The export `apply` reads back, the same over both.
+    let exported = api.ok(200, "GET", &format!("{base}:export"), None);
+    let over_grpc = api
+        .grpc
+        .run(
+            "ExportIdentitySources",
+            api.sources()
+                .export_identity_sources(proto::ExportIdentitySourcesRequest {
+                    tenant: "administration".to_owned(),
+                }),
+        )
+        .expect("the export over gRPC");
+    assert_eq!(exported["version"], 1);
+    assert_eq!(exported["version"], over_grpc.version);
+    assert_eq!(exported["tenant"], over_grpc.tenant.as_str());
+    assert_eq!(
+        names(&exported["identity_sources"], "name"),
+        over_grpc
+            .identity_sources
+            .iter()
+            .map(|source| source.name.clone())
+            .collect::<Vec<_>>()
+    );
+
+    // `-` lists every tenant the caller manages; no tenant names nothing and is refused.
+    let every = api.ok(200, "GET", "/authority/v1/tenants/-/identity-sources", None);
+    let over_grpc = api
+        .grpc
+        .run(
+            "ListIdentitySources",
+            api.sources()
+                .list_identity_sources(proto::ListIdentitySourcesRequest {
+                    tenant: "-".to_owned(),
+                    ..Default::default()
+                }),
+        )
+        .expect("every tenant's sources over gRPC");
+    assert_eq!(
+        names(&every["identity_sources"], "tenant"),
+        over_grpc
+            .identity_sources
+            .iter()
+            .map(|source| source.tenant.clone())
+            .collect::<Vec<_>>()
+    );
+    let refused = api
+        .grpc
+        .run(
+            "ListIdentitySources",
+            api.sources()
+                .list_identity_sources(proto::ListIdentitySourcesRequest::default()),
+        )
+        .expect_err("no tenant named");
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument, "{refused:?}");
+    assert!(
+        refused.message().contains("`-` every tenant"),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn identities_and_assignments_answer_the_same_over_both() {
+    let running = start("identities");
+    let api = Api::of(&running);
+    let base = "/authority/v1/tenants/application/identities";
+
+    // Created over REST: the identity, never a credential.
+    let created = api.ok(
+        201,
+        "POST",
+        base,
+        Some(json!({
+            "name": "billing",
+            "description": "the billing pipeline",
+            "sources": ["administration/local"],
+            "subject": BILLING,
+        })),
+    );
+    let identity = &created["identity"];
+    assert_eq!(identity["identifier"], BILLING, "{created}");
+    assert_eq!(identity["state"], "active");
+    assert_eq!(created["answer"]["state"], "committed");
+    let members: Vec<&str> = created
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(members, ["answer", "identity"], "no credential: {created}");
+
+    // Read over gRPC: the same identity.
+    let got = api
+        .grpc
+        .run(
+            "GetIdentity",
+            api.identities().get_identity(proto::GetIdentityRequest {
+                tenant: "application".to_owned(),
+                name: "billing".to_owned(),
+            }),
+        )
+        .expect("the identity over gRPC")
+        .identity
+        .expect("an identity");
+    assert_eq!(got.identifier, BILLING);
+    assert_eq!(got.subject.as_deref(), Some(BILLING));
+    assert_eq!(got.sources, ["administration/local"]);
+    assert_eq!(got.description, "the billing pipeline");
+    assert_eq!(identity["revision"], got.revision);
+
+    // Attached over gRPC, listed over REST: one assignment, its id the same.
+    let attached = api
+        .grpc
+        .run(
+            "AttachPermission",
+            api.identities()
+                .attach_permission(proto::AttachPermissionRequest {
+                    tenant: "application".to_owned(),
+                    name: "billing".to_owned(),
+                    resource: CONTROL_PLANE.to_owned(),
+                    assignments: vec![
+                        "ledger-reader@plane/control/tenant/application/profile/native/*"
+                            .to_owned(),
+                    ],
+                    ..Default::default()
+                }),
+        )
+        .expect("attached over gRPC");
+    assert_eq!(attached.assignments.len(), 1, "{attached:?}");
+    assert!(
+        attached.operations.contains(&"catalog.read".to_owned()),
+        "{attached:?}"
+    );
+    let id = attached.assignments[0].id.clone();
+    let listed = api.ok(200, "GET", &format!("{base}/billing/permissions"), None);
+    assert_eq!(
+        listed["permissions"][0]["resource"], CONTROL_PLANE,
+        "{listed}"
+    );
+    assert_eq!(
+        listed["permissions"][0]["assignments"][0]["id"],
+        id.as_str()
+    );
+    assert_eq!(
+        listed["permissions"][0]["assignments"][0]["assignment"],
+        "ledger-reader@plane/control/tenant/application/profile/native/*"
+    );
+
+    // Explained over both: the same destination, assignments and elements.
+    let explained = api.ok(
+        200,
+        "GET",
+        &format!("{base}/billing:explain?resource={CONTROL_PLANE}"),
+        None,
+    );
+    let over_grpc = api
+        .grpc
+        .run(
+            "ExplainIdentity",
+            api.identities()
+                .explain_identity(proto::ExplainIdentityRequest {
+                    tenant: "application".to_owned(),
+                    name: "billing".to_owned(),
+                    resource: CONTROL_PLANE.to_owned(),
+                }),
+        )
+        .expect("explained over gRPC");
+    assert_eq!(explained["destination"], CONTROL_PLANE, "{explained}");
+    assert_eq!(explained["destination"], over_grpc.destination.as_str());
+    assert_eq!(
+        names(&explained["authorization_details"], "selector"),
+        over_grpc
+            .authorization_details
+            .iter()
+            .map(|detail| detail.selector.clone())
+            .collect::<Vec<_>>()
+    );
+
+    // Listed by the identifier it covers, over both: the longest match marked.
+    let by_identifier = api.ok(200, "GET", &format!("{base}?identifier={BILLING}"), None);
+    let over_grpc = api
+        .grpc
+        .run(
+            "ListIdentities",
+            api.identities()
+                .list_identities(proto::ListIdentitiesRequest {
+                    tenant: "application".to_owned(),
+                    identifier: BILLING.to_owned(),
+                    ..Default::default()
+                }),
+        )
+        .expect("listed over gRPC");
+    let summary = &by_identifier["tenants"][0]["identities"][0];
+    assert_eq!(summary["name"], "billing", "{by_identifier}");
+    assert_eq!(summary["longest_match"], true);
+    assert_eq!(summary["assignments"], 1);
+    let first = &over_grpc.tenants[0].identities[0];
+    assert_eq!(
+        (first.name.as_str(), first.longest_match, first.assignments),
+        ("billing", true, 1)
+    );
+
+    // Suspended over gRPC, resumed over REST, each read over the other.
+    api.grpc
+        .run(
+            "SuspendIdentity",
+            api.identities()
+                .suspend_identity(proto::IdentityStateRequest {
+                    tenant: "application".to_owned(),
+                    name: "billing".to_owned(),
+                    ..Default::default()
+                }),
+        )
+        .expect("suspended over gRPC");
+    assert_eq!(
+        api.ok(200, "GET", &format!("{base}/billing"), None)["state"],
+        "suspended"
+    );
+    let resumed = api.ok(
+        200,
+        "POST",
+        &format!("{base}/billing:resume"),
+        Some(json!({})),
+    );
+    assert_eq!(resumed["identity"]["state"], "active", "{resumed}");
+    // An action that is no identity's is refused, never taken for a name.
+    let (status, refused) = api.rest("POST", &format!("{base}/billing:archive"), Some(json!({})));
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(refused["code"], "invalid_argument", "{refused}");
+
+    // The export, the same over both, with the assignment.
+    let exported = api.ok(200, "GET", &format!("{base}:export"), None);
+    let over_grpc = api
+        .grpc
+        .run(
+            "ExportIdentities",
+            api.identities()
+                .export_identities(proto::ExportIdentitiesRequest {
+                    tenant: "application".to_owned(),
+                }),
+        )
+        .expect("exported over gRPC");
+    assert_eq!(
+        names(&exported["identities"], "name"),
+        over_grpc
+            .identities
+            .iter()
+            .map(|identity| identity.name.clone())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        exported["revision"],
+        over_grpc.revision.expect("a revision")
+    );
+
+    // Updated over gRPC, read over REST.
+    let updated = api
+        .grpc
+        .run(
+            "UpdateIdentity",
+            api.identities()
+                .update_identity(proto::UpdateIdentityRequest {
+                    tenant: "application".to_owned(),
+                    name: "billing".to_owned(),
+                    description: Some("the nightly billing pipeline".to_owned()),
+                    ..Default::default()
+                }),
+        )
+        .expect("updated over gRPC");
+    assert_eq!(
+        updated.identity.expect("an identity").description,
+        "the nightly billing pipeline"
+    );
+    assert_eq!(
+        api.ok(200, "GET", &format!("{base}/billing"), None)["description"],
+        "the nightly billing pipeline"
+    );
+
+    // The export applied back over gRPC as a dry run: nothing applied, nothing changed.
+    let dry = api
+        .grpc
+        .run(
+            "ApplyIdentities",
+            api.identities()
+                .apply_identities(proto::ApplyIdentitiesRequest {
+                    tenant: "application".to_owned(),
+                    document: Some(
+                        api.grpc
+                            .run(
+                                "ExportIdentities",
+                                api.identities().export_identities(
+                                    proto::ExportIdentitiesRequest {
+                                        tenant: "application".to_owned(),
+                                    },
+                                ),
+                            )
+                            .expect("exported over gRPC"),
+                    ),
+                    dry_run: true,
+                    ..Default::default()
+                }),
+        )
+        .expect("applied over gRPC");
+    assert_eq!(dry.answer.expect("an answer").state, "dry_run");
+    assert!(dry.changes.is_empty(), "{:?}", dry.changes);
+
+    // A second destination attached over REST, detached whole over gRPC by its resource.
+    let data_planes = "permguard://localhost/global/local/data-plane/";
+    let attached = api.ok(
+        200,
+        "POST",
+        &format!("{base}/billing/permissions"),
+        Some(json!({
+            "resource": data_planes,
+            "assignments": ["evaluator@plane/data/tenant/application/profile/native/*"],
+        })),
+    );
+    assert_eq!(attached["resource"], data_planes, "{attached}");
+    api.grpc
+        .run(
+            "DetachPermission",
+            api.identities()
+                .detach_permission(proto::DetachPermissionRequest {
+                    tenant: "application".to_owned(),
+                    name: "billing".to_owned(),
+                    resource: Some(data_planes.to_owned()),
+                    ..Default::default()
+                }),
+        )
+        .expect("detached over gRPC");
+    let held = api.ok(200, "GET", &format!("{base}/billing/permissions"), None);
+    assert_eq!(
+        names(&held["permissions"], "resource"),
+        [CONTROL_PLANE],
+        "{held}"
+    );
+
+    // Detached over REST by its id, then read over gRPC: nothing held.
+    let detached = api.ok(
+        200,
+        "DELETE",
+        &format!("{base}/billing/permissions/{id}"),
+        None,
+    );
+    assert_eq!(detached["answer"]["state"], "committed", "{detached}");
+    let left = api
+        .grpc
+        .run(
+            "ListAssignments",
+            api.identities()
+                .list_assignments(proto::ListAssignmentsRequest {
+                    tenant: "application".to_owned(),
+                    name: "billing".to_owned(),
+                }),
+        )
+        .expect("the assignments over gRPC");
+    assert!(left.permissions.is_empty(), "{left:?}");
+
+    // Deleted over REST, then gone over gRPC.
+    api.ok(200, "DELETE", &format!("{base}/billing"), None);
+    let gone = api
+        .grpc
+        .run(
+            "GetIdentity",
+            api.identities().get_identity(proto::GetIdentityRequest {
+                tenant: "application".to_owned(),
+                name: "billing".to_owned(),
+            }),
+        )
+        .expect_err("deleted");
+    assert_eq!(gone.code(), tonic::Code::NotFound, "{gone:?}");
+}
+
+#[test]
+fn permissions_and_tokens_answer_the_same_over_both() {
+    let running = start("permissions");
+    let api = Api::of(&running);
+
+    let listed = api.ok(200, "GET", "/authority/v1/permissions", None);
+    let over_grpc = api
+        .grpc
+        .run(
+            "ListPermissions",
+            api.permissions()
+                .list_permissions(proto::ListPermissionsRequest::default()),
+        )
+        .expect("the catalogue over gRPC");
+    assert_eq!(listed["version"], over_grpc.version.as_str());
+    assert_eq!(
+        names(&listed["permissions"], "name"),
+        over_grpc
+            .permissions
+            .iter()
+            .map(|permission| permission.name.clone())
+            .collect::<Vec<_>>()
+    );
+    let reader = api.ok(200, "GET", "/authority/v1/permissions/ledger-reader", None);
+    let over_grpc = api
+        .grpc
+        .run(
+            "GetPermission",
+            api.permissions()
+                .get_permission(proto::GetPermissionRequest {
+                    name: "ledger-reader".to_owned(),
+                }),
+        )
+        .expect("a permission over gRPC")
+        .permission
+        .expect("a permission");
+    assert_eq!(reader["class"], "zone");
+    assert_eq!(reader["class"], over_grpc.class.as_str());
+    assert_eq!(reader["operations"], json!(over_grpc.operations));
+    let holders = api.ok(
+        200,
+        "GET",
+        "/authority/v1/permissions/authority-admin/holders",
+        None,
+    );
+    let over_grpc = api
+        .grpc
+        .run(
+            "ListHolders",
+            api.permissions().list_holders(proto::ListHoldersRequest {
+                name: "authority-admin".to_owned(),
+                ..Default::default()
+            }),
+        )
+        .expect("the holders over gRPC");
+    assert!(
+        names(&holders["holders"], "name").contains(&"administrator".to_owned()),
+        "{holders}"
+    );
+    assert_eq!(
+        names(&holders["holders"], "name"),
+        over_grpc
+            .holders
+            .iter()
+            .map(|holder| holder.name.clone())
+            .collect::<Vec<_>>()
+    );
+
+    // The administrator's tokens, under its identity, over both: each named by the source that
+    // proved it.
+    let path = "/authority/v1/tenants/administration/identities/administrator/tokens";
+    let mine = api.ok(200, "GET", path, None);
+    let over_grpc = api
+        .grpc
+        .run(
+            "ListIdentityTokens",
+            api.identities()
+                .list_identity_tokens(proto::ListIdentityTokensRequest {
+                    tenant: "administration".to_owned(),
+                    name: "administrator".to_owned(),
+                    ..Default::default()
+                }),
+        )
+        .expect("the tokens over gRPC");
+    let jtis = names(&mine["tokens"], "jti");
+    assert!(!jtis.is_empty(), "{mine}");
+    assert_eq!(
+        mine["tokens"][0]["identity_source"], "administration/local",
+        "{mine}"
+    );
+    assert!(
+        over_grpc
+            .tokens
+            .iter()
+            .all(|token| token.identity_source == "administration/local"),
+        "{over_grpc:?}"
+    );
+    for jti in &jtis {
+        assert!(
+            over_grpc.tokens.iter().any(|token| &token.jti == jti),
+            "{jti} over both"
+        );
+    }
+
+    // A developer's token, revoked with `:revoke`, is listed `invalid` over gRPC.
+    let tls_dir = running.dir.join("tls");
+    let developer = permguard_client::authority::client(
+        &format!("https://localhost:{}", running.port),
+        &TlsOptions {
+            ca_file: Some(tls_dir.join("ca.pem")),
+            cert_file: Some(tls_dir.join("developer.pem")),
+            key_file: Some(tls_dir.join("developer.key")),
+            ..TlsOptions::default()
+        },
+        Box::new(Silent),
+    )
+    .expect("the developer's client")
+    .issue_token(&permguard_client::authority::TokenAsk {
+        client_id: format!("{AUTHORITY_PLANE}/tenants/application/identity/developer"),
+        resource: Some(CONTROL_PLANE.to_owned()),
+        ..permguard_client::authority::TokenAsk::default()
+    })
+    .unwrap_or_else(|failure| panic!("the developer's token: {}", failure.detail));
+    let jti = permguard_host::authz::access_tokens::claims_of(&developer.access_token)
+        .expect("the claims")["jti"]
+        .as_str()
+        .expect("a jti")
+        .to_owned();
+    let revoked = api.ok(
+        200,
+        "POST",
+        &format!("/authority/v1/tokens/{jti}:revoke"),
+        Some(json!({})),
+    );
+    assert_eq!(revoked["token"]["status"], "invalid", "{revoked}");
+    let every = api
+        .grpc
+        .run(
+            "ListTokens",
+            api.tokens().list_tokens(proto::ListTokensRequest {
+                status: "invalid".to_owned(),
+                ..Default::default()
+            }),
+        )
+        .expect("the tokens over gRPC");
+    assert!(
+        every.tokens.iter().any(|token| token.jti == jti),
+        "{every:?}"
+    );
+}
+
+#[test]
+fn every_route_of_before_is_gone() {
+    let running = start("before");
+    let api = Api::of(&running);
+    for (method, path) in [
+        ("GET", "/authority/v1/attestations"),
+        ("GET", "/authority/v1/attestations:export"),
+        ("GET", "/authority/v1/authorities"),
+        ("GET", "/authority/v1/service-accounts"),
+        (
+            "GET",
+            "/authority/v1/tenants/administration/service-accounts",
+        ),
+        (
+            "GET",
+            "/authority/v1/tenants/administration/service-accounts/administrator/tokens",
+        ),
+        ("GET", "/authority/v1/rights"),
+        ("GET", "/authority/v1/rights/entry?identifier=x"),
+        (
+            "GET",
+            "/authority/v1/rights/explain?identifier=x&resource=y",
+        ),
+        ("GET", "/authority/v1/roles"),
+        ("GET", "/authority/v1/roles/ledger-reader"),
+        (
+            "POST",
+            "/authority/v1/tokens/0198f2aa-0000-7000-8000-000000000001/revoke",
+        ),
+    ] {
+        let (status, body) = api.rest(method, path, (method == "POST").then(|| json!({})));
+        assert_eq!(status, 404, "{method} {path}: {body}");
+    }
+    for rpc in [
+        "/permguard.authority.v1.AttestationService/ListAuthorities",
+        "/permguard.authority.v1.ServiceAccountService/ListServiceAccounts",
+        "/permguard.authority.v1.RightsService/ListRights",
+        "/permguard.authority.v1.RolesService/ListRoles",
+        "/permguard.authority.v1.TokenService/GetAuthorities",
+    ] {
+        let mut grpc = tonic::client::Grpc::new(api.grpc.channel());
+        let path = http::uri::PathAndQuery::from_static(rpc);
+        let refused = api
+            .grpc
+            .run(rpc, async move {
+                grpc.ready()
+                    .await
+                    .map_err(|error| tonic::Status::unknown(error.to_string()))?;
+                grpc.unary(
+                    tonic::Request::new(()),
+                    path,
+                    tonic_prost::ProstCodec::<(), ()>::default(),
+                )
+                .await
+            })
+            .expect_err("a service of before");
+        assert_eq!(
+            refused.code(),
+            tonic::Code::Unimplemented,
+            "{rpc}: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn a_tenant_s_identity_source_changes_the_same_over_both() {
+    let running = start("source-changes");
+    let api = Api::of(&running);
+    let base = "/authority/v1/tenants/application/identity-sources";
+    let ca = std::fs::read_to_string(running.dir.join("tls").join("ca.pem")).expect("the CA");
+
+    // Registered over REST in the tenant `application`: `201`, the source as written.
+    let created = api.ok(
+        201,
+        "POST",
+        base,
+        Some(json!({ "identity_source": { "name": "app-ca", "kind": "x509", "anchor": { "pem": ca } } })),
+    );
+    assert_eq!(created["identity_source"]["name"], "app-ca", "{created}");
+    assert_eq!(created["identity_source"]["state"], "active");
+    assert_eq!(created["answer"]["state"], "committed");
+    let action = |name: &str| proto::IdentitySourceActionRequest {
+        tenant: "application".to_owned(),
+        name: name.to_owned(),
+        ..Default::default()
+    };
+
+    // Disabled over gRPC, read over REST; enabled over REST, read over gRPC.
+    let disabled = api
+        .grpc
+        .run(
+            "DisableIdentitySource",
+            api.sources().disable_identity_source(action("app-ca")),
+        )
+        .expect("disabled over gRPC");
+    assert_eq!(
+        disabled.identity_source.expect("a source").state,
+        "disabled"
+    );
+    assert_eq!(
+        api.ok(200, "GET", &format!("{base}/app-ca"), None)["identity_source"]["state"],
+        "disabled"
+    );
+    api.ok(
+        200,
+        "POST",
+        &format!("{base}/app-ca:enable"),
+        Some(json!({})),
+    );
+    let got = api
+        .grpc
+        .run(
+            "GetIdentitySource",
+            api.sources()
+                .get_identity_source(proto::GetIdentitySourceRequest {
+                    tenant: "application".to_owned(),
+                    name: "app-ca".to_owned(),
+                }),
+        )
+        .expect("the source over gRPC");
+    assert_eq!(got.identity_source.expect("a source").state, "active");
+
+    // A verb a source has not is refused, never read as a name.
+    let (status, refused) = api.rest("POST", &format!("{base}/app-ca:suspend"), Some(json!({})));
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(refused["code"], "invalid_argument", "{refused}");
+
+    // Retired over gRPC, then deleted over REST: its name kept by its tenant.
+    api.grpc
+        .run(
+            "RetireIdentitySource",
+            api.sources().retire_identity_source(action("app-ca")),
+        )
+        .expect("retired over gRPC");
+    let deleted = api.ok(200, "DELETE", &format!("{base}/app-ca"), None);
+    assert_eq!(deleted["name"], "app-ca", "{deleted}");
+    assert_eq!(deleted["answer"]["state"], "committed");
+}

@@ -177,7 +177,7 @@ impl PlaneModule for AuthorityPlaneModule {
             crate::http::STATUS_LISTS_PATH.to_owned(),
             format!("{}/", crate::http::STATUS_LISTS_PATH),
             crate::grpc::GET_KEYS_PATH.to_owned(),
-            crate::grpc::GET_AUTHORITIES_PATH.to_owned(),
+            crate::grpc::GET_PUBLISHED_PATH.to_owned(),
             crate::grpc::LIST_STATUS_LISTS_PATH.to_owned(),
             crate::grpc::GET_STATUS_LIST_PATH.to_owned(),
             // The plane's own documents, its information, health and discovery document, every
@@ -188,9 +188,9 @@ impl PlaneModule for AuthorityPlaneModule {
         ]
     }
 
-    /// The token endpoint asks for a client certificate signed by any `x509` authority the
-    /// Authority Plane holds, followed on each change (`req1-iam-community.md` The listener
-    /// follows): `/token` then verifies it against the one authority of its prefix.
+    /// The token endpoint asks for a client certificate signed under any `x509` or `spiffe`
+    /// Identity Source the Authority Plane holds, followed on each change (`req1-iam-community.md`
+    /// The listener follows): `/token` then verifies it against the sources its identity admits.
     fn client_trust(
         &self,
         context: &PlaneContext<'_>,
@@ -247,8 +247,19 @@ impl PlaneModule for AuthorityPlaneModule {
             served.clone(),
         ));
         grpc.add_service(
-            crate::v1::attestation_service_server::AttestationServiceServer::new(served.clone()),
+            crate::v1::identity_source_service_server::IdentitySourceServiceServer::new(
+                served.clone(),
+            ),
         );
+        grpc.add_service(
+            crate::v1::identity_service_server::IdentityServiceServer::new(served.clone()),
+        );
+        grpc.add_service(
+            crate::v1::permission_service_server::PermissionServiceServer::new(served.clone()),
+        );
+        grpc.add_service(crate::v1::plan_service_server::PlanServiceServer::new(
+            served.clone(),
+        ));
         grpc.add_service(
             crate::v1::revocation_service_server::RevocationServiceServer::new(served),
         );

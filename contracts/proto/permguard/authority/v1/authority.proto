@@ -2,28 +2,31 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The Authority Plane, `permguard.authority.v1` (`req1-iam-community.md` Authority Plane): the
-// service accounts of each tenant, the token endpoint, the keys and status
-// lists every Plane verifies a token with, and the tokens it issued; the rights table, the
-// built-in roles and the trusted authorities (Manage the rights, Trust the CA at the Authority
-// Plane).
+// token endpoint, the keys and status lists every Plane verifies a token with, and the tokens it
+// issued; the Identity Sources that authenticate (Register the CA as an Identity Source); the
+// identities of each tenant with the permissions attached to them (Manage identities and
+// permissions); the permission catalogue; the plans of dual control; the revocations.
 // Every RPC has its REST route on the same listener, `/authority/v1/…`, and answers what that
 // route answers; `contracts/openapi/authority.json` is the REST side.
 //
-// The rights, roles and authorities keep the contract of every management API (Management APIs):
-// a list is paginated by `page_size`, 100 when zero and at most 1 000, and `page_token`, and
-// answers `next_page_token`, empty on the last page; a change takes `expected_revision`, the
-// revision of the owner it changes, and an optional `idempotency_key`, `Idempotency-Key` over
+// Every resource is under its tenant, `/authority/v1/tenants/{tenant}/…`, and every action is a
+// `:verb` method. The management services keep the contract of every management API (Management
+// APIs): a list is paginated by `page_size`, 100 when zero and at most 1 000, and `page_token`,
+// and answers `next_page_token`, empty on the last page; a change takes `expected_revision`, the
+// revision of the tenant it changes, and an optional `idempotency_key`, `Idempotency-Key` over
 // REST, kept under the caller with the SHA-256 of the method, path, query and canonical body for
 // 24 hours (`idempotency_conflict`); every change answers a `ManagementAnswer`; an export is a
-// versioned document `apply` reads back. An identifier holds `://` and `/`, so it travels in the
-// query or the body of a REST route, never in its path.
+// versioned document `apply` reads back. A list of every tenant the caller manages names the
+// tenant `-`. An identifier holds `://` and `/`, so it travels in the query or the body of a REST
+// route, never in its path.
 //
 // A call carries its access token as `authorization` metadata, as every Plane's does: `Bearer
 // <token>` on an mTLS listener, bound to the certificate it shows, `DPoP <token>` on a TLS
 // listener with the proof of its key as `dpop` metadata (`req1-iam-community.md`, Transport;
 // `common.json`, the `DPoP` scheme); the token endpoint reads the credential the connection's
 // certificate presents, or a JWT of an `oidc` source as a client assertion, and the keys, the
-// status lists, the metadata and the plane's info and health carry nothing.
+// status lists, the published Identity Sources, the metadata and the plane's info and health
+// carry nothing.
 
 syntax = "proto3";
 
@@ -52,66 +55,111 @@ service TokenService {
   // `GET /authority/v1/keys`: the key sets `tokens` and `trust`, each bound to the Authority
   // Plane's Host identity with its purpose and epoch; `keys`, the `tokens` set, a JWK set.
   rpc GetKeys(GetKeysRequest) returns (GetKeysResponse);
-  // `GET /authority/v1/authorities`: the authorities it publishes, with their prefixes, one
-  // `authorities+jwt` signed with its `trust` key set.
-  rpc GetAuthorities(GetAuthoritiesRequest) returns (GetAuthoritiesResponse);
   // `GET /authority/v1/status-lists`: the lists every token's status is read in.
   rpc ListStatusLists(ListStatusListsRequest) returns (ListStatusListsResponse);
   // `GET /authority/v1/status-lists/{id}`: one list, a signed `statuslist+jwt`.
   rpc GetStatusList(GetStatusListRequest) returns (GetStatusListResponse);
-  // `GET /authority/v1/tokens`, under `tokens.read` on `plane/authority`; or
-  // `GET /authority/v1/tenants/{tenant}/service-accounts/{name}/tokens`, one account's, on
-  // `plane/authority/tenant/<tenant>`.
+  // `GET /authority/v1/tokens`: every token, under `tokens.read` on `plane/authority`.
   rpc ListTokens(ListTokensRequest) returns (ListTokensResponse);
-  // `POST /authority/v1/tokens/{jti}/revoke`, under `tokens.revoke` on the tenant its subject
+  // `POST /authority/v1/tokens/{jti}:revoke`, under `tokens.revoke` on the tenant its subject
   // names, or by the token's own bearer.
   rpc RevokeToken(RevokeTokenRequest) returns (RevokeTokenResponse);
 }
 
-// The service accounts of each tenant, under `identities.read` and
-// `identities.write` on `plane/authority/tenant/<tenant>`, which `plane/authority` covers; REST
-// under `/authority/v1/tenants/{tenant}/service-accounts`. An account holds no scope: its rights
-// are the rights table's.
-service ServiceAccountService {
-  // `GET /authority/v1/service-accounts`: every tenant's the caller reads; or
-  // `GET /authority/v1/tenants/{tenant}/service-accounts`, one tenant's.
-  rpc ListServiceAccounts(ListServiceAccountsRequest) returns (ListServiceAccountsResponse);
-  rpc GetServiceAccount(GetServiceAccountRequest) returns (ServiceAccountResponse);
-  rpc CreateServiceAccount(CreateServiceAccountRequest) returns (ServiceAccountResponse);
-  rpc UpdateServiceAccount(UpdateServiceAccountRequest) returns (ServiceAccountResponse);
-  rpc DeleteServiceAccount(DeleteServiceAccountRequest) returns (DeleteServiceAccountResponse);
-  rpc SuspendServiceAccount(ServiceAccountStatusRequest) returns (ServiceAccountResponse);
-  rpc ResumeServiceAccount(ServiceAccountStatusRequest) returns (ServiceAccountResponse);
+// The Identity Sources that authenticate (Register the CA as an Identity Source), each of one
+// tenant, named by that tenant and its `name`. Under `identity-sources.read` for the reads and
+// `identity-sources.write` for the changes, on `plane/authority` for `administration`'s, on
+// `plane/authority/tenant/<tenant>` for that tenant's; under `operations.dual_control` every
+// change carries the plan another principal approved through `PlanService`.
+service IdentitySourceService {
+  // `GET /authority/v1/tenants/{tenant}/identity-sources`.
+  rpc ListIdentitySources(ListIdentitySourcesRequest) returns (ListIdentitySourcesResponse);
+  // `GET /authority/v1/tenants/{tenant}/identity-sources/{name}`.
+  rpc GetIdentitySource(GetIdentitySourceRequest) returns (GetIdentitySourceResponse);
+  // `POST /authority/v1/tenants/{tenant}/identity-sources`, body the source with its
+  // certificates, `expected_revision`.
+  rpc CreateIdentitySource(CreateIdentitySourceRequest) returns (IdentitySourceResponse);
+  // `PATCH /authority/v1/tenants/{tenant}/identity-sources/{name}`, body the source with its
+  // certificates, `expected_revision`: the source replaced whole, its `kind` never changed.
+  rpc UpdateIdentitySource(UpdateIdentitySourceRequest) returns (IdentitySourceResponse);
+  // `DELETE /authority/v1/tenants/{tenant}/identity-sources/{name}`: a `retired` source no
+  // identity admits emptied, its name still taken.
+  rpc DeleteIdentitySource(IdentitySourceActionRequest) returns (DeleteIdentitySourceResponse);
+  // `POST /authority/v1/tenants/{tenant}/identity-sources/{name}:disable`.
+  rpc DisableIdentitySource(IdentitySourceActionRequest) returns (IdentitySourceResponse);
+  // `POST /authority/v1/tenants/{tenant}/identity-sources/{name}:enable`.
+  rpc EnableIdentitySource(IdentitySourceActionRequest) returns (IdentitySourceResponse);
+  // `POST /authority/v1/tenants/{tenant}/identity-sources/{name}:retire`: `disabled` for good.
+  rpc RetireIdentitySource(IdentitySourceActionRequest) returns (IdentitySourceResponse);
+  // `GET /authority/v1/tenants/{tenant}/identity-sources:export`: one tenant's sources, in the
+  // format `apply` reads.
+  rpc ExportIdentitySources(ExportIdentitySourcesRequest) returns (IdentitySourcesDocument);
+  // `POST /authority/v1/tenants/{tenant}/identity-sources:apply`, body the document, `prune`,
+  // `dry_run`: the document in one change, all of it or nothing.
+  rpc ApplyIdentitySources(ApplyIdentitySourcesRequest) returns (ApplyIdentitySourcesResponse);
+  // `GET /authority/v1/identity-sources`: the signed document every Host reads, `typ`
+  // `identity-sources+jwt`, signed with the `trust` key set; public.
+  rpc GetPublished(GetPublishedRequest) returns (GetPublishedResponse);
 }
 
-// The rights table (Manage the rights): one entry per identifier or prefix, in canonical form,
-// each with its destinations and the scopes of each, `<roles>@<selector>`. Under `identities.read`
-// for the reads and `identities.write` for the changes, on `plane/authority`, or on
-// `plane/authority/tenant/<tenant>` for the entries tenant `<tenant>` owns.
-service RightsService {
-  // `GET /authority/v1/rights?identifier=…&page_size=…&page_token=…`: every entry, each
-  // destination, with the table's revision; `identifier` keeps the entries that match it, longest
-  // first.
-  rpc ListRights(ListRightsRequest) returns (ListRightsResponse);
-  // `GET /authority/v1/rights/entry?identifier=…`: the entry whose key is exactly `identifier`,
-  // with its owner's revision.
-  rpc GetRights(GetRightsRequest) returns (GetRightsResponse);
-  // `PUT /authority/v1/rights/entry`, body `identifier`, `resource`, `scopes`,
-  // `expected_revision`, and for a moved Data Plane `barrier`, `expire_after` and `max_session`:
-  // replaces the scopes of one destination whole, keeps the entry's other destinations, and
-  // creates the entry when there is none.
-  rpc SetGrant(SetGrantRequest) returns (SetGrantResponse);
-  // `DELETE /authority/v1/rights/entry?identifier=…[&resource=…][&expected_revision=…][&allow_widen=true]`:
-  // removes one destination, or the entry with its last one; answers what applies after it.
-  rpc DeleteGrant(DeleteGrantRequest) returns (DeleteGrantResponse);
-  // `GET /authority/v1/rights/explain?identifier=…&resource=…`: which entry and destination
-  // apply, and what a token would carry; changes nothing.
-  rpc ExplainRight(ExplainRightRequest) returns (ExplainRightResponse);
-  // `GET /authority/v1/rights/export`: the whole table, in the format `apply` reads.
-  rpc ExportRights(ExportRightsRequest) returns (RightsDocument);
-  // `POST /authority/v1/rights/apply`, body the document, `prune`, `dry_run`, `allow_widen`: the
-  // document in one change, all of it or nothing.
-  rpc ApplyRights(ApplyRightsRequest) returns (ApplyRightsResponse);
+// The identities of each tenant (Manage identities and permissions), each named by its tenant
+// and its `name`, with the permissions attached to it. Under `identities.read` for the reads and
+// `identities.write` for the changes, on `plane/authority` for `administration`'s, on
+// `plane/authority/tenant/<tenant>` for that tenant's; an identity's tokens under `tokens.read`.
+service IdentityService {
+  // `GET /authority/v1/tenants/{tenant}/identities[?identifier=…][&source=…]`.
+  rpc ListIdentities(ListIdentitiesRequest) returns (ListIdentitiesResponse);
+  // `GET /authority/v1/tenants/{tenant}/identities/{name}`.
+  rpc GetIdentity(GetIdentityRequest) returns (GetIdentityResponse);
+  // `POST /authority/v1/tenants/{tenant}/identities`, body `name`, `description`, `sources`, and
+  // `subject` or `identifier` by the kind of its source: the answer is the identity, never a
+  // credential.
+  rpc CreateIdentity(CreateIdentityRequest) returns (IdentityResponse);
+  // `PATCH /authority/v1/tenants/{tenant}/identities/{name}`, body `description`, `sources`,
+  // `expected_revision`.
+  rpc UpdateIdentity(UpdateIdentityRequest) returns (IdentityResponse);
+  // `POST /authority/v1/tenants/{tenant}/identities/{name}:suspend`, body `expected_revision`.
+  rpc SuspendIdentity(IdentityStateRequest) returns (IdentityResponse);
+  // `POST /authority/v1/tenants/{tenant}/identities/{name}:resume`, body `expected_revision`.
+  rpc ResumeIdentity(IdentityStateRequest) returns (IdentityResponse);
+  // `DELETE /authority/v1/tenants/{tenant}/identities/{name}`, `?expected_revision=…` and
+  // `&allow_widen=true` optional.
+  rpc DeleteIdentity(DeleteIdentityRequest) returns (IdentitiesChangeResponse);
+  // `GET /authority/v1/tenants/{tenant}/identities/{name}:explain?resource=…`: which destination
+  // applies, and what a token would carry; changes nothing.
+  rpc ExplainIdentity(ExplainIdentityRequest) returns (ExplainIdentityResponse);
+  // `GET /authority/v1/tenants/{tenant}/identities/{name}/permissions`: the identity's
+  // assignments, by destination, whole, as `GetIdentity` answers them.
+  rpc ListAssignments(ListAssignmentsRequest) returns (ListAssignmentsResponse);
+  // `POST /authority/v1/tenants/{tenant}/identities/{name}/permissions`, body `resource`,
+  // `assignments`, each `<permission>@<selector>`, `expected_revision`, and for a moved Data
+  // Plane `barrier`, `expire_after` and `max_session`: one assignment for each, beside those the
+  // identity holds; one held already is a success.
+  rpc AttachPermission(AttachPermissionRequest) returns (AttachPermissionResponse);
+  // `DELETE /authority/v1/tenants/{tenant}/identities/{name}/permissions/{id}`, or
+  // `DELETE …/permissions?resource=…`, every assignment toward that destination in one change.
+  rpc DetachPermission(DetachPermissionRequest) returns (IdentitiesChangeResponse);
+  // `GET /authority/v1/tenants/{tenant}/identities/{name}/tokens`: the identity's tokens, under
+  // `tokens.read`.
+  rpc ListIdentityTokens(ListIdentityTokensRequest) returns (ListTokensResponse);
+  // `GET /authority/v1/tenants/{tenant}/identities:export`: one tenant's identities, in the
+  // format `apply` reads.
+  rpc ExportIdentities(ExportIdentitiesRequest) returns (IdentitiesDocument);
+  // `POST /authority/v1/tenants/{tenant}/identities:apply`, body the document, `prune`,
+  // `dry_run`, `allow_widen`: the document in one change, all of it or nothing.
+  rpc ApplyIdentities(ApplyIdentitiesRequest) returns (IdentitiesChangeResponse);
+}
+
+// The permission catalogue (Permissions), under `permissions.read` on `plane/authority` or the
+// caller's own tenant: listed and read, never written.
+service PermissionService {
+  // `GET /authority/v1/permissions`.
+  rpc ListPermissions(ListPermissionsRequest) returns (ListPermissionsResponse);
+  // `GET /authority/v1/permissions/{name}`.
+  rpc GetPermission(GetPermissionRequest) returns (GetPermissionResponse);
+  // `GET /authority/v1/permissions/{name}/holders[?tenant=…]`: the identities whose assignments
+  // name it, each toward one destination.
+  rpc ListHolders(ListHoldersRequest) returns (ListHoldersResponse);
 }
 
 // The plans of the changes `operations.dual_control` holds: read by their planner and by whoever
@@ -124,46 +172,10 @@ service PlanService {
   rpc ApprovePlan(ApprovePlanRequest) returns (PlanApproved);
 }
 
-// The built-in roles (Roles), under `permissions.read` on `plane/authority`: listed and read, never
-// written.
-service RolesService {
-  // `GET /authority/v1/roles?page_size=…&page_token=…`.
-  rpc ListRoles(ListRolesRequest) returns (ListRolesResponse);
-  // `GET /authority/v1/roles/{role}`.
-  rpc GetRole(GetRoleRequest) returns (GetRoleResponse);
-}
-
-// The authorities that attest identifiers at `/token` (Trust the CA at the Authority Plane), each
-// named by its owner, the platform or one tenant, and its `id`. Under `identity-sources.read` for the
-// reads and `identity-sources.write` for the changes, on `plane/authority` for the platform's, on
-// `plane/authority/tenant/<tenant>` with `tenant` for that tenant's.
-service AttestationService {
-  // `GET /authority/v1/attestations[?tenant=…]&page_size=…&page_token=…`.
-  rpc ListAuthorities(ListAuthoritiesRequest) returns (ListAuthoritiesResponse);
-  // `GET /authority/v1/attestations/{id}[?tenant=…]`.
-  rpc GetAuthority(GetAuthorityRequest) returns (GetAuthorityResponse);
-  // `PUT /authority/v1/attestations/{id}`, body the authority with its certificates, `tenant`,
-  // `expected_revision`, `allow_widen`.
-  rpc SetAuthority(SetAuthorityRequest) returns (AuthorityResponse);
-  // `POST /authority/v1/attestations/{id}:disable`, body `tenant`, `expected_revision`.
-  rpc DisableAuthority(AuthorityStateRequest) returns (AuthorityResponse);
-  // `POST /authority/v1/attestations/{id}:enable`, body `tenant`, `expected_revision`.
-  rpc EnableAuthority(AuthorityStateRequest) returns (AuthorityResponse);
-  // `POST /authority/v1/attestations/{id}:retire`, body `tenant`, `release`, `allow_widen`,
-  // `expected_revision`.
-  rpc RetireAuthority(RetireAuthorityRequest) returns (AuthorityResponse);
-  // `GET /authority/v1/attestations:export[?tenant=…]`: one owner's authorities, in the format
-  // `apply` reads.
-  rpc ExportAuthorities(ExportAuthoritiesRequest) returns (AuthoritiesDocument);
-  // `POST /authority/v1/attestations:apply`, body the document, `tenant`, `prune`, `dry_run`,
-  // `allow_widen`.
-  rpc ApplyAuthorities(ApplyAuthoritiesRequest) returns (ApplyAuthoritiesResponse);
-}
-
 // The Authority Plane's own revocations (`req1-iam-community.md` Revocation): the Hosts revoked and
 // the keys denied, which get no token, whatever certificate or proof carries them. A key is denied
-// by its authority's CRL, in the change that brings it, or reported by a coordinator that held a
-// revoked Host's registrations. Under `tokens.read`, `tokens.revoke` and `keys.report` on
+// by its Identity Source's CRL, in the change that brings it, or reported by a coordinator that
+// held a revoked Host's registrations. Under `tokens.read`, `tokens.revoke` and `keys.report` on
 // `plane/authority`; every revocation a security mutation with the space's `security_seq`.
 service RevocationService {
   // `GET /authority/v1/revocations?page_size=…&page_token=…`: every revocation under `tokens.read`;
@@ -244,15 +256,15 @@ message IssueTokenRequest {
   // Permguard keeps no secret of any identity: no client secret is read.
   reserved 3;
   reserved "client_secret";
-  // The operations asked, space separated, narrowing what the rights give; all of them when
-  // empty.
+  // The operations asked, space separated, narrowing what the identity's permissions give; all
+  // of them when empty.
   string scope = 4;
   // Seconds, within the profile's maximum; ten minutes for a workload, an hour otherwise, when
   // absent.
   optional uint64 requested_lifetime = 5;
   // The destination's identifier (RFC 8707): its `aud`; the Authority Plane when empty.
   string resource = 6;
-  // Elements of the scope type, as JSON (RFC 9396), narrowing what the rights give.
+  // Elements of the scope type, as JSON (RFC 9396), narrowing what the identity's permissions give.
   string authorization_details = 7;
   // `urn:ietf:params:oauth:client-assertion-type:jwt-bearer` with `client_assertion`; empty
   // otherwise (RFC 7523, section 2.2).
@@ -280,13 +292,6 @@ message GetKeysResponse {
   string jwks_json = 1;
 }
 
-message GetAuthoritiesRequest {}
-
-message GetAuthoritiesResponse {
-  // The compact `authorities+jwt`: byte-identical to the HTTP answer.
-  string document = 1;
-}
-
 message ListStatusListsRequest {}
 
 message ListStatusListsResponse {
@@ -304,12 +309,11 @@ message GetStatusListResponse {
 }
 
 message ListTokensRequest {
-  // With `tenant`, one of its service accounts' names: that account's tokens; every token when
-  // both are empty.
-  string account = 1;
+  // A tenant's identity's tokens are `IdentityService.ListIdentityTokens`.
+  reserved 1, 3;
+  reserved "account", "tenant";
   // `valid`, `invalid` or `suspended`; every status when empty.
   string status = 2;
-  string tenant = 3;
   // 100 when 0, at most 1 000.
   uint32 page_size = 4;
   string page_token = 5;
@@ -320,15 +324,15 @@ message TokenSummary {
   string jti = 1;
   // Its `sub`: the identifier it was issued to.
   string subject = 2;
-  // The tenant its `sub` names; empty for a workload of no tenant.
+  // The tenant its `sub` names; empty for an identifier of no tenant.
   string tenant = 3;
   reserved 4;
   reserved "access_key";
   // Its `aud`.
   string audience = 5;
   repeated AuthorizationDetail authorization_details = 6;
-  // The authority that attested its credential, `<owner>/<id>`.
-  string authority = 7;
+  // The Identity Source that proved its credential, `<tenant>/<name>`.
+  string identity_source = 7;
   // RFC 3339.
   string issued_at = 8;
   string expires_at = 9;
@@ -355,86 +359,8 @@ message RevokeTokenResponse {
   ManagementAnswer answer = 2;
 }
 
-message ServiceAccount {
-  // Its tenant: a name is unique within it.
-  string tenant = 1;
-  string name = 2;
-  // `<authority-plane>/tenants/<tenant>/service-account/<name>`: the `sub` of its tokens.
-  string identifier = 3;
-  string description = 4;
-  // `active` or `suspended`.
-  string status = 5;
-  reserved 6, 7;
-  reserved "keys", "administrator";
-  // RFC 3339.
-  string created_at = 8;
-  string updated_at = 9;
-  uint64 revision = 10;
-}
-
-message ListServiceAccountsRequest {
-  // A tenant: its accounts; every tenant's the caller reads when empty.
-  string tenant = 1;
-  // 100 when 0, at most 1 000.
-  uint32 page_size = 2;
-  string page_token = 3;
-}
-
-message ListServiceAccountsResponse {
-  repeated ServiceAccount accounts = 1;
-  // Empty on the last page.
-  string next_page_token = 2;
-}
-
-message GetServiceAccountRequest {
-  string tenant = 1;
-  string name = 2;
-}
-
-message ServiceAccountResponse {
-  ServiceAccount account = 1;
-  // For a change: how far it went; none for a read.
-  ManagementAnswer answer = 2;
-}
-
-message CreateServiceAccountRequest {
-  string idempotency_key = 1;
-  string tenant = 2;
-  string name = 3;
-  string description = 4;
-}
-
-message UpdateServiceAccountRequest {
-  string idempotency_key = 1;
-  string tenant = 2;
-  string name = 3;
-  string description = 4;
-  optional uint64 expected_revision = 5;
-}
-
-message DeleteServiceAccountRequest {
-  string idempotency_key = 1;
-  string tenant = 2;
-  string name = 3;
-  optional uint64 expected_revision = 4;
-}
-
-message DeleteServiceAccountResponse {
-  string name = 1;
-  reserved 2;
-  // How far it went, with the live tokens marked `INVALID` with it.
-  ManagementAnswer answer = 3;
-}
-
-message ServiceAccountStatusRequest {
-  string idempotency_key = 1;
-  string tenant = 2;
-  string name = 3;
-  optional uint64 expected_revision = 4;
-}
-
 // A change `operations.dual_control` holds until a principal other than the one that asked it
-// approves it (Trust the CA at the Authority Plane, Who; Moving a Data Plane, step 4): asked
+// approves it (Register the CA as an Identity Source, Who; Moving a Data Plane, step 4): asked
 // without its plan, the change is planned and refused `plan_approvals_missing`, naming the plan;
 // approved, the planner sends the change again with it, and it runs once.
 message Plan {
@@ -444,7 +370,8 @@ message Plan {
   // What an approver holds, the change's operation, on `resource`.
   string approved_with = 3;
   string resource = 4;
-  // The key of what it changes: an authority's `<owner>/<id>`, a Data Plane's identifier.
+  // The key of what it changes: an Identity Source's `<tenant>/<name>`, a Data Plane's
+  // identifier.
   string target = 5;
   // The change asked, but its plan: JSON.
   string request = 6;
@@ -497,8 +424,8 @@ message ManagementAnswer {
   uint64 tokens_revoked = 4;
   // What is proved of the change's reach, never inferred from time passed: `complete` once every
   // enforcement point it reaches has acknowledged it, or at commit for what takes effect where it
-  // is committed; `pending` until then; `bounded` for what no Plane acknowledges, rights,
-  // authorities and service accounts, with `bounded_at`.
+  // is committed; `pending` until then; `bounded` for what no Plane acknowledges, identities,
+  // their permissions and Identity Sources, with `bounded_at`.
   string propagation = 5;
   // RFC 3339, with `bounded` only: from then no Plane serves under the state before the change,
   // the commit plus `revocation.max_staleness`, and for `decision.evaluate` in `production` the end
@@ -518,348 +445,531 @@ message AuthorizationDetail {
   // The operations it allows on the selector.
   repeated string actions = 3;
 }
-
-// One destination of an entry.
-message RightsGrant {
-  // A Plane's or a Host's identifier, or a prefix of them ending with `/`, in canonical form.
-  string resource = 1;
-  // `<roles>@<selector>`: built-in roles, comma separated, or an operation standing for itself;
-  // a Control or Data Plane selector below the tenant names `profile/native`.
-  repeated string scopes = 2;
+// An Identity Source as the service carries it: its `name` and `kind`, its `state`, and the
+// members of its kind's settings, as discovery's schema of that kind describes them,
+// certificates whole. The Authority Plane keeps the certificates, never a path.
+message IdentitySource {
+  // `[a-z0-9-]`, 1 to 63 characters, unique within its tenant.
+  string name = 1;
+  // `x509`, `spiffe`, `oidc`, or a kind discovery declares; never changed.
+  string kind = 2;
+  // `active`, `disabled` or `retired`: answered, and read by `apply`; empty in a create or an
+  // update.
+  string state = 3;
+  // The members of its kind's settings, a JSON object: `anchor`, `crl` and `map` of an `x509`
+  // source, `trust_domain`, `bundle` or `anchor` and `map` of a `spiffe` source, `issuer`,
+  // `audience`, `jwks`, `algorithms`, `claim`, `max_lifetime` and `map` of an `oidc` source.
+  string settings_json = 4;
 }
 
-// One entry of the table. Its owner, the platform or one tenant, follows from its key, never
-// given.
-message RightsEntry {
-  // An identifier, `permguard://{org}/{partition}/{region}/{kind}[/…]`, or a prefix of whole
-  // segments ending with `/`, in canonical form; `*` is refused.
-  string identifier = 1;
-  repeated RightsGrant grants = 2;
+// A source listed, with its tenant.
+message TenantIdentitySource {
+  string tenant = 1;
+  string name = 2;
+  string kind = 3;
+  string state = 4;
+  string settings_json = 5;
 }
 
-message ListRightsRequest {
-  // An identifier or a prefix: the entries that match it, longest first; every entry when empty.
-  string identifier = 1;
+message ListIdentitySourcesRequest {
+  // A tenant: its sources; `-`, every tenant's the caller manages.
+  string tenant = 1;
+  // 100 when 0, at most 1 000.
   uint32 page_size = 2;
   string page_token = 3;
 }
 
-message ListRightsResponse {
-  repeated RightsEntry entries = 1;
-  // The table's revision.
+message ListIdentitySourcesResponse {
+  repeated TenantIdentitySource identity_sources = 1;
+  // The revision of the tenant listed, or the sources' for every tenant.
   uint64 revision = 2;
+  // Empty on the last page.
   string next_page_token = 3;
 }
 
-message GetRightsRequest {
-  string identifier = 1;
+message GetIdentitySourceRequest {
+  string tenant = 1;
+  string name = 2;
 }
 
-message GetRightsResponse {
-  RightsEntry entry = 1;
-  // The revision of the entry's owner.
+message GetIdentitySourceResponse {
+  IdentitySource identity_source = 1;
+  // The revision of its tenant.
   uint64 revision = 2;
+  // An `oidc` source's JWKS in force; none for any other kind.
+  Jwks jwks = 3;
 }
 
-message SetGrantRequest {
-  string identifier = 1;
-  string resource = 2;
-  repeated string scopes = 3;
-  // The revision of the entry's owner the caller read; the change is refused when another came
-  // first (`revision_conflict`).
+// An `oidc` source's JWKS as `get` shows it: where it is read, each key in force, when it was
+// read and until when it serves. Nothing of a JWT is ever shown.
+message Jwks {
+  // The JWKS URL: the source's, or the one its issuer's discovery document gave.
+  optional string url = 1;
+  // Whether the URL came from the issuer's discovery document.
+  bool from_discovery = 2;
+  repeated JwksKey keys = 3;
+  // When the JWKS in force was read, seconds.
+  optional uint64 fetched_at = 4;
+  // Until when it serves without a fresh one, `jwks.max_age` after it was read, seconds.
+  optional uint64 serves_until = 5;
+  // Whether it serves now; else no token is issued under the source.
+  bool fresh = 6;
+}
+
+// One key of a JWKS in force.
+message JwksKey {
+  string kid = 1;
+  string kty = 2;
+  optional string crv = 3;
+  // Its RFC 7638 thumbprint.
+  string thumbprint = 4;
+}
+
+message CreateIdentitySourceRequest {
+  string tenant = 1;
+  IdentitySource identity_source = 2;
+  // The revision of the tenant the caller read; the change is refused when another came first
+  // (`revision_conflict`).
+  optional uint64 expected_revision = 3;
+  // Under `operations.dual_control`: the plan another principal approved for this change.
+  string plan = 4;
+  string idempotency_key = 5;
+}
+
+message UpdateIdentitySourceRequest {
+  string tenant = 1;
+  string name = 2;
+  IdentitySource identity_source = 3;
   optional uint64 expected_revision = 4;
+  // Under `operations.dual_control`: the plan another principal approved for this change.
+  string plan = 5;
+  string idempotency_key = 6;
+}
+
+// `:disable`, `:enable`, `:retire` and `DELETE`: a change that carries nothing but its request.
+message IdentitySourceActionRequest {
+  string tenant = 1;
+  string name = 2;
+  optional uint64 expected_revision = 3;
+  // Under `operations.dual_control`: the plan another principal approved for this change.
+  string plan = 4;
+  string idempotency_key = 5;
+}
+
+message IdentitySourceResponse {
+  ManagementAnswer answer = 1;
+  IdentitySource identity_source = 2;
+}
+
+// The source emptied, its name kept by its tenant.
+message DeleteIdentitySourceResponse {
+  ManagementAnswer answer = 1;
+  string name = 2;
+}
+
+message ExportIdentitySourcesRequest {
+  string tenant = 1;
+}
+
+// One tenant's sources as `export` writes them and `apply` reads them: version 1.
+message IdentitySourcesDocument {
+  uint64 version = 1;
+  string tenant = 2;
+  // The tenant's revision at export; `apply` refuses it once that revision moved. Absent, the
+  // document applies on the revision it reads.
+  optional uint64 revision = 3;
+  repeated IdentitySource identity_sources = 4;
+}
+
+message ApplyIdentitySourcesRequest {
+  string tenant = 1;
+  IdentitySourcesDocument document = 2;
+  // Whether a source of the tenant the document lacks is retired, never deleted.
+  bool prune = 3;
+  // Whether the difference is answered and nothing applied.
+  bool dry_run = 4;
+  // Under `operations.dual_control`: the plan another principal approved for this change.
+  string plan = 5;
+  string idempotency_key = 6;
+}
+
+message ApplyIdentitySourcesResponse {
+  ManagementAnswer answer = 1;
+  repeated IdentitySourceChange changes = 2;
+}
+
+// One source an apply adds, changes or retires.
+message IdentitySourceChange {
+  string name = 1;
+  // `added`, `changed` or `retired`.
+  string action = 2;
+}
+
+message GetPublishedRequest {}
+
+message GetPublishedResponse {
+  // The compact `identity-sources+jwt`: byte-identical to the HTTP answer.
+  string document = 1;
+}
+
+// One assignment: its id, a UUID given when it is attached and kept until it is detached, and
+// `<permission>@<selector>`.
+message Assignment {
+  string id = 1;
+  string assignment = 2;
+}
+
+// The assignments of an identity toward one destination.
+message Destination {
+  // A Plane's or a Host's identifier, or a prefix of them ending with `/`, in canonical form.
+  string resource = 1;
+  repeated Assignment assignments = 2;
+}
+
+message Identity {
+  string tenant = 1;
+  // Unique within its tenant.
+  string name = 2;
+  // Its Permguard ID, or its prefix ending with `/`.
+  string identifier = 3;
+  // An exact identity's subject, which its source's rules map to its Permguard ID.
+  optional string subject = 4;
+  // The sources it admits: a bare name for its tenant's, `administration/<name>` for the
+  // platform's in another tenant's identity.
+  repeated string sources = 5;
+  // `active` or `suspended`.
+  string state = 6;
+  string description = 7;
+  repeated Destination permissions = 8;
+  // RFC 3339.
+  string created_at = 9;
+  string updated_at = 10;
+  // Its tenant's revision.
+  uint64 revision = 11;
+}
+
+// One identity, as `list` shows it.
+message IdentitySummary {
+  string name = 1;
+  string identifier = 2;
+  repeated string sources = 3;
+  string state = 4;
+  // How many assignments it holds.
+  uint64 assignments = 5;
+  // With `identifier`: whether it is the longest match, the one that applies.
+  bool longest_match = 6;
+}
+
+// The identities of one tenant, with its revision.
+message TenantIdentities {
+  string tenant = 1;
+  uint64 revision = 2;
+  repeated IdentitySummary identities = 3;
+}
+
+message ListIdentitiesRequest {
+  // A tenant: its identities; `-`, every tenant's the caller manages.
+  string tenant = 1;
+  // An identifier: the identities that cover it, the longest match marked.
+  string identifier = 2;
+  // A source: the identities that admit it.
+  string source = 3;
+  // 100 when 0, at most 1 000.
+  uint32 page_size = 4;
+  string page_token = 5;
+}
+
+message ListIdentitiesResponse {
+  repeated TenantIdentities tenants = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+}
+
+message GetIdentityRequest {
+  string tenant = 1;
+  string name = 2;
+}
+
+message GetIdentityResponse {
+  Identity identity = 1;
+}
+
+message CreateIdentityRequest {
+  string tenant = 1;
+  string name = 2;
+  string description = 3;
+  // The sources it admits: exactly one for an exact identity.
+  repeated string sources = 4;
+  // An exact identity's subject, which its source's rules map to its Permguard ID.
+  optional string subject = 5;
+  // A prefix identity's prefix, ending with `/`.
+  optional string identifier = 6;
+  string idempotency_key = 7;
+}
+
+message UpdateIdentityRequest {
+  string tenant = 1;
+  string name = 2;
+  // Its new description; unchanged when absent.
+  optional string description = 3;
+  // The sources a prefix identity admits, whole; unchanged when empty.
+  repeated string sources = 4;
+  optional uint64 expected_revision = 5;
+  string idempotency_key = 6;
+}
+
+// `:suspend` and `:resume`.
+message IdentityStateRequest {
+  string tenant = 1;
+  string name = 2;
+  optional uint64 expected_revision = 3;
+  string idempotency_key = 4;
+}
+
+message DeleteIdentityRequest {
+  string tenant = 1;
+  string name = 2;
+  optional uint64 expected_revision = 3;
+  // Whether a removal that lets a shorter identity apply in its place is applied
+  // (`assignment_widening`).
+  bool allow_widen = 4;
+  string idempotency_key = 5;
+}
+
+// What a change of one identity answers: how far it went, and the identity as it left it, never
+// a credential.
+message IdentityResponse {
+  ManagementAnswer answer = 1;
+  Identity identity = 2;
+}
+
+// One destination of one identity a change adds, removes or changes.
+message DestinationChange {
+  // `added`, `removed` or `changed`.
+  string action = 1;
+  // The identity's name.
+  string identity = 2;
+  string identifier = 3;
+  string resource = 4;
+  // Its assignments before and after, `<permission>@<selector>` each.
+  repeated string before = 5;
+  repeated string after = 6;
+  // The identity that applies in its place, when a shorter one does; empty when none.
+  string replaced_by = 7;
+}
+
+// What a removal, a detachment or an apply answers: how far it went, and, for each identity
+// changed, its assignments before and after.
+message IdentitiesChangeResponse {
+  ManagementAnswer answer = 1;
+  repeated DestinationChange changes = 2;
+}
+
+message ExplainIdentityRequest {
+  string tenant = 1;
+  string name = 2;
+  // The destination's identifier.
+  string resource = 3;
+}
+
+// An operation standing for itself, and the permissions of the catalogue that give exactly it.
+message Equivalent {
+  string operation = 1;
+  repeated string permissions = 2;
+}
+
+message ExplainIdentityResponse {
+  // The identity's name and identifier.
+  string identity = 1;
+  string identifier = 2;
+  // The destination that covers the resource, the longest; empty when none does.
+  string destination = 3;
+  // Its assignments there, `<permission>@<selector>` each.
+  repeated string permissions = 4;
+  // The elements a token for the resource would carry, one per selector.
+  repeated AuthorizationDetail authorization_details = 5;
+  repeated Equivalent equivalents = 6;
+}
+
+message ListAssignmentsRequest {
+  string tenant = 1;
+  string name = 2;
+}
+
+message ListAssignmentsResponse {
+  // The identity's name and identifier.
+  string identity = 1;
+  string identifier = 2;
+  repeated Destination permissions = 3;
+  // Its tenant's revision.
+  uint64 revision = 4;
+}
+
+message AttachPermissionRequest {
+  string tenant = 1;
+  string name = 2;
+  // The destination.
+  string resource = 3;
+  // `<permission>@<selector>` each; a Control or Data Plane selector below the tenant names
+  // `profile/native`.
+  repeated string assignments = 4;
+  // The revision of the tenant the caller read; the change is refused when another came first
+  // (`revision_conflict`).
+  optional uint64 expected_revision = 5;
   // For a Data Plane whose move is recorded, toward its new Control Plane: `stopped`, every
   // replica stopped as the caller states, or `expired`; refused without one that holds
   // (`barrier_unmet`).
-  optional string barrier = 5;
+  optional string barrier = 6;
   // With `expired`: the Data Plane's `dataPlane.mirrors.expire_after`, in seconds, as the caller
   // states it.
-  optional uint64 expire_after = 6;
+  optional uint64 expire_after = 7;
   // With `expired`: the longest session lease of its memberships at the old Control Plane, in
   // seconds, as the caller states it; one hour when absent.
-  optional uint64 max_session = 7;
-  string idempotency_key = 8;
-  reserved 9;
+  optional uint64 max_session = 8;
   // With `stopped` under `operations.dual_control`: the plan another principal approved for this
   // change.
-  string plan = 10;
+  string plan = 9;
+  string idempotency_key = 10;
 }
 
-message SetGrantResponse {
+// What attaching answers: the identity, the destination, the assignments it holds there and
+// their operations.
+message AttachPermissionResponse {
   ManagementAnswer answer = 1;
-  RightsEntry entry = 2;
+  string identity = 2;
+  string identifier = 3;
+  string resource = 4;
+  repeated Assignment assignments = 5;
+  repeated string operations = 6;
 }
 
-message DeleteGrantRequest {
-  string identifier = 1;
-  // The destination removed; the entry when absent, or when it removes the last one.
-  optional string resource = 2;
-  optional uint64 expected_revision = 3;
-  // Whether a removal that widens what another entry or destination gives is applied.
-  bool allow_widen = 4;
-  string idempotency_key = 5;
+// One assignment by its id, or every assignment toward one destination.
+message DetachPermissionRequest {
+  string tenant = 1;
+  string name = 2;
+  // The assignment's id.
+  optional string id = 3;
+  // The destination whose every assignment is detached.
+  optional string resource = 4;
+  optional uint64 expected_revision = 5;
+  // Whether a detachment that lets a shorter identity apply in its place is applied
+  // (`assignment_widening`).
+  bool allow_widen = 6;
+  string idempotency_key = 7;
 }
 
-message DeleteGrantResponse {
-  ManagementAnswer answer = 1;
-  // For each key the removal changes, what applied before and what applies after.
-  repeated RightsChange changes = 2;
+message ListIdentityTokensRequest {
+  string tenant = 1;
+  string name = 2;
+  // `valid`, `invalid` or `suspended`; every status when empty.
+  string status = 3;
+  // 100 when 0, at most 1 000.
+  uint32 page_size = 4;
+  string page_token = 5;
 }
 
-// One key a change adds, removes or changes, with its scopes before and after.
-message RightsChange {
-  // `added`, `removed` or `changed`.
-  string action = 1;
-  string identifier = 2;
-  string resource = 3;
-  repeated string before = 4;
-  repeated string after = 5;
-  // The entry that applies in place of a removed one, when a shorter one does; empty when none.
-  string replaced_by = 6;
+message ExportIdentitiesRequest {
+  string tenant = 1;
 }
 
-message ExplainRightRequest {
-  string identifier = 1;
-  string resource = 2;
+// One destination of an identity in a file.
+message DestinationDocument {
+  string resource = 1;
+  // `<permission>@<selector>` each.
+  repeated string assignments = 2;
 }
 
-message ExplainRightResponse {
-  // The key of the entry that applies: the longest match.
-  string entry = 1;
-  // Its destination that covers `resource`: the longest destination; empty when none does, with
-  // no scope and nothing a token would carry.
-  string destination = 2;
-  repeated string scopes = 3;
-  // The elements a token for `resource` would carry, one per selector.
-  repeated AuthorizationDetail authorization_details = 4;
-  // For each operation standing alone in a scope, the built-in roles that would give the same.
-  repeated OperationRoles alternatives = 5;
-}
-
-message OperationRoles {
-  string operation = 1;
-  repeated string roles = 2;
-}
-
-message ExportRightsRequest {}
-
-// The table as `export` writes it and `apply` reads it: version 1.
-message RightsDocument {
-  uint64 version = 1;
-  // The revision of the owner it was exported for; `apply` refuses it once that revision moved.
-  uint64 revision = 2;
-  repeated RightsEntry rights = 3;
-}
-
-message ApplyRightsRequest {
-  RightsDocument document = 1;
-  // Whether an entry the document lacks is removed.
-  bool prune = 2;
-  // Whether the difference is answered and nothing applied.
-  bool dry_run = 3;
-  bool allow_widen = 4;
-  string idempotency_key = 5;
-}
-
-message ApplyRightsResponse {
-  ManagementAnswer answer = 1;
-  repeated RightsChange changes = 2;
-}
-
-// A built-in role: a named set of operations.
-message Role {
-  // A role's name never holds a `.`; an operation's always does.
+// One identity in a file, as `export` writes it and `apply` reads it: no credential.
+message IdentityDocument {
   string name = 1;
-  repeated string operations = 2;
-  // `zone`, `member` or `platform`.
-  string class = 3;
+  string identifier = 2;
+  optional string subject = 3;
+  repeated string sources = 4;
+  // `active` or `suspended`; `active` when absent.
+  optional string state = 5;
+  optional string description = 6;
+  repeated DestinationDocument permissions = 7;
 }
 
-message ListRolesRequest {
+// The identities of one tenant as `export` writes them and `apply` reads them: version 1.
+message IdentitiesDocument {
+  uint64 version = 1;
+  string tenant = 2;
+  // The tenant's revision at export; `apply` refuses it once that revision moved. Absent, as in
+  // the bootstrap bundle, the document applies on the revision it reads.
+  optional uint64 revision = 3;
+  repeated IdentityDocument identities = 4;
+}
+
+message ApplyIdentitiesRequest {
+  string tenant = 1;
+  IdentitiesDocument document = 2;
+  // Whether an identity of the tenant the document lacks is removed.
+  bool prune = 3;
+  // Whether the difference is answered and nothing applied.
+  bool dry_run = 4;
+  bool allow_widen = 5;
+  string idempotency_key = 6;
+}
+
+// One permission of the catalogue: a named set of operations.
+message Permission {
+  // A permission's name never holds a `.`; an operation's always does.
+  string name = 1;
+  // `zone`, `member` or `platform`.
+  string class = 2;
+  repeated string operations = 3;
+  // What it is for.
+  string description = 4;
+}
+
+message ListPermissionsRequest {
+  // 100 when 0, at most 1 000.
   uint32 page_size = 1;
   string page_token = 2;
 }
 
-message ListRolesResponse {
-  repeated Role roles = 1;
-  string next_page_token = 2;
-}
-
-message GetRoleRequest {
-  string role = 1;
-}
-
-message GetRoleResponse {
-  Role role = 1;
-}
-
-// The certificates of an authority, as PEM: one or more CA certificates, a CA rotating by adding
-// its new one first. The Authority Plane keeps the certificates, never a path.
-message AuthorityAnchor {
-  string pem = 1;
-}
-
-// An authority's CRL: read through the trust fetcher from `url`, or given as `pem`.
-message AuthorityCrl {
-  optional string url = 1;
-  optional string pem = 2;
-}
-
-// A SPIFFE trust domain's bundle endpoint.
-message AuthorityBundle {
-  string url = 1;
-  // `https_web` or `https_spiffe`.
-  string profile = 2;
-  // With `https_spiffe`: the endpoint's SPIFFE ID.
-  optional string endpoint_spiffe_id = 3;
-  // With `https_spiffe`: the first bundle, in the SPIFFE trust bundle format, handed over once.
-  optional string initial = 4;
-  // Seconds past which, without a fresh bundle, no new token is issued under the authority;
-  // 24 hours when absent.
-  optional uint64 max_age = 5;
-}
-
-// One rule that maps a SPIFFE ID to a Permguard identifier, inside the authority's prefixes.
-message SpiffeMapping {
-  string spiffe = 1;
-  string permguard = 2;
-}
-
-message Authority {
-  // `[a-z0-9-]`, 1 to 63 characters, unique within its owner.
-  string id = 1;
-  // `platform` or a tenant; fixed when it is created, from the right the caller uses.
-  string owner = 2;
-  // `active`, `disabled` or `retired`.
-  string state = 3;
-  // `x509` or `spiffe`.
-  string format = 4;
-  AuthorityAnchor anchor = 5;
-  AuthorityCrl crl = 6;
-  // With `spiffe`.
-  optional string trust_domain = 7;
-  AuthorityBundle bundle = 8;
-  // Identifiers, or prefixes of whole segments ending with `/`, in canonical form; a tenant's
-  // authority only under `…/authority-plane/tenants/<tenant>/` and `…/application/tenants/<tenant>/`.
-  repeated string prefixes = 9;
-  // `map` in the file: with `spiffe`, the rules that map its SPIFFE IDs.
-  repeated SpiffeMapping mappings = 10;
-}
-
-message ListAuthoritiesRequest {
-  // A tenant: its authorities; the platform's when empty, and for a platform caller every
-  // owner's.
-  string tenant = 1;
-  uint32 page_size = 2;
-  string page_token = 3;
-}
-
-message ListAuthoritiesResponse {
-  repeated Authority authorities = 1;
-  // The authorities' revision.
-  uint64 revision = 2;
+message ListPermissionsResponse {
+  // The catalogue's version, `major.minor`.
+  string version = 1;
+  repeated Permission permissions = 2;
+  // Empty on the last page.
   string next_page_token = 3;
 }
 
-message GetAuthorityRequest {
-  string id = 1;
+message GetPermissionRequest {
+  string name = 1;
+}
+
+message GetPermissionResponse {
+  Permission permission = 1;
+}
+
+message ListHoldersRequest {
+  // The permission.
+  string name = 1;
+  // A tenant: its identities alone; every tenant's the caller reads when empty.
   string tenant = 2;
+  // 100 when 0, at most 1 000.
+  uint32 page_size = 3;
+  string page_token = 4;
 }
 
-message GetAuthorityResponse {
-  Authority authority = 1;
-  // The revision of its owner.
-  uint64 revision = 2;
-}
-
-message SetAuthorityRequest {
-  string id = 1;
-  Authority authority = 2;
-  string tenant = 3;
-  optional uint64 expected_revision = 4;
-  // Whether a prefix taken away may pass to a shorter authority (`trust_widening`).
-  bool allow_widen = 5;
-  string idempotency_key = 6;
-  reserved 7;
-  // Under `operations.dual_control`: the plan another principal approved for this change.
-  string plan = 17;
-}
-
-message AuthorityStateRequest {
-  string id = 1;
-  string tenant = 2;
-  optional uint64 expected_revision = 3;
-  string idempotency_key = 4;
-  reserved 5;
-  // Under `operations.dual_control`: the plan another principal approved for this change.
-  string plan = 15;
-}
-
-message RetireAuthorityRequest {
-  string id = 1;
-  string tenant = 2;
-  // Whether its prefixes are released to a shorter authority.
-  bool release = 3;
-  bool allow_widen = 4;
-  optional uint64 expected_revision = 5;
-  string idempotency_key = 6;
-  reserved 7;
-  // Under `operations.dual_control`: the plan another principal approved for this change.
-  string plan = 17;
-}
-
-message AuthorityResponse {
-  ManagementAnswer answer = 1;
-  Authority authority = 2;
-  // Every prefix whose authority the change moves.
-  repeated PrefixChange prefixes = 3;
-}
-
-// A prefix and the authority that attests it, before and after: `<owner>/<id>`, empty for none.
-message PrefixChange {
-  string prefix = 1;
-  string before = 2;
-  string after = 3;
-}
-
-message ExportAuthoritiesRequest {
+// One identity whose assignments name a permission, toward one destination.
+message Holder {
   string tenant = 1;
+  string name = 2;
+  string identifier = 3;
+  string resource = 4;
+  // The assignment that names it, `<permission>@<selector>`.
+  string assignment = 5;
 }
 
-// One owner's authorities as `export` writes them and `apply` reads them: version 1.
-message AuthoritiesDocument {
-  uint64 version = 1;
-  // `platform` or the tenant.
-  string owner = 2;
-  // The owner's revision at export; `apply` refuses it once that revision moved.
-  uint64 revision = 3;
-  repeated Authority authorities = 4;
-}
-
-message ApplyAuthoritiesRequest {
-  AuthoritiesDocument document = 1;
-  string tenant = 2;
-  // Whether an authority of the owner the document lacks is retired, never deleted.
-  bool prune = 3;
-  bool dry_run = 4;
-  bool allow_widen = 5;
-  string idempotency_key = 6;
-  reserved 7;
-  // Under `operations.dual_control`: the plan another principal approved for this change.
-  string plan = 17;
-}
-
-message ApplyAuthoritiesResponse {
-  ManagementAnswer answer = 1;
-  repeated AuthorityChange changes = 2;
-  repeated PrefixChange prefixes = 3;
-}
-
-// One authority an apply adds, changes or retires.
-message AuthorityChange {
-  string id = 1;
-  // `added`, `changed` or `retired`.
-  string action = 2;
+message ListHoldersResponse {
+  string permission = 1;
+  repeated Holder holders = 2;
+  // Empty on the last page.
+  string next_page_token = 3;
 }
 
 message ListRevocationsRequest {
@@ -883,9 +993,9 @@ message Revocation {
   optional string identifier = 2;
   // The key's RFC 7638 thumbprint.
   optional string thumbprint = 3;
-  // The authority, `<owner>/<id>`, whose CRL revoked a certificate of the key; absent for a key
-  // reported.
-  optional string authority = 4;
+  // The Identity Source, `<tenant>/<name>`, whose CRL revoked a certificate of the key; absent
+  // for a key reported.
+  optional string identity_source = 4;
   // That certificate's serial number, hex.
   optional string serial = 5;
   // RFC 3339.

@@ -196,8 +196,8 @@ mod tests {
         let at = |key: Option<&str>, issuer: &str, audience: &str| {
             Idempotency::new(
                 key,
-                "PUT",
-                "/authority/v1/rights/entry",
+                "POST",
+                "/authority/v1/tenants/administration/identities/lucia/permissions",
                 "",
                 &actor(issuer, audience),
             )
@@ -207,14 +207,17 @@ mod tests {
             "https://ap",
             "permguard://acme.com/global/eu-west-1/authority-plane",
         );
-        let scope = one.scope("rights.set").expect("valid").expect("a scope");
+        let scope = one
+            .scope("identities.write")
+            .expect("valid")
+            .expect("a scope");
         assert_eq!(
             scope,
-            "https://ap permguard://acme.com/global/eu-west-1/authority-plane rights.set k"
+            "https://ap permguard://acme.com/global/eu-west-1/authority-plane identities.write k"
         );
         assert_ne!(
             Some(scope.clone()),
-            one.scope("rights.delete").expect("valid")
+            one.scope("identity-sources.write").expect("valid")
         );
         assert_ne!(
             Some(scope.clone()),
@@ -223,7 +226,7 @@ mod tests {
                 "https://other",
                 "permguard://acme.com/global/eu-west-1/authority-plane"
             )
-            .scope("rights.set")
+            .scope("identities.write")
             .expect("valid")
         );
         assert_ne!(
@@ -233,7 +236,7 @@ mod tests {
                 "https://ap",
                 "permguard://acme.com/global/eu-west-1/control-plane/billing"
             )
-            .scope("rights.set")
+            .scope("identities.write")
             .expect("valid")
         );
         assert_eq!(at(None, "a", "b").scope("x").expect("valid"), None);
@@ -246,6 +249,9 @@ mod tests {
                 .expect_err("out of bounds");
             assert_eq!(error.code(), codes::common::INVALID_ARGUMENT);
         }
-        assert_eq!(one.request_line(), "PUT\n/authority/v1/rights/entry\n");
+        assert_eq!(
+            one.request_line(),
+            "POST\n/authority/v1/tenants/administration/identities/lucia/permissions\n"
+        );
     }
 }

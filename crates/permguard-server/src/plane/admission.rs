@@ -286,23 +286,24 @@ mod tests {
         let authority = routes_of("authority");
         assert_eq!(
             authority.len(),
-            35 + 33,
-            "35 routes, 33 with their gRPC twin: creating and deleting an Identity Source are \
-             REST's alone, and an access key has none (D33)"
+            35 + 35,
+            "35 routes, each with its gRPC twin: the two ways to detach share `DetachPermission`"
         );
-        // The Identity Sources' methods are served over gRPC, so each is admitted there too: a
-        // method the table does not name passes the layer untouched.
+        // Every management method is served over gRPC, so each is admitted there too: a method the
+        // table does not name passes the layer untouched.
         for rpc in [
-            "ListAuthorities",
-            "GetAuthority",
-            "SetAuthority",
-            "DisableAuthority",
-            "EnableAuthority",
-            "RetireAuthority",
-            "ExportAuthorities",
-            "ApplyAuthorities",
+            "IdentitySourceService/ListIdentitySources",
+            "IdentitySourceService/CreateIdentitySource",
+            "IdentitySourceService/DeleteIdentitySource",
+            "IdentitySourceService/ApplyIdentitySources",
+            "IdentityService/CreateIdentity",
+            "IdentityService/ExplainIdentity",
+            "IdentityService/AttachPermission",
+            "IdentityService/DetachPermission",
+            "IdentityService/ListIdentityTokens",
+            "PermissionService/ListHolders",
         ] {
-            let path = format!("/permguard.authority.v1.AttestationService/{rpc}");
+            let path = format!("/permguard.authority.v1.{rpc}");
             assert!(
                 authority
                     .iter()
@@ -314,19 +315,30 @@ mod tests {
             .iter()
             .find(|route| {
                 route.method == Some(Method::POST)
-                    && route.path == "/authority/v1/tenants/{tenant}/service-accounts"
+                    && route.path == "/authority/v1/tenants/{tenant}/identities"
             })
             .expect("the create route");
         assert_eq!(create.requires, Requirement::of("identities.write"));
         assert_eq!(create.scopes, vec![Resource::plane("authority")]);
-        assert!(authority.iter().any(|route| route.method.is_none()
-            && route.path == "/permguard.authority.v1.ServiceAccountService/CreateServiceAccount"));
         let disable = authority
             .iter()
-            .find(|route| route.path == "/authority/v1/attestations/{name}:disable")
+            .find(|route| {
+                route.path == "/authority/v1/tenants/{tenant}/identity-sources/{name}:disable"
+            })
             .expect("an action on an Identity Source");
         assert_eq!(disable.requires, Requirement::of("identity-sources.write"));
         assert_eq!(disable.scopes, vec![Resource::plane("authority")]);
+        let tokens = authority
+            .iter()
+            .find(|route| route.path == "/authority/v1/tenants/{tenant}/identities/{name}/tokens")
+            .expect("an identity's tokens");
+        assert_eq!(tokens.requires, Requirement::of("tokens.read"));
+        // The published document is the runtime's: open, admitted by nothing.
+        assert!(
+            !authority
+                .iter()
+                .any(|route| route.path.ends_with("/GetPublished"))
+        );
         let host = routes_of("host");
         let streams = host
             .iter()

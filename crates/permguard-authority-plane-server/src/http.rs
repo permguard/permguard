@@ -22,10 +22,12 @@ use permguard_transport::{ActorOf, Idempotent};
 use zeroize::Zeroizing;
 
 use crate::authority::{
-    ApplySources, Authority, DpopProof, Refusal, ReportKeys, RevokeHost, RevokeToken, SourceAction,
-    TokenRefusal, TokenRequest, WriteSource,
+    ApplyIdentities, ApplySources, AttachPermission, Authority, CreateIdentity, DetachPermission,
+    DpopProof, IdentityChange, Refusal, ReportKeys, RevokeHost, RevokeToken, SourceAction,
+    TokenRefusal, TokenRequest, UpdateIdentity, WriteSource,
 };
 use crate::wire;
+use permguard_authority_plane::identities::IdentityState;
 
 /// The token endpoint's path: where `Authorization: Basic` is the client's own credential.
 pub const TOKEN_PATH: &str = "/authority/v1/token";
@@ -35,8 +37,13 @@ pub const KEYS_PATH: &str = "/authority/v1/keys";
 pub const IDENTITY_SOURCES_PATH: &str = permguard_authority_contract::published::PATH;
 /// The index of the status lists; each list is under it.
 pub const STATUS_LISTS_PATH: &str = "/authority/v1/status-lists";
-/// The Identity Sources, `AttestationService`'s REST side: of the tenant `?tenant=` names.
-pub const ATTESTATIONS_PATH: &str = "/authority/v1/attestations";
+/// Every token issued, `TokenService`'s list; each token under it by its `jti`.
+pub const TOKENS_PATH: &str = "/authority/v1/tokens";
+/// The tenants, under which every resource of the management level is: `{tenant}/identities`
+/// and `{tenant}/identity-sources`.
+pub const TENANTS_PATH: &str = "/authority/v1/tenants";
+/// The permission catalogue, `PermissionService`'s REST side.
+pub const PERMISSIONS_PATH: &str = "/authority/v1/permissions";
 /// The plans of the changes under `operations.dual_control`, `PlanService`'s REST side.
 pub const PLANS_PATH: &str = "/authority/v1/plans";
 /// The Hosts revoked and the keys denied, `RevocationService`'s REST side.
@@ -45,6 +52,9 @@ pub const REVOCATIONS_PATH: &str = "/authority/v1/revocations";
 const DPOP: &str = "dpop";
 /// The most bytes a token request's form takes.
 const MAX_TOKEN_FORM_BYTES: usize = 16 * 1024;
+/// The tenant a list names to list every tenant the caller manages (AIP-159): never a tenant's
+/// name, which holds no `-` alone.
+pub const EVERY_TENANT: &str = "-";
 
 #[derive(Clone)]
 pub(crate) struct Served {
@@ -52,8 +62,11 @@ pub(crate) struct Served {
     pub(crate) disclosure: Disclosure,
 }
 
-/// The routes of the Authority Plane's API.
+/// The routes of the Authority Plane's API (`req1-iam-community.md` Manage identities and
+/// permissions, Register the CA as an Identity Source): every resource under its tenant, every
+/// action a `:verb` method on the last segment, which its handler reads.
 pub(crate) fn routes(served: Served) -> Router {
+    let tenant = format!("{TENANTS_PATH}/{{tenant}}");
     Router::new()
         .route("/.well-known/oauth-authorization-server", get(metadata))
         .route(TOKEN_PATH, post(token))
@@ -61,30 +74,65 @@ pub(crate) fn routes(served: Served) -> Router {
         .route(IDENTITY_SOURCES_PATH, get(identity_sources))
         .route(STATUS_LISTS_PATH, get(status_lists))
         .route(&format!("{STATUS_LISTS_PATH}/{{id}}"), get(status_list))
-        .route("/authority/v1/tokens", get(list_tokens))
-        .route("/authority/v1/tokens/{jti}/revoke", post(revoke_token))
+        .route(TOKENS_PATH, get(list_tokens))
+        .route(&format!("{TOKENS_PATH}/{{jti}}"), post(token_action))
         .route(
-            "/authority/v1/tenants/{tenant}/service-accounts/{name}/tokens",
-            get(list_identity_tokens),
-        )
-        .route(
-            ATTESTATIONS_PATH,
+            &format!("{tenant}/identity-sources"),
             get(list_identity_sources).post(create_identity_source),
         )
         .route(
-            &format!("{ATTESTATIONS_PATH}:export"),
+            &format!("{tenant}/identity-sources:export"),
             get(export_identity_sources),
         )
         .route(
-            &format!("{ATTESTATIONS_PATH}:apply"),
+            &format!("{tenant}/identity-sources:apply"),
             post(apply_identity_sources),
         )
         .route(
-            &format!("{ATTESTATIONS_PATH}/{{name}}"),
+            &format!("{tenant}/identity-sources/{{name}}"),
             get(get_identity_source)
                 .patch(update_identity_source)
                 .delete(delete_identity_source)
                 .post(identity_source_action),
+        )
+        .route(
+            &format!("{tenant}/identities"),
+            get(list_identities).post(create_identity),
+        )
+        .route(
+            &format!("{tenant}/identities:export"),
+            get(export_identities),
+        )
+        .route(
+            &format!("{tenant}/identities:apply"),
+            post(apply_identities),
+        )
+        .route(
+            &format!("{tenant}/identities/{{name}}"),
+            get(get_identity)
+                .patch(update_identity)
+                .delete(delete_identity)
+                .post(identity_action),
+        )
+        .route(
+            &format!("{tenant}/identities/{{name}}/permissions"),
+            get(list_assignments)
+                .post(attach_permission)
+                .delete(detach_destination),
+        )
+        .route(
+            &format!("{tenant}/identities/{{name}}/permissions/{{id}}"),
+            axum::routing::delete(detach_assignment),
+        )
+        .route(
+            &format!("{tenant}/identities/{{name}}/tokens"),
+            get(list_identity_tokens),
+        )
+        .route(PERMISSIONS_PATH, get(list_permissions))
+        .route(&format!("{PERMISSIONS_PATH}/{{name}}"), get(get_permission))
+        .route(
+            &format!("{PERMISSIONS_PATH}/{{name}}/holders"),
+            get(list_holders),
         )
         .route(
             &format!("{PLANS_PATH}/{{id}}"),
@@ -513,32 +561,17 @@ async fn list_tokens(
     answer(&served, StatusCode::OK, result)
 }
 
-async fn list_identity_tokens(
+/// `POST /authority/v1/tokens/{jti}:revoke`: the path's last segment holds the action.
+async fn token_action(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Path((tenant, name)): Path<(String, String)>,
-    RawQuery(query): RawQuery,
-) -> Response {
-    let found = query_members(query.as_deref(), &["status", "page_size", "page_token"]);
-    let result = served.authority.tenant(&tenant).and_then(|tenant| {
-        served.authority.list_tokens(
-            &actor,
-            Some((tenant, &name)),
-            found[0].as_deref(),
-            page_size(found[1].as_deref())?,
-            found[2].as_deref(),
-        )
-    });
-    answer(&served, StatusCode::OK, result)
-}
-
-async fn revoke_token(
-    State(served): State<Served>,
-    ActorOf(actor): ActorOf,
-    Path(jti): Path<String>,
+    Path(named): Path<String>,
     Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
+    let Some(jti) = named.strip_suffix(":revoke").map(str::to_owned) else {
+        return wire::http_refusal(&invalid_argument("POST `{jti}:revoke`"), served.disclosure);
+    };
     let result = match body::<RevokeToken>(&bytes) {
         Ok(mut revoke) => {
             revoke.idempotency = idempotency;
@@ -607,40 +640,77 @@ async fn report_keys(
     answer(&served, StatusCode::OK, result)
 }
 
-/// The tenant `?tenant=` names: every call on the sources but `list` names one.
-fn tenant_query(query: Option<&str>) -> String {
-    query_members(query, &["tenant"])[0]
-        .clone()
-        .unwrap_or_default()
+/// The tenant a list names: `-` every tenant the caller manages, none of them by name; an empty
+/// one names nothing and is refused. Shared by both transports.
+pub(crate) fn listed(tenant: &str) -> Result<Option<&str>, Refusal> {
+    match tenant.trim() {
+        EVERY_TENANT => Ok(None),
+        "" => Err(invalid_argument(
+            "`tenant` names a tenant, or `-` every tenant the caller manages",
+        )),
+        named => Ok(Some(named)),
+    }
 }
 
-/// `GET /authority/v1/attestations[?tenant=…&page_size=…&page_token=…]`.
+/// The name a path's last segment holds and the `:verb` after it, when it carries one.
+fn action_of(named: &str) -> (&str, Option<&str>) {
+    match named.split_once(':') {
+        Some((name, action)) => (name, Some(action)),
+        None => (named, None),
+    }
+}
+
+/// A query member that is a number, read.
+fn number(text: Option<&str>, name: &str) -> Result<Option<u64>, Refusal> {
+    text.filter(|text| !text.is_empty())
+        .map(str::parse::<u64>)
+        .transpose()
+        .map_err(|_| invalid_argument(format!("`{name}` is a number")))
+}
+
+/// A query member that is `true` or `false`, read; `false` when absent.
+fn flag(text: Option<&str>, name: &str) -> Result<bool, Refusal> {
+    match text {
+        None | Some("" | "false") => Ok(false),
+        Some("true") => Ok(true),
+        Some(_) => Err(invalid_argument(format!("`{name}` is `true` or `false`"))),
+    }
+}
+
+/// The body of `:suspend` and `:resume`: the revision read, and nothing else.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StateBody {
+    #[serde(default)]
+    expected_revision: Option<u64>,
+}
+
+/// `GET …/tenants/{tenant}/identity-sources[?page_size=…&page_token=…]`, `{tenant}` `-` for
+/// every tenant the caller manages.
 async fn list_identity_sources(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
+    Path(tenant): Path<String>,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let found = query_members(query.as_deref(), &["tenant", "page_size", "page_token"]);
-    let result = match found[1].as_deref().map(str::parse::<usize>).transpose() {
-        Ok(size) => served.authority.list_identity_sources(
+    let found = query_members(query.as_deref(), &["page_size", "page_token"]);
+    let result = listed(&tenant).and_then(|tenant| {
+        served.authority.list_identity_sources(
             &actor,
-            found[0].as_deref(),
-            size,
-            found[2].as_deref(),
-        ),
-        Err(_) => Err(invalid_argument("`page_size` is a number")),
-    };
+            tenant,
+            page_size(found[0].as_deref())?,
+            found[1].as_deref(),
+        )
+    });
     answer(&served, StatusCode::OK, result)
 }
 
-/// `GET /authority/v1/attestations/{name}?tenant=…`.
+/// `GET …/tenants/{tenant}/identity-sources/{name}`.
 async fn get_identity_source(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Path(name): Path<String>,
-    RawQuery(query): RawQuery,
+    Path((tenant, name)): Path<(String, String)>,
 ) -> Response {
-    let tenant = tenant_query(query.as_deref());
     answer(
         &served,
         StatusCode::OK,
@@ -648,15 +718,14 @@ async fn get_identity_source(
     )
 }
 
-/// `POST /authority/v1/attestations?tenant=…`.
+/// `POST …/tenants/{tenant}/identity-sources`.
 async fn create_identity_source(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    RawQuery(query): RawQuery,
+    Path(tenant): Path<String>,
     Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
-    let tenant = tenant_query(query.as_deref());
     let result = match body::<WriteSource>(&bytes) {
         Ok(mut write) => {
             write.idempotency = idempotency;
@@ -667,19 +736,17 @@ async fn create_identity_source(
         }
         Err(refusal) => Err(refusal),
     };
-    answer(&served, StatusCode::OK, result)
+    answer(&served, StatusCode::CREATED, result)
 }
 
-/// `PATCH /authority/v1/attestations/{name}?tenant=…`.
+/// `PATCH …/tenants/{tenant}/identity-sources/{name}`.
 async fn update_identity_source(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Path(name): Path<String>,
-    RawQuery(query): RawQuery,
+    Path((tenant, name)): Path<(String, String)>,
     Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
-    let tenant = tenant_query(query.as_deref());
     let result = match body::<WriteSource>(&bytes) {
         Ok(mut write) => {
             write.idempotency = idempotency;
@@ -693,16 +760,14 @@ async fn update_identity_source(
     answer(&served, StatusCode::OK, result)
 }
 
-/// `DELETE /authority/v1/attestations/{name}?tenant=…`.
+/// `DELETE …/tenants/{tenant}/identity-sources/{name}`, body `expected_revision`.
 async fn delete_identity_source(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Path(name): Path<String>,
-    RawQuery(query): RawQuery,
+    Path((tenant, name)): Path<(String, String)>,
     Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
-    let tenant = tenant_query(query.as_deref());
     let result = match body_or_default::<SourceAction>(&bytes) {
         Ok(mut delete) => {
             delete.idempotency = idempotency;
@@ -716,23 +781,16 @@ async fn delete_identity_source(
     answer(&served, StatusCode::OK, result)
 }
 
-/// `POST /authority/v1/attestations/{name}:disable`, `:enable` and `:retire`, `?tenant=…`.
+/// `POST …/tenants/{tenant}/identity-sources/{name}:disable`, `:enable` and `:retire`.
 async fn identity_source_action(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    Path(named): Path<String>,
-    RawQuery(query): RawQuery,
+    Path((tenant, named)): Path<(String, String)>,
     Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
-    let Some((name, action)) = named.rsplit_once(':') else {
-        return wire::http_refusal(
-            &invalid_argument("POST `{name}:disable`, `{name}:enable` or `{name}:retire`"),
-            served.disclosure,
-        );
-    };
-    let (name, action) = (name.to_owned(), action.to_owned());
-    let tenant = tenant_query(query.as_deref());
+    let (name, action) = action_of(&named);
+    let (name, action) = (name.to_owned(), action.unwrap_or_default().to_owned());
     let change = match body_or_default::<SourceAction>(&bytes) {
         Ok(mut change) => {
             change.idempotency = idempotency;
@@ -759,20 +817,19 @@ async fn identity_source_action(
             })
             .await
         }
-        other => Err(invalid_argument(format!(
-            "`{other}` is not an action on an Identity Source: `disable`, `enable` or `retire`"
-        ))),
+        _ => Err(invalid_argument(
+            "POST `{name}:disable`, `{name}:enable` or `{name}:retire`",
+        )),
     };
     answer(&served, StatusCode::OK, result)
 }
 
-/// `GET /authority/v1/attestations:export?tenant=…`.
+/// `GET …/tenants/{tenant}/identity-sources:export`.
 async fn export_identity_sources(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    RawQuery(query): RawQuery,
+    Path(tenant): Path<String>,
 ) -> Response {
-    let tenant = tenant_query(query.as_deref());
     answer(
         &served,
         StatusCode::OK,
@@ -780,15 +837,14 @@ async fn export_identity_sources(
     )
 }
 
-/// `POST /authority/v1/attestations:apply?tenant=…`.
+/// `POST …/tenants/{tenant}/identity-sources:apply`.
 async fn apply_identity_sources(
     State(served): State<Served>,
     ActorOf(actor): ActorOf,
-    RawQuery(query): RawQuery,
+    Path(tenant): Path<String>,
     Idempotent(idempotency): Idempotent,
     bytes: Bytes,
 ) -> Response {
-    let tenant = tenant_query(query.as_deref());
     let result = match body::<ApplySources>(&bytes) {
         Ok(mut apply) => {
             apply.idempotency = idempotency;
@@ -799,6 +855,399 @@ async fn apply_identity_sources(
         }
         Err(refusal) => Err(refusal),
     };
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `GET …/tenants/{tenant}/identities[?identifier=…][&source=…][&page_size=…&page_token=…]`,
+/// `{tenant}` `-` for every tenant the caller manages.
+async fn list_identities(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path(tenant): Path<String>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let found = query_members(
+        query.as_deref(),
+        &["identifier", "source", "page_size", "page_token"],
+    );
+    let result = listed(&tenant)
+        .and_then(|tenant| {
+            tenant
+                .map(|tenant| served.authority.tenant(tenant))
+                .transpose()
+        })
+        .and_then(|tenant| {
+            served.authority.list_identities(
+                &actor,
+                tenant,
+                found[0].as_deref().filter(|text| !text.is_empty()),
+                found[1].as_deref().filter(|text| !text.is_empty()),
+                page_size(found[2].as_deref())?,
+                found[3].as_deref(),
+            )
+        });
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `GET …/tenants/{tenant}/identities/{name}`, and `{name}:explain?resource=…`.
+async fn get_identity(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path((tenant, named)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let tenant = match served.authority.tenant(&tenant) {
+        Ok(tenant) => tenant,
+        Err(refusal) => return wire::http_refusal(&refusal, served.disclosure),
+    };
+    match action_of(&named) {
+        (name, None) => answer(
+            &served,
+            StatusCode::OK,
+            served.authority.get_identity(&actor, tenant, name),
+        ),
+        (name, Some("explain")) => {
+            let resource = query_members(query.as_deref(), &["resource"])[0]
+                .clone()
+                .unwrap_or_default();
+            answer(
+                &served,
+                StatusCode::OK,
+                served
+                    .authority
+                    .explain_identity(&actor, tenant, name, &resource),
+            )
+        }
+        _ => wire::http_refusal(
+            &invalid_argument("GET `{name}` or `{name}:explain?resource=…`"),
+            served.disclosure,
+        ),
+    }
+}
+
+/// `POST …/tenants/{tenant}/identities`.
+async fn create_identity(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path(tenant): Path<String>,
+    Idempotent(idempotency): Idempotent,
+    bytes: Bytes,
+) -> Response {
+    let result = match (
+        served.authority.tenant(&tenant),
+        body::<CreateIdentity>(&bytes),
+    ) {
+        (Ok(tenant), Ok(mut create)) => {
+            create.idempotency = idempotency;
+            blocking(&served, move |authority| {
+                authority.create_identity(&actor, tenant, create)
+            })
+            .await
+        }
+        (Err(refusal), _) | (_, Err(refusal)) => Err(refusal),
+    };
+    answer(&served, StatusCode::CREATED, result)
+}
+
+/// `PATCH …/tenants/{tenant}/identities/{name}`.
+async fn update_identity(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path((tenant, name)): Path<(String, String)>,
+    Idempotent(idempotency): Idempotent,
+    bytes: Bytes,
+) -> Response {
+    let result = match (
+        served.authority.tenant(&tenant),
+        body::<UpdateIdentity>(&bytes),
+    ) {
+        (Ok(tenant), Ok(mut update)) => {
+            update.idempotency = idempotency;
+            blocking(&served, move |authority| {
+                authority.update_identity(&actor, tenant, &name, update)
+            })
+            .await
+        }
+        (Err(refusal), _) | (_, Err(refusal)) => Err(refusal),
+    };
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `POST …/tenants/{tenant}/identities/{name}:suspend` and `:resume`, body `expected_revision`.
+async fn identity_action(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path((tenant, named)): Path<(String, String)>,
+    Idempotent(idempotency): Idempotent,
+    bytes: Bytes,
+) -> Response {
+    let (name, action) = action_of(&named);
+    let state = match action {
+        Some("suspend") => IdentityState::Suspended,
+        Some("resume") => IdentityState::Active,
+        _ => {
+            return wire::http_refusal(
+                &invalid_argument("POST `{name}:suspend` or `{name}:resume`"),
+                served.disclosure,
+            );
+        }
+    };
+    let name = name.to_owned();
+    let result = match (
+        served.authority.tenant(&tenant),
+        body_or_default::<StateBody>(&bytes),
+    ) {
+        (Ok(tenant), Ok(asked)) => {
+            let change = IdentityChange {
+                idempotency,
+                expected_revision: asked.expected_revision,
+                allow_widen: false,
+            };
+            blocking(&served, move |authority| {
+                authority.set_identity_state(&actor, tenant, &name, state, change)
+            })
+            .await
+        }
+        (Err(refusal), _) | (_, Err(refusal)) => Err(refusal),
+    };
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `DELETE …/tenants/{tenant}/identities/{name}[?expected_revision=…][&allow_widen=true]`.
+async fn delete_identity(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path((tenant, name)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
+    Idempotent(idempotency): Idempotent,
+) -> Response {
+    let found = query_members(query.as_deref(), &["expected_revision", "allow_widen"]);
+    let asked = served.authority.tenant(&tenant).and_then(|tenant| {
+        Ok((
+            tenant,
+            IdentityChange {
+                idempotency,
+                expected_revision: number(found[0].as_deref(), "expected_revision")?,
+                allow_widen: flag(found[1].as_deref(), "allow_widen")?,
+            },
+        ))
+    });
+    let result = match asked {
+        Ok((tenant, delete)) => {
+            blocking(&served, move |authority| {
+                authority.delete_identity(&actor, tenant, &name, delete)
+            })
+            .await
+        }
+        Err(refusal) => Err(refusal),
+    };
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `GET …/tenants/{tenant}/identities:export`.
+async fn export_identities(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path(tenant): Path<String>,
+) -> Response {
+    let result = served
+        .authority
+        .tenant(&tenant)
+        .and_then(|tenant| served.authority.export_identities(&actor, tenant));
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `POST …/tenants/{tenant}/identities:apply`.
+async fn apply_identities(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path(tenant): Path<String>,
+    Idempotent(idempotency): Idempotent,
+    bytes: Bytes,
+) -> Response {
+    let result = match (
+        served.authority.tenant(&tenant),
+        body::<ApplyIdentities>(&bytes),
+    ) {
+        (Ok(tenant), Ok(mut apply)) => {
+            apply.idempotency = idempotency;
+            blocking(&served, move |authority| {
+                authority.apply_identities(&actor, tenant, apply)
+            })
+            .await
+        }
+        (Err(refusal), _) | (_, Err(refusal)) => Err(refusal),
+    };
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `GET …/tenants/{tenant}/identities/{name}/permissions`.
+async fn list_assignments(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path((tenant, name)): Path<(String, String)>,
+) -> Response {
+    let result = served
+        .authority
+        .tenant(&tenant)
+        .and_then(|tenant| served.authority.list_assignments(&actor, tenant, &name));
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `POST …/tenants/{tenant}/identities/{name}/permissions`.
+async fn attach_permission(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path((tenant, name)): Path<(String, String)>,
+    Idempotent(idempotency): Idempotent,
+    bytes: Bytes,
+) -> Response {
+    let result = match (
+        served.authority.tenant(&tenant),
+        body::<AttachPermission>(&bytes),
+    ) {
+        (Ok(tenant), Ok(mut attach)) => {
+            attach.idempotency = idempotency;
+            blocking(&served, move |authority| {
+                authority.attach_permission(&actor, tenant, &name, attach)
+            })
+            .await
+        }
+        (Err(refusal), _) | (_, Err(refusal)) => Err(refusal),
+    };
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `DELETE …/tenants/{tenant}/identities/{name}/permissions/{id}`, `?expected_revision=…` and
+/// `&allow_widen=true` optional: one assignment.
+async fn detach_assignment(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path((tenant, name, id)): Path<(String, String, String)>,
+    RawQuery(query): RawQuery,
+    Idempotent(idempotency): Idempotent,
+) -> Response {
+    detach(served, actor, (tenant, name), Some(id), query, idempotency).await
+}
+
+/// `DELETE …/tenants/{tenant}/identities/{name}/permissions?resource=…`, `&expected_revision=…`
+/// and `&allow_widen=true` optional: every assignment toward that destination, in one change.
+async fn detach_destination(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path((tenant, name)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
+    Idempotent(idempotency): Idempotent,
+) -> Response {
+    detach(served, actor, (tenant, name), None, query, idempotency).await
+}
+
+async fn detach(
+    served: Served,
+    actor: Arc<permguard_core::authz::Actor>,
+    (tenant, name): (String, String),
+    id: Option<String>,
+    query: Option<String>,
+    idempotency: permguard_core::idempotency::Idempotency,
+) -> Response {
+    let found = query_members(
+        query.as_deref(),
+        &["resource", "expected_revision", "allow_widen"],
+    );
+    let asked = served.authority.tenant(&tenant).and_then(|tenant| {
+        Ok((
+            tenant,
+            DetachPermission {
+                idempotency,
+                resource: if id.is_some() { None } else { found[0].clone() },
+                id,
+                expected_revision: number(found[1].as_deref(), "expected_revision")?,
+                allow_widen: flag(found[2].as_deref(), "allow_widen")?,
+            },
+        ))
+    });
+    let result = match asked {
+        Ok((tenant, detach)) => {
+            blocking(&served, move |authority| {
+                authority.detach_permission(&actor, tenant, &name, detach)
+            })
+            .await
+        }
+        Err(refusal) => Err(refusal),
+    };
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `GET …/tenants/{tenant}/identities/{name}/tokens[?status=…&page_size=…&page_token=…]`.
+async fn list_identity_tokens(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path((tenant, name)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let found = query_members(query.as_deref(), &["status", "page_size", "page_token"]);
+    let result = served.authority.tenant(&tenant).and_then(|tenant| {
+        served.authority.list_tokens(
+            &actor,
+            Some((tenant, &name)),
+            found[0].as_deref(),
+            page_size(found[1].as_deref())?,
+            found[2].as_deref(),
+        )
+    });
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `GET /authority/v1/permissions[?page_size=…&page_token=…]`.
+async fn list_permissions(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let found = query_members(query.as_deref(), &["page_size", "page_token"]);
+    let result = page_size(found[0].as_deref()).and_then(|size| {
+        served
+            .authority
+            .list_permissions(&actor, size, found[1].as_deref())
+    });
+    answer(&served, StatusCode::OK, result)
+}
+
+/// `GET /authority/v1/permissions/{name}`.
+async fn get_permission(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path(name): Path<String>,
+) -> Response {
+    answer(
+        &served,
+        StatusCode::OK,
+        served.authority.get_permission(&actor, &name),
+    )
+}
+
+/// `GET /authority/v1/permissions/{name}/holders[?tenant=…&page_size=…&page_token=…]`.
+async fn list_holders(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path(name): Path<String>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let found = query_members(query.as_deref(), &["tenant", "page_size", "page_token"]);
+    let result = found[0]
+        .as_deref()
+        .filter(|tenant| !tenant.is_empty())
+        .map(|tenant| served.authority.tenant(tenant))
+        .transpose()
+        .and_then(|tenant| {
+            served.authority.list_holders(
+                &actor,
+                &name,
+                tenant,
+                page_size(found[1].as_deref())?,
+                found[2].as_deref(),
+            )
+        });
     answer(&served, StatusCode::OK, result)
 }
 
@@ -999,5 +1448,37 @@ mod tests {
                 "{refused:?}"
             );
         }
+    }
+
+    /// A list names a tenant, or `-` for every tenant the caller manages; an empty tenant names
+    /// nothing and is refused `invalid_argument`, never read as every tenant.
+    #[test]
+    fn a_list_names_a_tenant_or_every_one_with_a_dash() {
+        assert_eq!(listed("application").ok(), Some(Some("application")));
+        assert_eq!(listed("-").ok(), Some(None));
+        for empty in ["", "  "] {
+            let Err(Refusal::Api(refused)) = listed(empty) else {
+                panic!("`{empty}` is refused");
+            };
+            assert_eq!(refused.code(), codes::common::INVALID_ARGUMENT);
+            assert!(
+                refused.message().contains("`-` every tenant"),
+                "{refused:?}"
+            );
+        }
+    }
+
+    /// The last segment of a resource's path carries its `:verb`; a name holds no `:`.
+    #[test]
+    fn a_verb_follows_the_name_on_the_last_segment() {
+        assert_eq!(action_of("billing"), ("billing", None));
+        assert_eq!(action_of("billing:explain"), ("billing", Some("explain")));
+        assert_eq!(action_of("acme-ca:retire"), ("acme-ca", Some("retire")));
+        assert_eq!(number(Some("7"), "expected_revision").ok(), Some(Some(7)));
+        assert_eq!(number(None, "expected_revision").ok(), Some(None));
+        assert!(number(Some("seven"), "expected_revision").is_err());
+        assert_eq!(flag(Some("true"), "allow_widen").ok(), Some(true));
+        assert_eq!(flag(None, "allow_widen").ok(), Some(false));
+        assert!(flag(Some("yes"), "allow_widen").is_err());
     }
 }

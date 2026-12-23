@@ -85,7 +85,8 @@ mod tests {
     use super::*;
 
     fn parts(keys: &[&str]) -> http::request::Parts {
-        let mut request = http::Request::put("/authority/v1/rights/entry?dry=1");
+        let mut request =
+            http::Request::post("/authority/v1/tenants/administration/identities?dry=1");
         for key in keys {
             request = request.header("Idempotency-Key", *key);
         }
@@ -97,7 +98,10 @@ mod tests {
     fn the_key_is_the_one_idempotency_key_header() {
         let one = idempotency_of(&parts(&["k-1"]));
         assert_eq!(one.key().expect("valid"), Some("k-1"));
-        assert_eq!(one.request_line(), "PUT\n/authority/v1/rights/entry\ndry=1");
+        assert_eq!(
+            one.request_line(),
+            "POST\n/authority/v1/tenants/administration/identities\ndry=1"
+        );
         assert_eq!(idempotency_of(&parts(&[])).key().expect("valid"), None);
         assert!(idempotency_of(&parts(&["a", "b"])).key().is_err());
     }

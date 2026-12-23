@@ -1,5 +1,5 @@
 {
-  "artifact": "The Authority Plane's journals: the token registry's transitions, and each change of a table of its state, the identities with their credentials and assignments and the Identity Sources among them, with its commit for a table of the tenants' data",
+  "artifact": "The Authority Plane's journals: the token registry's transitions, and each change of a table of its state, the identities with their assignments and the Identity Sources among them, with its commit for a table of the tenants' data",
   "authority": "req1-iam-community.md Authority Plane, Identities and permissions, Credentials, Tenants on the volume; 2-security/9-security-token-status.md#the-list; crates/permguard-authority-plane/src/tokens/files.rs (TokenTransition), crates/permguard-authority-plane/src/state/files.rs (Change, Commit)",
   "encoding": "deterministic CBOR (RFC 8949 core deterministic), integers in the signed 64-bit range",
   "maps": {

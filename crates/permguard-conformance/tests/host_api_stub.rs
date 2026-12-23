@@ -32,14 +32,16 @@ fn test_the_authority_api_declares_its_services() {
     let services = [
         served::<authority_v1::authority_plane_client::AuthorityPlaneClient<()>>(),
         served::<authority_v1::token_service_client::TokenServiceClient<()>>(),
-        served::<authority_v1::service_account_service_client::ServiceAccountServiceClient<()>>(),
-        // The rights, the roles and the authorities (`req1-iam-community.md`, Manage the rights,
-        // Trust the CA at the Authority Plane).
-        served::<authority_v1::rights_service_client::RightsServiceClient<()>>(),
-        served::<authority_v1::roles_service_client::RolesServiceClient<()>>(),
-        served::<authority_v1::attestation_service_client::AttestationServiceClient<()>>(),
+        // The Identity Sources, the identities with their assignments and the catalogue
+        // (`req1-iam-community.md`, Register the CA as an Identity Source, Manage identities and
+        // permissions).
+        served::<authority_v1::identity_source_service_client::IdentitySourceServiceClient<()>>(),
+        served::<authority_v1::identity_service_client::IdentityServiceClient<()>>(),
+        served::<authority_v1::permission_service_client::PermissionServiceClient<()>>(),
+        served::<authority_v1::plan_service_client::PlanServiceClient<()>>(),
+        served::<authority_v1::revocation_service_client::RevocationServiceClient<()>>(),
     ];
-    assert_eq!(services.len(), 6);
+    assert_eq!(services.len(), 7);
 }
 
 /// The messages whose operations the Host listener serves (WP-2.5): the only ones with fields.

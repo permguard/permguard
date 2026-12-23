@@ -585,7 +585,7 @@ pub(crate) struct RevokedTokens {
     pub longest: u64,
 }
 
-/// `POST /authority/v1/tokens/{jti}/revoke`.
+/// `POST /authority/v1/tokens/{jti}:revoke`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RevokeToken {
@@ -1604,7 +1604,7 @@ impl Authority {
         Ok((answered, applied))
     }
 
-    /// `POST /authority/v1/tokens/{jti}/revoke`: `INVALID` in its list, at once here and on each
+    /// `POST /authority/v1/tokens/{jti}:revoke`: `INVALID` in its list, at once here and on each
     /// Plane once it holds the list; under `tokens.revoke` on what its `sub`'s tenant owns, or
     /// by the token's own bearer.
     pub fn revoke_token(

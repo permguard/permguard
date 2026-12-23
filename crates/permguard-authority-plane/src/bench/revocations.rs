@@ -486,7 +486,7 @@ fn sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_
         denied,
         vec![Revoked::Key {
             thumbprint: prover.jkt(),
-            authority: "administration/acme-ca".to_owned(),
+            identity_source: "administration/acme-ca".to_owned(),
             serial,
             at: match denied.first() {
                 Some(Revoked::Key { at, .. }) => *at,

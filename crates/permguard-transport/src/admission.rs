@@ -469,23 +469,20 @@ mod tests {
     async fn a_route_naming_the_own_token_admits_any_bearer_and_nobody_else() {
         let revoke = |own_token| AdmittedRoute {
             method: Some(Method::POST),
-            path: "/authority/v1/tokens/{jti}/revoke".to_owned(),
+            path: "/authority/v1/tokens/{jti}:revoke".to_owned(),
             requires: Requirement::of("tokens.revoke"),
             scopes: vec![Resource::plane("authority")],
             own_token,
         };
         let router = |own_token| {
             Router::new()
-                .route(
-                    "/authority/v1/tokens/{jti}/revoke",
-                    post(|| async { "revoked" }),
-                )
+                .route("/authority/v1/tokens/{jti}", post(|| async { "revoked" }))
                 .route_layer(AdmissionLayer::new(
                     Arc::new(ByToken),
                     vec![revoke(own_token)],
                 ))
         };
-        let path = "/authority/v1/tokens/0198f2aa-0000-7000-8000-000000000001/revoke";
+        let path = "/authority/v1/tokens/0198f2aa-0000-7000-8000-000000000001:revoke";
         let evaluator = || Some(bearer("decision.evaluate", "plane/data/*"));
         assert_eq!(
             ask(&router(true), Method::POST, path, evaluator(), false).await,
@@ -622,15 +619,20 @@ mod tests {
         assert!(!route.matches(&Method::POST, "/catalog/v1/zones/z"));
         let verb = AdmittedRoute {
             method: Some(Method::POST),
-            path: "/authority/v1/attestations/{id}:disable".to_owned(),
+            path: "/authority/v1/tenants/{tenant}/identity-sources/{name}:disable".to_owned(),
             requires: Requirement::of("identity-sources.write"),
             scopes: vec![Resource::plane("authority")],
             own_token: false,
         };
-        assert!(verb.matches(&Method::POST, "/authority/v1/attestations/acme-ca:disable"));
-        assert!(!verb.matches(&Method::POST, "/authority/v1/attestations/:disable"));
-        assert!(!verb.matches(&Method::POST, "/authority/v1/attestations/acme-ca:enable"));
-        assert!(!verb.matches(&Method::POST, "/authority/v1/attestations/acme-ca"));
+        let sources = "/authority/v1/tenants/administration/identity-sources";
+        assert!(verb.matches(&Method::POST, &format!("{sources}/acme-ca:disable")));
+        assert!(!verb.matches(&Method::POST, &format!("{sources}/:disable")));
+        assert!(!verb.matches(&Method::POST, &format!("{sources}/acme-ca:enable")));
+        assert!(!verb.matches(&Method::POST, &format!("{sources}/acme-ca")));
+        assert!(!verb.matches(
+            &Method::POST,
+            "/authority/v1/tenants//identity-sources/acme-ca:disable"
+        ));
         let certificate = Actor::Authenticated(ActorContext::new(
             Principal::bootstrap(&"ab".repeat(32)).expect("a principal"),
             Credential::Certificate,

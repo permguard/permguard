@@ -388,8 +388,9 @@ pub mod grpc {
     /// The Authority Plane's services (`2-security/8`).
     pub const AUTHORITY_PLANE: &str = "permguard.authority.v1.AuthorityPlane";
     pub const AUTHORITY_TOKEN_SERVICE: &str = "permguard.authority.v1.TokenService";
-    pub const AUTHORITY_SERVICE_ACCOUNT_SERVICE: &str =
-        "permguard.authority.v1.ServiceAccountService";
+    /// The Identity Sources' service, whose published document every Host reads before Ready.
+    pub const AUTHORITY_IDENTITY_SOURCE_SERVICE: &str =
+        "permguard.authority.v1.IdentitySourceService";
     /// The Audit and Inventory Planes' own services: their info, health and discovery document.
     pub const AUDIT_PLANE: &str = "permguard.audit.v1.AuditPlane";
     pub const INVENTORY_PLANE: &str = "permguard.inventory.v1.InventoryPlane";
@@ -777,8 +778,8 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
             grpc::AUTHORITY_TOKEN_SERVICE,
         ),
         (
-            "grpc.AUTHORITY_SERVICE_ACCOUNT_SERVICE",
-            grpc::AUTHORITY_SERVICE_ACCOUNT_SERVICE,
+            "grpc.AUTHORITY_IDENTITY_SOURCE_SERVICE",
+            grpc::AUTHORITY_IDENTITY_SOURCE_SERVICE,
         ),
         ("grpc.AUDIT_PLANE", grpc::AUDIT_PLANE),
         ("grpc.INVENTORY_PLANE", grpc::INVENTORY_PLANE),

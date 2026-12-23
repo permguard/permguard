@@ -111,7 +111,7 @@
     "grpc.DATA_PLANE": "permguard.data.v1.DataPlane",
     "grpc.AUTHORITY_PLANE": "permguard.authority.v1.AuthorityPlane",
     "grpc.AUTHORITY_TOKEN_SERVICE": "permguard.authority.v1.TokenService",
-    "grpc.AUTHORITY_SERVICE_ACCOUNT_SERVICE": "permguard.authority.v1.ServiceAccountService",
+    "grpc.AUTHORITY_IDENTITY_SOURCE_SERVICE": "permguard.authority.v1.IdentitySourceService",
     "grpc.AUDIT_PLANE": "permguard.audit.v1.AuditPlane",
     "grpc.INVENTORY_PLANE": "permguard.inventory.v1.InventoryPlane",
     "grpc.HEALTH": "grpc.health.v1.Health",
