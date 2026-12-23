@@ -138,8 +138,8 @@ impl<'a> Listener<'a> {
         self
     }
 
-    /// Paths where `Authorization: Basic` is the route's own client credential, an OAuth token
-    /// endpoint's `client_secret_basic`: the boundary passes it unread there and only there.
+    /// Paths where `Authorization: Basic` is the route's to answer, an OAuth token endpoint's:
+    /// the boundary passes it unread there and only there.
     pub fn client_authentication(mut self, paths: impl IntoIterator<Item = String>) -> Self {
         self.client_authentication = paths.into_iter().collect();
 

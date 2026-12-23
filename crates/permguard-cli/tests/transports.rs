@@ -1140,7 +1140,28 @@ fn token_file(dir: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
     }
+    write_token_key(&path);
     path
+}
+
+/// The private key of the `cnf.jkt` of the token at `token`, given with it: written owner-only
+/// beside it, at [`token_key`].
+fn write_token_key(token: &Path) {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+    std::fs::write(token_key(token), key.serialize_pem()).expect("written");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(token_key(token), std::fs::Permissions::from_mode(0o600))
+            .expect("chmod");
+    }
+}
+
+/// The key file of the token at `token`, beside it.
+fn token_key(token: &Path) -> PathBuf {
+    let mut name = token.file_name().unwrap_or_default().to_os_string();
+    name.push(".key");
+    token.with_file_name(name)
 }
 
 /// The report with what differs by nature set aside: the endpoint, and the instants.
@@ -1296,6 +1317,8 @@ fn every_network_command_answers_the_same_over_https_and_grpcs() {
                 pki.authority.display().to_string(),
                 "--token-file".into(),
                 token.display().to_string(),
+                "--token-key-file".into(),
+                token_key(&token).display().to_string(),
             ];
             let to_data = args.last().is_some_and(|flag| flag == "--data-endpoint");
             let reached = if to_data {
@@ -1330,10 +1353,11 @@ fn every_network_command_answers_the_same_over_https_and_grpcs() {
                 "{name} over {scheme} reached the plane {} times: {stderr}",
                 received.len()
             );
+            // The token given goes with a proof of its key (D-271).
             assert!(
                 received
                     .iter()
-                    .all(|value| value.as_deref() == Some(&format!("Bearer {TOKEN}"))),
+                    .all(|value| value.as_deref() == Some(&format!("DPoP {TOKEN}"))),
                 "{name} over {scheme} sent {received:?}"
             );
             // `inspect` names the Data Plane's listener beside the Control Plane's.
@@ -1766,9 +1790,10 @@ fn an_unreachable_single_target_exits_sixty_nine() {
     }
 }
 
+/// A token given travels with a proof of its key, `DPoP`, on both transports (D-271), and never
+/// in a report: the verbose trace names the token file, never its content.
 #[test]
-fn the_token_travels_as_a_bearer_on_both_transports_and_never_in_a_report() {
-    // The verbose trace names the token file, never its content.
+fn the_token_given_travels_with_its_key_on_both_transports_and_never_in_a_report() {
     let dir = scratch("token");
     let pki = pki(&dir);
     let seen = Seen::default();
@@ -1784,6 +1809,8 @@ fn the_token_travels_as_a_bearer_on_both_transports_and_never_in_a_report() {
                 &pki.authority.display().to_string(),
                 "--token-file",
                 &token.display().to_string(),
+                "--token-key-file",
+                &token_key(&token).display().to_string(),
                 "zones",
                 "list",
                 "--control-endpoint",
@@ -1796,11 +1823,13 @@ fn the_token_travels_as_a_bearer_on_both_transports_and_never_in_a_report() {
         assert!(printed.contains(&token.display().to_string()), "{printed}");
         assert!(!printed.contains(TOKEN), "{printed}");
     }
+    let seen = seen.lock().unwrap();
     assert!(
-        seen.lock()
-            .unwrap()
-            .iter()
-            .all(|value| value.as_deref() == Some(&format!("Bearer {TOKEN}")))
+        !seen.is_empty()
+            && seen
+                .iter()
+                .all(|value| value.as_deref() == Some(&format!("DPoP {TOKEN}"))),
+        "{seen:?}"
     );
 }
 
@@ -1823,6 +1852,7 @@ fn the_host_facade_reads_the_same_over_https_and_grpcs() {
         std::fs::set_permissions(&admin_token, std::fs::Permissions::from_mode(0o600))
             .expect("the token is private");
     }
+    write_token_key(&admin_token);
     let tls = |token: Option<&str>| TlsOptions {
         ca_file: Some(pki.authority.clone()),
         token: token.map(|token| Credential::new(token.as_bytes().to_vec())),
@@ -1871,6 +1901,8 @@ fn the_host_facade_reads_the_same_over_https_and_grpcs() {
                 pki.authority.to_str().expect("a UTF-8 path"),
                 "--token-file",
                 admin_token.to_str().expect("a UTF-8 path"),
+                "--token-key-file",
+                token_key(&admin_token).to_str().expect("a UTF-8 path"),
                 "host",
                 "identity",
                 "show",
@@ -1919,7 +1951,7 @@ impl permguard_core::authz::Authenticator for Bearers {
                 Principal::of_subject(
                     "https://authority.test",
                     &format!(
-                        "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{}",
+                        "permguard://localhost/global/local/authority-plane/tenants/administration/workload/{}",
                         name.strip_prefix("sa:").unwrap_or(name)
                     ),
                 )
@@ -1930,7 +1962,7 @@ impl permguard_core::authz::Authenticator for Bearers {
                     degraded: false,
                     // A token for the Host: what a call about the Host's own asks.
                     audience: "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
-                    confirmation: permguard_core::authz::Confirmation::Bearer,
+                    confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                     details: if name == ADMIN {
                         vec![AuthorizationDetail {
                             actions: operations::ALL.iter().map(|op| (*op).to_owned()).collect(),
@@ -2296,6 +2328,7 @@ fn a_denial_reads_the_same_over_https_and_grpcs() {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
+    write_token_key(&token);
     std::fs::write(
         dir.join("check.json"),
         r#"{"subject":{"type":"User","id":"alice"},"action":{"name":"read"},"resource":{"type":"Document","id":"budget"}}"#,
@@ -2319,6 +2352,7 @@ fn a_denial_reads_the_same_over_https_and_grpcs() {
         let mut answers = Vec::new();
         for scheme in ["https", "grpcs"] {
             let endpoint = format!("{scheme}://localhost:{}", address.port());
+            let key = token_key(&token);
             let mut args = vec![
                 "-o",
                 "json",
@@ -2326,6 +2360,8 @@ fn a_denial_reads_the_same_over_https_and_grpcs() {
                 pki.authority.to_str().unwrap(),
                 "--token-file",
                 token.to_str().unwrap(),
+                "--token-key-file",
+                key.to_str().unwrap(),
             ];
             let reached = if flag == "--data-endpoint" {
                 data_endpoint(&endpoint)
@@ -2365,6 +2401,8 @@ fn a_denial_reads_the_same_over_https_and_grpcs() {
                 pki.authority.to_str().unwrap(),
                 "--token-file",
                 token.to_str().unwrap(),
+                "--token-key-file",
+                token_key(&token).to_str().unwrap(),
                 "inspect",
                 "--control-endpoint",
                 &endpoint,
@@ -2411,6 +2449,8 @@ fn a_denial_reads_the_same_over_https_and_grpcs() {
                 pki.authority.to_str().unwrap(),
                 "--token-file",
                 token.to_str().unwrap(),
+                "--token-key-file",
+                token_key(&token).to_str().unwrap(),
                 "--platform-anchor",
                 pki.authority.to_str().unwrap(),
                 "--platform-endpoint",
@@ -2468,7 +2508,11 @@ fn the_configuration_names_the_token_and_the_key_by_reference() {
     assert!(configured.starts_with(&conf));
     // A token where the command runs, which the relative path must not reach.
     std::fs::write(dir.join("token"), "planted-token\n").unwrap();
-    std::fs::write(conf.join("cli-config.yml"), "auth:\n  tokenFile: token\n").unwrap();
+    std::fs::write(
+        conf.join("cli-config.yml"),
+        "auth:\n  tokenFile: token\n  tokenKeyFile: token.key\n",
+    )
+    .unwrap();
     for scheme in ["https", "grpcs"] {
         let endpoint = format!("{scheme}://localhost:{}", address.port());
         let before = seen.lock().unwrap().len();
@@ -2493,13 +2537,13 @@ fn the_configuration_names_the_token_and_the_key_by_reference() {
             !received.is_empty()
                 && received
                     .iter()
-                    .all(|value| value.as_deref() == Some(&format!("Bearer {TOKEN}"))),
+                    .all(|value| value.as_deref() == Some(&format!("DPoP {TOKEN}"))),
             "{scheme}: {received:?}"
         );
     }
     std::fs::write(
         conf.join("cli-config.yml"),
-        "auth:\n  tokenFile: token\ncredential:\n  keyRef: env:PG_TEST_OPERATOR_KEY\n",
+        "auth:\n  tokenFile: token\n  tokenKeyFile: token.key\ncredential:\n  keyRef: env:PG_TEST_OPERATOR_KEY\n",
     )
     .unwrap();
     let before = seen.lock().unwrap().len();
@@ -2528,6 +2572,60 @@ fn the_configuration_names_the_token_and_the_key_by_reference() {
     assert!(said.contains("one credential per configuration"), "{said}");
     assert!(!said.contains("PRIVATE KEY"), "{said}");
     assert_eq!(seen.lock().unwrap().len(), before, "nothing is sent");
+}
+
+/// D-271, `req1-iam-community.md` CLI (`--token-file`: "or the certificate of its
+/// `cnf.x5t#S256`; it counts as the one credential"): a token given with the certificate it is
+/// bound to is one credential, the certificate shown on the handshake of a listener that asks
+/// for one and the token beside it, over both transports.
+#[test]
+fn a_token_given_with_its_certificate_is_one_credential_shown_beside_it() {
+    let dir = scratch("given-certificate");
+    let pki = pki(&dir);
+    let seen = Seen::default();
+    let address = serve_with(
+        rest().merge(grpc()),
+        TlsSettings::new(&pki.certificate, &pki.key).with_client_auth(ClientAuth::Credential),
+        Arc::clone(&seen),
+        Arc::new(Bearers),
+    );
+    let token = token_file(&dir);
+    let key = dir.join("client.key");
+    std::fs::write(&key, &pki.client_key_pem).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    for scheme in ["https", "grpcs"] {
+        let before = seen.lock().unwrap().len();
+        let output = cli(
+            &dir,
+            &[
+                "--tls-ca-file",
+                pki.authority.to_str().unwrap(),
+                "--token-file",
+                token.to_str().unwrap(),
+                "--credential-cert",
+                pki.client_certificate.to_str().unwrap(),
+                "--credential-key",
+                key.to_str().unwrap(),
+                "zones",
+                "list",
+                "--control-endpoint",
+                &format!("{scheme}://localhost:{}", address.port()),
+            ],
+        );
+        assert!(output.status.success(), "{scheme}: {output:?}");
+        let received = seen.lock().unwrap()[before..].to_vec();
+        assert!(
+            !received.is_empty()
+                && received
+                    .iter()
+                    .all(|value| value.as_deref() == Some(&format!("Bearer {TOKEN}"))),
+            "{scheme}: {received:?}"
+        );
+    }
 }
 
 /// TC-1: an event read asked to verify, whose record no inclusion path accounts for, ran and did
@@ -3067,87 +3165,95 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
     }
 
     // A Platform Plane endpoint pointed at a plain listener is the operator's to fix, the whole URL
-    // named (BUG-0369); a Plane whose listener asks for a client certificate is never sent an
-    // access key's token (`req1-iam-community.md` Example 4), the Platform Plane read first.
-    let secret = dir.join("client-secret.key");
-    std::fs::write(&secret, "pgsk_not-a-real-secret\n").unwrap();
+    // named (BUG-0369).
+    let in_the_clear = format!("https://localhost:{}", plain.port());
+    let command = ["authority", "service-accounts", "list"];
+    let mut args = vec![
+        "-o",
+        "json",
+        "--tls-ca-file",
+        ca,
+        "--platform-endpoint",
+        &in_the_clear,
+        "--credential-cert",
+        cert,
+        "--credential-key",
+        key,
+    ];
+    args.extend_from_slice(&command);
+    let output = cli(&dir, &args);
+    let failure: Value = serde_json::from_slice(&output.stderr)
+        .unwrap_or_else(|_| panic!("{command:?}: {output:?}"));
+    let message = failure["message"].as_str().unwrap_or_default();
+    assert_eq!(
+        (
+            output.status.code(),
+            failure["class"].as_str(),
+            failure["code"].as_str()
+        ),
+        (Some(64), Some("validation"), Some("plaintext_expected")),
+        "{command:?}: {failure}"
+    );
+    assert!(message.contains(&in_the_clear), "{command:?}: {message}");
+
+    // A Plane whose listener asks for a client certificate is never sent a JWT's token
+    // (`req1-iam-community.md` Example 4: the CLI with a JWT of an issuer), the Platform Plane read
+    // first: the command says why and what to set.
+    let jwt = dir.join("client.jwt");
+    std::fs::write(
+        &jwt,
+        "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJwaXBlbGluZSJ9.c2lnbmF0dXJl\n",
+    )
+    .unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(&jwt, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
-    let in_the_clear = format!("https://localhost:{}", plain.port());
     let platform = format!(
         "https://localhost:{}",
         serve_platform(&pki, &format!("https://localhost:{closed}")).port()
     );
-    for (platform, command) in [
+    let control = format!("https://localhost:{}", mutual.port());
+    let command = ["zones", "list", "--control-endpoint", &control];
+    let mut args = vec![
+        "-o",
+        "json",
+        "--tls-ca-file",
+        ca,
+        "--platform-endpoint",
+        &platform,
+        "--credential-jwt-file",
+        jwt.to_str().unwrap(),
+    ];
+    args.extend_from_slice(&command);
+    let output = cli(&dir, &args);
+    let failure: Value = serde_json::from_slice(&output.stderr)
+        .unwrap_or_else(|_| panic!("{command:?}: {output:?}"));
+    let message = failure["message"].as_str().unwrap_or_default();
+    assert_eq!(
         (
-            &in_the_clear,
-            &["authority", "service-accounts", "list"][..],
+            output.status.code(),
+            failure["class"].as_str(),
+            failure["code"].as_str()
         ),
         (
-            &platform,
-            &[
-                "zones",
-                "list",
-                "--control-endpoint",
-                &format!("https://localhost:{}", mutual.port()),
-            ][..],
+            Some(64),
+            Some("validation"),
+            Some("tls_client_certificate_required")
         ),
-    ] {
-        let mut args = vec![
-            "-o",
-            "json",
-            "--tls-ca-file",
-            ca,
-            "--platform-endpoint",
-            platform,
-            "--access-key",
-            "pgak_not-a-real-key",
-            "--secret-key-file",
-            secret.to_str().unwrap(),
-        ];
-        args.extend_from_slice(command);
-        let output = cli(&dir, &args);
-        let failure: Value = serde_json::from_slice(&output.stderr)
-            .unwrap_or_else(|_| panic!("{command:?}: {output:?}"));
-        let message = failure["message"].as_str().unwrap_or_default();
-        if command[0] == "zones" {
-            assert_eq!(
-                (
-                    output.status.code(),
-                    failure["class"].as_str(),
-                    failure["code"].as_str()
-                ),
-                (
-                    Some(64),
-                    Some("validation"),
-                    Some("tls_client_certificate_required")
-                ),
-                "{command:?}: {failure}"
-            );
-            let listener = format!("localhost:{}", mutual.port());
-            assert!(
-                message.starts_with(&format!(
-                    "{listener} asks for a client certificate, and this client signs in with an \
-                     access key"
-                )) && message.contains("credential.cert, credential.key"),
-                "{command:?}: {message}"
-            );
-            continue;
-        }
-        assert_eq!(
-            (
-                output.status.code(),
-                failure["class"].as_str(),
-                failure["code"].as_str()
-            ),
-            (Some(64), Some("validation"), Some("plaintext_expected")),
-            "{command:?}: {failure}"
-        );
-        assert!(message.contains(platform), "{command:?}: {message}");
-    }
+        "{command:?}: {failure}"
+    );
+    assert_eq!(
+        message,
+        format!(
+            "localhost:{} asks for a client certificate, and this client proves itself with a JWT \
+             of an issuer. Use a certificate (credential.cert, credential.key) or an SVID \
+             (credential.spiffe.socket), or a listener without mutual TLS.",
+            mutual.port()
+        ),
+        "{command:?}"
+    );
 
     // A credential that cannot be used is named on both transports, with one code, never a
     // bare `transport error` (BUG-0450): a certificate and a key that do not belong together, and
@@ -3261,6 +3367,7 @@ fn sec_021_a_plane_whose_uri_san_is_another_identifier_is_refused_before_anythin
     let seen = Seen::default();
     let address = serve(rest().merge(grpc()), &pki, Arc::clone(&seen));
     let token = token_file(&dir);
+    let key = token_key(&token);
     for scheme in ["https", "grpcs"] {
         // The Data Plane's listener, asked as the Control Plane: its certificate names
         // `…/data-plane/local`.
@@ -3274,7 +3381,12 @@ fn sec_021_a_plane_whose_uri_san_is_another_identifier_is_refused_before_anythin
             // A token is never sent with the DNS check off: that run carries none.
             let mut args = vec!["-o", "json"];
             if trust[0] != "--tls-skip-verify" {
-                args.extend(["--token-file", token.to_str().unwrap()]);
+                args.extend([
+                    "--token-file",
+                    token.to_str().unwrap(),
+                    "--token-key-file",
+                    key.to_str().unwrap(),
+                ]);
             }
             args.extend(trust.iter().copied());
             args.extend(["zones", "list", "--control-endpoint", &wrong]);
@@ -3310,6 +3422,8 @@ fn sec_021_a_plane_whose_uri_san_is_another_identifier_is_refused_before_anythin
             pki.authority.to_str().unwrap(),
             "--token-file",
             token.to_str().unwrap(),
+            "--token-key-file",
+            token_key(&token).to_str().unwrap(),
             "zones",
             "list",
             "--control-endpoint",

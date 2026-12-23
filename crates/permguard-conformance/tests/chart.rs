@@ -2481,12 +2481,12 @@ fn the_drain_controllers_rights_are_stated_toward_each_groups_control_plane() {
         )
     };
     let stated = script(&with_controller(groups));
-    let default = format!("{base}/authority-plane/tenants/administration/service-account/reclaim");
+    let default = format!("{base}/authority-plane/tenants/administration/workload/reclaim");
     assert!(
         stated.lines().any(|line| line.trim() == row(&default)),
         "{stated}"
     );
-    let named = format!("{base}/authority-plane/tenants/administration/service-account/drain");
+    let named = format!("{base}/authority-plane/tenants/administration/workload/drain");
     let stated = script(&with_controller(groups).replace(
         "drainController: { enabled: true,",
         &format!("drainController: {{ enabled: true, identifier: {named},"),
@@ -2502,7 +2502,7 @@ fn the_drain_controllers_rights_are_stated_toward_each_groups_control_plane() {
         &with_controller(groups).replace(
             "drainController: { enabled: true,",
             &format!(
-                "drainController: {{ enabled: true, identifier: {base}/authority-plane/tenants/application/service-account/drain,"
+                "drainController: {{ enabled: true, identifier: {base}/authority-plane/tenants/application/workload/drain,"
             ),
         ),
         "a service account of administration",

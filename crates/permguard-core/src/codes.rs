@@ -607,11 +607,11 @@ pub mod iam {
     /// An identity that covers a Host or a Plane given a permission other than a member
     /// permission, or `key-reporter` toward another Plane than its Authority Plane; the management
     /// identity of `…/tenant-plane` given a permission or a selector outside its bounds; a prefix
-    /// identity covering `…/service-account/` given an `Administrative` operation. `403`.
+    /// identity covering `…/workload/` given an `Administrative` operation in `production`. `403`.
     pub const PERMISSION_FORBIDDEN: &str = "permission_forbidden";
     /// A change of identities, of their assignments or of Identity Sources that would leave no
     /// identity under `…/tenants/administration/identity/` with `identities.write` on
-    /// `plane/authority`, `active` and admitting an `active` source. `409`.
+    /// `plane/authority`, `active` and admitting an `active` source of kind `x509`. `409`.
     pub const ADMIN_LOCKOUT: &str = "admin_lockout";
     /// Removing an identity or an assignment would let a shorter identity or destination give an
     /// operation the removed one did not, and `allow_widen` was not given. `409`.
@@ -650,8 +650,9 @@ pub mod iam {
     /// scope type, or asks a selector or an operation its assignments do not give (RFC 9396). `400`.
     pub const INVALID_AUTHORIZATION_DETAILS: &str = "invalid_authorization_details";
     /// A credential `/token` cannot prove: no Identity Source verifies it, its identity does not
-    /// admit the source that does (SEC-053), an access key of no live credential, a Host revoked
-    /// or a key denied; it names no source, identity or key (RFC 6749, section 5.2). `401`.
+    /// admit the source that does (SEC-053), a Host revoked or a key denied, or a client secret,
+    /// which Permguard never holds (SEC-059); it names no source, identity or key (RFC 6749,
+    /// section 5.2). `401`.
     pub const INVALID_CLIENT: &str = "invalid_client";
     /// A token request that asks an operation its assignments do not give toward the destination, or
     /// whose token would allow nothing (RFC 6749, section 5.2). `400`.
@@ -703,6 +704,25 @@ pub mod iam {
     /// A restored Plane asked to serve before `restore reconcile` proved its security mutations, or
     /// an operator accepted the risk. `503`.
     pub const RESTORE_NOT_RECONCILED: &str = "restore_not_reconciled";
+    /// Why `/token` refused a JWT of an `oidc` source, as the trail and the log record it; the wire
+    /// answers `invalid_client`, naming no source (`req1-iam-community.md` Present the JWT at
+    /// `/token`, SEC-063). Its `iss` is the issuer of no `active` `oidc` source.
+    pub const ISSUER_UNKNOWN: &str = "issuer_unknown";
+    /// The JWT is no compact JWS of an admitted algorithm naming a `kid`, or lacks `iss`, `aud`,
+    /// `exp`, `jti` or its source's claim as a string.
+    pub const ASSERTION_MALFORMED: &str = "assertion_malformed";
+    /// The JWT's `aud` is not its source's `audience` alone.
+    pub const ASSERTION_AUDIENCE: &str = "assertion_audience";
+    /// The JWT's `exp` has passed, or lies past its source's `max_lifetime`; or its `nbf` or `iat`
+    /// lies ahead.
+    pub const ASSERTION_EXPIRED: &str = "assertion_expired";
+    /// The JWT's `jti` was admitted before for its source.
+    pub const ASSERTION_REPLAYED: &str = "assertion_replayed";
+    /// The JWT's `kid` names no key of its source's JWKS in force of a type its algorithm needs, or
+    /// its signature does not verify by it.
+    pub const ASSERTION_SIGNATURE: &str = "assertion_signature";
+    /// The JWT's source holds no JWKS read within its `jwks.max_age` (SEC-065).
+    pub const JWKS_STALE: &str = "jwks_stale";
 }
 
 /// Codes in use that no contract document names yet.
@@ -1098,6 +1118,13 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         iam::REGISTRATION_STALE,
         iam::GRANT_OUTSIDE_LINEAGE,
         iam::RESTORE_NOT_RECONCILED,
+        iam::ISSUER_UNKNOWN,
+        iam::ASSERTION_MALFORMED,
+        iam::ASSERTION_AUDIENCE,
+        iam::ASSERTION_EXPIRED,
+        iam::ASSERTION_REPLAYED,
+        iam::ASSERTION_SIGNATURE,
+        iam::JWKS_STALE,
         legacy::REJECTED,
     ]
 }

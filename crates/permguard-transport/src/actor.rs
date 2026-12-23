@@ -85,11 +85,11 @@ impl ActorLayer {
         self
     }
 
-    /// Paths where `Authorization: Basic` is a client's credential the route reads itself, an
-    /// OAuth token endpoint's `client_secret_basic` (RFC 6749 §2.3.1), not a claim to be somebody
-    /// this boundary decides: there the header passes unread, and the route reads the credential,
-    /// a secret or the certificate the connection proved. Every other path still refuses the
-    /// scheme.
+    /// Paths where `Authorization: Basic` is answered by the route itself, an OAuth token
+    /// endpoint's (RFC 6749 §2.3.1), not a claim to be somebody this boundary decides: there the
+    /// header passes unread, and the route answers it with the OAuth error a client reads, the
+    /// Authority Plane's `invalid_client`, since it holds no client secret. Every other path still
+    /// refuses the scheme.
     pub fn client_authentication(mut self, paths: impl IntoIterator<Item = String>) -> Self {
         self.client_authentication = paths.into_iter().collect::<Vec<_>>().into();
         self
@@ -610,7 +610,7 @@ mod tests {
                 (None, Some("scoped")) => Ok(Actor::Authenticated(ActorContext::of_token(
                     Principal::of_subject(
                         "https://authority.test",
-                        "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing",
+                        "permguard://localhost/global/local/authority-plane/tenants/administration/workload/billing",
                     )
                     .expect("p"),
                     permguard_core::authz::TokenGrant {
@@ -618,7 +618,7 @@ mod tests {
                         expires_at: u64::MAX,
                         degraded: false,
                         audience: "permguard".to_owned(),
-                        confirmation: permguard_core::authz::Confirmation::Bearer,
+                        confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                         details: Vec::new(),
                         jti: "j".to_owned(),
                         list_uri: "u".to_owned(),
@@ -882,7 +882,7 @@ mod tests {
                 Ok(Actor::Authenticated(ActorContext::new(
                     Principal::of_subject(
                         "https://authority.test",
-                        "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing",
+                        "permguard://localhost/global/local/authority-plane/tenants/administration/workload/billing",
                     )
                     .expect("p"),
                     Credential::Certificate,
@@ -932,7 +932,7 @@ mod tests {
         );
     }
 
-    /// An OAuth token endpoint reads `client_secret_basic` itself (`2-security/8` Token endpoint): on the
+    /// An OAuth token endpoint answers `Authorization: Basic` itself (`2-security/8` Token endpoint): on the
     /// paths a listener declares, `Basic` passes unread and the request acts as its peer or as
     /// nobody; on every other path it is still refused.
     #[tokio::test]

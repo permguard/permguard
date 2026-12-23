@@ -60,7 +60,6 @@ answers_in_its_answer!(
     super::identities::IdentityAnswer,
     super::identities::IdentitiesAnswer,
     super::identities::AttachAnswer,
-    super::identities::CredentialAnswer,
 );
 
 /// A change that answers none: no `witnessed` to give, an offline bootstrap and what the Plane

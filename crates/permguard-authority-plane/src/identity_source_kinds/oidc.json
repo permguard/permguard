@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "oidc",
+  "description": "An issuer of JWTs: each is presented at the token endpoint as a client assertion with a DPoP proof, verified by a key of the issuer's JWKS, and its claim mapped to its identifier by exactly one rule.",
+  "type": "object",
+  "properties": {
+    "issuer": {
+      "description": "The issuer: an https URL, compared byte for byte with each JWT's `iss`.",
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https://"
+    },
+    "audience": {
+      "description": "The one value each JWT's `aud` holds, such as the token endpoint's URL.",
+      "type": "string",
+      "minLength": 1
+    },
+    "jwks": {
+      "description": "Where the JWKS is read, and how long it serves.",
+      "type": "object",
+      "properties": {
+        "url": {
+          "description": "The JWKS's https URL: the `jwks_uri` of the issuer's discovery document when absent.",
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://"
+        },
+        "max_age": {
+          "description": "How long the last good JWKS serves when no fetch succeeds: 24h when absent.",
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(s|m|h|d)$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "algorithms": {
+      "description": "The signing algorithms admitted: never `none` or an HS algorithm, a symmetric key being a secret.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "RS256",
+          "RS384",
+          "RS512",
+          "PS256",
+          "PS384",
+          "PS512",
+          "ES256",
+          "ES384",
+          "EdDSA"
+        ]
+      },
+      "minItems": 1,
+      "maxItems": 9,
+      "uniqueItems": true
+    },
+    "claim": {
+      "description": "The top-level claim mapped, a string: `sub` when absent.",
+      "type": "string",
+      "minLength": 1
+    },
+    "max_lifetime": {
+      "description": "How far ahead of now a JWT's `exp` may lie, at most one hour: 10m when absent.",
+      "type": "string",
+      "pattern": "^[1-9][0-9]*(s|m|h)$"
+    },
+    "map": {
+      "description": "The rules that map the claim's value to its Permguard ID: exactly one maps it.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "subject": {
+            "description": "The claim's value: literal text and at most four `{name}`, never two side by side, each standing for 1 to 63 of a-z, 0-9 and `-`.",
+            "type": "string",
+            "minLength": 1
+          },
+          "permguard": {
+            "description": "The Permguard ID it gives, the names of `subject` as whole segments.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subject",
+          "permguard"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 64
+    }
+  },
+  "required": [
+    "issuer",
+    "audience",
+    "algorithms",
+    "map"
+  ],
+  "additionalProperties": false
+}

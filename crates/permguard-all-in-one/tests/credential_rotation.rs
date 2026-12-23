@@ -276,23 +276,6 @@ fn seed_rights(dir: &Path) {
     );
 }
 
-/// The administrator's key the Authority Plane wrote on its first start.
-fn admin_key(dir: &Path) -> (String, String) {
-    let text = std::fs::read_to_string(
-        permguard_host::spaces::state_at(dir, permguard_core::identifier::Kind::AuthorityPlane)
-            .expect("the space registry")
-            .expect("the Authority Plane's space")
-            .join("admin.key"),
-    )
-    .expect("the administrator's key is written");
-    let field = |name: &str| {
-        text.lines()
-            .find_map(|line| line.strip_prefix(name).map(str::trim).map(str::to_owned))
-            .unwrap_or_else(|| panic!("no {name} in the key file"))
-    };
-    (field("access_key:"), field("secret_key:"))
-}
-
 fn tls(pki: &Pki, client: Option<&(PathBuf, PathBuf, Vec<u8>)>) -> TlsOptions {
     TlsOptions {
         ca_file: Some(pki.ca.clone()),
@@ -340,7 +323,7 @@ fn sec_020_a_certificate_its_token_and_its_connection_rotate_together() {
     let first = keep(&pki.one, &scratch.0, "first");
     let (renewed, expired) = (pki.renewed.clone(), pki.expired.clone());
     let ports = configure(&scratch.0);
-    let _ = admin_key_after_first_start(&scratch.0, &pki, ports);
+    first_start(&scratch.0, &pki, ports);
     seed_rights(&scratch.0);
     let _running = start(&scratch.0);
     for (scheme, transport) in [("https", "REST"), ("grpcs", "gRPC")] {
@@ -415,21 +398,26 @@ fn keep(
 }
 
 /// Starts the runtime once, trusts the test's authority for the workloads under [`ATTESTED`]
-/// with the administrator's token, and stops it: the administrator's key.
-fn admin_key_after_first_start(dir: &Path, pki: &Pki, ports: Ports) -> (String, String) {
+/// with the development administrator's token, asked with its certificate, and stops it.
+fn first_start(dir: &Path, pki: &Pki, ports: Ports) {
     let running = start(dir);
-    let key = admin_key(dir);
     let endpoint = format!("https://localhost:{}", ports.authority);
     let none = tls(pki, None);
+    let administrator = TlsOptions {
+        cert_file: Some(dir.join("tls").join("administrator.pem")),
+        key_file: Some(dir.join("tls").join("administrator.key")),
+        ..none.clone()
+    };
     let admin = permguard_client::authority::client(
         &endpoint,
         &TlsOptions {
             token: Some(Credential::new(
-                permguard_client::authority::client(&endpoint, &none, Box::new(Silent))
+                permguard_client::authority::client(&endpoint, &administrator, Box::new(Silent))
                     .expect("the Authority Plane's client")
                     .issue_token(&permguard_client::authority::TokenAsk {
-                        client_id: key.0.clone(),
-                        secret_key: zeroize::Zeroizing::new(key.1.clone()),
+                        client_id: permguard_host::credential::DEVELOPMENT_PEOPLE[0]
+                            .identifier
+                            .to_owned(),
                         ..permguard_client::authority::TokenAsk::default()
                     })
                     .unwrap_or_else(|failure| {
@@ -464,7 +452,6 @@ fn admin_key_after_first_start(dir: &Path, pki: &Pki, ports: Ports) -> (String, 
         )
         .unwrap_or_else(|failure| panic!("the authority is set: {}", failure.detail));
     drop(running);
-    key
 }
 
 /// Writes, as `authority bootstrap` writes an identity, offline, the runtime stopped, the
@@ -513,7 +500,7 @@ fn seed_identity(
         None => {
             let tenant = identities::owner_of(&key);
             let service_account = matches!(&key, Key::Identifier(exact)
-                if exact.principal() == Some(permguard_core::identifier::Principal::ServiceAccount));
+                if exact.principal() == Some(permguard_core::identifier::Principal::Workload));
             let name = identifier
                 .trim_end_matches('/')
                 .rsplit('/')
@@ -539,7 +526,6 @@ fn seed_identity(
                 identifier: key,
                 state: IdentityState::Active,
                 description: String::new(),
-                credentials: Vec::new(),
                 assignments,
                 created_at: now,
                 updated_at: now,

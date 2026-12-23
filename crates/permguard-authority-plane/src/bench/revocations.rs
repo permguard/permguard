@@ -23,18 +23,18 @@ use crate::security::Mutation;
 use permguard_host::x509;
 
 /// The URL a proof sent to the bench's token endpoint names.
-const TOKEN_URL: &str = "https://authority.example:8443/authority/v1/token";
+pub(super) const TOKEN_URL: &str = "https://authority.example:8443/authority/v1/token";
 const HOST: &str =
     "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
 const OTHER_HOST: &str =
     "permguard://acme.com/global/eu-west-1/host/7d14c0e2-0000-7000-8000-0000000041b8";
 
 /// A key that signs DPoP proofs: a P-256 key, as a workload's credential key is.
-struct Prover(EcdsaKeyPair);
+pub(super) struct Prover(EcdsaKeyPair);
 
 impl Prover {
     /// The prover of `key`, the private key of a credential.
-    fn of(key: &rcgen::KeyPair) -> Self {
+    pub(super) fn of(key: &rcgen::KeyPair) -> Self {
         Self(
             EcdsaKeyPair::from_pkcs8(
                 &ECDSA_P256_SHA256_FIXED_SIGNING,
@@ -46,7 +46,7 @@ impl Prover {
     }
 
     /// A key of its own, no certificate's.
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::of(&rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key"))
     }
 
@@ -59,12 +59,12 @@ impl Prover {
         })
     }
 
-    fn jkt(&self) -> String {
+    pub(super) fn jkt(&self) -> String {
         dpop::thumbprint(&self.jwk()).expect("a thumbprint")
     }
 
     /// A proof of a request to `htu` carrying `nonce`, with a `jti` of its own.
-    fn proof(&self, htu: &str, nonce: Option<&str>) -> String {
+    pub(super) fn proof(&self, htu: &str, nonce: Option<&str>) -> String {
         let mut jti = [0u8; 16];
         SystemRandom::new().fill(&mut jti).expect("random");
         let mut claims = serde_json::json!({
@@ -87,7 +87,7 @@ impl Prover {
     }
 
     /// `request` with a proof of this key carrying the token endpoint's nonce.
-    fn proving(&self, bench: &Bench, request: &TokenRequest) -> TokenRequest {
+    pub(super) fn proving(&self, bench: &Bench, request: &TokenRequest) -> TokenRequest {
         let nonce = bench.authority.dpop_nonce().expect("a nonce");
         TokenRequest {
             dpop: Some(DpopProof {
@@ -257,21 +257,20 @@ fn sec_004_a_token_has_one_confirmation_the_key_its_proof_proves() {
         dpop::Refusal::Invalid(_)
     ));
 
-    // An access key whose client bound a key gets a `jkt` token too; without a proof, a bearer.
-    let (access_key, secret) = account_with_key(&bench, Tenant::Application, "billing", 1);
+    // A tenant's workload the same: bound to its certificate, or to its key by a proof.
     bench.seed(billing_entry());
-    let mut by_key = request(&access_key, &secret);
-    by_key.resource = Some(DP.to_owned());
-    let bearer = bench
+    let (certificate, key) = bench.ca.attest(BILLING);
+    let workload = with_certificate(&certificate, BILLING, DP);
+    let by_certificate = bench
         .authority
-        .issue_token(&by_key, "192.0.2.1")
+        .issue_token(&workload, "192.0.2.1")
         .expect("issued");
-    assert_eq!(bearer.answer.token_type, "Bearer");
-    assert!(claims(&bearer.answer.access_token).get("cnf").is_none());
-    let client = Prover::new();
+    assert_eq!(by_certificate.answer.token_type, "Bearer");
+    assert!(claims(&by_certificate.answer.access_token)["cnf"]["x5t#S256"].is_string());
+    let client = Prover::of(&key);
     let bound = bench
         .authority
-        .issue_token(&client.proving(&bench, &by_key), "192.0.2.1")
+        .issue_token(&client.proving(&bench, &workload), "192.0.2.1")
         .expect("issued");
     assert_eq!(bound.answer.token_type, "DPoP");
     assert_eq!(
@@ -285,28 +284,31 @@ fn sec_004_a_token_has_one_confirmation_the_key_its_proof_proves() {
     );
 }
 
-/// SEC-004 under `regulated`: every token is bound, so an access key gets one only bound to the
-/// key its client proved.
+/// SEC-004 under `regulated`: every token is bound, as under any profile: to the certificate, or
+/// to its key by a proof that key signed; a proof of another key gives none.
 #[test]
-fn sec_004_under_regulated_an_access_key_gets_a_token_only_bound_to_a_key() {
+fn sec_004_under_regulated_every_token_is_bound_to_its_caller_s_key() {
     let bench = bench_with(
         "dpop-regulated",
         AssuranceProfile::Regulated,
         Authorization::permissive(),
     );
-    let (access_key, secret) = account_with_key(&bench, Tenant::Application, "billing", 1);
     bench.seed(billing_entry());
-    let mut asked = request(&access_key, &secret);
-    asked.resource = Some(DP.to_owned());
-    // Refused for the proof it lacks, which a client answers by binding a key (D-WP55-8).
-    match bench.issue(&asked) {
+    let (certificate, key) = bench.ca.attest(BILLING);
+    let asked = with_certificate(&certificate, BILLING, DP);
+    let issued = bench
+        .authority
+        .issue_token(&asked, "192.0.2.1")
+        .expect("issued");
+    assert!(claims(&issued.answer.access_token)["cnf"]["x5t#S256"].is_string());
+    match bench.issue(&Prover::new().proving(&bench, &asked)) {
         Err(refusal @ TokenRefusal::Dpop(_)) => {
             assert_eq!(refusal.error(), codes::iam::INVALID_DPOP_PROOF);
             assert_eq!(refusal.status(), 400);
         }
-        other => panic!("a bearer under regulated: {other:?}"),
+        other => panic!("a proof of another key: {other:?}"),
     }
-    let client = Prover::new();
+    let client = Prover::of(&key);
     let issued = bench
         .authority
         .issue_token(&client.proving(&bench, &asked), "192.0.2.1")
@@ -504,11 +506,9 @@ fn sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_
         bench.issue(&prover.proving(&bench, &renewed_asked)),
         Err(TokenRefusal::InvalidClient)
     ));
-    // The denied key as an access key's DPoP key: no token either.
-    let (access_key, secret) = account_with_key(&bench, Tenant::Application, "billing", 1);
+    // The denied key in a tenant's workload's certificate: no token either.
     bench.seed(billing_entry());
-    let mut by_key = request(&access_key, &secret);
-    by_key.resource = Some(DP.to_owned());
+    let by_key = with_certificate(&bench.ca.attest_key(BILLING, &key), BILLING, DP);
     assert!(matches!(
         bench.issue(&prover.proving(&bench, &by_key)),
         Err(TokenRefusal::InvalidClient)
@@ -564,94 +564,87 @@ fn listed(bench: &Bench, jti: &str) -> u8 {
         .expect("in range")
 }
 
-/// SEC-008 and Revocation, Credential revoked: revoking a service account's credential marks
-/// every token it got revoked, whichever confirmation it carries, in the list every Plane reads,
-/// and the credential gets no token again; a token of another credential of the same service
-/// account stays valid.
+/// SEC-008 and Revocation, a source taken from an identity: every token of the identity is marked
+/// revoked, whichever confirmation it carries, in the list every Plane reads, since its change
+/// changes what they rest on; the source taken proves it no more, another it admits still does.
 #[test]
-fn sec_008_a_revoked_credential_ends_every_token_it_got() {
-    use crate::authority::{CreateCredential, RevokeCredential};
+fn sec_008_a_source_taken_away_ends_every_token_it_proved() {
+    use crate::authority::UpdateIdentity;
 
-    let bench = bench("revoke-credential");
-    let (access_key, secret) = account_with_key(&bench, Tenant::Application, "billing", 1);
-    bench.seed(billing_entry());
-    let mut asked = request(&access_key, &secret);
-    asked.resource = Some(DP.to_owned());
-    let bearer = bench
+    let bench = bench("revoke-source");
+    let spire = Ca::new("acme spire", None);
+    bench.trust(&x509_source(Tenant::Administration, "acme-pki", &spire));
+    let mut workloads = entry(
+        &format!("{AP}/tenants/application/workload/"),
+        &[(
+            DP,
+            &[&format!(
+                "evaluator@plane/data/tenant/application/profile/native/zone/{ZONE}/*"
+            )],
+        )],
+    );
+    workloads.name = "workloads".to_owned();
+    workloads.sources.push(SourceRef {
+        tenant: Tenant::Administration,
+        name: "acme-pki".to_owned(),
+    });
+    bench.seed(workloads);
+    let (certificate, key) = bench.ca.attest(BILLING);
+    let asked = with_certificate(&certificate, BILLING, DP);
+    let by_certificate = bench
         .authority
         .issue_token(&asked, "192.0.2.1")
         .expect("issued");
-    assert_eq!(bearer.answer.token_type, "Bearer");
     let bound = bench
         .authority
-        .issue_token(&Prover::new().proving(&bench, &asked), "192.0.2.1")
+        .issue_token(&Prover::of(&key).proving(&bench, &asked), "192.0.2.1")
         .expect("issued");
     assert_eq!(bound.answer.token_type, "DPoP");
-    let administrator = bench.administrator();
-    let made = bench
-        .authority
-        .create_credential(
-            &administrator,
-            Tenant::Application,
-            "billing",
-            CreateCredential {
-                idempotency: Idempotency::none(),
-                expires_at: None,
-            },
-        )
-        .expect("another credential");
-    let mut by_other = request(
-        &made.credential.access_key,
-        &Zeroizing::new(made.credential.secret_key),
-    );
-    by_other.resource = Some(DP.to_owned());
+    let (other_certificate, _) = spire.attest(BILLING);
+    let by_other = with_certificate(&other_certificate, BILLING, DP);
     let other = bench
         .authority
         .issue_token(&by_other, "192.0.2.1")
         .expect("issued");
 
-    let revoked = bench
+    let administrator = bench.administrator();
+    let taken = bench
         .authority
-        .revoke_credential(
+        .update_identity(
             &administrator,
             Tenant::Application,
-            "billing",
-            &access_key,
-            RevokeCredential {
+            "workloads",
+            UpdateIdentity {
                 idempotency: Idempotency::keyed("bench-1".to_owned()),
+                description: None,
+                sources: Some(vec!["administration/acme-pki".to_owned()]),
                 expected_revision: None,
             },
         )
-        .expect("revoked");
-    assert_eq!(revoked.answer.tokens_revoked, 2);
-    for jti in [&bearer.jti, &bound.jti] {
+        .expect("taken away");
+    assert_eq!(taken.answer.tokens_revoked, 3);
+    for jti in [&by_certificate.jti, &bound.jti, &other.jti] {
         assert_eq!(status_of(&bench, jti), status::INVALID, "{jti}");
         assert_eq!(listed(&bench, jti), status::INVALID, "{jti}: in the list");
     }
-    assert_eq!(status_of(&bench, &other.jti), status::VALID);
-    assert_eq!(listed(&bench, &other.jti), status::VALID);
     assert!(matches!(
         bench.issue(&asked),
         Err(TokenRefusal::InvalidClient)
     ));
     bench
         .issue(&by_other)
-        .expect("the other credential still gets one");
+        .expect("the other source still proves it");
 }
 
 /// SEC-027, the Authority Plane's records: every revocation, of a token or a Host, and every
-/// change of the identities that ends tokens, a credential revoked or an identity deleted, is a
+/// change of the identities that ends tokens, an identity suspended or deleted, is a
 /// security mutation that takes the next number of the space's `security_seq`, recorded whole in
 /// the trail of the tenant it is about.
 #[test]
 fn sec_027_every_revocation_takes_the_next_security_seq_in_its_record() {
-    use crate::authority::RevokeCredential;
-
     let bench = bench("revoke-seq");
-    let (access_key, secret) = account_with_key(&bench, Tenant::Application, "billing", 1);
     bench.seed(billing_entry());
-    let mut asked = request(&access_key, &secret);
-    asked.resource = Some(DP.to_owned());
+    let asked = Bench::attested(&bench.ca, BILLING, Some(DP));
     let issued = bench
         .authority
         .issue_token(&asked, "192.0.2.1")
@@ -669,17 +662,14 @@ fn sec_027_every_revocation_takes_the_next_security_seq_in_its_record() {
     let administrator = bench.administrator();
     bench
         .authority
-        .revoke_credential(
+        .set_identity_state(
             &administrator,
             Tenant::Application,
             "billing",
-            &access_key,
-            RevokeCredential {
-                idempotency: Idempotency::keyed("bench-1".to_owned()),
-                expected_revision: None,
-            },
+            IdentityState::Suspended,
+            change(1),
         )
-        .expect("revoked");
+        .expect("suspended");
     bench
         .authority
         .delete_identity(&administrator, Tenant::Application, "billing", change(2))
@@ -717,15 +707,15 @@ fn sec_027_every_revocation_takes_the_next_security_seq_in_its_record() {
         }
     );
     assert_eq!(fact_uint(&tenant[0], "security_number"), 1);
-    // The credential revoked and the identity deleted, each the identity whole after it, or none.
-    let (revoked, deleted) = (
+    // The identity suspended and deleted, each the identity whole after it, or none.
+    let (suspended, deleted) = (
         identity_replayed(&identities[0]),
         identity_replayed(&identities[1]),
     );
     assert!(
-        revoked
+        suspended
             .as_ref()
-            .is_some_and(|identity| identity.credential(&access_key).is_none())
+            .is_some_and(|identity| identity.state == IdentityState::Suspended)
     );
     assert_eq!(deleted, None);
     assert_eq!(
@@ -758,11 +748,10 @@ fn identity_replayed(record: &AuditRecord) -> Option<crate::identities::Identity
 
 /// Restore and clone (D-WP00-3): every change of the identities is a security mutation, a
 /// registered type with the space's next `security_seq`, recorded whole in the trail of the
-/// identity's tenant; a credential's record carries its hash, which verifies the secret answered
-/// once, never the secret itself (SEC-051).
+/// identity's tenant; no record carries a credential, since no identity holds one (SEC-059).
 #[test]
 fn sec_027_every_change_of_the_identities_takes_the_next_security_seq_in_its_record() {
-    use crate::authority::{CreateCredential, CreateIdentity, RevokeCredential, UpdateIdentity};
+    use crate::authority::{AttachPermission, CreateIdentity, DetachPermission, UpdateIdentity};
 
     let bench = bench("identities-seq");
     let administrator = bench.administrator();
@@ -776,13 +765,13 @@ fn sec_027_every_change_of_the_identities_takes_the_next_security_seq_in_its_rec
                 idempotency: idempotency(1),
                 name: "billing".to_owned(),
                 description: "the billing job".to_owned(),
-                sources: vec!["permguard".to_owned()],
-                subject: None,
+                sources: vec!["acme-ca".to_owned()],
+                subject: Some(BILLING.to_owned()),
                 identifier: None,
             },
         )
         .expect("created");
-    let first = created.credential.expect("its first credential, once");
+    assert_eq!(created.identity.identifier, BILLING);
     bench
         .authority
         .update_identity(
@@ -798,18 +787,26 @@ fn sec_027_every_change_of_the_identities_takes_the_next_security_seq_in_its_rec
         )
         .expect("updated");
     let administrator = bench.administrator();
-    let made = bench
+    let attached = bench
         .authority
-        .create_credential(
+        .attach_permission(
             &administrator,
             Tenant::Application,
             "billing",
-            CreateCredential {
+            AttachPermission {
                 idempotency: idempotency(3),
-                expires_at: None,
+                resource: DP.to_owned(),
+                assignments: vec![format!(
+                    "evaluator@plane/data/tenant/application/profile/native/zone/{ZONE}/*"
+                )],
+                expected_revision: None,
+                barrier: None,
+                expire_after: None,
+                max_session: None,
+                plan: None,
             },
         )
-        .expect("a credential");
+        .expect("attached");
     for (at, state) in [(4, IdentityState::Suspended), (5, IdentityState::Active)] {
         bench
             .authority
@@ -824,17 +821,19 @@ fn sec_027_every_change_of_the_identities_takes_the_next_security_seq_in_its_rec
     }
     bench
         .authority
-        .revoke_credential(
+        .detach_permission(
             &administrator,
             Tenant::Application,
             "billing",
-            &made.credential.access_key,
-            RevokeCredential {
+            DetachPermission {
                 idempotency: idempotency(6),
+                id: None,
+                resource: Some(DP.to_owned()),
                 expected_revision: None,
+                allow_widen: false,
             },
         )
-        .expect("revoked");
+        .expect("detached");
     bench
         .authority
         .delete_identity(&administrator, Tenant::Application, "billing", change(7))
@@ -857,14 +856,9 @@ fn sec_027_every_change_of_the_identities_takes_the_next_security_seq_in_its_rec
         records.iter().map(identity_replayed).collect();
     let updated = replayed[1].as_ref().expect("the identity updated");
     assert_eq!(updated.description, "the nightly billing job");
-    let with_two = replayed[2].as_ref().expect("the second credential");
-    let held = with_two
-        .credential(&made.credential.access_key)
-        .expect("held");
-    assert!(
-        credentials::verify(&made.credential.secret_key, &held.secret_hash),
-        "the hash the Authority Plane keeps, which verifies the secret"
-    );
+    let with_one = replayed[2].as_ref().expect("the permission attached");
+    assert_eq!(with_one.assignments.len(), 1);
+    assert!(!attached.answer.operation_id.is_empty());
     assert_eq!(
         replayed[3].as_ref().map(|identity| identity.state),
         Some(IdentityState::Suspended)
@@ -876,20 +870,18 @@ fn sec_027_every_change_of_the_identities_takes_the_next_security_seq_in_its_rec
     assert!(
         replayed[5]
             .as_ref()
-            .is_some_and(|identity| identity.credential(&made.credential.access_key).is_none())
+            .is_some_and(|identity| identity.assignments.is_empty())
     );
     assert_eq!(replayed[6], None, "deleted");
     for record in &records {
-        for secret in [&first.secret_key, &made.credential.secret_key] {
-            for fact in ["before", "after"] {
-                assert!(
-                    record
-                        .facts
-                        .get(fact)
-                        .is_none_or(|value| !format!("{value:?}").contains(secret.as_str())),
-                    "never the secret"
-                );
-            }
+        for fact in ["before", "after"] {
+            assert!(
+                record.facts.get(fact).is_none_or(|value| {
+                    let text = format!("{value:?}");
+                    !text.contains("credential") && !text.contains("secret")
+                }),
+                "no credential in a record"
+            );
         }
     }
     // None of them is a revocation: each is recorded once, as a change of the identities.
@@ -1267,22 +1259,19 @@ fn a_coordinator_reads_the_hosts_and_keys_revoked_and_the_named_inventory_plane_
         )
         .expect("listed to the Inventory Plane named");
     assert_eq!(kinds(&hosts), ["host"]);
-    for (caller, confirmation) in [
-        (inventory.clone(), Confirmation::Bearer),
-        (
-            format!("{planes}/inventory-plane/2027"),
-            Confirmation::Certificate("x5t".to_owned()),
-        ),
-    ] {
-        let refused = bench
-            .authority
-            .list_revocations(&attested(&caller, confirmation), None, None)
-            .expect_err("not the Inventory Plane named, on a bound token");
-        assert!(
-            format!("{refused:?}").contains(codes::common::FORBIDDEN),
-            "{refused:?}"
-        );
-    }
+    let caller = format!("{planes}/inventory-plane/2027");
+    let refused = bench
+        .authority
+        .list_revocations(
+            &attested(&caller, Confirmation::Certificate("x5t".to_owned())),
+            None,
+            None,
+        )
+        .expect_err("not the Inventory Plane named, on a bound token");
+    assert!(
+        format!("{refused:?}").contains(codes::common::FORBIDDEN),
+        "{refused:?}"
+    );
 
     let neither = bench
         .authority
@@ -1310,10 +1299,10 @@ mod sec_042_on_postgresql {
     }
 
     #[test]
-    fn sec_004_under_regulated_an_access_key_gets_a_token_only_bound_to_a_key_on_postgresql() {
+    fn sec_004_under_regulated_every_token_is_bound_to_its_caller_s_key_on_postgresql() {
         crate::bench::on_postgresql(
-            "sec_004_under_regulated_an_access_key_gets_a_token_only_bound_to_a_key_on_postgresql",
-            super::sec_004_under_regulated_an_access_key_gets_a_token_only_bound_to_a_key,
+            "sec_004_under_regulated_every_token_is_bound_to_its_caller_s_key_on_postgresql",
+            super::sec_004_under_regulated_every_token_is_bound_to_its_caller_s_key,
         );
     }
 
@@ -1335,10 +1324,10 @@ mod sec_042_on_postgresql {
     }
 
     #[test]
-    fn sec_008_a_revoked_credential_ends_every_token_it_got_on_postgresql() {
+    fn sec_008_a_source_taken_away_ends_every_token_it_proved_on_postgresql() {
         crate::bench::on_postgresql(
-            "sec_008_a_revoked_credential_ends_every_token_it_got_on_postgresql",
-            super::sec_008_a_revoked_credential_ends_every_token_it_got,
+            "sec_008_a_source_taken_away_ends_every_token_it_proved_on_postgresql",
+            super::sec_008_a_source_taken_away_ends_every_token_it_proved,
         );
     }
 

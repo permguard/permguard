@@ -185,8 +185,7 @@ controlPlane:
     peer: 5445
   # The Authority Plane beside the control plane (`2-security/8`): the cluster's service accounts
   # and the token endpoint, whose keys and status lists every data plane fetches. Its first start
-  # makes `admin`, its access key and secret key in `spaces/<plane_id>/data/admin.key` on the
-  # volume.
+  # makes no identity: the offline `bootstrap` gives the first administrator.
   authority:
     enabled: true
   # How the public listener is secured (WP-2.11). Outside `developmentMode` a public listener beyond
@@ -476,7 +475,7 @@ dataPlane:
   # (`coordinator`, or this release's control plane Host listener when empty), and:
   #   credential.secretName: a `kubernetes.io/tls` Secret whose `tls.crt` and `tls.key` are the
   #     certificate of an automated operator, a service account
-  #     (`…/authority-plane/tenants/administration/service-account/<name>`) attested by an authority
+  #     (`…/authority-plane/tenants/administration/workload/<name>`) attested by an authority
   #     the Authority Plane trusts, never an access key (D-962); its own rights entry names what
   #     `permguard reclaim` asks and nothing more (D-1067): `membership.read` on the groups it
   #     drains, and `streams.read` on their Data Plane selector, whose frontier it reads; no
@@ -485,7 +484,7 @@ dataPlane:
   #     tokens, bound to that certificate and asked for the Control Plane each group follows, are
   #     obtained at the Authority Plane the Platform Plane names (`platform`).
   #   identifier: that service account's identifier, the one URI SAN of its certificate; empty,
-  #     `…/authority-plane/tenants/administration/service-account/reclaim` of the partition.
+  #     `…/authority-plane/tenants/administration/workload/reclaim` of the partition.
   #     `<release>-member-rights` states its rights entry toward each group's Control Plane.
   #   tls.secretName: a Secret whose `ca.crt` verifies the coordinator's Host listener; the
   #     Platform and Authority Planes are proved under `platform.anchor`.

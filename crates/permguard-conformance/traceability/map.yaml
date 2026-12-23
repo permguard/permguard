@@ -3583,7 +3583,7 @@ sections:
       - crates/permguard-cli/src/config.rs
       - crates/permguard-cli/src/commands/catalog.rs
     tests:
-      - crates/permguard-cli/tests/transports.rs::the_token_travels_as_a_bearer_on_both_transports_and_never_in_a_report
+      - crates/permguard-cli/tests/transports.rs::the_token_given_travels_with_its_key_on_both_transports_and_never_in_a_report
       - crates/permguard-cli/tests/transports.rs::the_configuration_names_the_token_and_the_key_by_reference
       - crates/permguard-cli/tests/cli.rs::the_token_file_is_refused_when_others_can_read_it_or_it_is_empty
       - crates/permguard-cli/tests/cli.rs::a_key_reference_names_a_variable_or_a_file
@@ -3649,7 +3649,7 @@ sections:
       - crates/permguard-cli/src/confirm.rs
     tests:
       - crates/permguard-cli/tests/cli.rs::the_offline_host_commands_take_the_global_volume
-      - crates/permguard-cli/tests/transports.rs::the_token_travels_as_a_bearer_on_both_transports_and_never_in_a_report
+      - crates/permguard-cli/tests/transports.rs::the_token_given_travels_with_its_key_on_both_transports_and_never_in_a_report
       - crates/permguard-cli/tests/transports.rs::a_decision_read_that_does_not_verify_exits_two_over_both_transports
       - crates/permguard-cli/tests/host_membership_lifecycle.rs::the_object_sweep_is_planned_and_run_over_both_transports
       - crates/permguard-cli/tests/cli.rs::the_host_identity_members_and_authority_command_families_are_complete
@@ -4764,7 +4764,7 @@ sections:
     tests:
       - crates/permguard-client/src/token_source.rs::a_source_refuses_the_clear_and_an_unverified_authority
       - crates/permguard-authority-plane/src/authority/token.rs::a_request_narrows_by_operation_or_by_element_and_never_widens
-      - crates/permguard-all-in-one/tests/first_administrator.rs::a_fresh_host_makes_its_administrator_once_and_its_key_administers
+      - crates/permguard-all-in-one/tests/first_administrator.rs::a_fresh_host_makes_no_administrator_of_its_own_and_the_certificate_administers
   "2-security/1-security-overview.md#documents":
     informative: "the folder's document map, stating no rule of its own"
   "2-security/1-security-overview.md#what-is-audited":
@@ -4774,7 +4774,7 @@ sections:
       - crates/permguard-host/src/audit/mod.rs
     tests:
       - crates/permguard-server/tests/host_api.rs::a_call_a_token_allowed_names_its_jti_in_the_access_trail
-      - crates/permguard-all-in-one/tests/first_administrator.rs::a_fresh_host_makes_its_administrator_once_and_its_key_administers
+      - crates/permguard-all-in-one/tests/first_administrator.rs::a_fresh_host_makes_no_administrator_of_its_own_and_the_certificate_administers
   "2-security/1-security-overview.md#what-is-observed":
     paths:
       - crates/permguard-server/src/app.rs
@@ -4818,7 +4818,7 @@ sections:
       - crates/permguard-control-plane-server/src/main_entry.rs
       - crates/permguard-server/src/plane/mod.rs
     tests:
-      - crates/permguard-all-in-one/tests/first_administrator.rs::a_fresh_host_makes_its_administrator_once_and_its_key_administers
+      - crates/permguard-all-in-one/tests/first_administrator.rs::a_fresh_host_makes_no_administrator_of_its_own_and_the_certificate_administers
       - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked
   "2-security/8-security-authority.md#service-accounts":
     paths:
@@ -4830,21 +4830,24 @@ sections:
       - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked
   "2-security/8-security-authority.md#access-keys":
     paths:
-      - crates/permguard-authority-plane/src/identities/credentials.rs
-      - crates/permguard-authority-plane/src/identities.rs
+      - crates/permguard-authority-plane-server/src/http.rs
+      - crates/permguard-authority-plane/src/authority/token.rs
     tests:
-      - crates/permguard-authority-plane/src/identities/credentials.rs::keys_have_their_form_and_never_repeat
-      - crates/permguard-authority-plane/src/identities/credentials.rs::a_secret_is_kept_as_argon2id_and_verifies_only_itself
-      - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked
+      - crates/permguard-authority-plane-server/src/http.rs::a_form_reads_once_and_a_client_secret_is_refused
+      - crates/permguard-authority-plane/src/bench.rs::sec_059_a_request_without_a_certificate_is_refused_invalid_client
+      - crates/permguard-cli/tests/first_administrator.rs::no_flag_or_setting_names_an_access_key
+    gaps:
+      - "open (trace): retired by D33, no access key or Permguard-held secret; the blueprint drops the section when it is read again from the knowledge base (iteration 2, WP-08)"
   "2-security/8-security-authority.md#the-administrator":
     paths:
-      - crates/permguard-authority-plane/src/identities/admin.rs
-      - crates/permguard-cli/src/commands/authority.rs
+      - crates/permguard-authority-plane/src/authority/identities.rs
+      - crates/permguard-authority-plane/src/identities/check.rs
     tests:
-      - crates/permguard-authority-plane/src/identities/admin.rs::the_first_start_makes_admin_once_and_writes_its_credential_owner_only
-      - crates/permguard-authority-plane/src/bench.rs::admin_gets_platform_admin_toward_the_plane_it_asks
-      - crates/permguard-all-in-one/tests/first_administrator.rs::a_fresh_host_makes_its_administrator_once_and_its_key_administers
-      - crates/permguard-cli/tests/first_administrator.rs::the_offline_admin_key_needs_the_authority_plane_and_never_prints_its_secret
+      - crates/permguard-authority-plane/src/bench/identities_api.rs::the_bootstrap_bundle_gives_the_first_administrator_and_its_source
+      - crates/permguard-authority-plane/src/bench/identities_api.rs::the_last_administrator_proved_by_a_certificate_stays
+      - crates/permguard-authority-plane/src/bench.rs::an_administrator_gets_platform_admin_toward_the_plane_it_asks
+      - crates/permguard-all-in-one/tests/first_administrator.rs::a_fresh_host_makes_no_administrator_of_its_own_and_the_certificate_administers
+      - crates/permguard-cli/tests/first_administrator.rs::no_command_makes_or_recovers_a_credential
   "2-security/8-security-authority.md#access-tokens":
     paths:
       - crates/permguard-authority-plane/src/authority.rs
@@ -4859,10 +4862,10 @@ sections:
       - crates/permguard-authority-plane-server/src/grpc.rs
       - crates/permguard-authority-plane/src/authority.rs
     tests:
-      - crates/permguard-authority-plane-server/src/http.rs::a_form_reads_once_and_takes_one_proof
+      - crates/permguard-authority-plane-server/src/http.rs::a_form_reads_once_and_a_client_secret_is_refused
       - crates/permguard-authority-plane/src/authority.rs::a_refusal_names_the_rule_never_the_cause
-      - crates/permguard-client/src/authority.rs::the_token_form_carries_the_proof_in_basic_and_never_in_the_body
-      - crates/permguard-all-in-one/tests/first_administrator.rs::a_fresh_host_makes_its_administrator_once_and_its_key_administers
+      - crates/permguard-client/src/authority.rs::the_token_form_names_the_credential_and_carries_no_secret
+      - crates/permguard-all-in-one/tests/first_administrator.rs::a_fresh_host_makes_no_administrator_of_its_own_and_the_certificate_administers
   "2-security/8-security-authority.md#authorization":
     paths:
       - crates/permguard-host/src/authz/mod.rs
@@ -4913,11 +4916,8 @@ sections:
       - crates/permguard-authority-plane/src/tokens/files.rs::the_file_backend_keeps_the_contract
       - crates/permguard-authority-plane/src/completion.rs::tokens_that_are_as_their_identities_say_are_left
       - crates/permguard-authority-plane/src/completion.rs::a_change_an_identity_made_reaches_its_tokens_at_the_next_start
-      - crates/permguard-authority-plane/src/completion.rs::a_credential_removed_offline_ends_its_tokens_at_the_next_start
-      - crates/permguard-authority-plane/src/bench.rs::a_service_account_gets_a_token_of_its_identifier_for_one_destination
+      - crates/permguard-authority-plane/src/bench.rs::sec_066_a_tenant_s_workload_gets_a_token_of_its_identifier_carrying_its_tenant
       - crates/permguard-authority-plane/src/authority.rs::a_restarted_authority_signs_past_every_list_it_signed_before
-    gaps:
-      - "open (code): where the administrator's first key is handed over on a backend with no volume is not decided (iteration 03, WP-27.2)"
   "2-security/8-security-authority.md#profiles":
     paths:
       - crates/permguard-authority-plane/src/plane.rs
@@ -4934,7 +4934,7 @@ sections:
       - crates/permguard-host/src/audit/mod.rs
     tests:
       - crates/permguard-server/tests/host_api.rs::a_call_a_token_allowed_names_its_jti_in_the_access_trail
-      - crates/permguard-all-in-one/tests/first_administrator.rs::a_fresh_host_makes_its_administrator_once_and_its_key_administers
+      - crates/permguard-all-in-one/tests/first_administrator.rs::a_fresh_host_makes_no_administrator_of_its_own_and_the_certificate_administers
   "2-security/9-security-token-status.md#the-list":
     paths:
       - crates/permguard-authority-plane/src/tokens.rs
@@ -4986,11 +4986,11 @@ sections:
   "2-security/10-security-threat-model.md#threats-and-controls":
     paths:
       - crates/permguard-host/src/authz/access_tokens.rs
-      - crates/permguard-authority-plane/src/identities/credentials.rs
+      - crates/permguard-authority-plane/src/authority/token.rs
       - crates/permguard-authority-plane/src/authority.rs
     tests:
       - crates/permguard-host/src/authz/access_tokens.rs::every_step_refuses_what_it_checks
-      - crates/permguard-authority-plane/src/identities/credentials.rs::a_secret_is_kept_as_argon2id_and_verifies_only_itself
+      - crates/permguard-authority-plane/src/bench.rs::sec_059_a_request_without_a_certificate_is_refused_invalid_client
       - crates/permguard-authority-plane/src/authority.rs::a_refusal_names_the_rule_never_the_cause
       - crates/permguard-client/src/token_source.rs::a_source_refuses_the_clear_and_an_unverified_authority
   "2-security/10-security-threat-model.md#out-of-scope":
@@ -5008,8 +5008,10 @@ sections:
       - crates/permguard-authority-plane-server/src/http.rs
       - crates/permguard-authority-plane-server/src/grpc.rs
     tests:
-      - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked
-      - crates/permguard-authority-plane/src/identities/credentials.rs::keys_have_their_form_and_never_repeat
+      - crates/permguard-authority-plane/src/bench/identities_api.rs::sec_059_and_sec_060_one_way_to_create_an_identity_by_the_kind_of_its_source
+      - crates/permguard-cli/tests/first_administrator.rs::no_command_makes_or_recovers_a_credential
+    gaps:
+      - "open (trace): retired by D33, no access key or Permguard-held secret; the blueprint drops the section when it is read again from the knowledge base (iteration 2, WP-08)"
   "2-security/5-security-management-api.md#scopes":
     paths:
       - crates/permguard-authority-plane-server/src/http.rs
@@ -5018,7 +5020,7 @@ sections:
     tests:
       - crates/permguard-core/src/authz.rs::a_grant_fits_only_where_its_operation_applies
       - crates/permguard-core/src/authz.rs::the_authority_operations_fit_the_authority_plane_alone
-      - crates/permguard-authority-plane/src/bench.rs::admin_gets_platform_admin_toward_the_plane_it_asks
+      - crates/permguard-authority-plane/src/bench.rs::an_administrator_gets_platform_admin_toward_the_plane_it_asks
   "2-security/5-security-management-api.md#tokens":
     paths:
       - crates/permguard-authority-plane-server/src/http.rs
@@ -5068,7 +5070,7 @@ sections:
       - ops/command-line.md
     tests:
       - crates/permguard-cli/tests/authority.rs::the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked
-      - crates/permguard-cli/tests/first_administrator.rs::the_offline_admin_key_needs_the_authority_plane_and_never_prints_its_secret
+      - crates/permguard-cli/tests/first_administrator.rs::no_command_makes_or_recovers_a_credential
       - crates/permguard-cli/tests/cli.rs::the_host_identity_members_and_authority_command_families_are_complete
   "7-contracts/8-contract-host-api.md#service-accounts-and-tokens":
     informative: "a pointer to 2-security/5, stating no rule of its own"

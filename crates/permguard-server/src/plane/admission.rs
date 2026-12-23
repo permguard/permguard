@@ -286,9 +286,9 @@ mod tests {
         let authority = routes_of("authority");
         assert_eq!(
             authority.len(),
-            38 + 36,
-            "38 routes, 36 with their gRPC twin: creating and deleting an Identity Source are \
-             REST's alone"
+            35 + 33,
+            "35 routes, 33 with their gRPC twin: creating and deleting an Identity Source are \
+             REST's alone, and an access key has none (D33)"
         );
         // The Identity Sources' methods are served over gRPC, so each is admitted there too: a
         // method the table does not name passes the layer untouched.

@@ -1432,7 +1432,7 @@ fn caller(issuer: &str, sub: &str, audience: &str) -> permguard_core::authz::Act
             degraded: false,
             details: Vec::new(),
             audience: audience.to_owned(),
-            confirmation: permguard_core::authz::Confirmation::Bearer,
+            confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
             jti: "j".to_owned(),
             list_uri: "u".to_owned(),
             list_iat: 1,

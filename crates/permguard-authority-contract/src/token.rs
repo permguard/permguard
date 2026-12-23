@@ -8,10 +8,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::claims::AuthorizationDetail;
 
-/// The grant the token endpoint serves: with an access key and its secret, or with a certificate
-/// or an X.509-SVID on the connection (`tls_client_auth`, RFC 8705). The metadata lists it in
+/// The grant the token endpoint serves: with a certificate or an X.509-SVID on the connection
+/// (`tls_client_auth`, RFC 8705), or with a JWT of an `oidc` Identity Source as a client assertion
+/// (`private_key_jwt`, RFC 7523), never a secret. The metadata lists it in
 /// `grant_types_supported`.
 pub const CLIENT_CREDENTIALS: &str = "client_credentials";
+
+/// The `client_assertion_type` of a JWT presented as the client's credential (RFC 7523, section
+/// 2.2): sent with `client_assertion`, the JWT its issuer signed, and a DPoP proof of the caller's
+/// key (`req1-iam-community.md` Present the JWT at `/token`).
+pub const JWT_BEARER: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+
+/// The client authentication of a client assertion verified with keys the server reads from a
+/// JWKS (OpenID Connect Core, section 9): what `permguard_identity_source.method` names for a JWT
+/// of an `oidc` source, and the metadata lists beside `tls_client_auth`.
+pub const PRIVATE_KEY_JWT: &str = "private_key_jwt";
 
 /// What the token endpoint answers (RFC 6749, section 5.1), with the elements it granted (RFC 9396,
 /// section 7). `Debug` never shows the token.

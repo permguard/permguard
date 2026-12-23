@@ -85,8 +85,7 @@ fn flag_of(globals: &Globals, key: &str) -> Option<String> {
     };
     match key {
         "auth.token_file" => path(&globals.token_file),
-        "auth.client.access_key" => globals.access_key.clone(),
-        "auth.client.secret_file" => path(&globals.secret_key_file),
+        "auth.token_key_file" => path(&globals.token_key_file),
         "auth.client.platform" => globals.platform.clone(),
         "auth.client.platform_endpoint" => globals.platform_endpoint.clone(),
         "auth.client.tls_ca_file" => path(&globals.authority_tls_ca_file),
@@ -100,6 +99,7 @@ fn flag_of(globals: &Globals, key: &str) -> Option<String> {
         "data-plane.identifier" => globals.data_plane.clone(),
         "credential.spiffe.socket" => globals.credential_spiffe_socket.clone(),
         "credential.spiffe.id" => globals.credential_spiffe_id.clone(),
+        "credential.jwt.file" => path(&globals.credential_jwt_file),
         "auth.client.platform_anchor" => path(&globals.platform_anchor),
         _ => None,
     }

@@ -435,7 +435,7 @@ mod tests {
         Actor::Authenticated(ActorContext::of_token(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/billing",
             )
             .expect("a principal"),
             TokenGrant {
@@ -443,7 +443,7 @@ mod tests {
                 expires_at: u64::MAX,
                 degraded: false,
                 audience: "permguard".to_owned(),
-                confirmation: permguard_core::authz::Confirmation::Bearer,
+                confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                 details: vec![AuthorizationDetail {
                     actions: operations.iter().map(|op| (*op).to_owned()).collect(),
                     selector: Selector::parse(selector).expect("a selector"),
@@ -548,7 +548,7 @@ mod tests {
                 .authorize_by(&bearer, operations::DECISION_EVALUATE, &ledger)
                 .expect("its scope")
                 .to_string(),
-            "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing"
+            "permguard://localhost/global/local/authority-plane/tenants/administration/workload/billing"
         );
         assert_eq!(
             public
@@ -782,7 +782,7 @@ mod tests {
                 expires_at: u64::MAX,
                 degraded: false,
                 audience: "permguard".to_owned(),
-                confirmation: permguard_core::authz::Confirmation::Bearer,
+                confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                 details: vec![AuthorizationDetail {
                     actions: std::iter::once(operations::DECISION_EVALUATE.to_owned()).collect(),
                     selector: Selector::parse("plane/data/*").expect("a selector"),

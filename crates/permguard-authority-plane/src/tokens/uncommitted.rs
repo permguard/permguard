@@ -12,7 +12,8 @@ use permguard_core::identifier::Tenant;
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
 
-use super::{IssuedToken, ListView, TokenDraft, TokenError, TokenStore};
+use super::{IssuedToken, ListView, Spending, TokenDraft, TokenError, TokenStore};
+use crate::identity_sources::SourceRef;
 
 /// `store`, its issues and status changes refused before anything is written while
 /// [`Uncommitted::fail`] holds: the transaction that would make them true does not commit.
@@ -55,6 +56,10 @@ impl TokenStore for Uncommitted {
         self.store.issue(draft, now)
     }
 
+    fn spending(&self, source: &SourceRef, jti: &str, now: u64) -> Result<Spending, TokenError> {
+        self.store.spending(source, jti, now)
+    }
+
     fn set_status(
         &self,
         applying: Option<&Applying<'_>>,
@@ -85,10 +90,6 @@ impl TokenStore for Uncommitted {
 
     fn live_tokens(&self, now: u64) -> Result<Vec<IssuedToken>, TokenError> {
         self.store.live_tokens(now)
-    }
-
-    fn last_used(&self, access_key: &str) -> Result<Option<u64>, TokenError> {
-        self.store.last_used(access_key)
     }
 
     fn list(&self, list_id: &[u8; 16]) -> Result<Option<ListView>, TokenError> {

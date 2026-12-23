@@ -20,6 +20,8 @@ use super::*;
 #[derive(Clone)]
 enum Answer {
     Ok(Vec<u8>),
+    /// A body with `Cache-Control: max-age=<seconds>`.
+    Cached(Vec<u8>, u64),
     Status(u16),
     Redirect,
 }
@@ -68,6 +70,11 @@ async fn serve(
                 }
                 let (status, headers, body) = match answer {
                     Answer::Ok(body) => ("200 OK", String::new(), body),
+                    Answer::Cached(body, seconds) => (
+                        "200 OK",
+                        format!("cache-control: public, max-age={seconds}\r\n"),
+                        body,
+                    ),
                     Answer::Status(code) => (
                         if code == 500 {
                             "500 Internal Server Error"
@@ -202,7 +209,8 @@ async fn sec_034_a_fetch_never_reaches_a_destination_the_egress_rules_refuse() {
         .fetch(&url, "application/json", &Endpoint::Web)
         .await
         .expect("allowed");
-    assert!(permguard_host::spiffe::Bundle::parse(&read).is_ok());
+    assert!(permguard_host::spiffe::Bundle::parse(&read.body).is_ok());
+    assert_eq!(read.max_age, None);
     assert_eq!(connections.load(Ordering::SeqCst), 1);
 }
 
@@ -352,7 +360,66 @@ async fn sec_034_a_failing_endpoint_fails_its_own_fetch_only() {
     assert!(refused.to_string().contains("500"), "{refused}");
     match working.expect("the other endpoint answers") {
         Read::Bundle(bundle) => assert_eq!(bundle.sequence, 3),
-        Read::Crl(_) => panic!("a bundle was asked"),
+        Read::Crl(_) | Read::Jwks { .. } => panic!("a bundle was asked"),
+    }
+}
+
+/// `req1-iam-community.md` The JWKS: fetched and refreshed: an `oidc` source's JWKS read through
+/// the fetcher from its `https` URL, the keys that count kept, and the answer's `Cache-Control`
+/// `max-age` given to pace its refresh.
+#[tokio::test]
+async fn a_jwks_is_fetched_with_its_max_age() {
+    use base64::Engine as _;
+    use permguard_authority_plane::fetcher::{Due, Read};
+    use permguard_authority_plane::identity_sources::{IdentitySource, OIDC, SourceState};
+    use ring::signature::KeyPair as _;
+
+    let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+        .expect("a key");
+    let pair = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("a key");
+    let jwk = serde_json::json!({
+        "kty": "OKP", "crv": "Ed25519", "use": "sig", "kid": "k-1",
+        "x": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()),
+    });
+    let jwks = serde_json::json!({ "keys": [jwk] })
+        .to_string()
+        .into_bytes();
+    let ca = Ca::new("public CA", None);
+    let (certificate, key) = web_certificate(&ca);
+    let (address, _) = serve(certificate, &key, Answer::Cached(jwks, 900)).await;
+    let serde_json::Value::Object(settings) = serde_json::json!({
+        "issuer": "https://idp.acme.com",
+        "audience": "https://ap.acme.com:8443/authority/v1/token",
+        "jwks": { "url": format!("https://{address}/keys") },
+        "algorithms": ["EdDSA"],
+        "map": [],
+    }) else {
+        unreachable!("an object")
+    };
+    let source = IdentitySource {
+        tenant: permguard_core::identifier::Tenant::Administration,
+        name: "corp-idp".to_owned(),
+        kind: OIDC.to_owned(),
+        state: SourceState::Active,
+        settings,
+        material: None,
+    };
+    let due = Due::of(&source).expect("its fetches").remove(0);
+    match due
+        .read(&HttpFetch::new(loopback(), web_roots(&ca)))
+        .await
+        .expect("read")
+    {
+        Read::Jwks {
+            keys,
+            max_age,
+            discovered,
+        } => {
+            assert_eq!(keys, vec![jwk]);
+            assert_eq!(max_age, Some(900));
+            assert_eq!(discovered, None);
+        }
+        other => panic!("a JWKS: {other:?}"),
     }
 }
 
@@ -446,7 +513,7 @@ async fn sec_034_a_fetch_sends_no_credential() {
         )
         .await
         .expect("answered");
-    assert_eq!(read, b"{}");
+    assert_eq!(read.body, b"{}");
     assert_eq!(
         *seen.certificate.lock().expect("held"),
         Some(false),

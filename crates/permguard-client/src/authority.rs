@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Authority Plane, as a client sees it (`req1-iam-community.md` Authority Plane): the service
-//! accounts of each tenant and their access keys, the tokens it issued, the trusted authorities,
+//! accounts of each tenant, the tokens it issued, the trusted authorities,
 //! and the token endpoint; one facade over REST and gRPC, the scheme of one URL deciding which
 //! (`https` or `grpcs`, `http` or `grpc` on a loopback).
 //!
 //! The answers are the same views whichever transport carried them, and a refusal the same
-//! `{class, code, message}`. A secret key is answered once, by the call that made it, and never
-//! printed by `Debug`.
+//! `{class, code, message}`. Permguard keeps no secret of any identity: a token is asked with the
+//! credential the TLS options present.
 
 // An import one transport alone uses is idle in a build that carries the other alone.
 #![cfg_attr(not(all(feature = "http", feature = "grpc")), allow(unused_imports))]
@@ -16,7 +16,7 @@
 use permguard_authority_contract::claims::AuthorizationDetail;
 use permguard_authority_contract::metadata::AuthorizationServerMetadata;
 use permguard_authority_contract::published::MapRule;
-use permguard_authority_contract::token::{CLIENT_CREDENTIALS, TokenAnswer};
+use permguard_authority_contract::token::{CLIENT_CREDENTIALS, JWT_BEARER, TokenAnswer};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -33,18 +33,6 @@ use crate::tls::TlsOptions;
 /// The token endpoint's path.
 pub const TOKEN_PATH: &str = "/authority/v1/token";
 
-/// One access key; never its secret.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccessKey {
-    pub access_key: String,
-    pub created_at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_used_at: Option<String>,
-    pub status: String,
-}
-
 /// One service account, of one tenant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServiceAccount {
@@ -54,8 +42,6 @@ pub struct ServiceAccount {
     pub identifier: String,
     pub description: String,
     pub status: String,
-    pub keys: Vec<AccessKey>,
-    pub administrator: bool,
     pub created_at: String,
     pub updated_at: String,
     pub revision: u64,
@@ -68,7 +54,6 @@ pub struct Token {
     pub subject: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<String>,
-    pub access_key: String,
     pub audience: String,
     pub authorization_details: Vec<AuthorizationDetail>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -96,14 +81,6 @@ pub struct AccountAnswer {
     pub account: ServiceAccount,
 }
 
-/// One page of an account's access keys.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KeyList {
-    pub keys: Vec<AccessKey>,
-    #[serde(default)]
-    pub next_page_token: String,
-}
-
 /// One page of tokens.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenList {
@@ -112,35 +89,11 @@ pub struct TokenList {
     pub next_page_token: String,
 }
 
-/// A key made: the secret once.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KeyCreated {
-    pub answer: ManagementAnswer,
-    pub key: AccessKey,
-    pub secret_key: String,
-}
-
-impl std::fmt::Debug for KeyCreated {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("KeyCreated")
-            .field("answer", &self.answer)
-            .field("key", &self.key)
-            .finish_non_exhaustive()
-    }
-}
-
 /// What an account's deletion answers: what it revoked is in `answer`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Deleted {
     pub answer: ManagementAnswer,
     pub name: String,
-}
-
-/// What an access key's deletion answers: what it revoked is in `answer`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KeyDeleted {
-    pub answer: ManagementAnswer,
-    pub access_key: String,
 }
 
 /// What a token's revocation answers.
@@ -175,14 +128,13 @@ pub struct Plan {
     pub status: String,
 }
 
-/// What a token is asked with: an access key and its secret key, or, with no secret, the
-/// credential the TLS options present, `client_id` the identifier it attests (RFC 8705).
+/// What a token is asked with: the credential the TLS options present, `client_id` the identifier
+/// it attests, or an SVID's SPIFFE ID (RFC 8705); or a JWT of an `oidc` source as a client
+/// assertion, with the DPoP proof the TLS options' authorizer sends (RFC 7523, `private_key_jwt`).
 #[derive(Clone, Default)]
 pub struct TokenAsk {
-    /// The access key, or the identifier the certificate attests.
+    /// The identifier the certificate attests, or the SVID's SPIFFE ID.
     pub client_id: String,
-    /// Empty for a certificate or an SVID.
-    pub secret_key: Zeroizing<String>,
     /// Operations, space separated, narrowing what the rights give.
     pub scope: Option<String>,
     pub lifetime: Option<u64>,
@@ -190,6 +142,8 @@ pub struct TokenAsk {
     pub resource: Option<String>,
     /// Elements of the scope type, as JSON (RFC 9396), narrowing what the rights give.
     pub authorization_details: Option<String>,
+    /// A JWT of an `oidc` source, sent as `client_assertion`; empty for any other credential.
+    pub client_assertion: Zeroizing<String>,
 }
 
 impl std::fmt::Debug for TokenAsk {
@@ -199,6 +153,7 @@ impl std::fmt::Debug for TokenAsk {
             .field("scope", &self.scope)
             .field("lifetime", &self.lifetime)
             .field("resource", &self.resource)
+            .field("assertion", &!self.client_assertion.is_empty())
             .finish_non_exhaustive()
     }
 }
@@ -459,7 +414,7 @@ pub trait Authority {
     fn metadata(&self) -> Result<AuthorizationServerMetadata, Failure>;
     /// The `authority.tokens` key set.
     fn keys(&self) -> Result<serde_json::Value, Failure>;
-    /// A token for one destination, for an access key or a credential.
+    /// A token for one destination, for the credential the connection presents.
     fn issue_token(&self, ask: &TokenAsk) -> Result<TokenAnswer, Failure>;
     /// One page of one tenant's accounts, or of every tenant's the caller reads when `None`.
     fn service_accounts(
@@ -495,26 +450,6 @@ pub trait Authority {
         name: &str,
         suspended: bool,
     ) -> Result<AccountAnswer, Failure>;
-    fn access_keys(
-        &self,
-        tenant: &str,
-        name: &str,
-        page_token: Option<&str>,
-    ) -> Result<KeyList, Failure>;
-    fn create_access_key(
-        &self,
-        idempotency_key: &str,
-        tenant: &str,
-        name: &str,
-        expires_at: Option<&str>,
-    ) -> Result<KeyCreated, Failure>;
-    fn delete_access_key(
-        &self,
-        idempotency_key: &str,
-        tenant: &str,
-        name: &str,
-        access_key: &str,
-    ) -> Result<KeyDeleted, Failure>;
     /// One page of one account's tokens, `(tenant, name)`, or of every token when `None`.
     fn tokens(
         &self,
@@ -636,8 +571,8 @@ pub fn client(
         )
         .map_err(|error| error.to_string())?
         .with_narrator(narrator);
-        // The token endpoint is reached without the bearer: its proof is the access key's, or the
-        // credential the options present.
+        // The token endpoint is reached without the bearer: its proof is the credential the
+        // options present.
         let mut bare = tls.clone();
         bare.token = None;
         Ok(Box::new(RestAuthority {
@@ -731,11 +666,9 @@ fn tenant_query(tenant: Option<&str>) -> String {
 }
 
 #[cfg(feature = "http")]
-/// The token request as RFC 6749 encodes it: an access key's proof in Basic, a credential's
-/// identifier in the form; the rest in the form. The second member is the Basic header, none for
-/// a credential.
-fn token_form(ask: &TokenAsk) -> (String, Option<String>) {
-    use base64::Engine as _;
+/// The token request as RFC 6749 encodes it, in the form: the credential's identifier and what is
+/// asked; the credential itself is the certificate the connection presents.
+fn token_form(ask: &TokenAsk) -> String {
     let form = crate::encode::value;
     let mut body = format!("grant_type={CLIENT_CREDENTIALS}");
     let given = |value: &Option<String>| {
@@ -757,22 +690,19 @@ fn token_form(ask: &TokenAsk) -> (String, Option<String>) {
     if let Some(lifetime) = ask.lifetime {
         body.push_str(&format!("&requested_lifetime={lifetime}"));
     }
-    if ask.secret_key.trim().is_empty() {
-        body.push_str(&format!("&client_id={}", form(&ask.client_id)));
-        return (body, None);
+    if !ask.client_assertion.trim().is_empty() {
+        body.push_str(&format!(
+            "&client_assertion_type={}&client_assertion={}",
+            form(JWT_BEARER),
+            form(ask.client_assertion.trim())
+        ));
+        if !ask.client_id.trim().is_empty() {
+            body.push_str(&format!("&client_id={}", form(&ask.client_id)));
+        }
+        return body;
     }
-    let pair = Zeroizing::new(format!(
-        "{}:{}",
-        form(&ask.client_id),
-        form(ask.secret_key.trim())
-    ));
-    (
-        body,
-        Some(format!(
-            "Basic {}",
-            base64::engine::general_purpose::STANDARD.encode(pair.as_bytes())
-        )),
-    )
+    body.push_str(&format!("&client_id={}", form(&ask.client_id)));
+    body
 }
 
 #[cfg(feature = "http")]
@@ -818,16 +748,17 @@ fn printable(text: &str) -> String {
 fn refused_token(error: &str, description: &str, ask: &TokenAsk) -> String {
     if error == permguard_core::codes::iam::INVALID_CLIENT {
         let client_id = &ask.client_id;
-        if ask.secret_key.trim().is_empty() {
-            return format!(
-                "the Authority Plane did not accept the credential of {client_id}: the \
-                 certificate does not chain to the one active authority of its identifier's \
-                 longest prefix, is outside its dates, or is revoked"
-            );
+        if !ask.client_assertion.trim().is_empty() {
+            return "the Authority Plane did not accept the JWT: a JWT is spent at the token \
+                    endpoint once, so one already used is refused, as is one expired or of an \
+                    issuer, audience or key the Authority Plane does not admit; replace it with a \
+                    new one"
+                .to_owned();
         }
         return format!(
-            "the Authority Plane did not accept the access key {client_id}: its secret key does \
-             not match, the key is unknown, expired or deleted, or its account is suspended"
+            "the Authority Plane did not accept the credential of {client_id}: the certificate \
+             chains to no active Identity Source its identity admits, is outside its dates, or is \
+             revoked"
         );
     }
     if description.is_empty() {
@@ -848,18 +779,13 @@ impl Authority for RestAuthority {
     }
 
     fn issue_token(&self, ask: &TokenAsk) -> Result<TokenAnswer, Failure> {
-        let (body, basic) = token_form(ask);
-        // A secret key crosses verified TLS only; a credential is the certificate the TLS
-        // options present.
+        let body = token_form(ask);
+        // The credential is the certificate the TLS options present, or the JWT the form carries.
         let client = Client::new(
             std::time::Duration::from_secs(30),
             self.bare.clone(),
             self.endpoint.is_tls(),
         )
-        .and_then(|client| match &basic {
-            Some(basic) => client.with_authorization(basic, self.endpoint.is_tls()),
-            None => Ok(client),
-        })
         .map_err(|error| usage(error.to_string()))?;
         let answered = client
             .request_raw(
@@ -966,53 +892,6 @@ impl Authority for RestAuthority {
         self.change(
             "POST",
             &Self::account_path(tenant, name, verb)?,
-            &body,
-            idempotency_key,
-        )
-    }
-
-    fn access_keys(
-        &self,
-        tenant: &str,
-        name: &str,
-        page_token: Option<&str>,
-    ) -> Result<KeyList, Failure> {
-        self.call(
-            "GET",
-            &paged(Self::account_path(tenant, name, "/keys")?, page_token),
-            None,
-        )
-    }
-
-    fn create_access_key(
-        &self,
-        idempotency_key: &str,
-        tenant: &str,
-        name: &str,
-        expires_at: Option<&str>,
-    ) -> Result<KeyCreated, Failure> {
-        let body = json(&serde_json::json!({
-            "expires_at": expires_at,
-        }))?;
-        self.change(
-            "POST",
-            &Self::account_path(tenant, name, "/keys")?,
-            &body,
-            idempotency_key,
-        )
-    }
-
-    fn delete_access_key(
-        &self,
-        idempotency_key: &str,
-        tenant: &str,
-        name: &str,
-        access_key: &str,
-    ) -> Result<KeyDeleted, Failure> {
-        let body = json(&serde_json::json!({}))?;
-        self.change(
-            "DELETE",
-            &Self::account_path(tenant, name, &format!("/keys/{}", segment(access_key)?))?,
             &body,
             idempotency_key,
         )
@@ -1364,17 +1243,6 @@ fn detail_in(detail: proto::AuthorizationDetail) -> AuthorizationDetail {
 }
 
 #[cfg(feature = "grpc")]
-fn key_in(key: proto::AccessKey) -> AccessKey {
-    AccessKey {
-        access_key: key.access_key,
-        created_at: key.created_at,
-        expires_at: key.expires_at,
-        last_used_at: key.last_used_at,
-        status: key.status,
-    }
-}
-
-#[cfg(feature = "grpc")]
 fn missing(what: &str) -> Failure {
     Failure {
         class: "internal".to_owned(),
@@ -1393,8 +1261,6 @@ fn account_in(account: Option<proto::ServiceAccount>) -> Result<ServiceAccount, 
         identifier: account.identifier,
         description: account.description,
         status: account.status,
-        keys: account.keys.into_iter().map(key_in).collect(),
-        administrator: account.administrator,
         created_at: account.created_at,
         updated_at: account.updated_at,
         revision: account.revision,
@@ -1408,7 +1274,6 @@ fn token_in(token: proto::TokenSummary) -> Token {
         jti: token.jti,
         subject: token.subject,
         tenant: given(token.tenant),
-        access_key: token.access_key,
         audience: token.audience,
         authorization_details: token
             .authorization_details
@@ -1454,6 +1319,7 @@ fn authority_in(authority: Option<proto::Authority>) -> Result<TrustedAuthority,
                 spiffe: Some(rule.spiffe),
                 uri: None,
                 dns: None,
+                subject: None,
                 permguard: rule.permguard,
             })
             .collect(),
@@ -1641,11 +1507,16 @@ impl Authority for GrpcAuthority {
                 client.issue_token(proto::IssueTokenRequest {
                     grant_type: CLIENT_CREDENTIALS.to_owned(),
                     client_id: ask.client_id.clone(),
-                    client_secret: ask.secret_key.trim().to_owned(),
                     scope: ask.scope.clone().unwrap_or_default(),
                     requested_lifetime: ask.lifetime,
                     resource: ask.resource.clone().unwrap_or_default(),
                     authorization_details: ask.authorization_details.clone().unwrap_or_default(),
+                    client_assertion_type: if ask.client_assertion.trim().is_empty() {
+                        String::new()
+                    } else {
+                        JWT_BEARER.to_owned()
+                    },
+                    client_assertion: ask.client_assertion.trim().to_owned(),
                 }),
             )
             .map_err(|status| {
@@ -1806,85 +1677,6 @@ impl Authority for GrpcAuthority {
                 client.resume_service_account(request),
             )
         }
-    }
-
-    fn access_keys(
-        &self,
-        tenant: &str,
-        name: &str,
-        page_token: Option<&str>,
-    ) -> Result<KeyList, Failure> {
-        let mut client = self.accounts_client();
-        self.0
-            .run(
-                "ListAccessKeys",
-                client.list_access_keys(proto::ListAccessKeysRequest {
-                    tenant: tenant.to_owned(),
-                    name: name.to_owned(),
-                    page_size: 0,
-                    page_token: page_token.unwrap_or_default().to_owned(),
-                }),
-            )
-            .map(|answer| KeyList {
-                keys: answer.keys.into_iter().map(key_in).collect(),
-                next_page_token: answer.next_page_token,
-            })
-            .map_err(crate::grpc::failure_of)
-    }
-
-    fn create_access_key(
-        &self,
-        idempotency_key: &str,
-        tenant: &str,
-        name: &str,
-        expires_at: Option<&str>,
-    ) -> Result<KeyCreated, Failure> {
-        let mut client = self.accounts_client();
-        let answer = self
-            .0
-            .run(
-                "CreateAccessKey",
-                client.create_access_key(proto::CreateAccessKeyRequest {
-                    idempotency_key: idempotency_key.to_owned(),
-                    tenant: tenant.to_owned(),
-                    name: name.to_owned(),
-                    expires_at: expires_at.map(str::to_owned),
-                }),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        let key = answer.key.map(key_in).ok_or_else(|| missing("key"))?;
-        Ok(KeyCreated {
-            answer: answer_in(answer.answer)?,
-            key,
-            secret_key: answer.secret_key,
-        })
-    }
-
-    fn delete_access_key(
-        &self,
-        idempotency_key: &str,
-        tenant: &str,
-        name: &str,
-        access_key: &str,
-    ) -> Result<KeyDeleted, Failure> {
-        let mut client = self.accounts_client();
-        let answer = self
-            .0
-            .run(
-                "DeleteAccessKey",
-                client.delete_access_key(proto::DeleteAccessKeyRequest {
-                    idempotency_key: idempotency_key.to_owned(),
-                    tenant: tenant.to_owned(),
-                    name: name.to_owned(),
-                    access_key: access_key.to_owned(),
-                    expected_revision: None,
-                }),
-            )
-            .map_err(crate::grpc::failure_of)?;
-        Ok(KeyDeleted {
-            answer: answer_in(answer.answer)?,
-            access_key: answer.access_key,
-        })
     }
 
     fn tokens(
@@ -2432,49 +2224,26 @@ fn role_in(role: proto::Role) -> Role {
 mod tests {
     use super::*;
 
+    /// SEC-059: the token request carries the credential's identifier and what is asked, never a
+    /// secret: the credential is the certificate the connection presents.
     #[test]
-    fn the_token_form_carries_the_proof_in_basic_and_never_in_the_body() {
-        let (body, basic) = token_form(&TokenAsk {
-            client_id: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
-            secret_key: Zeroizing::new("pgsk_secret".to_owned()),
+    fn the_token_form_names_the_credential_and_carries_no_secret() {
+        let body = token_form(&TokenAsk {
+            client_id: "permguard://acme.com/global/eu-west-1/data-plane/dp".to_owned(),
             scope: Some("decision.evaluate event.submit".to_owned()),
             lifetime: Some(600),
             resource: Some("permguard://acme.com/global/eu-west-1/data-plane/dp".to_owned()),
             authorization_details: None,
+            client_assertion: Default::default(),
         });
         assert!(body.contains("grant_type=client_credentials"));
         assert!(body.contains("scope=decision.evaluate"));
         assert!(body.contains("requested_lifetime=600"));
         assert!(body.contains("resource=permguard"));
-        assert!(!body.contains("pgsk_"), "the secret travels in the header");
-        assert!(!body.contains("client_id"), "so does the access key");
-        assert!(basic.is_some_and(|basic| basic.starts_with("Basic ")));
-        let (body, basic) = token_form(&TokenAsk {
-            client_id: "permguard://acme.com/global/eu-west-1/data-plane/dp".to_owned(),
-            ..TokenAsk::default()
-        });
-        assert!(basic.is_none(), "a credential sends no secret");
         assert!(body.contains("client_id=permguard"), "{body}");
+        assert!(!body.contains("secret"), "{body}");
         assert!(segment("a/b").is_err());
         assert_eq!(segment("billing").ok().as_deref(), Some("billing"));
-        let keyed = TokenAsk {
-            client_id: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
-            secret_key: Zeroizing::new("pgsk_secret".to_owned()),
-            ..TokenAsk::default()
-        };
-        let failure = token_failure(
-            401,
-            br#"{"error":"invalid_client","error_description":"x"}"#,
-            &keyed,
-        );
-        assert_eq!(failure.reason, "invalid_client");
-        assert_eq!(failure.class, "unauthenticated");
-        assert!(
-            failure.detail.contains("the access key pgak_"),
-            "{}",
-            failure.detail
-        );
-        assert!(!failure.detail.contains("pgsk_"), "{}", failure.detail);
         let attested = TokenAsk {
             client_id: "permguard://acme.com/global/eu-west-1/data-plane/dp".to_owned(),
             ..TokenAsk::default()
@@ -2484,6 +2253,8 @@ mod tests {
             br#"{"error":"invalid_client","error_description":"x"}"#,
             &attested,
         );
+        assert_eq!(failure.reason, "invalid_client");
+        assert_eq!(failure.class, "unauthenticated");
         assert!(
             failure.detail.contains("the credential of permguard://"),
             "{}",
@@ -2492,7 +2263,7 @@ mod tests {
         let failure = token_failure(
             400,
             br#"{"error":"invalid_target","error_description":"not a destination"}"#,
-            &keyed,
+            &attested,
         );
         assert_eq!(failure.reason, "invalid_target");
         assert_eq!(
@@ -2503,7 +2274,7 @@ mod tests {
         let failure = token_failure(
             503,
             br#"{"class":"unavailable","code":"restore_not_reconciled","message":"restored"}"#,
-            &keyed,
+            &attested,
         );
         assert_eq!(failure.reason, "restore_not_reconciled");
         assert_eq!(failure.class, "unavailable");

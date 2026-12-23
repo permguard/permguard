@@ -939,6 +939,41 @@
       "kind": "denial",
       "status": 401
     },
+    "iam.ISSUER_UNKNOWN": {
+      "code": "issuer_unknown",
+      "contract": "req1-iam-community.md",
+      "kind": "log"
+    },
+    "iam.ASSERTION_MALFORMED": {
+      "code": "assertion_malformed",
+      "contract": "req1-iam-community.md",
+      "kind": "log"
+    },
+    "iam.ASSERTION_AUDIENCE": {
+      "code": "assertion_audience",
+      "contract": "req1-iam-community.md",
+      "kind": "log"
+    },
+    "iam.ASSERTION_EXPIRED": {
+      "code": "assertion_expired",
+      "contract": "req1-iam-community.md",
+      "kind": "log"
+    },
+    "iam.ASSERTION_REPLAYED": {
+      "code": "assertion_replayed",
+      "contract": "req1-iam-community.md",
+      "kind": "log"
+    },
+    "iam.ASSERTION_SIGNATURE": {
+      "code": "assertion_signature",
+      "contract": "req1-iam-community.md",
+      "kind": "log"
+    },
+    "iam.JWKS_STALE": {
+      "code": "jwks_stale",
+      "contract": "req1-iam-community.md",
+      "kind": "log"
+    },
     "legacy.REJECTED": {
       "code": "rejected",
       "contract": "legacy",

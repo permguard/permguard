@@ -582,7 +582,7 @@ fn seed_identity(
         None => {
             let tenant = identities::owner_of(&key);
             let service_account = matches!(&key, Key::Identifier(exact)
-                if exact.principal() == Some(permguard_core::identifier::Principal::ServiceAccount));
+                if exact.principal() == Some(permguard_core::identifier::Principal::Workload));
             let name = identifier
                 .trim_end_matches('/')
                 .rsplit('/')
@@ -608,7 +608,6 @@ fn seed_identity(
                 identifier: key,
                 state: IdentityState::Active,
                 description: String::new(),
-                credentials: Vec::new(),
                 assignments,
                 created_at: now,
                 updated_at: now,

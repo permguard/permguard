@@ -3,13 +3,12 @@
 
 //! The local backend of [`IdentityDirectory`] (`req1-iam-community.md` An Authority Plane of
 //! another product, Three ports): the identities in one table of the Authority Plane's state, on a
-//! volume or on `postgresql-s3`, each item an identity whole, its credentials and its assignments
-//! with it, so one change of an identity is one change of the table.
+//! volume or on `postgresql-s3`, each item an identity whole, its assignments with it, so one change
+//! of an identity is one change of the table.
 //!
 //! | Read                | How                                                                            |
 //! | ------------------- | ------------------------------------------------------------------------------ |
 //! | `covering`          | by the terms of every key that could cover the identifier, [`key::candidates`] |
-//! | `holding`           | by the term of the access key, [`super::access_key_term`]                      |
 //! | `of_tenant`         | the items filed under the tenant                                               |
 //! | a tenant's revision | the table's revision of the tenant                                             |
 
@@ -19,7 +18,7 @@ use permguard_core::identifier::{Identifier, Tenant};
 use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
 
-use super::{Identity, IdentityRef, access_key_term};
+use super::{Identity, IdentityRef};
 use crate::key;
 use crate::ports::{BackendError, IdentitiesChange, IdentityDirectory};
 use crate::state::{StateError, Table, Written};
@@ -79,15 +78,6 @@ impl IdentityDirectory for LocalDirectory {
             .collect())
     }
 
-    fn holding(&self, access_key: &str) -> Result<Option<Identity>, BackendError> {
-        Ok(self
-            .table
-            .matching(&[access_key_term(access_key)])
-            .map_err(backend)?
-            .into_iter()
-            .find(|identity| identity.credential(access_key).is_some()))
-    }
-
     fn change(
         &self,
         applying: Option<&Applying<'_>>,
@@ -133,7 +123,7 @@ mod tests {
     use permguard_host::storage::journal::Options;
 
     use super::*;
-    use crate::identities::{Assignment, Credential, IdentityState};
+    use crate::identities::{Assignment, IdentityState};
     use crate::identity_sources::SourceRef;
     use crate::key::Key;
     use crate::state::files::FileTable;
@@ -164,7 +154,6 @@ mod tests {
             }],
             state: IdentityState::Active,
             description: String::new(),
-            credentials: Vec::new(),
             assignments: vec![Assignment {
                 id: "0198f2b1-0000-7000-8000-000000000021".to_owned(),
                 resource: Key::parse("permguard://acme.com/global/eu-west-1/audit-plane")
@@ -178,7 +167,7 @@ mod tests {
     }
 
     /// A change writes and removes identities whole, raises the revision and each tenant's it
-    /// touches; the identities are found by name, by what covers an identifier and by access key.
+    /// touches; the identities are found by name and by what covers an identifier.
     #[test]
     fn the_local_directory_keeps_the_contract_of_its_port() {
         let directory = directory("contract");
@@ -189,18 +178,12 @@ mod tests {
             "permguard://acme.com/global/eu-west-1/host/",
             "acme-ca",
         );
-        let mut billing = identity(
+        let billing = identity(
             Tenant::Application,
             "billing",
-            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing",
-            crate::identity_sources::BUILT_IN,
+            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing",
+            "corp-ca",
         );
-        billing.credentials.push(Credential {
-            access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
-            secret_hash: "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA".to_owned(),
-            created_at: 1,
-            expires_at: None,
-        });
         let revision = directory
             .change(
                 None,
@@ -233,17 +216,13 @@ mod tests {
             directory.covering(&host).expect("read"),
             vec![hosts.clone()]
         );
+        let workload = Identifier::parse(
+            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing",
+        )
+        .expect("an identifier");
         assert_eq!(
-            directory
-                .holding("pgak_AAAAAAAAAAAAAAAAAAAA")
-                .expect("read"),
-            Some(billing.clone())
-        );
-        assert_eq!(
-            directory
-                .holding("pgak_BBBBBBBBBBBBBBBBBBBB")
-                .expect("read"),
-            None
+            directory.covering(&workload).expect("read"),
+            vec![billing.clone()]
         );
         assert_eq!(
             directory.of_tenant(Tenant::Application).expect("read"),

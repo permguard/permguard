@@ -790,8 +790,12 @@ mod tests {
     const PLATFORM_PLANE: &str = "permguard://acme.com/global/eu-west-1/platform-plane";
 
     /// `token`, on a TLS listener answering as `audiences`.
+    /// `token` presented on an mTLS listener of `audiences`, with the test certificate it is bound
+    /// to.
     fn presented<'a>(token: &'a str, audiences: &'a [Identifier]) -> Presented<'a> {
-        Presented::new(None, Some(token)).on(ListenerProfile::Tls, audiences)
+        static SHOWN: std::sync::LazyLock<permguard_core::PeerIdentity> =
+            std::sync::LazyLock::new(permguard_host::authz::testing::certificate);
+        Presented::new(Some(&SHOWN), Some(token)).on(ListenerProfile::Credential, audiences)
     }
 
     /// The TLS configuration of a server showing the credential `der`, its key `key`.

@@ -61,7 +61,7 @@ fn actor() -> Actor {
     Actor::Authenticated(ActorContext::new(
         Principal::of_subject(
             "https://authority.test",
-            "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/operator",
+            "permguard://localhost/global/local/authority-plane/tenants/administration/workload/operator",
         )
         .expect("a principal"),
         Credential::Certificate,

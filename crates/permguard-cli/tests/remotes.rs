@@ -702,26 +702,29 @@ fn recorded_control_plane(lab: &Lab, proves: &str) -> (u16, String) {
 /// SEC-021, `req1-iam-community.md` CL CLI ("checks the Plane's proof before sending anything
 /// else") and Workspace remotes (Where, never who): the first contact carries no credential, no
 /// `Authorization` header and no DPoP proof, and no token is asked before the proof is checked, on
-/// both transports. A remote that proves another identifier never sees the access key's token,
+/// both transports. A remote that proves another identifier never sees the workload's token,
 /// nor is one asked for it; one that proves the identifier named gets its token asked only after.
 #[test]
 fn sec_021_an_unproved_remote_receives_no_credential_and_no_token_is_asked_before_its_proof() {
     for scheme in ["https", "grpcs"] {
         let lab = Lab::new(&format!("unproved-{scheme}"));
-        let secret = lab.dir.join("billing.key");
-        std::fs::write(&secret, "pgsk_not-a-real-secret\n").expect("the secret");
+        let (certificate, key) = credential(
+            &lab.ca,
+            &lab.dir,
+            "billing-workload",
+            "permguard://localhost/global/local/authority-plane/tenants/application/workload/billing",
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600))
-                .expect("0600");
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).expect("0600");
         }
         let with_key = |args: &[&str]| {
             let mut full = vec![
-                "--access-key",
-                "pgak_not-a-real-key",
-                "--secret-key-file",
-                secret.to_str().unwrap(),
+                "--credential-cert",
+                certificate.to_str().unwrap(),
+                "--credential-key",
+                key.to_str().unwrap(),
             ];
             full.extend_from_slice(args);
             lab.proving(&full)

@@ -233,11 +233,8 @@ impl Authority {
         let Actor::Authenticated(context) = actor else {
             return false;
         };
-        let bound = matches!(
-            context.confirmation(),
-            Some(permguard_core::authz::Confirmation::Certificate(_))
-                | Some(permguard_core::authz::Confirmation::Key(_))
-        );
+        // A token's caller, its token bound to its credential's key as every token is.
+        let bound = context.confirmation().is_some();
         let permguard_core::authz::Principal::Identifier { identifier, .. } =
             context.authorization_principal()
         else {

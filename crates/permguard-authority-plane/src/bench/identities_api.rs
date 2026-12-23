@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The identities at runtime on a whole Authority (`req1-iam-community.md` Identities and
-//! permissions, Manage identities and permissions, Service accounts, Exchange a credential for a
-//! token): one way to create by the kind of the source, credentials a service account's only,
-//! exact and prefix identities admitting sources, assignments, the one check, longest match and
+//! permissions, Manage identities and permissions, A tenant's workloads, Exchange a credential for
+//! a token): one way to create by the kind of the source, no credential for any identity, exact
+//! and prefix identities admitting sources, assignments, the one check, longest match and
 //! admission at `/token`, export and apply, the catalogue, and the bootstrap bundle.
 
 #![allow(clippy::expect_used, clippy::panic)]
@@ -13,8 +13,8 @@ use permguard_core::idempotency::Idempotency;
 
 use super::*;
 use crate::authority::{
-    ApplyIdentities, AttachPermission, CreateCredential, CreateIdentity, DetachPermission,
-    IdentitiesDocument, RevokeCredential, UpdateIdentity,
+    ApplyIdentities, AttachPermission, CreateIdentity, DetachPermission, IdentitiesDocument,
+    UpdateIdentity,
 };
 use crate::bootstrap::Bundle;
 
@@ -80,56 +80,85 @@ const HOSTS: &str = "permguard://acme.com/global/eu-west-1/host/";
 const HOST: &str =
     "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf";
 
-/// One way to create (D2, D-015, SEC-051, SEC-052): a service account of `permguard` gets its
-/// identifier derived and its first credential, the secret shown once and kept as a hash; an
-/// exact identity of a certificate source names its subject, mapped to its Permguard ID, and gets
-/// no credential; a prefix names its identifier ending with `/`; every other form is refused.
+/// One way to create (D2, D-283, SEC-059, SEC-060): an exact identity of an `x509` or a `spiffe`
+/// source names its subject, mapped to its Permguard ID, a tenant's workload among them; a prefix
+/// names its identifier ending with `/`; every other form is refused. The answer is the identity
+/// alone: no credential, no secret, no key, in the answer, the store or a read.
 #[test]
-fn sec_051_and_sec_052_one_way_to_create_an_identity_by_the_kind_of_its_source() {
+fn sec_059_and_sec_060_one_way_to_create_an_identity_by_the_kind_of_its_source() {
     let bench = bench("identities-create");
     let admin = bench.administrator();
+    bench.trust(&spiffe_source(
+        Tenant::Administration,
+        "acme-spire",
+        &bench.ca,
+    ));
+    let no_secret = |text: String| {
+        for word in [
+            "secret",
+            "credential",
+            "access_key",
+            "private",
+            "pgsk_",
+            "pgak_",
+        ] {
+            assert!(!text.contains(word), "{word}: {text}");
+        }
+    };
     let created = bench
         .authority
         .create_identity(
             &admin,
             Tenant::Application,
-            create("billing", &["permguard"], None, None),
+            create("billing", &["acme-ca"], Some(BILLING), None),
         )
-        .expect("a service account");
+        .expect("a tenant's workload of an x509 source");
     assert_eq!(created.identity.identifier, BILLING);
-    assert!(created.identity.service_account && created.identity.subject.is_none());
-    let credential = created.credential.expect("its first credential, once");
-    assert!(credential.secret_key.starts_with("pgsk_"));
-    let held = bench
-        .identities
-        .get(&IdentityRef {
-            tenant: Tenant::Application,
-            name: "billing".to_owned(),
-        })
-        .expect("read")
-        .expect("held");
-    let stored = held
-        .credential(&credential.access_key)
-        .expect("the credential");
-    assert!(credentials::verify(
-        &credential.secret_key,
-        &stored.secret_hash
-    ));
-    assert!(
-        !serde_json::to_string(&held)
-            .expect("encodes")
-            .contains(&credential.secret_key),
-        "only its hash is kept"
-    );
-    let read = bench
+    assert_eq!(created.identity.subject.as_deref(), Some(BILLING));
+    no_secret(serde_json::to_string(&created).expect("encodes"));
+    let checkout = bench
         .authority
-        .get_identity(&admin, Tenant::Application, "billing")
-        .expect("read");
-    assert!(
-        !serde_json::to_string(&read)
-            .expect("encodes")
-            .contains(&credential.secret_key),
-        "never read back"
+        .create_identity(
+            &admin,
+            Tenant::Application,
+            create(
+                "checkout",
+                &["acme-spire"],
+                Some("spiffe://acme.com/ns/application/checkout"),
+                None,
+            ),
+        )
+        .expect("a tenant's workload of a spiffe source: an SVID may prove a workload");
+    assert_eq!(
+        checkout.identity.identifier,
+        BILLING.replace("/billing", "/checkout")
+    );
+    no_secret(serde_json::to_string(&checkout).expect("encodes"));
+    for name in ["billing", "checkout"] {
+        let reference = IdentityRef {
+            tenant: Tenant::Application,
+            name: name.to_owned(),
+        };
+        let held = bench
+            .identities
+            .get(&reference)
+            .expect("read")
+            .expect("held");
+        no_secret(serde_json::to_string(&held).expect("encodes"));
+        let read = bench
+            .authority
+            .get_identity(&admin, Tenant::Application, name)
+            .expect("read");
+        no_secret(serde_json::to_string(&read).expect("encodes"));
+    }
+    no_secret(
+        serde_json::to_string(
+            &bench
+                .authority
+                .export_identities(&admin, Tenant::Application)
+                .expect("exported"),
+        )
+        .expect("encodes"),
     );
 
     let mario = bench
@@ -142,7 +171,6 @@ fn sec_051_and_sec_052_one_way_to_create_an_identity_by_the_kind_of_its_source()
         .expect("a person of a certificate source");
     assert_eq!(mario.identity.identifier, MARIO);
     assert_eq!(mario.identity.subject.as_deref(), Some(MARIO));
-    assert!(mario.credential.is_none(), "no credential is made for it");
     let hosts = bench
         .authority
         .create_identity(
@@ -222,13 +250,13 @@ fn sec_051_and_sec_052_one_way_to_create_an_identity_by_the_kind_of_its_source()
     );
 }
 
-/// SEC-052: an exact identity's subject lies inside its source, else `subject_outside_source`:
+/// SEC-060: an exact identity's subject lies inside its source, else `subject_outside_source`:
 /// what a source without rules maps, its SAN URI, is a Permguard ID of this trust domain and
 /// partition; what a source with rules maps, a subject one of its rules maps. A person of
 /// `application` lies inside that tenant, and its tenant's identity admits a source of
 /// `administration` by its bare name.
 #[test]
-fn sec_052_a_subject_outside_its_source_is_refused() {
+fn sec_060_a_subject_outside_its_source_is_refused() {
     let bench = bench("identities-subject");
     let admin = bench.administrator();
     for subject in [
@@ -239,6 +267,27 @@ fn sec_052_a_subject_outside_its_source_is_refused() {
             &admin,
             Tenant::Administration,
             create("stranger", &["acme-ca"], Some(subject), None),
+        );
+        assert_eq!(
+            code(refused),
+            codes::iam::SUBJECT_OUTSIDE_SOURCE,
+            "{subject}"
+        );
+    }
+    // A `spiffe` source: a SPIFFE ID of another trust domain, or one no rule maps.
+    bench.trust(&spiffe_source(
+        Tenant::Administration,
+        "acme-spire",
+        &bench.ca,
+    ));
+    for subject in [
+        "spiffe://other.example/ns/application/checkout",
+        "spiffe://acme.com/ns/payroll/checkout",
+    ] {
+        let refused = bench.authority.create_identity(
+            &admin,
+            Tenant::Application,
+            create("checkout", &["acme-spire"], Some(subject), None),
         );
         assert_eq!(
             code(refused),
@@ -304,96 +353,6 @@ fn sec_052_a_subject_outside_its_source_is_refused() {
     );
 }
 
-/// Credentials (D-162, SEC-051): a service account's only, at most two live, a third refused
-/// `conflict` until one is revoked; listed without a secret; a retry answered from what the first
-/// attempt committed shows no secret; any other identity's credentials `invalid_argument`.
-#[test]
-fn sec_051_a_service_account_holds_at_most_two_live_credentials_shown_once() {
-    let bench = bench("identities-credentials");
-    let admin = bench.administrator();
-    let first = bench
-        .authority
-        .create_identity(
-            &admin,
-            Tenant::Application,
-            create("billing", &["permguard"], None, None),
-        )
-        .expect("created")
-        .credential
-        .expect("its first");
-    let made = |key: &str| CreateCredential {
-        idempotency: Idempotency::keyed(key.to_owned()),
-        expires_at: None,
-    };
-    let second = bench
-        .authority
-        .create_credential(&admin, Tenant::Application, "billing", made("second"))
-        .expect("a second, for a rotation");
-    assert!(second.credential.secret_key.starts_with("pgsk_"));
-    let again = bench
-        .authority
-        .create_credential(&admin, Tenant::Application, "billing", made("second"))
-        .expect("the same request again");
-    assert_eq!(again.credential.access_key, second.credential.access_key);
-    assert!(
-        again.credential.secret_key.is_empty(),
-        "the secret went once"
-    );
-    assert_eq!(
-        code(bench.authority.create_credential(
-            &admin,
-            Tenant::Application,
-            "billing",
-            made("third")
-        )),
-        codes::common::CONFLICT
-    );
-    let listed = bench
-        .authority
-        .list_credentials(&admin, Tenant::Application, "billing", None, None)
-        .expect("listed");
-    assert_eq!(listed.credentials.len(), 2);
-    assert!(
-        !serde_json::to_string(&listed)
-            .expect("encodes")
-            .contains("pgsk_")
-    );
-    bench
-        .authority
-        .revoke_credential(
-            &admin,
-            Tenant::Application,
-            "billing",
-            &first.access_key,
-            RevokeCredential {
-                idempotency: Idempotency::none(),
-                expected_revision: None,
-            },
-        )
-        .expect("the old one revoked");
-    bench
-        .authority
-        .create_credential(&admin, Tenant::Application, "billing", made("third"))
-        .expect("room again");
-    bench
-        .authority
-        .create_identity(
-            &admin,
-            Tenant::Administration,
-            create("mario", &["acme-ca"], Some(MARIO), None),
-        )
-        .expect("a person");
-    assert_eq!(
-        code(
-            bench
-                .authority
-                .create_credential(&admin, Tenant::Administration, "mario", made("x"))
-        ),
-        codes::common::INVALID_ARGUMENT,
-        "no credential for an identity of a certificate source"
-    );
-}
-
 /// SEC-053 and Exchange a credential for a token: the identity of the longest match admits the
 /// source that proved the credential, both `active`, or `invalid_client`, and no shorter identity
 /// that admits it is tried; a suspended identity gets no token and its tokens are revoked.
@@ -432,16 +391,15 @@ fn sec_053_token_refuses_a_credential_its_identity_does_not_admit() {
         refused.contains("does not admit the source that proved it"),
         "{refused}"
     );
-    // A service account admits `permguard` alone: a certificate naming it is refused (D-047).
-    let (access_key, secret) = account_with_key(&bench, Tenant::Application, "billing", 1);
+    // A tenant's workload admits the one source its exact identity names (D-294).
     bench.seed(billing_entry());
+    let by_certificate = Bench::attested(&bench.ca, BILLING, Some(DP));
+    let by_spire = Bench::attested(&spire, BILLING, Some(DP));
     assert!(matches!(
-        bench.issue(&Bench::attested(&bench.ca, BILLING, Some(DP))),
+        bench.issue(&by_spire),
         Err(TokenRefusal::InvalidClient)
     ));
-    let mut by_key = request(&access_key, &secret);
-    by_key.resource = Some(DP.to_owned());
-    bench.issue(&by_key).expect("its access key");
+    bench.issue(&by_certificate).expect("its certificate");
     assert_eq!(valid_tokens(&bench, BILLING), 1);
     // Suspended, it gets none, its tokens revoked, and stays the longest match.
     let admin = bench.administrator();
@@ -458,7 +416,7 @@ fn sec_053_token_refuses_a_credential_its_identity_does_not_admit() {
     assert_eq!(answer.answer.tokens_revoked, 1);
     assert_eq!(valid_tokens(&bench, BILLING), 0);
     assert!(matches!(
-        bench.issue(&by_key),
+        bench.issue(&by_certificate),
         Err(TokenRefusal::InvalidClient)
     ));
     bench
@@ -471,7 +429,7 @@ fn sec_053_token_refuses_a_credential_its_identity_does_not_admit() {
             removal(false),
         )
         .expect("resumed");
-    bench.issue(&by_key).expect("active again");
+    bench.issue(&by_certificate).expect("active again");
     // A source disabled proves nothing its identities admit.
     let mut disabled = x509_source(Tenant::Administration, "acme-ca", &bench.ca);
     disabled.state = SourceState::Disabled;
@@ -747,10 +705,11 @@ fn a_giver_manages_its_tenants_and_gives_under_its_ceiling() {
 }
 
 /// Never locked out (D-062): a change that leaves no person of `administration` with
-/// `identities.write` on `plane/authority`, `active` and admitting an `active` source, is refused
-/// `admin_lockout`; the built-in `admin` changes only by its credentials.
+/// `identities.write` on `plane/authority`, `active` and admitting an `active` source of kind
+/// `x509`, is refused `admin_lockout` (D-260): a person proved by a source of another kind does not
+/// count.
 #[test]
-fn the_last_administrator_and_the_built_in_admin_stay() {
+fn the_last_administrator_proved_by_a_certificate_stays() {
     let bench = bench("identities-lockout");
     let admin = bench.administrator();
     bench
@@ -770,18 +729,47 @@ fn the_last_administrator_and_the_built_in_admin_stay() {
             attach(AP, &["authority-admin@plane/authority"]),
         )
         .expect("the administrator");
+    // A person admitting a source of another kind, written as a backend of another product may
+    // hold it: no certificate proves it, so it keeps nobody's way in.
+    let other = Ca::new("other people", None);
+    bench.trust(&IdentitySource {
+        kind: "federated".to_owned(),
+        ..x509_source(Tenant::Administration, "corporate-idp", &other)
+    });
+    let mut luigi = entry_admitting(
+        &MARIO.replace("/mario", "/luigi"),
+        "corporate-idp",
+        &[(AP, &["authority-admin@plane/authority"])],
+    );
+    luigi.name = "luigi".to_owned();
+    bench.seed(luigi);
+    let mario = bearer(
+        MARIO,
+        &[(
+            &[
+                permguard_core::authz::operations::IDENTITIES_READ,
+                permguard_core::authz::operations::IDENTITIES_WRITE,
+            ],
+            "plane/authority",
+        )],
+    );
+    bench
+        .authority
+        .delete_identity(&mario, Tenant::Administration, "root", removal(false))
+        .expect("mario stays the administrator");
     assert_eq!(
         code(bench.authority.delete_identity(
-            &admin,
+            &mario,
             Tenant::Administration,
             "mario",
             removal(false)
         )),
-        codes::iam::ADMIN_LOCKOUT
+        codes::iam::ADMIN_LOCKOUT,
+        "luigi, proved by no certificate, does not count"
     );
     assert_eq!(
         code(bench.authority.set_identity_state(
-            &admin,
+            &mario,
             Tenant::Administration,
             "mario",
             IdentityState::Suspended,
@@ -789,32 +777,7 @@ fn the_last_administrator_and_the_built_in_admin_stay() {
         )),
         codes::iam::ADMIN_LOCKOUT
     );
-    for refused in [
-        code(bench.authority.delete_identity(
-            &admin,
-            Tenant::Administration,
-            ADMIN_NAME,
-            removal(false),
-        )),
-        code(bench.authority.attach_permission(
-            &admin,
-            Tenant::Administration,
-            ADMIN_NAME,
-            attach(CP, &["zone-manager@plane/control/*"]),
-        )),
-        code(bench.authority.set_identity_state(
-            &admin,
-            Tenant::Administration,
-            ADMIN_NAME,
-            IdentityState::Suspended,
-            removal(false),
-        )),
-    ] {
-        assert_eq!(refused, codes::common::INVALID_ARGUMENT);
-    }
 }
-
-const ADMIN_NAME: &str = crate::identities::ADMIN;
 
 /// Widening and trust widening (D-164): removing an identity that lets a shorter one reach more,
 /// or admit a source the removed one did not, is refused unless `allow_widen`; with it the
@@ -1057,7 +1020,8 @@ fn identities_export_and_apply_round_trip() {
         exported
             .identities
             .iter()
-            .all(|identity| identity.name != ADMIN_NAME)
+            .any(|identity| identity.name == "root"),
+        "every identity of the tenant, the platform's root among them"
     );
     let mut document: IdentitiesDocument = exported.clone();
     document
@@ -1123,9 +1087,9 @@ fn identities_export_and_apply_round_trip() {
     assert!(
         bench
             .authority
-            .get_identity(&admin, Tenant::Administration, ADMIN_NAME)
+            .get_identity(&admin, Tenant::Administration, "root")
             .is_ok(),
-        "never pruned"
+        "kept: the file names it"
     );
     assert_eq!(
         code(bench.authority.apply_identities(
@@ -1179,9 +1143,11 @@ fn the_permission_catalogue_is_read_with_its_holders() {
     assert_eq!(holders.holders[0].assignment, ZONE_EVALUATOR);
 }
 
-/// The bootstrap bundle (D-022, D-032): its sources and identities in one change, the first
-/// administrator among them, proved by a source of the bundle; run again it changes nothing; a
-/// bundle without an administrator, or one giving a service account, is refused.
+/// SEC-061, the bootstrap bundle (D-261, D-286): its sources and identities in one change, the
+/// first administrator among them, a person proved with a certificate by an `x509` source of the
+/// bundle; run again it changes nothing, and is the recovery of a lost administrator; a bundle
+/// without an administrator, one whose administrator a source of another kind proves, or one
+/// giving administration to a workload, is refused.
 #[test]
 fn the_bootstrap_bundle_gives_the_first_administrator_and_its_source() {
     let bench = bench("identities-bootstrap");
@@ -1214,6 +1180,13 @@ fn the_bootstrap_bundle_gives_the_first_administrator_and_its_source() {
             vec!["authority-admin@plane/authority"],
         )],
     };
+    // Before it, a fresh Authority Plane holds no identity: no certificate gets a token.
+    assert!(bench.identities.all().expect("read").is_empty());
+    bench.trust(&x509_source(Tenant::Administration, "people", &people));
+    assert!(matches!(
+        bench.issue(&Bench::attested(&people, MARIO, None)),
+        Err(TokenRefusal::InvalidClient)
+    ));
     let made = bench
         .authority
         .bootstrap(bundle.clone())
@@ -1229,7 +1202,10 @@ fn the_bootstrap_bundle_gives_the_first_administrator_and_its_source() {
             .expect("a scope")
             .contains("identities.write")
     );
-    bench.authority.bootstrap(bundle).expect("run again");
+    bench
+        .authority
+        .bootstrap(bundle.clone())
+        .expect("run again");
     let without = Bundle {
         version: 1,
         tenant: "administration".to_owned(),
@@ -1240,26 +1216,89 @@ fn the_bootstrap_bundle_gives_the_first_administrator_and_its_source() {
         code(bench.authority.bootstrap(without)),
         codes::common::INVALID_ARGUMENT
     );
-    let account = Bundle {
+    let workload = Bundle {
         version: 1,
         tenant: "administration".to_owned(),
-        identity_sources: vec![source],
+        identity_sources: vec![source.clone()],
         identities: vec![
             document("mario", MARIO, vec!["authority-admin@plane/authority"]),
-            crate::authority::IdentityDocument {
-                sources: vec!["permguard".to_owned()],
-                subject: None,
-                ..document(
-                    "robot",
-                    &format!("{AP}/tenants/administration/service-account/robot"),
-                    vec!["auditor@plane/authority"],
-                )
-            },
+            document(
+                "robot",
+                &format!("{AP}/tenants/administration/workload/robot"),
+                vec!["authority-admin@plane/authority"],
+            ),
         ],
     };
     assert_eq!(
-        code(bench.authority.bootstrap(account)),
-        codes::common::INVALID_ARGUMENT
+        code(bench.authority.bootstrap(workload)),
+        codes::common::INVALID_ARGUMENT,
+        "no administrator is given to a workload"
+    );
+    let spire = source_body(
+        "people-spire",
+        "spiffe",
+        serde_json::json!({
+            "trust_domain": "acme.com",
+            "anchor": { "pem": Ca::new("people spire", None).pem() },
+            "map": [{
+                "spiffe": "spiffe://acme.com/ns/administration/{name}",
+                "permguard": format!("{AP}/tenants/administration/workload/{{name}}"),
+            }],
+        }),
+    );
+    let not_certified = Bundle {
+        version: 1,
+        tenant: "administration".to_owned(),
+        identity_sources: vec![source.clone(), spire],
+        identities: vec![crate::authority::IdentityDocument {
+            sources: vec!["people-spire".to_owned()],
+            subject: Some("spiffe://acme.com/ns/administration/robot".to_owned()),
+            ..document(
+                "robot",
+                &format!("{AP}/tenants/administration/workload/robot"),
+                vec!["authority-admin@plane/authority"],
+            )
+        }],
+    };
+    assert_eq!(
+        code(bench.authority.bootstrap(not_certified)),
+        codes::common::INVALID_ARGUMENT,
+        "an administrator is proved by an `x509` source"
+    );
+    // A lost administrator: suspended, and every other gone; bootstrap again is the way back.
+    bench
+        .authority
+        .identities()
+        .change(
+            None,
+            crate::ports::IdentitiesChange {
+                written: Vec::new(),
+                removed: vec![IdentityRef {
+                    tenant: Tenant::Administration,
+                    name: "mario".to_owned(),
+                }],
+            },
+            "lost",
+            now(),
+        )
+        .expect("lost");
+    assert!(matches!(
+        bench.issue(&Bench::attested(&people, MARIO, None)),
+        Err(TokenRefusal::InvalidClient)
+    ));
+    bench.authority.bootstrap(bundle).expect("recovered");
+    bench
+        .issue(&Bench::attested(&people, MARIO, None))
+        .expect("the administrator is back, by its certificate");
+}
+
+/// SEC-061 on `postgresql-s3`: the bootstrap bundle, its refusals, and a lost administrator
+/// recovered by `bootstrap` again, on the database's stores.
+#[test]
+fn the_bootstrap_bundle_gives_the_first_administrator_and_its_source_on_postgresql() {
+    on_postgresql(
+        "the_bootstrap_bundle_gives_the_first_administrator_and_its_source_on_postgresql",
+        the_bootstrap_bundle_gives_the_first_administrator_and_its_source,
     );
 }
 

@@ -166,9 +166,9 @@ inventoryPlane:
         cert: tls/inventory-plane.pem
         key: tls/inventory-plane.key
 
-# The Authority Plane: service accounts, their access keys and scopes, and the token endpoint.
-# Its first start makes `admin`, its access key and secret key in spaces/<plane_id>/data/admin.key on
-# the volume, readable by the volume's owner alone: move them somewhere safe and delete the file.
+# The Authority Plane: identities, their permissions and the token endpoint. Its first start makes
+# no identity: the offline `bootstrap` gives the first administrator, a person proved by an `x509`
+# source, and gives one again when every administrator is lost.
 authorityPlane:
   # Its listener serves its credential, `…/authority-plane`, which a Host and the CLI prove under
   # the platform anchor; `public_url` is the issuer it signs as, the `url` the Platform Plane

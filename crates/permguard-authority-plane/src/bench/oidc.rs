@@ -1,0 +1,1030 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! A JWT of an `oidc` source at the token endpoint, end to end on a whole Authority
+//! (`req1-iam-community.md` Authority Plane and OIDC, Configure, Revocation): the client assertion
+//! with its DPoP proof, its ten ordered checks each refused `invalid_client` with the reason
+//! recorded, the token bound to the proof's key and not capped by the JWT's `exp`, its `jti` spent
+//! once, its source's JWKS fresh or closed, a key removed revoking its tokens, and in `production`
+//! no privileged operation through a JWT (SEC-062 to SEC-065). The issuer is local: its keys and
+//! its JWKS are the test's, no network.
+
+#![allow(clippy::expect_used, clippy::panic)]
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use permguard_authority_contract::token::JWT_BEARER;
+use zeroize::Zeroizing;
+
+use super::revocations::Prover;
+use super::*;
+use crate::authority::Kept;
+use crate::fetcher::Read;
+use crate::identity_sources::oidc::counted_keys;
+use crate::identity_sources::oidc::tests::{ISSUER, IssuerKey, claims, held, jwks, source};
+
+const CORP_IDP: &str = "corp-idp";
+const ADMINISTRATORS: &str =
+    "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/";
+
+/// `corp-idp`'s rules: the tenant `application`'s people and its pipelines, workloads
+/// (`req1-iam-community.md` A tenant's workloads), and `administration`'s people and workloads.
+fn rules() -> serde_json::Value {
+    serde_json::json!([
+        {
+            "subject": "user/{name}",
+            "permguard": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/{name}",
+        },
+        {
+            "subject": "pipeline/{name}",
+            "permguard": BILLING.replace("/billing", "/{name}"),
+        },
+        {
+            "subject": "admin/{name}",
+            "permguard": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/{name}",
+        },
+        {
+            "subject": "ops/{name}",
+            "permguard": format!("{OPERATORS}{{name}}"),
+        },
+    ])
+}
+
+/// `billing`, a pipeline of the tenant `application`: a workload, proved by `corp-idp` as
+/// `pipeline/billing`.
+const BILLING: &str =
+    "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing";
+/// The workloads of `administration`, its automated operators.
+const OPERATORS: &str =
+    "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/workload/";
+
+/// `billing`, `evaluator` on one zone toward the Data Plane, proved by `corp-idp`.
+fn billing() -> Identity {
+    Identity {
+        subject: Some("pipeline/billing".to_owned()),
+        ..entry_admitting(
+            BILLING,
+            CORP_IDP,
+            &[(
+                DP,
+                &[&format!(
+                    "evaluator@plane/data/tenant/application/profile/native/zone/{ZONE}/*"
+                )],
+            )],
+        )
+    }
+}
+
+/// `corp-idp` of `administration`, holding the JWKS of `keys` read `age` seconds ago.
+fn corp_idp(keys: &[&IssuerKey], age: u64) -> IdentitySource {
+    source(
+        Tenant::Administration,
+        CORP_IDP,
+        rules(),
+        held(keys, now() - age),
+    )
+}
+
+/// Lucia, a person of `application`, proved by `corp-idp` as `user/lucia`, `evaluator` on one
+/// zone toward the Data Plane.
+fn lucia() -> Identity {
+    Identity {
+        subject: Some("user/lucia".to_owned()),
+        ..entry_admitting(
+            LUCIA,
+            CORP_IDP,
+            &[(
+                DP,
+                &[&format!(
+                    "evaluator@plane/data/tenant/application/profile/native/zone/{ZONE}/*"
+                )],
+            )],
+        )
+    }
+}
+
+/// A bench of `profile` with `corp-idp` of `keys` and Lucia.
+fn issuing(tag: &str, profile: AssuranceProfile, keys: &[&IssuerKey]) -> Bench {
+    let bench = bench_with(tag, profile, Authorization::permissive());
+    bench.trust(&corp_idp(keys, 60));
+    bench.seed(lucia());
+    bench
+}
+
+/// A token request presenting `jwt` toward `resource`, with no proof yet.
+fn asserting(jwt: &str, resource: &str) -> TokenRequest {
+    TokenRequest {
+        grant_type: CLIENT_CREDENTIALS.to_owned(),
+        resource: Some(resource.to_owned()),
+        client_assertion_type: Some(JWT_BEARER.to_owned()),
+        client_assertion: Zeroizing::new(jwt.to_owned()),
+        ..TokenRequest::default()
+    }
+}
+
+/// `jwt` presented toward `resource` with a proof of `prover`.
+fn present(
+    bench: &Bench,
+    prover: &Prover,
+    jwt: &str,
+    resource: &str,
+) -> Result<(serde_json::Value, String), TokenRefusal> {
+    bench
+        .authority
+        .issue_token(
+            &prover.proving(bench, &asserting(jwt, resource)),
+            "192.0.2.1",
+        )
+        .map(|issued| {
+            (
+                claims_of(&issued.answer.access_token),
+                issued.answer.token_type,
+            )
+        })
+}
+
+fn claims_of(token: &str) -> serde_json::Value {
+    super::claims(token)
+}
+
+/// Asserts `refusal` is `invalid_client` on the wire, `401`, naming no source, and records
+/// `reason`.
+fn refused_for(refusal: &TokenRefusal, reason: &str) {
+    assert_eq!(
+        (refusal.error(), refusal.status(), refusal.reason()),
+        (codes::iam::INVALID_CLIENT, 401, reason),
+        "{refusal:?}"
+    );
+    let told = refusal.description();
+    assert_eq!(told, "the client could not be authenticated");
+    assert!(!told.contains(CORP_IDP) && !told.contains("idp.acme.com"));
+}
+
+/// SEC-063, admitted: a JWT of a registered issuer, presented as a client assertion with a DPoP
+/// proof, gets a token bound to the proof's key, `token_type` `DPoP`, whose
+/// `permguard_identity_source` names the source, `private_key_jwt` and the subject; the token lives
+/// as a person's does, not as long as the JWT; the token records the JWKS key that signed the JWT;
+/// `client_id`, sent, must be the Permguard ID; and the same JWT a second time is a replay.
+fn sec_063_a_jwt_gets_a_token_bound_to_the_proofs_key() {
+    let key = IssuerKey::new("k-2026-12", "ES256");
+    let bench = issuing("oidc-admitted", AssuranceProfile::Development, &[&key]);
+    let prover = Prover::new();
+    let jwt = key.jwt("user/lucia", "jti-1", now(), 300);
+    let (token, token_type) = present(&bench, &prover, &jwt, DP).expect("a token");
+    assert_eq!(token_type, "DPoP");
+    assert_eq!(token["sub"], LUCIA);
+    assert_eq!(token["client_id"], LUCIA);
+    assert_eq!(token["aud"], DP);
+    assert_eq!(token["cnf"], serde_json::json!({ "jkt": prover.jkt() }));
+    assert_eq!(
+        token["permguard_identity_source"],
+        serde_json::json!({
+            "tenant": "administration", "name": CORP_IDP,
+            "method": "private_key_jwt", "subject": "user/lucia",
+        })
+    );
+    assert_eq!(token["permguard_tenant"]["id"], "application");
+    let lifetime = token["exp"].as_u64().expect("exp") - token["iat"].as_u64().expect("iat");
+    assert_eq!(
+        lifetime,
+        crate::authority::DEFAULT_LIFETIME,
+        "a person's, not the JWT's"
+    );
+    let stored = bench
+        .tokens
+        .live_tokens(0)
+        .expect("read")
+        .into_iter()
+        .find(|held| held.subject == LUCIA)
+        .expect("recorded");
+    assert_eq!(stored.anchor, Some(key.thumbprint()));
+    assert_eq!(stored.spiffe_id.as_deref(), Some("user/lucia"));
+    assert_eq!(stored.key, Some(prover.jkt()));
+
+    // SEC-064: the JWT is spent at `/token`.
+    let again = present(&bench, &Prover::new(), &jwt, DP).expect_err("a replay");
+    refused_for(&again, codes::iam::ASSERTION_REPLAYED);
+
+    // SEC-053: `client_id`, when sent, names the Permguard ID the JWT maps to.
+    let mut named = asserting(&key.jwt("user/lucia", "jti-2", now(), 300), DP);
+    named.client_id = LUCIA.to_owned();
+    bench
+        .authority
+        .issue_token(&prover.proving(&bench, &named), "192.0.2.1")
+        .expect("client_id the Permguard ID");
+    let mut other = asserting(&key.jwt("user/lucia", "jti-3", now(), 300), DP);
+    other.client_id = MARIO.to_owned();
+    let refused = bench
+        .authority
+        .issue_token(&prover.proving(&bench, &other), "192.0.2.1")
+        .expect_err("another client_id");
+    assert_eq!(refused, TokenRefusal::InvalidClient);
+}
+
+#[test]
+fn sec_063_a_jwt_gets_a_token_bound_to_the_proofs_key_on_a_volume() {
+    sec_063_a_jwt_gets_a_token_bound_to_the_proofs_key();
+}
+
+#[test]
+fn sec_063_a_jwt_gets_a_token_bound_to_the_proofs_key_on_postgresql() {
+    on_postgresql(
+        "sec_063_a_jwt_gets_a_token_bound_to_the_proofs_key_on_postgresql",
+        sec_063_a_jwt_gets_a_token_bound_to_the_proofs_key,
+    );
+}
+
+/// SEC-063, refused: an unregistered issuer, another audience, an expired JWT, one past
+/// `max_lifetime`, a key outside the JWKS, `none`, `HS256`, a JWT that does not read and another
+/// assertion type are each `invalid_client`, naming no source, their reason recorded in the log;
+/// a JWT without a proof is `invalid_dpop_proof`; a claim no rule maps, or one whose identity does
+/// not admit the source, is `invalid_client` as for any credential. The metadata lists
+/// `private_key_jwt`.
+fn sec_063_every_refusal_is_invalid_client_with_its_reason() {
+    let key = IssuerKey::new("k-2026-12", "ES256");
+    let bench = issuing("oidc-refused", AssuranceProfile::Development, &[&key]);
+    let prover = Prover::new();
+    let header = serde_json::json!({ "alg": "ES256", "kid": "k-2026-12" });
+    let mut cases: Vec<(&str, String, &str)> = Vec::new();
+    let mut foreign = claims("user/lucia", "j-iss", now(), 300);
+    foreign["iss"] = serde_json::json!("https://unknown.acme.com");
+    cases.push((
+        "an unregistered issuer",
+        key.signed(&header, &foreign),
+        codes::iam::ISSUER_UNKNOWN,
+    ));
+    let mut elsewhere = claims("user/lucia", "j-aud", now(), 300);
+    elsewhere["aud"] = serde_json::json!("https://other.acme.com/token");
+    cases.push((
+        "another audience",
+        key.signed(&header, &elsewhere),
+        codes::iam::ASSERTION_AUDIENCE,
+    ));
+    cases.push((
+        "an expired JWT",
+        key.jwt("user/lucia", "j-exp", now() - 900, 300),
+        codes::iam::ASSERTION_EXPIRED,
+    ));
+    cases.push((
+        "a JWT past max_lifetime",
+        key.jwt("user/lucia", "j-life", now(), 3_600),
+        codes::iam::ASSERTION_EXPIRED,
+    ));
+    cases.push((
+        "a key outside the JWKS",
+        IssuerKey::new("k-outside", "ES256").jwt("user/lucia", "j-kid", now(), 300),
+        codes::iam::ASSERTION_SIGNATURE,
+    ));
+    let unsigned = format!(
+        "{}.{}.",
+        URL_SAFE_NO_PAD.encode(r#"{"alg":"none","kid":"k-2026-12"}"#),
+        URL_SAFE_NO_PAD.encode(claims("user/lucia", "j-none", now(), 300).to_string())
+    );
+    cases.push(("alg none", unsigned, codes::iam::ASSERTION_MALFORMED));
+    cases.push((
+        "HS256",
+        key.signed(
+            &serde_json::json!({ "alg": "HS256", "kid": "k-2026-12" }),
+            &claims("user/lucia", "j-hs", now(), 300),
+        ),
+        codes::iam::ASSERTION_MALFORMED,
+    ));
+    cases.push((
+        "a JWT that does not read",
+        "a.b".to_owned(),
+        codes::iam::ASSERTION_MALFORMED,
+    ));
+    for (case, jwt, reason) in &cases {
+        let refused = present(&bench, &prover, jwt, DP).expect_err(case);
+        refused_for(&refused, reason);
+    }
+    // The key outside the JWKS asked one fetch of its source's.
+    assert!(
+        bench
+            .authority
+            .wanted_jwks()
+            .contains(&format!("administration/{CORP_IDP}"))
+    );
+
+    let mut typed = asserting(&key.jwt("user/lucia", "j-type", now(), 300), DP);
+    typed.client_assertion_type =
+        Some("urn:ietf:params:oauth:client-assertion-type:saml2-bearer".to_owned());
+    let refused = bench
+        .authority
+        .issue_token(&prover.proving(&bench, &typed), "192.0.2.1")
+        .expect_err("another assertion type");
+    refused_for(&refused, codes::iam::ASSERTION_MALFORMED);
+
+    // Step 1: no proof, no token.
+    let refused = bench
+        .authority
+        .issue_token(
+            &asserting(&key.jwt("user/lucia", "j-dpop", now(), 300), DP),
+            "192.0.2.1",
+        )
+        .expect_err("no proof");
+    assert_eq!(
+        (refused.error(), refused.status()),
+        (codes::iam::INVALID_DPOP_PROOF, 400)
+    );
+
+    // Step 9: a claim no rule maps; a person whose identity does not admit the source.
+    for (jwt, why) in [
+        (key.jwt("robot/r2", "j-rule", now(), 300), "no rule"),
+        (
+            key.jwt("admin/mario", "j-admit", now(), 300),
+            "no identity admits it",
+        ),
+    ] {
+        assert_eq!(
+            present(&bench, &prover, &jwt, DP).expect_err(why),
+            TokenRefusal::InvalidClient,
+            "{why}"
+        );
+    }
+
+    // The reason is recorded in the log, never the JWT.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let jwt = &cases[0].1;
+    let said = logged(|| {
+        let refusal = present(&bench, &prover, jwt, DP).expect_err("refused");
+        runtime.block_on(bench.authority.record_refused("", "198.51.100.7", &refusal));
+    });
+    assert!(said.contains("reason=\"issuer_unknown\""), "{said}");
+    assert!(!said.contains(jwt.as_str()), "{said}");
+
+    let metadata = bench.authority.metadata();
+    assert!(
+        metadata
+            .token_endpoint_auth_methods_supported
+            .contains(&"private_key_jwt".to_owned()),
+        "{metadata:?}"
+    );
+}
+
+#[test]
+fn sec_063_every_refusal_is_invalid_client_with_its_reason_on_a_volume() {
+    sec_063_every_refusal_is_invalid_client_with_its_reason();
+}
+
+#[test]
+fn sec_063_every_refusal_is_invalid_client_with_its_reason_on_postgresql() {
+    on_postgresql(
+        "sec_063_every_refusal_is_invalid_client_with_its_reason_on_postgresql",
+        sec_063_every_refusal_is_invalid_client_with_its_reason,
+    );
+}
+
+/// SEC-065: past `jwks.max_age` without a good fetch, no token under that source, while another
+/// source is served; a JWKS read without a key it had revokes every token that key's JWTs
+/// obtained, and that key's JWTs get none; the JWKS stored is a change of the sources.
+fn sec_065_a_stale_jwks_closes_its_source_and_a_key_removed_revokes_its_tokens() {
+    let old = IssuerKey::new("k-2026-11", "ES256");
+    let new = IssuerKey::new("k-2026-12", "EdDSA");
+    let bench = issuing("oidc-jwks", AssuranceProfile::Development, &[&old, &new]);
+    let prover = Prover::new();
+    present(
+        &bench,
+        &prover,
+        &old.jwt("user/lucia", "j-old", now(), 300),
+        DP,
+    )
+    .expect("old key");
+    present(
+        &bench,
+        &prover,
+        &new.jwt("user/lucia", "j-new", now(), 300),
+        DP,
+    )
+    .expect("new key");
+    assert_eq!(valid_tokens(&bench, LUCIA), 2);
+
+    // The issuer rotates: its JWKS no longer holds the old key.
+    let before = held_source(&bench);
+    let kept = bench
+        .authority
+        .keep_fetched(
+            &before,
+            "https://idp.acme.com/keys",
+            Read::Jwks {
+                keys: counted_keys(&jwks(&[&new]), &["ES256".to_owned(), "EdDSA".to_owned()])
+                    .expect("counted"),
+                max_age: Some(600),
+                discovered: None,
+            },
+        )
+        .expect("kept");
+    assert_eq!(kept, Kept::Stored { revoked: 1 });
+    assert_eq!(
+        valid_tokens(&bench, LUCIA),
+        1,
+        "the old key's token revoked"
+    );
+    let refused = present(
+        &bench,
+        &prover,
+        &old.jwt("user/lucia", "j-old-2", now(), 300),
+        DP,
+    )
+    .expect_err("a key removed");
+    refused_for(&refused, codes::iam::ASSERTION_SIGNATURE);
+
+    // Past max_age, nothing under corp-idp; another source still serves.
+    bench.trust(&corp_idp(&[&new], 2 * 86_400));
+    let other_issuer = "https://login.acme.com";
+    let mut other = source(
+        Tenant::Administration,
+        "partner-idp",
+        rules(),
+        held(&[&new], now()),
+    );
+    other
+        .settings
+        .insert("issuer".to_owned(), serde_json::json!(other_issuer));
+    bench.trust(&other);
+    let stale = present(
+        &bench,
+        &prover,
+        &new.jwt("user/lucia", "j-stale", now(), 300),
+        DP,
+    )
+    .expect_err("stale");
+    refused_for(&stale, codes::iam::JWKS_STALE);
+    let mut theirs = claims("user/mario", "j-partner", now(), 300);
+    theirs["iss"] = serde_json::json!(other_issuer);
+    let mario = Identity {
+        subject: Some("user/mario".to_owned()),
+        ..entry_admitting(
+            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/mario",
+            "partner-idp",
+            &[(
+                DP,
+                &[&format!(
+                    "evaluator@plane/data/tenant/application/profile/native/zone/{ZONE}/*"
+                )],
+            )],
+        )
+    };
+    bench.seed(mario);
+    present(
+        &bench,
+        &prover,
+        &new.signed(
+            &serde_json::json!({ "alg": "EdDSA", "kid": "k-2026-12" }),
+            &theirs,
+        ),
+        DP,
+    )
+    .expect("another source is served");
+}
+
+#[test]
+fn sec_065_a_stale_jwks_closes_its_source_and_a_key_removed_revokes_its_tokens_on_a_volume() {
+    sec_065_a_stale_jwks_closes_its_source_and_a_key_removed_revokes_its_tokens();
+}
+
+#[test]
+fn sec_065_a_stale_jwks_closes_its_source_and_a_key_removed_revokes_its_tokens_on_postgresql() {
+    on_postgresql(
+        "sec_065_a_stale_jwks_closes_its_source_and_a_key_removed_revokes_its_tokens_on_postgresql",
+        sec_065_a_stale_jwks_closes_its_source_and_a_key_removed_revokes_its_tokens,
+    );
+}
+
+fn held_source(bench: &Bench) -> IdentitySource {
+    bench
+        .authority
+        .identity_sources()
+        .get(&SourceRef {
+            tenant: Tenant::Administration,
+            name: CORP_IDP.to_owned(),
+        })
+        .expect("read")
+        .expect("held")
+}
+
+/// SEC-062: in `production` a token obtained with a JWT holds no `Administrative` operation,
+/// whatever its identity's assignments, and the same identity proved by a certificate holds them;
+/// in `development` the JWT's holds them too.
+#[test]
+fn sec_062_in_production_a_jwt_holds_no_privileged_operation() {
+    let key = IssuerKey::new("k-2026-12", "ES256");
+    for (profile, privileged) in [
+        (AssuranceProfile::Production, false),
+        (AssuranceProfile::Development, true),
+    ] {
+        let bench = issuing(
+            &format!("oidc-sec-062-{}", profile.as_str()),
+            profile,
+            &[&key],
+        );
+        let administrators = Identity {
+            sources: vec![
+                SourceRef {
+                    tenant: Tenant::Administration,
+                    name: "acme-ca".to_owned(),
+                },
+                SourceRef {
+                    tenant: Tenant::Administration,
+                    name: CORP_IDP.to_owned(),
+                },
+            ],
+            subject: None,
+            ..entry(
+                ADMINISTRATORS,
+                &[(AP, &["authority-admin@plane/authority"])],
+            )
+        };
+        bench.seed(administrators);
+        let jwt = key.jwt(
+            "admin/mario",
+            &format!("j-{}", profile.as_str()),
+            now(),
+            300,
+        );
+        let (token, _) = present(&bench, &Prover::new(), &jwt, AP).expect("a token");
+        let actions: Vec<String> = token["authorization_details"]
+            .as_array()
+            .expect("elements")
+            .iter()
+            .flat_map(|element| element["actions"].as_array().cloned().unwrap_or_default())
+            .filter_map(|action| action.as_str().map(str::to_owned))
+            .collect();
+        assert_eq!(
+            actions
+                .iter()
+                .any(|action| identities::check::privileged(action)),
+            privileged,
+            "{profile:?}: {actions:?}"
+        );
+        assert_eq!(
+            actions.contains(&"identities.write".to_owned()),
+            privileged,
+            "{profile:?}"
+        );
+        let by_certificate = bench
+            .issue(&Bench::attested(&bench.ca, MARIO, None))
+            .expect("a certificate's token");
+        assert!(
+            by_certificate.to_string().contains("identities.write"),
+            "{profile:?}: the certificate's token holds them: {by_certificate}"
+        );
+    }
+}
+
+/// SEC-062, its second half (D-259): in `production` a prefix identity that covers a tenant's
+/// workloads, proved by a JWT of an `oidc` source, is refused a privileged operation,
+/// `permission_forbidden`, naming the exact identity that holds one; the exact workload of the same
+/// prefix, proved by its certificate, is given it, and so is the prefix a non-privileged one. In
+/// `development` the prefix is given it too.
+#[test]
+fn sec_062_a_prefix_covering_workloads_is_refused_privileged_operations() {
+    use crate::authority::{AttachPermission, CreateIdentity};
+    use permguard_core::idempotency::Idempotency;
+
+    let key = IssuerKey::new("k-2026-12", "ES256");
+    let attach = |assignment: &str| AttachPermission {
+        idempotency: Idempotency::none(),
+        resource: AP.to_owned(),
+        assignments: vec![assignment.to_owned()],
+        expected_revision: None,
+        barrier: None,
+        expire_after: None,
+        max_session: None,
+        plan: None,
+    };
+    let create = |name: &str, sources: &[&str], subject: Option<&str>, prefix: Option<&str>| {
+        CreateIdentity {
+            idempotency: Idempotency::none(),
+            name: name.to_owned(),
+            description: String::new(),
+            sources: sources.iter().map(|source| (*source).to_owned()).collect(),
+            subject: subject.map(str::to_owned),
+            identifier: prefix.map(str::to_owned),
+        }
+    };
+    for (profile, refused) in [
+        (AssuranceProfile::Production, true),
+        (AssuranceProfile::Development, false),
+    ] {
+        let bench = issuing(
+            &format!("oidc-sec-062-prefix-{}", profile.as_str()),
+            profile,
+            &[&key],
+        );
+        let admin = bench.administrator();
+        bench
+            .authority
+            .create_identity(
+                &admin,
+                Tenant::Administration,
+                create("operators", &[CORP_IDP], None, Some(OPERATORS)),
+            )
+            .expect("a prefix of workloads an issuer proves");
+        let privileged = bench.authority.attach_permission(
+            &admin,
+            Tenant::Administration,
+            "operators",
+            attach("authority-admin@plane/authority"),
+        );
+        if refused {
+            let (code, said) = match privileged.expect_err("refused in production") {
+                Refusal::Api(error) => (error.code().to_owned(), format!("{error:?}")),
+                Refusal::Denied(denial) => (denial.code().to_owned(), format!("{denial:?}")),
+            };
+            assert_eq!(code, codes::iam::PERMISSION_FORBIDDEN, "{said}");
+            assert!(
+                said.contains("by its own exact identity only") && said.contains(OPERATORS),
+                "{said}"
+            );
+        } else {
+            privileged.expect("development gives it");
+        }
+        bench
+            .authority
+            .attach_permission(
+                &admin,
+                Tenant::Administration,
+                "operators",
+                attach("auditor@plane/authority"),
+            )
+            .expect("a permission of no privileged operation");
+        let robot = format!("{OPERATORS}robot");
+        bench
+            .authority
+            .create_identity(
+                &admin,
+                Tenant::Administration,
+                create("robot", &["acme-ca"], Some(&robot), None),
+            )
+            .expect("an exact workload proved by its certificate");
+        bench
+            .authority
+            .attach_permission(
+                &admin,
+                Tenant::Administration,
+                "robot",
+                attach("authority-admin@plane/authority"),
+            )
+            .expect("its own exact identity holds it");
+    }
+}
+
+/// SEC-064 on one volume: one JWT presented twice at once gets one token.
+#[test]
+fn sec_064_one_jwt_presented_twice_at_once_gets_one_token() {
+    let key = IssuerKey::new("k-2026-12", "ES256");
+    let bench = issuing("oidc-race", AssuranceProfile::Development, &[&key]);
+    // A pipeline's replicas, presenting the one JWT its issuer's agent wrote.
+    bench.seed(billing());
+    let jwt = key.jwt("pipeline/billing", "j-race", now(), 300);
+    let requests: Vec<TokenRequest> = (0..4)
+        .map(|_| Prover::new().proving(&bench, &asserting(&jwt, DP)))
+        .collect();
+    let issued = std::thread::scope(|scope| {
+        let running: Vec<_> = requests
+            .iter()
+            .map(|request| scope.spawn(|| bench.authority.issue_token(request, "192.0.2.1")))
+            .collect();
+        running
+            .into_iter()
+            .map(|done| done.join().expect("joined"))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(issued.iter().filter(|result| result.is_ok()).count(), 1);
+    for refused in issued.iter().filter_map(|result| result.as_ref().err()) {
+        refused_for(refused, codes::iam::ASSERTION_REPLAYED);
+    }
+    let token = issued
+        .iter()
+        .find_map(|result| result.as_ref().ok())
+        .map(|issued| claims_of(&issued.answer.access_token))
+        .expect("one token");
+    // SEC-066: a workload's token carries its tenant, and lives ten minutes.
+    assert_eq!(token["sub"], BILLING);
+    assert_eq!(
+        token["permguard_tenant"],
+        serde_json::json!({ "id": "application", "type": "application" })
+    );
+    assert!(
+        token["exp"].as_u64().expect("exp") - token["iat"].as_u64().expect("iat")
+            <= crate::authority::WORKLOAD_LIFETIME
+    );
+}
+
+/// SEC-064 on `postgresql-s3`: a source holding 100 000 unexpired `jti`s is refused
+/// `rate_limited`, never admitted unchecked, while another source is served.
+#[test]
+fn sec_064_a_full_source_is_refused_rate_limited_and_another_served_on_postgresql() {
+    on_postgresql(
+        "sec_064_a_full_source_is_refused_rate_limited_and_another_served_on_postgresql",
+        || {
+            let key = IssuerKey::new("k-2026-12", "ES256");
+            let bench = issuing("oidc-full", AssuranceProfile::Development, &[&key]);
+            let database = bench
+                .backend
+                .as_ref()
+                .expect("on postgresql")
+                .database
+                .clone();
+            let until = i64::try_from(now() + 600).expect("a time");
+            database
+                .write(|unit| {
+                    unit.execute(
+                        "INSERT INTO permguard_authority_assertions
+                             (plane_id, tenant, identity_source, jti, until)
+                         SELECT $1::bytea, 'administration', 'corp-idp', 'seeded-' || n, $2::bigint
+                         FROM generate_series(1, $3::bigint) AS n",
+                        &[
+                            &crate::state::postgres::space(&database)
+                                .as_bytes()
+                                .as_slice(),
+                            &until,
+                            &i64::try_from(crate::tokens::MAX_SPENT_PER_SOURCE).expect("a count"),
+                        ],
+                    )?;
+                    Ok(())
+                })
+                .expect("seeded");
+            let refused = present(
+                &bench,
+                &Prover::new(),
+                &key.jwt("user/lucia", "j-full", now(), 300),
+                DP,
+            )
+            .expect_err("full");
+            assert_eq!(
+                (refused.error(), refused.status()),
+                (codes::host::RATE_LIMITED, 429)
+            );
+            let mut other = source(
+                Tenant::Administration,
+                "partner-idp",
+                rules(),
+                held(&[&key], now()),
+            );
+            other.settings.insert(
+                "issuer".to_owned(),
+                serde_json::json!("https://login.acme.com"),
+            );
+            bench.trust(&other);
+            // Mario, whom the other source proves: seeding Lucia again would keep her sources.
+            bench.seed(Identity {
+                subject: Some("user/mario".to_owned()),
+                ..entry_admitting(
+                    "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/mario",
+                    "partner-idp",
+                    &[(
+                        DP,
+                        &[&format!(
+                            "evaluator@plane/data/tenant/application/profile/native/zone/{ZONE}/*"
+                        )],
+                    )],
+                )
+            });
+            let mut theirs = claims("user/mario", "j-other", now(), 300);
+            theirs["iss"] = serde_json::json!("https://login.acme.com");
+            present(
+                &bench,
+                &Prover::new(),
+                &key.signed(
+                    &serde_json::json!({ "alg": "ES256", "kid": "k-2026-12" }),
+                    &theirs,
+                ),
+                DP,
+            )
+            .expect("another source is served");
+        },
+    );
+}
+
+/// The JWKS: fetched and refreshed: one fetch for a `kid` the JWKS lacks, at most once a minute
+/// a source, taken once by the fetcher.
+#[test]
+fn a_kid_not_yet_held_asks_one_fetch_a_minute() {
+    let key = IssuerKey::new("k-2026-12", "ES256");
+    let bench = issuing("oidc-wanted", AssuranceProfile::Development, &[&key]);
+    let reference = SourceRef {
+        tenant: Tenant::Administration,
+        name: CORP_IDP.to_owned(),
+    };
+    let at = 1_000;
+    bench.authority.want_jwks(&reference, at);
+    assert_eq!(
+        bench
+            .authority
+            .wanted_jwks()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        ["administration/corp-idp"]
+    );
+    assert!(bench.authority.wanted_jwks().is_empty(), "taken once");
+    bench.authority.want_jwks(&reference, at + 30);
+    assert!(bench.authority.wanted_jwks().is_empty(), "once a minute");
+    bench.authority.want_jwks(&reference, at + 61);
+    assert_eq!(bench.authority.wanted_jwks().len(), 1);
+}
+
+/// Discovery: without `jwks.url` the issuer's discovery document is read first, through the
+/// fetcher, its `issuer` the source's and its `jwks_uri` `https`, and the JWKS from it; the keys
+/// that count are kept with the URL discovery gave; the JWKS is read again on its `max-age`, held
+/// between 5 minutes and one hour.
+#[test]
+fn a_jwks_is_read_through_the_issuers_discovery_document_and_refreshed_on_its_max_age() {
+    use crate::fetcher::tests::Answers;
+    use crate::fetcher::{Due, Material as Fetching, next_read};
+    let key = IssuerKey::new("k-2026-12", "ES256");
+    let unread = source(Tenant::Administration, CORP_IDP, rules(), None);
+    let [due] = Due::of(&unread)
+        .expect("planned")
+        .try_into()
+        .expect("one fetch");
+    assert_eq!(due.kind, Fetching::Discovery);
+    assert_eq!(
+        due.url,
+        format!("{ISSUER}/.well-known/openid-configuration")
+    );
+    assert_eq!(next_read(&due, None), 0, "at once while none is held");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let mut answers = Answers::default();
+    answers.0.insert(
+        due.url.clone(),
+        Ok(
+            serde_json::json!({ "issuer": ISSUER, "jwks_uri": "https://idp.acme.com/keys" })
+                .to_string()
+                .into_bytes(),
+        ),
+    );
+    answers
+        .0
+        .insert("https://idp.acme.com/keys".to_owned(), Ok(jwks(&[&key])));
+    answers.1 = Some(120);
+    match runtime.block_on(due.read(&answers)).expect("read") {
+        Read::Jwks {
+            keys,
+            max_age,
+            discovered,
+        } => {
+            assert_eq!(keys, vec![key.jwk()]);
+            assert_eq!(max_age, Some(120));
+            assert_eq!(discovered.as_deref(), Some("https://idp.acme.com/keys"));
+        }
+        other => panic!("a JWKS: {other:?}"),
+    }
+    answers.0.insert(
+        due.url.clone(),
+        Ok(serde_json::json!({ "issuer": "https://elsewhere.acme.com", "jwks_uri": "https://idp.acme.com/keys" })
+            .to_string()
+            .into_bytes()),
+    );
+    assert!(
+        runtime.block_on(due.read(&answers)).is_err(),
+        "another issuer"
+    );
+
+    let at = 10_000;
+    let pacing = |hint: Option<u64>, max_age: &str| {
+        let mut source = source(
+            Tenant::Administration,
+            CORP_IDP,
+            rules(),
+            crate::identity_sources::settings::Material {
+                jwks_at: Some(at),
+                keys: vec![key.jwk()],
+                jwks_max_age: hint,
+                ..Default::default()
+            }
+            .kept()
+            .expect("kept"),
+        );
+        source.settings.insert(
+            "jwks".to_owned(),
+            serde_json::json!({ "url": "https://idp.acme.com/keys", "max_age": max_age }),
+        );
+        let [due] = Due::of(&source)
+            .expect("planned")
+            .try_into()
+            .expect("one fetch");
+        assert_eq!(due.kind, Fetching::Jwks);
+        next_read(&due, Some(at)) - at
+    };
+    assert_eq!(pacing(Some(120), "24h"), 300, "never below 5 minutes");
+    assert_eq!(pacing(Some(900), "24h"), 900, "its max-age");
+    assert_eq!(pacing(Some(7_200), "24h"), 3_600, "never past one hour");
+    assert_eq!(pacing(None, "24h"), 3_600, "one hour without one");
+    assert_eq!(pacing(Some(3_600), "30m"), 900, "half its max_age");
+}
+
+/// SEC-060 for `oidc`, Register an `oidc` issuer as an Identity Source (An exact identity, Never
+/// the infrastructure): an exact identity of an `oidc` source names a value of its claim, which
+/// its rules map to its Permguard ID, else `subject_outside_source`; no identity that covers a
+/// Host or a Plane admits an `oidc` source; Permguard makes no key or secret for it.
+#[test]
+fn sec_060_an_oidc_identity_names_a_claim_its_rules_map_and_never_a_host_or_plane() {
+    let key = IssuerKey::new("k-2026-12", "ES256");
+    let bench = issuing("oidc-identities", AssuranceProfile::Development, &[&key]);
+    let admin = bench.administrator();
+    let create = |name: &str, subject: Option<&str>, prefix: Option<&str>| {
+        crate::authority::CreateIdentity {
+            idempotency: permguard_core::idempotency::Idempotency::none(),
+            name: name.to_owned(),
+            description: String::new(),
+            sources: vec![CORP_IDP.to_owned()],
+            subject: subject.map(str::to_owned),
+            identifier: prefix.map(str::to_owned),
+        }
+    };
+    let code = |result: Result<crate::authority::IdentityAnswer, Refusal>| match result {
+        Err(Refusal::Api(error)) => error.code().to_owned(),
+        Err(Refusal::Denied(denial)) => denial.code().to_owned(),
+        Ok(answer) => panic!("refused, not answered: {answer:?}"),
+    };
+    let created = bench
+        .authority
+        .create_identity(
+            &admin,
+            Tenant::Application,
+            create("anna", Some("user/anna"), None),
+        )
+        .expect("a value its rules map");
+    assert_eq!(
+        created.identity.identifier,
+        LUCIA.replace("/lucia", "/anna")
+    );
+    assert_eq!(
+        created.identity.sources,
+        [format!("administration/{CORP_IDP}")]
+    );
+    for outside in ["robot/r2", "user/Anna", "user/a.b"] {
+        assert_eq!(
+            code(bench.authority.create_identity(
+                &admin,
+                Tenant::Application,
+                create("stranger", Some(outside), None),
+            )),
+            codes::iam::SUBJECT_OUTSIDE_SOURCE,
+            "{outside}"
+        );
+    }
+    for prefix in [
+        "permguard://acme.com/global/eu-west-1/data-plane/",
+        "permguard://acme.com/global/eu-west-1/host/",
+    ] {
+        assert_eq!(
+            code(bench.authority.create_identity(
+                &admin,
+                Tenant::Administration,
+                create("planes", None, Some(prefix)),
+            )),
+            codes::common::INVALID_ARGUMENT,
+            "{prefix}"
+        );
+    }
+}
+
+/// Register an `oidc` issuer as an Identity Source (`identity-sources get`): its settings, the JWKS
+/// URL its discovery document gave, each key in force by its `kid`, type and thumbprint, when it
+/// was read and until when it serves, `fresh` then `stale`.
+#[test]
+fn get_shows_the_jwks_in_force_fresh_or_stale() {
+    let ec = IssuerKey::new("k-2026-12", "ES256");
+    let ed = IssuerKey::new("k-2026-11", "EdDSA");
+    let bench = issuing("oidc-get", AssuranceProfile::Development, &[&ec, &ed]);
+    let got = bench
+        .authority
+        .get_identity_source(&operator(), "administration", CORP_IDP)
+        .expect("got");
+    assert_eq!(got.identity_source.kind, "oidc");
+    assert_eq!(got.identity_source.settings["issuer"], ISSUER);
+    let jwks = got.jwks.expect("an oidc source's JWKS");
+    assert!(jwks.fresh && jwks.from_discovery && jwks.url.is_none());
+    assert_eq!(
+        jwks.keys
+            .iter()
+            .map(|key| (key.kid.as_str(), key.kty.as_str(), key.thumbprint.clone()))
+            .collect::<Vec<_>>(),
+        [
+            ("k-2026-12", "EC", ec.thumbprint()),
+            ("k-2026-11", "OKP", ed.thumbprint())
+        ]
+    );
+    let fetched = jwks.fetched_at.expect("read");
+    assert_eq!(jwks.serves_until, Some(fetched + 86_400));
+    bench.trust(&corp_idp(&[&ec], 2 * 86_400));
+    let stale = bench
+        .authority
+        .get_identity_source(&operator(), "administration", CORP_IDP)
+        .expect("got")
+        .jwks
+        .expect("its JWKS");
+    assert!(!stale.fresh);
+    let x509 = bench
+        .authority
+        .get_identity_source(&operator(), "administration", "acme-ca")
+        .expect("got");
+    assert_eq!(x509.jwks, None);
+}

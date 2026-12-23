@@ -11,7 +11,7 @@
 //! | Rule                                                      | Refusal                     |
 //! | --------------------------------------------------------- | --------------------------- |
 //! | Owner                                                     | `owner_forbidden`           |
-//! | Name, namespace, destination, sources, subject            | `invalid_argument`          |
+//! | Name, namespace, destination, sources, subject, never an `oidc` source for the infrastructure | `invalid_argument` |
 //! | One identifier, one identity                              | `conflict`                  |
 //! | A tenant's source admitted outside its tenant             | `identity_source_forbidden` |
 //! | Tenant branches, Tenant bound, containment, applications  | `tenant_forbidden`          |
@@ -31,12 +31,12 @@ use permguard_core::authz::operations::{self, Reach};
 use permguard_core::authz::{AuthorizationDetail, Resource, Selector, contained};
 use permguard_core::codes;
 use permguard_core::extension::{PermissionPolicy, TenantDirectory};
-use permguard_core::identifier::{Identifier, Kind, Principal, Tenant, TenantType};
+use permguard_core::identifier::{Identifier, Kind, Tenant, TenantType};
 use permguard_core::platform::PlatformRecord;
 
 use super::{
-    ADMIN, Assignment, Identity, IdentityRef, IdentityState, applying_among, check_description,
-    check_name, effective, fits, is_person, owner_of, plane_of, resolved, service_account,
+    Assignment, Identity, IdentityRef, IdentityState, applying_among, check_description,
+    check_name, effective, fits, is_person, owner_of, plane_of, resolved,
 };
 use crate::identity_sources::{self, IdentitySource, SourceRef, SourceState};
 use crate::key::Key;
@@ -100,8 +100,9 @@ pub struct Checked {
     pub changes: Vec<Change>,
 }
 
-/// Whether `operation` is one no access key holds in `production` (Configure): of the
-/// `Administrative` class, `members.grant`, `members.approve`, `members.revoke` or `policy.push`.
+/// Whether `operation` is one held in `production` through a certificate or an SVID only
+/// (Configure): of the `Administrative` class, `members.grant`, `members.approve`,
+/// `members.revoke` or `policy.push`.
 pub fn privileged(operation: &str) -> bool {
     operations::class(operation) == Some(operations::Class::Administrative)
         || matches!(
@@ -247,10 +248,9 @@ impl Rules<'_> {
         }
     }
 
-    /// The sources an identity admits (Identities and permissions, Sources admitted; Service
-    /// accounts): each held, of its own tenant or of `administration`, exactly one for an exact
-    /// identity; the built-in `permguard` source only by an exact service account of its tenant,
-    /// alone; a subject for an exact identity of a source that maps one, never for a prefix.
+    /// The sources an identity admits (Identities and permissions, Sources admitted): each held,
+    /// of its own tenant or of `administration`, exactly one for an exact identity; a subject for
+    /// an exact identity, never for a prefix.
     fn sources_admitted(&self, identity: &Identity) -> Result<(), Refused> {
         let named = &identity.identifier;
         if identity.sources.is_empty() {
@@ -292,46 +292,12 @@ impl Rules<'_> {
             })?;
             kinds.push(source.kind.as_str());
         }
-        let builtin = kinds.contains(&identity_sources::PERMGUARD);
-        let service_account = match named {
-            Key::Identifier(identifier) => {
-                identifier.principal() == Some(Principal::ServiceAccount)
-                    && service_account(self.own, identity.tenant, &identity.name).ok()
-                        == Some(identifier.clone())
-            }
-            Key::Prefix(_) => false,
-        };
-        if builtin {
-            if !service_account {
-                return Err(invalid(format!(
-                    "only a service account admits the built-in source `permguard`: its \
-                     identifier is `{}/tenants/{}/service-account/{}`, an exact identity",
-                    self.own, identity.tenant, identity.name
-                )));
-            }
-            if identity.sources
-                != [SourceRef {
-                    tenant: identity.tenant,
-                    name: identity_sources::BUILT_IN.to_owned(),
-                }]
-            {
-                return Err(invalid(format!(
-                    "the service account `{}` admits its own tenant's source `permguard` alone",
-                    identity.name
-                )));
-            }
-            if identity.subject.is_some() {
-                return Err(invalid(format!(
-                    "the service account `{}` names no subject: its access key is its credential",
-                    identity.name
-                )));
-            }
-            return Ok(());
-        }
-        if !identity.credentials.is_empty() {
+        // Never the infrastructure: an identity of a Host or a Plane admits the sources of
+        // `infrastructure.sources` only, never an issuer of JWTs (SEC-054).
+        if kinds.contains(&identity_sources::OIDC) && named.reaches_host_or_plane() {
             return Err(invalid(format!(
-                "`{}` is not a service account: only an identity of the source `permguard` holds \
-                 credentials",
+                "`{}` covers a Host or a Plane, which a JWT never proves: it admits no `oidc` \
+                 source",
                 identity.name
             )));
         }
@@ -528,13 +494,13 @@ impl Rules<'_> {
                 ));
             }
         }
-        // An automated operator is an identity under `…/service-account/` proved by a
+        // An automated operator is a tenant's workload, `…/workload/<name>`, proved by a
         // certificate or an SVID, which in `production` holds the narrow privileged operations
-        // its own exact identity names, an access key none: a prefix reaching service accounts
-        // gives none to all of them (Configure).
+        // its own exact identity names: a prefix reaching workloads gives none to all of them
+        // (Configure).
         if self.profile.at_least(AssuranceProfile::Production)
             && matches!(key, Key::Prefix(_))
-            && key.reaches_service_accounts()
+            && key.reaches_workloads()
             && privileged(operation)
         {
             return Err(Refused::Forbidden(
@@ -542,7 +508,7 @@ impl Rules<'_> {
                 format!(
                     "in `production` `{operation}` is given to an automated operator by its own \
                      exact identity only, proved by its certificate or its SVID: {key} reaches \
-                     every service account below it; the first person's permissions come from \
+                     every workload below it; the first person's permissions come from \
                      `permguard authority bootstrap`"
                 ),
             ));
@@ -612,7 +578,8 @@ fn one_cluster(before: Option<&Identity>, after: &Identity) -> Result<(), Refuse
 /// How many identities of `administration` keep the Authority Plane administered (Never locked
 /// out): a person's exact identity, `…/tenants/administration/identity/…`, `active`, holding
 /// `identities.write` on `plane/authority` toward `own`, and admitting an `active` source of
-/// `sources`.
+/// `sources` of kind `x509`: a certificate is what holds that operation in `production`, and what
+/// `bootstrap` gives.
 pub fn administrators(
     own: &Identifier,
     identities: &[Identity],
@@ -623,6 +590,7 @@ pub fn administrators(
         sources.iter().any(|source| {
             source.tenant == reference.tenant
                 && source.name == reference.name
+                && source.kind == identity_sources::X509
                 && source.state == SourceState::Active
         })
     };
@@ -700,18 +668,6 @@ impl Standing<'_> {
     }
 }
 
-/// The identity, without what changes no permission: its credentials, its description and its
-/// times. What the built-in `admin` never changes.
-fn governing(identity: &Identity) -> Identity {
-    Identity {
-        credentials: Vec::new(),
-        description: String::new(),
-        created_at: 0,
-        updated_at: 0,
-        ..identity.clone()
-    }
-}
-
 /// Judges the change from `before`, the identities as committed, to `after`, as `giver` makes it.
 pub fn check(
     rules: &Rules<'_>,
@@ -757,18 +713,6 @@ pub fn check(
                 ),
             ));
         }
-    }
-    let admin = IdentityRef {
-        tenant: Tenant::Administration,
-        name: ADMIN.to_owned(),
-    };
-    if was.get(&admin).map(|identity| governing(identity))
-        != is.get(&admin).map(|identity| governing(identity))
-        && was.contains_key(&admin)
-    {
-        return Err(invalid(
-            "the built-in `admin` and its assignment never change: only its credentials do",
-        ));
     }
     let references: BTreeSet<&IdentityRef> = was.keys().chain(is.keys()).collect();
     let mut changes = Vec::new();
@@ -1100,7 +1044,6 @@ mod tests {
             sources,
             state: IdentityState::Active,
             description: String::new(),
-            credentials: Vec::new(),
             assignments: Vec::new(),
             created_at: 1,
             updated_at: 1,
@@ -1117,16 +1060,6 @@ mod tests {
                 identity_sources::SPIFFE,
             ),
             source(Tenant::Application, "corporate-ca", identity_sources::X509),
-            source(
-                Tenant::Application,
-                identity_sources::BUILT_IN,
-                identity_sources::PERMGUARD,
-            ),
-            source(
-                Tenant::Administration,
-                identity_sources::BUILT_IN,
-                identity_sources::PERMGUARD,
-            ),
         ];
         let rules = Rules {
             own: &own,
@@ -1152,9 +1085,9 @@ mod tests {
 
     /// Sources admitted (Identities and permissions; SEC-053's other side, at write): an identity
     /// admits its own tenant's sources and `administration`'s, a tenant's source only its
-    /// tenant's identities; an exact identity exactly one; the built-in `permguard` only an exact
-    /// service account of its tenant, alone; an SVID never proves a person; a prefix names no
-    /// subject; one identifier, one identity.
+    /// tenant's identities; an exact identity exactly one, and names its subject; an SVID never
+    /// proves a person, and may prove a tenant's workload; a prefix names no subject; one
+    /// identifier, one identity.
     #[test]
     fn an_identity_admits_the_sources_its_kind_and_its_tenant_allow() {
         let lucia = || {
@@ -1200,33 +1133,24 @@ mod tests {
             codes::common::INVALID_ARGUMENT,
             "a source the Authority Plane does not hold"
         );
-        assert_eq!(
-            refused_with(judge(&[platform(vec![reference(
-                Tenant::Administration,
-                identity_sources::BUILT_IN
-            )])])),
-            codes::common::INVALID_ARGUMENT,
-            "only a service account admits `permguard`"
-        );
-        let billing = format!("{AP}/tenants/application/service-account/billing");
-        let mut account = identity(
+        let billing = format!("{AP}/tenants/application/workload/billing");
+        let workload = |sources| identity(Tenant::Application, "billing", &billing, sources);
+        judge(&[workload(vec![reference(
             Tenant::Application,
-            "billing",
-            &billing,
-            vec![reference(Tenant::Application, identity_sources::BUILT_IN)],
-        );
-        account.subject = None;
-        judge(std::slice::from_ref(&account))
-            .expect("a service account of its tenant's `permguard`");
-        let mut elsewhere = account.clone();
-        elsewhere.sources = vec![reference(
+            "corporate-ca",
+        )])])
+        .expect("a tenant's workload proved by its tenant's CA");
+        judge(&[workload(vec![reference(
             Tenant::Administration,
-            identity_sources::BUILT_IN,
-        )];
+            "acme-spire",
+        )])])
+        .expect("an SVID may prove a workload, never a person");
+        let mut unnamed = workload(vec![reference(Tenant::Application, "corporate-ca")]);
+        unnamed.subject = None;
         assert_eq!(
-            refused_with(judge(&[elsewhere])),
+            refused_with(judge(&[unnamed])),
             codes::common::INVALID_ARGUMENT,
-            "its own tenant's `permguard` alone"
+            "an exact identity names the subject its source vouches for"
         );
         let mut prefix = identity(
             Tenant::Administration,

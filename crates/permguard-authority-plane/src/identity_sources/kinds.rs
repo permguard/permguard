@@ -1,22 +1,23 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Community's three kinds of Identity Source (`req1-iam-community.md` Exchange a credential for
-//! a token, Register the CA as an Identity Source, An external PKI, Authority Plane and SPIFFE):
-//! each verifies a credential against one source into the subjects it proves, and the Authority
-//! Plane maps them by the source's rules.
+//! Community's kinds of Identity Source (`req1-iam-community.md` Exchange a credential for a token,
+//! Register the CA as an Identity Source, An external PKI, Authority Plane and SPIFFE, Authority
+//! Plane and OIDC): each verifies a credential against one source into the subjects it proves,
+//! and the Authority Plane maps them by the source's rules.
 //!
 //! | Kind          | Reads                                       | Method                                      | Subjects                           |
 //! | ------------- | ------------------------------------------- | ------------------------------------------- | ---------------------------------- |
-//! | [`PermguardKind`] | an access key and its secret                | `client_secret_basic`, `client_secret_post` | the access key                     |
 //! | [`X509Kind`]      | a certificate chain, `client_id` no SVID's  | `tls_client_auth`                           | its SAN URIs and DNS names         |
 //! | [`SpiffeKind`]    | an X.509-SVID chain, `client_id` its SPIFFE ID | `tls_client_auth`                        | its SPIFFE ID                      |
+//! | [`OidcKind`]      | a client assertion, an issuer's JWT         | `private_key_jwt`                           | the value of its claim             |
 //!
 //! A kind verifies in the token's transaction, under the source read there: a source that is not
-//! `active` proves nothing, an `x509` source's CRLs and a `spiffe` source's bundle must be in force,
-//! and the handshake proves the key, never that the credential is still trusted.
+//! `active` proves nothing, an `x509` source's CRLs, a `spiffe` source's bundle and an `oidc`
+//! source's JWKS must be in force, and the handshake or the DPoP proof proves the key, never that
+//! the credential is still trusted.
 
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 use permguard_core::extension::{CertificateProof, Presented, Unproved};
 use permguard_host::spiffe::SpiffeId;
@@ -26,16 +27,14 @@ use super::settings::{
     self, Anchor, Crl, MAX_ANCHORS, Material, Profile, SpiffeSettings, X509Settings,
 };
 use super::{
-    IdentitySource, IdentitySourceKind, PERMGUARD, SPIFFE, Settings, SourceState, Subject,
-    SubjectForm, Verified, X509,
+    IdentitySource, IdentitySourceKind, OIDC, SPIFFE, Settings, SourceState, Subject, SubjectForm,
+    Verified, X509, oidc,
 };
-use crate::identities::{IdentityState, credentials};
-use crate::ports::IdentityDirectory;
 
-/// The client authentications Community proves a caller by (RFC 6749, RFC 8705).
-pub const CLIENT_SECRET_BASIC: &str = "client_secret_basic";
-pub const CLIENT_SECRET_POST: &str = "client_secret_post";
+/// The client authentications Community proves a caller by: a certificate on the connection (RFC
+/// 8705), or a JWT of an `oidc` source as a client assertion (RFC 7523).
 pub const TLS_CLIENT_AUTH: &str = "tls_client_auth";
+pub const PRIVATE_KEY_JWT: &str = permguard_authority_contract::token::PRIVATE_KEY_JWT;
 
 /// Reads a kind's schema, fixed when the crate is built.
 fn schema(kind: &str, text: &str) -> serde_json::Value {
@@ -47,23 +46,19 @@ fn schema(kind: &str, text: &str) -> serde_json::Value {
     }
 }
 
-static PERMGUARD_SCHEMA: LazyLock<serde_json::Value> = LazyLock::new(|| {
-    schema(
-        PERMGUARD,
-        include_str!("../identity_source_kinds/permguard.json"),
-    )
-});
 static X509_SCHEMA: LazyLock<serde_json::Value> =
     LazyLock::new(|| schema(X509, include_str!("../identity_source_kinds/x509.json")));
 static SPIFFE_SCHEMA: LazyLock<serde_json::Value> =
     LazyLock::new(|| schema(SPIFFE, include_str!("../identity_source_kinds/spiffe.json")));
+static OIDC_SCHEMA: LazyLock<serde_json::Value> =
+    LazyLock::new(|| schema(OIDC, include_str!("../identity_source_kinds/oidc.json")));
 
 /// Community's kinds' names and their settings' schemas, in the order discovery lists them.
 pub fn schemas() -> [(&'static str, &'static serde_json::Value); 3] {
     [
-        (PERMGUARD, &PERMGUARD_SCHEMA),
         (X509, &X509_SCHEMA),
         (SPIFFE, &SPIFFE_SCHEMA),
+        (OIDC, &OIDC_SCHEMA),
     ]
 }
 
@@ -123,109 +118,6 @@ fn check_anchor(anchor: &Anchor) -> Result<(), String> {
     Ok(())
 }
 
-/// The built-in kind of every tenant's `permguard` source: a service account's access key and
-/// its secret, which Permguard gave it and keeps only as a hash.
-pub struct PermguardKind {
-    identities: Arc<dyn IdentityDirectory>,
-}
-
-impl PermguardKind {
-    /// The kind, over the identities that hold the service accounts' credentials.
-    pub fn new(identities: Arc<dyn IdentityDirectory>) -> Self {
-        Self { identities }
-    }
-}
-
-impl IdentitySourceKind for PermguardKind {
-    fn kind(&self) -> &'static str {
-        PERMGUARD
-    }
-
-    fn settings_schema(&self) -> &serde_json::Value {
-        &PERMGUARD_SCHEMA
-    }
-
-    fn methods(&self) -> &'static [&'static str] {
-        &[CLIENT_SECRET_BASIC, CLIENT_SECRET_POST]
-    }
-
-    /// A `permguard` source states nothing: it is the Authority Plane itself.
-    fn check(&self, settings: &Settings) -> Result<(), String> {
-        if settings.is_empty() {
-            Ok(())
-        } else {
-            Err("a source of the kind `permguard` states no settings".to_owned())
-        }
-    }
-
-    fn reads(&self, credential: &Presented<'_>) -> bool {
-        !credential.secret.is_empty() && credentials::is_access_key(credential.client_id)
-    }
-
-    /// The secret against the key's hash, before the token's transaction: the hash is the slow
-    /// part, and only a caller naming a held key makes the endpoint spend it.
-    fn precheck(&self, credential: &Presented<'_>, _now: u64) -> Result<(), Unproved> {
-        if !credentials::is_secret_key(credential.secret) {
-            return Err(Unproved::InvalidClient);
-        }
-        let identity = self
-            .identities
-            .holding(credential.client_id)
-            .map_err(unavailable)?
-            .ok_or(Unproved::InvalidClient)?;
-        let held = identity
-            .credential(credential.client_id)
-            .ok_or(Unproved::InvalidClient)?;
-        if !credentials::verify(credential.secret, &held.secret_hash) {
-            return Err(Unproved::InvalidClient);
-        }
-        Ok(())
-    }
-
-    /// The service account holding the key, read again in the token's transaction: only the
-    /// `permguard` source of its own tenant proves it, `active`, and only while the key is live.
-    fn verify(
-        &self,
-        source: &IdentitySource,
-        credential: &Presented<'_>,
-        now: u64,
-    ) -> Result<Verified, Unproved> {
-        if source.state != SourceState::Active {
-            return Err(refused("the source is not active"));
-        }
-        let identity = self
-            .identities
-            .holding(credential.client_id)
-            .map_err(unavailable)?
-            .ok_or(Unproved::InvalidClient)?;
-        if identity.tenant != source.tenant {
-            return Err(refused("an access key of another tenant's service account"));
-        }
-        let key = identity
-            .credential(credential.client_id)
-            .filter(|key| key.is_live(now))
-            .cloned();
-        let Some(key) = key
-            .filter(|_| identity.state == IdentityState::Active && identity.is_service_account())
-        else {
-            return Err(refused("the service account or its credential is not live"));
-        };
-        Ok(Verified {
-            method: if credential.basic {
-                CLIENT_SECRET_BASIC
-            } else {
-                CLIENT_SECRET_POST
-            },
-            subjects: vec![Subject {
-                form: SubjectForm::AccessKey,
-                value: key.access_key,
-            }],
-            certificate: None,
-            not_after: key.expires_at,
-        })
-    }
-}
-
 /// A CA, private or of an external PKI: a certificate chained to its anchors through at most four
 /// intermediates the client sends, checked against every CRL the source holds.
 pub struct X509Kind;
@@ -278,12 +170,12 @@ impl IdentitySourceKind for X509Kind {
         Ok(())
     }
 
+    /// A certificate whose `client_id` is a Permguard ID, the one its subject must map to (step 4).
     fn reads(&self, credential: &Presented<'_>) -> bool {
-        credential.secret.is_empty()
-            && !credential.chain.is_empty()
-            && !credential
+        !credential.chain.is_empty()
+            && credential
                 .client_id
-                .starts_with(permguard_host::spiffe::SCHEME)
+                .starts_with(permguard_core::identifier::SCHEME)
     }
 
     fn precheck(&self, _credential: &Presented<'_>, _now: u64) -> Result<(), Unproved> {
@@ -434,8 +326,7 @@ impl IdentitySourceKind for SpiffeKind {
     }
 
     fn reads(&self, credential: &Presented<'_>) -> bool {
-        credential.secret.is_empty()
-            && !credential.chain.is_empty()
+        !credential.chain.is_empty()
             && credential
                 .client_id
                 .starts_with(permguard_host::spiffe::SCHEME)
@@ -478,6 +369,70 @@ impl IdentitySourceKind for SpiffeKind {
             }],
             certificate: Some(certificate(&proof)),
             not_after: Some(proof.not_after),
+        })
+    }
+}
+
+/// An issuer of JWTs: a client assertion verified by a key of the JWKS its source holds within
+/// `jwks.max_age`, its `aud` and its times checked, its claim's value the subject. The token
+/// endpoint judges an assertion step by step, recording each reason (`crate::authority`), through
+/// [`oidc::Checked`], which this kind's [`IdentitySourceKind::verify`] runs as well; the `jti` and
+/// the rules are the Authority Plane's.
+pub struct OidcKind;
+
+impl IdentitySourceKind for OidcKind {
+    fn kind(&self) -> &'static str {
+        OIDC
+    }
+
+    fn settings_schema(&self) -> &serde_json::Value {
+        &OIDC_SCHEMA
+    }
+
+    fn methods(&self) -> &'static [&'static str] {
+        &[PRIVATE_KEY_JWT]
+    }
+
+    /// Its issuer and JWKS URL `https`, its algorithms, durations and 1 to 64 rules, checked by
+    /// the Authority Plane with the rest of its `map`.
+    fn check(&self, settings: &Settings) -> Result<(), String> {
+        oidc::check(settings).map(drop)
+    }
+
+    fn reads(&self, credential: &Presented<'_>) -> bool {
+        !credential.assertion.is_empty() && credential.chain.is_empty()
+    }
+
+    fn precheck(&self, _credential: &Presented<'_>, _now: u64) -> Result<(), Unproved> {
+        Ok(())
+    }
+
+    /// The JWT against `source`: its issuer the source's, then steps 2 and 4 to 7, each refusal
+    /// said in the log by its reason.
+    fn verify(
+        &self,
+        source: &IdentitySource,
+        credential: &Presented<'_>,
+        now: u64,
+    ) -> Result<Verified, Unproved> {
+        let assertion =
+            oidc::Assertion::read(credential.assertion).map_err(|refusal| refused(refusal.why))?;
+        let issuer = settings::read::<settings::OidcSettings>(&source.settings)
+            .map_err(unavailable)?
+            .issuer;
+        if assertion.iss != issuer {
+            return Err(refused("the JWT's iss is not the source's issuer"));
+        }
+        let checked = oidc::Checked::of(source, &assertion, now)
+            .map_err(|(refusal, _)| refused(refusal.why))?;
+        Ok(Verified {
+            method: PRIVATE_KEY_JWT,
+            subjects: vec![Subject {
+                form: SubjectForm::Claim,
+                value: checked.subject,
+            }],
+            certificate: None,
+            not_after: None,
         })
     }
 }

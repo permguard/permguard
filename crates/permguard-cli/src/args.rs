@@ -307,6 +307,12 @@ pub struct Globals {
     #[arg(long, global = true, value_name = "SPIFFE_ID")]
     pub credential_spiffe_id: Option<String>,
 
+    /// A file holding one JWT of an `oidc` Identity Source, the credential: read again for every
+    /// token, presented at the token endpoint with a DPoP proof; TLS listeners only
+    /// [env: PERMGUARD_CREDENTIAL_JWT_FILE]
+    #[arg(long, global = true, value_name = "FILE")]
+    pub credential_jwt_file: Option<PathBuf>,
+
     /// The certificate of the authority that attests the Platform Plane and the Authority Plane:
     /// both are proved under it, and a workspace remote's proof is checked from it
     /// [env: PERMGUARD_PLATFORM_ANCHOR]
@@ -332,19 +338,16 @@ pub struct Globals {
     #[arg(long, global = true, value_name = "DIR")]
     pub volume: Option<PathBuf>,
 
-    /// A file holding the operator's bearer token, readable by its owner only, sent over verified
-    /// TLS only [env: PERMGUARD_TOKEN_FILE]
+    /// A file holding a token given, never renewed, readable by its owner only, sent over verified
+    /// TLS only with the key it is bound to: `--token-key-file`, or the certificate
+    /// `--credential-cert` names [env: PERMGUARD_TOKEN_FILE]
     #[arg(long, global = true, value_name = "FILE")]
     pub token_file: Option<PathBuf>,
 
-    /// The access key the command line obtains its tokens with [env: PERMGUARD_ACCESS_KEY]
-    #[arg(long, global = true, value_name = "KEY")]
-    pub access_key: Option<String>,
-
-    /// A file holding the access key's secret key, readable by its owner only
-    /// [env: PERMGUARD_SECRET_KEY_FILE]
+    /// The private key of a token given's `cnf.jkt`, PKCS#8 or PKCS#1, readable by its owner only:
+    /// its proofs go with the token [env: PERMGUARD_TOKEN_KEY_FILE]
     #[arg(long, global = true, value_name = "FILE")]
-    pub secret_key_file: Option<PathBuf>,
+    pub token_key_file: Option<PathBuf>,
 
     /// The Host identity to pin on a first contact with a remote that has none, as `permguard host
     /// identity provision` printed its fingerprint: what a run without a terminal names to pin.
@@ -472,7 +475,7 @@ pub enum Command {
         #[command(subcommand)]
         action: HostAction,
     },
-    /// The Authority Plane: rights, roles, authorities, service accounts, keys and tokens.
+    /// The Authority Plane: rights, roles, authorities, service accounts and tokens.
     Authority {
         #[command(subcommand)]
         action: AuthorityAction,
@@ -3600,7 +3603,7 @@ Examples:\n  permguard host backup prepare --token-out backup.token\n  permguard
     List,
 }
 
-/// `permguard authority …`: the Authority Plane's service accounts, keys, tokens and trusted
+/// `permguard authority …`: the Authority Plane's service accounts, tokens and trusted
 /// authorities.
 #[derive(Debug, Subcommand)]
 pub enum AuthorityAction {
@@ -3608,11 +3611,6 @@ pub enum AuthorityAction {
     ServiceAccounts {
         #[command(subcommand)]
         action: ServiceAccountsAction,
-    },
-    /// An account's access keys: a secret is written once to a new file, never printed.
-    Keys {
-        #[command(subcommand)]
-        action: KeysOfAccountAction,
     },
     /// Who the token toward a destination names, and the roles of the caller's own entry behind it.
     #[command(
@@ -3644,7 +3642,7 @@ pub enum AuthorityAction {
         subcommand_negates_reqs = true,
         after_help = "A new token is written to a new file only its owner reads.
 
-Examples:\n  permguard authority token --out ~/.permguard/cli/token\n  permguard authority token --resource permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --scope decision.evaluate --lifetime 600 --out token.jwt\n  permguard authority token forget\n  permguard authority token revoke"
+Examples:\n  permguard authority token --out ~/.permguard/cli/token\n  permguard authority token --resource permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01 --lifetime 600 --out token.jwt\n  permguard authority token forget\n  permguard authority token revoke"
     )]
     Token {
         #[command(subcommand)]
@@ -3652,9 +3650,6 @@ Examples:\n  permguard authority token --out ~/.permguard/cli/token\n  permguard
         /// The destination's identifier, a Plane's or a Host's; the Authority Plane when absent.
         #[arg(long, value_name = "IDENTIFIER")]
         resource: Option<String>,
-        /// The operations asked, comma or space separated, narrowing what the rights give.
-        #[arg(long)]
-        scope: Option<String>,
         /// Seconds, within the profile's maximum; an hour when absent.
         #[arg(long, value_name = "SECONDS")]
         lifetime: Option<u64>,
@@ -3672,16 +3667,6 @@ Examples:\n  permguard authority token --out ~/.permguard/cli/token\n  permguard
     Attestations {
         #[command(subcommand)]
         action: AttestationsAction,
-    },
-    /// A new access key for `admin`, offline, the server stopped: the way in when every key is
-    /// lost.
-    #[command(
-        after_help = "Examples:\n  permguard authority admin-key --volume /var/lib/permguard --secret-out admin.key\n  permguard authority admin-key --volume ./volume --secret-out admin.key -o json"
-    )]
-    AdminKey {
-        /// The new file the access key and its secret key are written to, owner-only.
-        #[arg(long, value_name = "FILE")]
-        secret_out: PathBuf,
     },
 }
 
@@ -3766,53 +3751,6 @@ Examples:\n  permguard authority service-accounts delete billing --tenant applic
     Delete {
         /// The account's name.
         name: String,
-        /// The account's tenant.
-        #[arg(long)]
-        tenant: String,
-    },
-}
-
-/// `permguard authority keys …`.
-#[derive(Debug, Subcommand)]
-pub enum KeysOfAccountAction {
-    /// An account's access keys, never a secret.
-    #[command(
-        after_help = "Examples:\n  permguard authority keys list billing --tenant application\n  permguard authority keys list billing --tenant application -o json"
-    )]
-    List {
-        /// The account's name.
-        name: String,
-        /// The account's tenant.
-        #[arg(long)]
-        tenant: String,
-    },
-    /// Create an access key, its secret written once to a new owner-only file.
-    #[command(
-        after_help = "Examples:\n  permguard authority keys create billing --tenant application --secret-out billing.key\n  permguard authority keys create billing --tenant application --secret-out billing.key --expires 2027-01-01T00:00:00Z"
-    )]
-    Create {
-        /// The account's name.
-        name: String,
-        /// The account's tenant.
-        #[arg(long)]
-        tenant: String,
-        /// The new file the access key and its secret key are written to, owner-only.
-        #[arg(long, value_name = "FILE")]
-        secret_out: PathBuf,
-        /// When the key stops serving, RFC 3339; it never expires when absent.
-        #[arg(long)]
-        expires: Option<String>,
-    },
-    /// Delete an access key, and every token it obtained.
-    #[command(
-        after_help = "Examples:\n  permguard authority keys delete billing pgak_ABCDEFGHIJKLMNOPQRST --tenant application\n  permguard authority keys delete billing pgak_ABCDEFGHIJKLMNOPQRST --tenant application -o json"
-    )]
-    Delete {
-        /// The account's name.
-        name: String,
-        /// The access key, `pgak_…`.
-        #[arg(value_name = "ACCESS_KEY")]
-        key: String,
         /// The account's tenant.
         #[arg(long)]
         tenant: String,

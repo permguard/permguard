@@ -11,6 +11,7 @@
 //! | -------- | ----------------------------------------------------------------------------------- |
 //! | bundle   | a lower `spiffe_sequence` refused; the same one with other roots refused, the held bundle kept; the same bundle read again only refreshes it once half its `max_age` has passed |
 //! | CRL      | a full CRL, never a delta or an indirect one; signed by an anchor when its issuer is one; issued before the held one refused; another one issued at the same time refused; the same one read again changes nothing |
+//! | JWKS     | the keys that count, whole; the same keys read again only refresh it once half its `jwks.max_age` has passed; a key no longer in it revokes every token its JWTs obtained (SEC-065) |
 
 use permguard_core::idempotency::Idempotency;
 use permguard_host::operations::mutation::{Applied, Failure};
@@ -20,7 +21,7 @@ use super::ChangeError;
 use super::identity_sources::backend_failure;
 use crate::fetcher::{Due, Read};
 use crate::identity_sources::settings::{
-    self, Material, SpiffeSettings, X509Settings, crl_pem, pem_of,
+    self, Material, OidcSettings, SpiffeSettings, X509Settings, crl_pem, pem_of,
 };
 use crate::identity_sources::{DOMAIN, IdentitySource, SourceState, actions};
 use crate::ports::SourcesChange;
@@ -124,6 +125,26 @@ pub fn merged(
                 }
             }
             material.crls.insert(url.to_owned(), crl_pem(der));
+            Ok(Some(material))
+        }
+        Read::Jwks {
+            keys,
+            max_age,
+            discovered,
+        } => {
+            let same = material.keys == *keys
+                && material.jwks_uri == *discovered
+                && material.jwks_max_age == *max_age;
+            if same && let Some(at) = material.jwks_at {
+                let held: OidcSettings = settings::read(&source.settings)?;
+                if now.saturating_sub(at) < held.max_age()? / 2 {
+                    return Ok(None);
+                }
+            }
+            material.jwks_at = Some(now);
+            material.keys.clone_from(keys);
+            material.jwks_uri.clone_from(discovered);
+            material.jwks_max_age = *max_age;
             Ok(Some(material))
         }
     }

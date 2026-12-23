@@ -1,10 +1,11 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The first administrator, end to end: a fresh all-in-one running the Authority Plane makes the
-//! service account `admin` at its first start, its access key and secret key in a file of the
-//! volume only its owner reads and never in the log; the key obtains a token at the token
-//! endpoint, and the token administers the service accounts. A second start makes nothing new.
+//! The first administrator, end to end (`req1-iam-community.md` Configure; SEC-059, SEC-061): a
+//! fresh all-in-one running the Authority Plane makes no identity of its own and writes no
+//! credential at its first start; under `autogenerate` the development administrator is its local
+//! CA's, and its certificate obtains a token bound to it at the token endpoint, while a client
+//! secret is refused. A second start makes nothing new.
 
 #![allow(clippy::expect_used)]
 
@@ -118,8 +119,7 @@ fn stop(mut child: Child) {
 }
 
 #[test]
-#[ignore = "WP-04 and WP-07: it reads `admin` from `GET /authority/v1/service-accounts`, which WP-03 removed with the accounts; the identities' routes are WP-04's, their commands WP-07's"]
-fn a_fresh_host_makes_its_administrator_once_and_its_key_administers() {
+fn a_fresh_host_makes_no_administrator_of_its_own_and_the_certificate_administers() {
     let dir = std::env::temp_dir().join(format!("permguard-first-admin-{}", std::process::id()));
     let ((port, host_port), child, seen) = booted(&dir, || {
         let _ = std::fs::remove_dir_all(&dir);
@@ -142,129 +142,85 @@ fn a_fresh_host_makes_its_administrator_once_and_its_key_administers() {
         let (child, seen) = start(&dir);
         ((port, host_port), child, seen)
     });
-    let key_file =
+    let space =
         permguard_host::spaces::state_at(&dir, permguard_core::identifier::Kind::AuthorityPlane)
             .expect("the space registry")
-            .expect("the Authority Plane's space")
-            .join("admin.key");
+            .expect("the Authority Plane's space");
     let base = format!("https://localhost:{port}");
     // The Authority Plane serves its credential, under the volume's local authority.
-    let ca = dir
-        .join("tls")
-        .join("ca.pem")
-        .to_string_lossy()
-        .into_owned();
+    let tls = dir.join("tls");
+    let path = |name: &str| tls.join(name).to_string_lossy().into_owned();
+    let administrator = "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator";
     let outcome = (|| {
-        let text = std::fs::read_to_string(&key_file).map_err(|error| error.to_string())?;
-        let field = |name: &str| {
-            text.lines()
-                .find_map(|line| line.strip_prefix(name).map(str::trim).map(str::to_owned))
-                .ok_or(format!("no {name} in the key file"))
+        let certified = |extra: &[&str]| {
+            let mut arguments = vec![
+                "--ssl-revoke-best-effort".to_owned(),
+                "--cacert".to_owned(),
+                path("ca.pem"),
+                "--data".to_owned(),
+                "grant_type=client_credentials".to_owned(),
+                "--data".to_owned(),
+                format!("client_id={administrator}"),
+            ];
+            arguments.extend(extra.iter().map(|argument| (*argument).to_owned()));
+            let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+            curl("POST", &format!("{base}/authority/v1/token"), &arguments)
         };
-        let (access_key, secret_key) = (field("access_key:")?, field("secret_key:")?);
-        let refused = curl(
-            "POST",
-            &format!("{base}/authority/v1/token"),
-            &[
-                "--ssl-revoke-best-effort",
-                "--cacert",
-                &ca,
-                "-u",
-                &format!("{access_key}:pgsk_wrong"),
-                "--data",
-                "grant_type=client_credentials",
-            ],
-        );
-        let issued = curl(
-            "POST",
-            &format!("{base}/authority/v1/token"),
-            &[
-                "--ssl-revoke-best-effort",
-                "--cacert",
-                &ca,
-                "-u",
-                &format!("{access_key}:{secret_key}"),
-                "--data",
-                "grant_type=client_credentials",
-            ],
-        );
+        let issued = certified(&[
+            "--cert",
+            &path("administrator.pem"),
+            "--key",
+            &path("administrator.key"),
+        ]);
+        // A client secret, `client_secret_basic` or `client_secret_post`, proves nobody.
+        let basic = certified(&["-u", "administrator:a-secret"]);
+        let post = certified(&["--data", "client_secret=a-secret"]);
         let token = issued
             .1
             .split_once("\"access_token\":\"")
             .and_then(|(_, rest)| rest.split_once('"'))
             .map(|(token, _)| token.to_owned())
             .ok_or(format!("no token: {}", issued.1))?;
-        let accounts = curl(
-            "GET",
-            &format!("{base}/authority/v1/service-accounts"),
-            &[
-                "--ssl-revoke-best-effort",
-                "--cacert",
-                &ca,
-                "-H",
-                &format!("authorization: Bearer {token}"),
-            ],
-        );
-        let anonymous = curl(
-            "GET",
-            &format!("{base}/authority/v1/service-accounts"),
-            &["--ssl-revoke-best-effort", "--cacert", &ca],
-        );
-        // The Server Host verifies the token as every Plane does: a client sending it to
-        // discovery is read as itself, and a token that does not verify is refused there too.
+        // The Server Host verifies a token as every Plane does: one that does not verify is
+        // refused at discovery too.
         let discovery = format!("http://127.0.0.1:{host_port}/.well-known/server-configuration");
-        let discovered = curl(
-            "GET",
-            &discovery,
-            &["-H", &format!("authorization: Bearer {token}")],
-        );
         let forged = curl(
             "GET",
             &discovery,
             &["-H", "authorization: Bearer not.a.token"],
         );
-        Ok::<_, String>((
-            access_key, secret_key, refused, issued, accounts, anonymous, discovered, forged,
-        ))
+        Ok::<_, String>((issued, basic, post, token, forged))
     })();
     stop(child);
-    let (access_key, secret_key, refused, issued, accounts, anonymous, discovered, forged) =
+    let (issued, basic, post, token, forged) =
         outcome.unwrap_or_else(|reason| panic!("{reason}: {seen}"));
-    assert_eq!(discovered.0, 200, "{}", discovered.1);
     assert_eq!(forged.0, 401, "{}", forged.1);
-
-    assert!(seen.contains("authority.admin_created"), "{seen}");
-    assert!(seen.contains(&access_key), "the log names the access key");
-    assert!(
-        !seen.contains(&secret_key),
-        "the secret key never reaches the log"
-    );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::metadata(&key_file)
-            .expect("the key file")
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o077, 0, "the key file is its owner's alone");
-    }
-    assert_eq!(refused.0, 401, "{}", refused.1);
+    assert!(seen.contains("authority.development_seeded"), "{seen}");
+    let key_files: Vec<String> = std::fs::read_dir(&space)
+        .expect("the space")
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".key"))
+        .collect();
+    assert!(key_files.is_empty(), "no credential written: {key_files:?}");
     assert_eq!(issued.0, 200, "{}", issued.1);
     assert!(
         issued.1.contains("\"token_type\":\"Bearer\""),
         "{}",
         issued.1
     );
-    assert_eq!(accounts.0, 200, "{}", accounts.1);
-    assert!(accounts.1.contains("\"name\":\"admin\""), "{}", accounts.1);
-    assert_eq!(anonymous.0, 401, "{}", anonymous.1);
+    let claims = permguard_host::authz::access_tokens::claims_of(&token).expect("its claims");
+    assert_eq!(claims["sub"], administrator);
+    assert!(claims["cnf"]["x5t#S256"].is_string(), "{claims}");
+    for (status, body) in [basic, post] {
+        assert_eq!(status, 401, "{body}");
+        assert!(body.contains("\"error\":\"invalid_client\""), "{body}");
+    }
 
-    // Restarted, the administrator is the one it made: nothing new is created.
+    // Restarted, nothing new is made, and no credential is written.
     let (child, again) = start(&dir);
     stop(child);
     assert!(again.contains("server.started"), "{again}");
-    assert!(!again.contains("authority.admin_created"), "{again}");
-    let text = std::fs::read_to_string(&key_file).expect("the key file stays");
-    assert!(text.contains(&access_key));
+    assert!(!again.contains("authority.development_seeded"), "{again}");
     let _ = std::fs::remove_dir_all(&dir);
 }

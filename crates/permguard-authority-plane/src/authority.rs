@@ -11,12 +11,13 @@
 //! | keys and lists   | the `tokens` and `trust` key sets, bound to the Host identity; each list signed again on a change or its `ttl` |
 //! | published        | the Identity Sources, one document signed with `trust` (`publication`)     |
 //! | trust            | the key set and every list handed to this Host in-process, after each change  |
-//! | identity sources | of a tenant, at runtime, one security mutation of `authority.identity-sources` each (`identity_sources`); `/token`'s first step (`proved`) |
-//! | identities       | by tenant, their credentials and assignments with them, one security mutation of `authority.identities` each, recorded whole (`identities`); the permission catalogue, read-only |
+//! | identity sources | of a tenant, at runtime, one security mutation of `authority.identity-sources` each (`identity_sources`); `/token`'s first step (`proved`), and a JWT's (`assertion`) |
+//! | identities       | by tenant, their assignments with them, one security mutation of `authority.identities` each, recorded whole (`identities`); the permission catalogue, read-only |
 //! | tokens           | listed and revoked, a revocation one mutation of `authority.tokens`           |
 //! | revocations      | a Host revoked, keys denied; every revocation a security mutation (`revocations`) |
 
 mod answers;
+mod assertion;
 mod deletion;
 mod fetched;
 mod identities;
@@ -33,15 +34,14 @@ pub use deletion::TenantRemoved;
 pub use fetched::{Kept, merged};
 pub use identities::{
     ApplyIdentities, AssignmentList, AssignmentView, AttachAnswer, AttachPermission, Bootstrapped,
-    ChangeView, CreateCredential, CreateIdentity, CredentialAnswer, CredentialCreated,
-    CredentialList, CredentialView, DEFAULT_MAX_SESSION, DestinationDocument, DestinationView,
+    ChangeView, CreateIdentity, DEFAULT_MAX_SESSION, DestinationDocument, DestinationView,
     DetachPermission, Explained, HolderList, HolderView, IdentitiesAnswer, IdentitiesDocument,
     IdentityAnswer, IdentityChange, IdentityDocument, IdentityList, IdentitySummary, IdentityView,
-    PermissionList, PermissionView, RevokeCredential, TenantIdentities, UpdateIdentity,
+    PermissionList, PermissionView, TenantIdentities, UpdateIdentity,
 };
 pub use identity_sources::{
-    ApplyAnswer, ApplySources, SourceAction, SourceAnswer, SourceBody, SourceChange, SourceDeleted,
-    SourceGot, SourceList, SourcesDocument, TenantSource, WriteSource,
+    ApplyAnswer, ApplySources, JwksKeyView, JwksView, SourceAction, SourceAnswer, SourceBody,
+    SourceChange, SourceDeleted, SourceGot, SourceList, SourcesDocument, TenantSource, WriteSource,
 };
 pub use plans::{
     ApprovalView, ApprovePlan, DIRECTORY as PLANS_DIRECTORY, DOMAIN as PLANS_DOMAIN, HeldPlan,
@@ -110,7 +110,6 @@ impl AuditSchema for AuthorityAudit {
     const ACTIONS: &'static [&'static str] = &[
         permguard_host::audit::AUDIT_TOKEN_ISSUED,
         permguard_host::audit::AUDIT_TOKEN_REFUSED,
-        crate::identities::actions::RECOVERED,
         permguard_host::audit::AUDIT_TOKENS_COMPLETED,
     ];
 }
@@ -169,11 +168,8 @@ pub fn max_lifetime(profile: AssuranceProfile) -> u64 {
     }
 }
 
-/// The token requests per access key and per source within a minute.
-pub const CLIENT_REQUESTS_PER_MINUTE: u32 = 60;
+/// The token requests per source within a minute.
 pub const SOURCE_REQUESTS_PER_MINUTE: u32 = 300;
-/// How many Argon2id verifications run at once, every hashing route together.
-pub const CONCURRENT_HASHES: usize = 4;
 /// The most bytes a token takes.
 pub const MAX_TOKEN_BYTES: usize = permguard_host::authz::access_tokens::MAX_TOKEN_BYTES;
 /// The most bytes a list token takes.
@@ -185,11 +181,8 @@ pub const EDITION: &str = "community";
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct TokenRequest {
     pub grant_type: String,
-    /// The access key, or the identifier a certificate attests.
+    /// The identifier a certificate attests, or an SVID's SPIFFE ID.
     pub client_id: String,
-    pub client_secret: Zeroizing<String>,
-    /// Whether the secret came in `Authorization: Basic`.
-    pub basic: bool,
     /// Operations, space separated, narrowing what the assignments give.
     pub scope: Option<String>,
     /// Elements of the scope type, as JSON, narrowing what the assignments give (RFC 9396).
@@ -200,6 +193,10 @@ pub struct TokenRequest {
     /// The certificate chain the request's TLS connection presented, end entity first, as the
     /// handshake proved its key; never one a proxy asserted.
     pub chain: Vec<Vec<u8>>,
+    /// `client_assertion_type`, when one came: [`permguard_authority_contract::token::JWT_BEARER`].
+    pub client_assertion_type: Option<String>,
+    /// `client_assertion`, a JWT of an `oidc` source (RFC 7523, section 2.2); empty when none came.
+    pub client_assertion: Zeroizing<String>,
     /// The DPoP proof the request carried (RFC 9449, section 5): the token is then bound to its
     /// key, `cnf.jkt`.
     pub dpop: Option<DpopProof>,
@@ -230,17 +227,25 @@ impl std::fmt::Debug for TokenRequest {
             .field("resource", &self.resource)
             .field("requested_lifetime", &self.requested_lifetime)
             .field("certificates", &self.chain.len())
+            .field("assertion", &!self.client_assertion.is_empty())
             .field("dpop", &self.dpop.is_some())
             .finish_non_exhaustive()
     }
 }
 
 /// Why a token request was refused (RFC 6749 §5.2, RFC 8707, RFC 9396): a refusal says which rule
-/// failed, never which key, account, secret or authority.
+/// failed, never which key or source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenRefusal {
     InvalidRequest(String),
     InvalidClient,
+    /// A JWT of an `oidc` source refused: answered `invalid_client`, naming no source; the trail
+    /// and the log record the reason, its code (`req1-iam-community.md` Present the JWT at
+    /// `/token`, SEC-063).
+    Assertion(&'static str),
+    /// The source of a JWT holds as many spent `jti`s as it may: refused until entries expire,
+    /// never admitted unchecked (SEC-064).
+    RateLimited,
     InvalidScope(String),
     /// A `resource` the caller may not have (RFC 8707).
     InvalidTarget(String),
@@ -268,7 +273,8 @@ impl TokenRefusal {
     pub fn error(&self) -> &'static str {
         match self {
             Self::InvalidRequest(_) => "invalid_request",
-            Self::InvalidClient => codes::iam::INVALID_CLIENT,
+            Self::InvalidClient | Self::Assertion(_) => codes::iam::INVALID_CLIENT,
+            Self::RateLimited => codes::host::RATE_LIMITED,
             Self::InvalidScope(_) => codes::iam::INVALID_SCOPE,
             Self::InvalidTarget(_) => codes::iam::INVALID_TARGET,
             Self::InvalidAuthorizationDetails(_) => codes::iam::INVALID_AUTHORIZATION_DETAILS,
@@ -286,11 +292,20 @@ impl TokenRefusal {
     /// The HTTP status it answers.
     pub fn status(&self) -> u16 {
         match self {
-            Self::InvalidClient => 401,
+            Self::InvalidClient | Self::Assertion(_) => 401,
             Self::TenantForbidden(_) | Self::TenantFenced | Self::Admission(_) => 403,
-            Self::SlowDown(_) => 429,
+            Self::SlowDown(_) | Self::RateLimited => 429,
             Self::Unavailable(_) => 503,
             _ => 400,
+        }
+    }
+
+    /// Why it was refused, as the trail and the log record it: a refused JWT's reason, else the
+    /// `error` it answers.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::Assertion(reason) => reason,
+            other => other.error(),
         }
     }
 
@@ -305,7 +320,12 @@ impl TokenRefusal {
             | Self::TenantUnknown(detail)
             | Self::TenantForbidden(detail)
             | Self::Admission(detail) => detail.clone(),
-            Self::InvalidClient => "the client could not be authenticated".to_owned(),
+            Self::InvalidClient | Self::Assertion(_) => {
+                "the client could not be authenticated".to_owned()
+            }
+            Self::RateLimited => {
+                "too many client assertions are held unexpired: ask again later".to_owned()
+            }
             Self::Dpop(refusal) => refusal.sentence().to_owned(),
             Self::TenantFenced => "the caller's tenant is fenced: it gets no token".to_owned(),
             Self::SlowDown(_) => "too many token requests: slow down".to_owned(),
@@ -500,8 +520,6 @@ pub struct TokenView {
     /// The tenant its `sub` names, when it names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<String>,
-    /// The access key it was obtained with; empty for a certificate or an SVID.
-    pub access_key: String,
     /// Its `aud`.
     pub audience: String,
     pub authorization_details: Vec<AuthorizationDetail>,
@@ -579,12 +597,6 @@ pub struct RevokeToken {
 
 fn rfc3339(seconds: u64) -> String {
     permguard_core::time::to_rfc3339(i64::try_from(seconds).unwrap_or(i64::MAX))
-}
-
-fn parse_time(text: &str, what: &str) -> Result<u64, Refusal> {
-    permguard_core::time::from_rfc3339(text.trim())
-        .and_then(|seconds| u64::try_from(seconds).ok())
-        .ok_or_else(|| invalid(format!("`{what}` is an RFC 3339 time")))
 }
 
 /// A list token signed, and what it was signed over.
@@ -670,7 +682,7 @@ pub struct Parts {
     /// partition are everything it governs.
     pub own: Identifier,
     pub registry: Arc<dyn TokenStore>,
-    /// The identities, each with its credentials, its assignments and the sources it admits.
+    /// The identities, each with its assignments and the sources it admits.
     pub identities: Arc<dyn IdentityDirectory>,
     /// The Identity Sources, each with its settings.
     pub identity_sources: Arc<dyn IdentitySourceRegistry>,
@@ -710,8 +722,8 @@ pub struct Parts {
     pub directory: Arc<dyn TenantDirectory>,
     pub policy: Arc<dyn PermissionPolicy>,
     pub admission: Arc<dyn Admission>,
-    /// The kinds of Identity Source served beside Community's `permguard`, `x509` and `spiffe`,
-    /// each composed in at build time: none in Community.
+    /// The kinds of Identity Source served beside Community's `permguard`, `x509`, `spiffe` and
+    /// `oidc`, each composed in at build time: none in Community.
     pub kinds: Vec<Arc<dyn IdentitySourceKind>>,
     /// The platform record the Authority Plane's Host holds: none on a Host that reads none, a
     /// test or an offline command, so no token toward an Audit or Inventory Plane.
@@ -782,8 +794,9 @@ pub struct Authority {
     /// What tells whether the Audit Plane witnessed a change of this space (`witnessed` under
     /// `regulated`); `None` when the Host composes no shipper, and then nothing is witnessed.
     witness: Option<permguard_host::audit::witness::SpaceWitness>,
-    /// Every Argon2id verification, one bound.
-    pub hashing: Arc<tokio::sync::Semaphore>,
+    /// The `oidc` sources whose JWKS a JWT found lacking its `kid`, by source: when the fetch was
+    /// last asked, and whether the fetcher has yet to take it.
+    jwks_wanted: Mutex<BTreeMap<String, (u64, bool)>>,
 }
 
 impl std::fmt::Debug for Authority {
@@ -801,7 +814,7 @@ pub struct Issued {
     pub answer: TokenAnswer,
     /// Its `sub`.
     pub subject: String,
-    /// What the request named as its client: an access key, or an identifier.
+    /// What the request named as its client: the identifier its credential proves.
     pub client_id: String,
     pub jti: String,
     pub expires_at: u64,
@@ -819,11 +832,9 @@ impl Authority {
             .map(|store| store.held())
             .unwrap_or_default();
         let mut kinds: Vec<Arc<dyn IdentitySourceKind>> = vec![
-            Arc::new(crate::identity_sources::kinds::PermguardKind::new(
-                Arc::clone(&parts.identities),
-            )),
             Arc::new(crate::identity_sources::kinds::X509Kind),
             Arc::new(crate::identity_sources::kinds::SpiffeKind),
+            Arc::new(crate::identity_sources::kinds::OidcKind),
         ];
         for kind in parts.kinds {
             if kinds.iter().any(|served| served.kind() == kind.kind()) {
@@ -877,7 +888,7 @@ impl Authority {
             limiter: Limiter::default(),
             outage: None,
             witness: None,
-            hashing: Arc::new(tokio::sync::Semaphore::new(CONCURRENT_HASHES)),
+            jwks_wanted: Mutex::default(),
         })
     }
 
@@ -1067,7 +1078,7 @@ impl Authority {
     }
 
     /// What every change of a management API answers (Management APIs): `bounded`, since no Plane
-    /// acknowledges identities, their permissions and credentials, or Identity Sources, by the commit plus
+    /// acknowledges identities, their permissions, or Identity Sources, by the commit plus
     /// `revocation.max_staleness`, and in `production` by the end of the longest token it revoked
     /// that allowed `decision.evaluate`; Community claims no more.
     pub(crate) fn answer(
@@ -1365,11 +1376,8 @@ impl Authority {
     /// so a refusing source can be found and blocked at the network, and in the audit trail
     /// without it (`2-security/8` Token endpoint).
     pub async fn record_refused(&self, client_id: &str, source: &str, refusal: &TokenRefusal) {
-        // What a caller claims is said only when it has the form of an access key or of an
-        // identifier.
-        let claimed = if crate::identities::credentials::is_access_key(client_id)
-            || Identifier::parse(client_id).is_ok()
-        {
+        // What a caller claims is said only when it has the form of an identifier.
+        let claimed = if Identifier::parse(client_id).is_ok() {
             client_id
         } else {
             "unknown"
@@ -1377,7 +1385,7 @@ impl Authority {
         tracing::info!(
             event.name = "authority.token_refused",
             component = crate::COMPONENT,
-            reason = refusal.error(),
+            reason = refusal.reason(),
             client_id = claimed,
             source = source,
             "a token request was refused"
@@ -1387,7 +1395,7 @@ impl Authority {
         };
         let facts = [
             ("client_id", Fact::Text(claimed)),
-            ("reason", Fact::Text(refusal.error())),
+            ("reason", Fact::Text(refusal.reason())),
         ];
         let event = permguard_core::AuditEvent::new(
             permguard_host::audit::AUDIT_TOKEN_REFUSED,
@@ -1453,7 +1461,6 @@ impl Authority {
             jti: token.jti_text(),
             subject: token.subject.clone(),
             tenant: token::tenant_of(&token.subject).map(|tenant| tenant.to_string()),
-            access_key: token.access_key.clone(),
             audience: token.audience.clone(),
             authorization_details: token.details.clone(),
             identity_source: token.identity_source.clone(),
@@ -1753,7 +1760,7 @@ mod tests {
     fn a_bearer_may_revoke_its_own_token_only() {
         use permguard_core::authz::{ActorContext, Credential, Principal, Selector, TokenGrant};
 
-        const SUB: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing";
+        const SUB: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing";
         let jti = "0198f2aa-0000-7000-8000-000000000001";
         let bearer = Actor::Authenticated(ActorContext::of_token(
             Principal::of_subject("https://authority.test", SUB)
@@ -1763,7 +1770,7 @@ mod tests {
                 expires_at: u64::MAX,
                 degraded: false,
                 audience: "permguard://acme.com/global/eu-west-1/authority-plane".to_owned(),
-                confirmation: permguard_core::authz::Confirmation::Bearer,
+                confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                 details: vec![AuthorizationDetail {
                     actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                     selector: Selector::parse("plane/data/*")

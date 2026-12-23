@@ -1,10 +1,12 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The trust fetcher (`req1-iam-community.md` The bundle: an endpoint or a fixed root): the one
-//! component of the Authority Plane that reads trust material over the network, a `spiffe`
-//! Identity Source's bundle from its endpoint and each CRL of an `x509` one from its `url`. Those
-//! addresses may come from a customer, so a source is never a way into the operator's network.
+//! The trust fetcher (`req1-iam-community.md` The bundle: an endpoint or a fixed root, The JWKS:
+//! fetched and refreshed): the one component of the Authority Plane that reads trust material over
+//! the network, a `spiffe` Identity Source's bundle from its endpoint, each CRL of an `x509` one
+//! from its `url`, and an `oidc` one's JWKS, from its URL or the one its issuer's discovery
+//! document names. Those addresses may come from a customer, so a source is never a way into the
+//! operator's network.
 //!
 //! | Control     | Rule                                                                             |
 //! | ----------- | -------------------------------------------------------------------------------- |
@@ -12,11 +14,12 @@
 //! | Destination | refused when an address it resolves to is loopback, private (RFC 1918, `fc00::/7`), link-local (`169.254.0.0/16`, the cloud metadata address, `fe80::/10`) or unspecified, unless `authorityPlane.egress.allow` lists it ([`Egress`]) |
 //! | DNS         | resolved once, every address checked, and the connection made to the address checked |
 //! | Redirects   | refused                                                                          |
-//! | Limits      | [`FETCH_TIMEOUT`] a fetch, [`MAX_ANSWER_BYTES`] an answer, 100 certificates or keys a bundle |
-//! | Refresh     | on the bundle's hint or before the CRL's `nextUpdate`, with backoff and jitter; one fetch at a time a source, [`PER_TENANT`] a tenant, [`PER_PLANE`] an Authority Plane ([`run`]) |
+//! | Limits      | [`FETCH_TIMEOUT`] a fetch, [`MAX_ANSWER_BYTES`] an answer, 100 certificates or keys a bundle or a JWKS |
+//! | Refresh     | on the bundle's hint, before the CRL's `nextUpdate`, on the JWKS's `Cache-Control` `max-age` held between [`MIN_JWKS_REFRESH`] and [`MAX_JWKS_REFRESH`], with backoff and jitter; one fetch at a time a source, [`PER_TENANT`] a tenant, [`PER_PLANE`] an Authority Plane ([`run`]) |
+//! | A `kid` not yet held | one fetch of the source's JWKS, at most once a minute a source (`Authority::want_jwks`) |
 //! | Credentials | none sent: no client certificate, no token, no cookie                           |
 //! | Lock        | the network fetch never runs under the tokens' revision row: storing what it read is a change of the sources (`Authority::keep_fetched`) |
-//! | Failure     | touches its own source only: its last good material serves until `bundle.max_age` or the CRL's `nextUpdate` |
+//! | Failure     | touches its own source only: its last good material serves until `bundle.max_age`, the CRL's `nextUpdate` or `jwks.max_age` |
 //!
 //! A bundle endpoint is trusted by its profile: `https_web`, a public TLS certificate under the
 //! platform's roots; `https_spiffe`, an SVID of its own trust domain, `endpoint_spiffe_id`, under
@@ -32,9 +35,15 @@ use permguard_host::spiffe::{self, SpiffeId};
 use permguard_host::x509;
 
 use crate::identity_sources::settings::{
-    self, Material as Held, Profile, SpiffeSettings, X509Settings,
+    self, Material as Held, OidcSettings, Profile, SpiffeSettings, X509Settings,
 };
-use crate::identity_sources::{IdentitySource, SPIFFE, X509};
+use crate::identity_sources::{IdentitySource, OIDC, SPIFFE, X509, oidc};
+
+/// The shortest wait before a JWKS is read again, whatever its `Cache-Control` says: 5 minutes.
+pub const MIN_JWKS_REFRESH: u64 = 300;
+/// The longest wait before a JWKS is read again, and the wait without a `Cache-Control`
+/// `max-age`: one hour.
+pub const MAX_JWKS_REFRESH: u64 = 3_600;
 
 /// How long one fetch takes at most, the resolution, the connection and the answer together.
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -198,6 +207,24 @@ pub enum Endpoint {
     Spiffe { id: SpiffeId, roots: Vec<Vec<u8>> },
 }
 
+/// What one `GET` answered: its body, and the `max-age` of its `Cache-Control`, when it gave one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Fetched {
+    pub body: Vec<u8>,
+    pub max_age: Option<u64>,
+}
+
+/// The `max-age` a `Cache-Control` header value gives, in seconds, when it gives one.
+pub fn max_age_of(cache_control: &str) -> Option<u64> {
+    cache_control.split(',').find_map(|directive| {
+        let (name, value) = directive.trim().split_once('=')?;
+        name.trim()
+            .eq_ignore_ascii_case("max-age")
+            .then(|| value.trim().trim_matches('"').parse().ok())
+            .flatten()
+    })
+}
+
 /// The network a fetch reads through: one `GET` of `url`, `accept` its media type, its endpoint
 /// trusted as `endpoint` says, under the egress rules and the limits above. The Plane's domain
 /// opens no connection: its server package gives the fetcher (`permguard-authority-plane-server`).
@@ -207,7 +234,7 @@ pub trait Fetch: Send + Sync {
         url: &'a str,
         accept: &'a str,
         endpoint: &'a Endpoint,
-    ) -> permguard_core::BoxFuture<'a, Result<Vec<u8>, Refused>>;
+    ) -> permguard_core::BoxFuture<'a, Result<Fetched, Refused>>;
 }
 
 /// What one source's fetch reads, from where, and how its endpoint is trusted: taken from the
@@ -226,14 +253,20 @@ pub struct Due {
 pub enum Material {
     Bundle,
     Crl,
+    /// An `oidc` source's JWKS, from the URL it names.
+    Jwks,
+    /// An `oidc` source's JWKS, from the `jwks_uri` its issuer's discovery document names, read
+    /// first, at every fetch.
+    Discovery,
 }
 
 impl Material {
     /// The media type asked.
     pub fn accept(self) -> &'static str {
         match self {
-            Self::Bundle => "application/json",
+            Self::Bundle | Self::Discovery => "application/json",
             Self::Crl => "application/pkix-crl",
+            Self::Jwks => "application/jwk-set+json, application/json",
         }
     }
 }
@@ -244,6 +277,13 @@ pub enum Read {
     Bundle(spiffe::Bundle),
     /// The CRL, DER.
     Crl(Vec<u8>),
+    /// A JWKS: the keys that count, the `max-age` its answer gave, and the URL its issuer's
+    /// discovery document named when the source names none.
+    Jwks {
+        keys: Vec<serde_json::Value>,
+        max_age: Option<u64>,
+        discovered: Option<String>,
+    },
 }
 
 impl Due {
@@ -286,6 +326,19 @@ impl Due {
                     })
                     .collect())
             }
+            OIDC => {
+                let held: OidcSettings = settings::read(&source.settings)?;
+                let (url, kind) = match held.jwks_url() {
+                    Some(url) => (url.to_owned(), Material::Jwks),
+                    None => (oidc::discovery_url(&held.issuer), Material::Discovery),
+                };
+                Ok(vec![Self {
+                    source: source.clone(),
+                    url,
+                    kind,
+                    endpoint: Endpoint::Web,
+                }])
+            }
             _ => Ok(Vec::new()),
         }
     }
@@ -295,25 +348,50 @@ impl Due {
         format!("{} {}", self.source.reference().key(), self.url)
     }
 
-    /// Reads it through `fetcher`, and parses what it read.
+    /// Reads it through `fetcher`, and parses what it read: a JWKS without a URL of its own after
+    /// its issuer's discovery document, whose `issuer` must be the source's and `jwks_uri` `https`.
     pub async fn read(&self, fetcher: &dyn Fetch) -> Result<Read, Refused> {
-        let bytes = fetcher
+        let fetched = fetcher
             .get(&self.url, self.kind.accept(), &self.endpoint)
             .await?;
+        let failed = |url: &str, why: String| Refused::Failed(format!("{url}: {why}"));
         match self.kind {
-            Material::Bundle => spiffe::Bundle::parse(&bytes)
+            Material::Bundle => spiffe::Bundle::parse(&fetched.body)
                 .map(Read::Bundle)
-                .map_err(|why| Refused::Failed(format!("{}: {why}", self.url))),
-            Material::Crl => x509::crl_of(&bytes)
+                .map_err(|why| failed(&self.url, why)),
+            Material::Crl => x509::crl_of(&fetched.body)
                 .map(Read::Crl)
-                .map_err(|why| Refused::Failed(format!("{}: {why}", self.url))),
+                .map_err(|why| failed(&self.url, why)),
+            Material::Jwks | Material::Discovery => {
+                let held: OidcSettings =
+                    settings::read(&self.source.settings).map_err(|why| failed(&self.url, why))?;
+                let (url, fetched, discovered) = if self.kind == Material::Discovery {
+                    let uri = oidc::jwks_uri(&fetched.body, &held.issuer)
+                        .map_err(|why| failed(&self.url, why))?;
+                    let jwks = fetcher
+                        .get(&uri, Material::Jwks.accept(), &self.endpoint)
+                        .await?;
+                    (uri.clone(), jwks, Some(uri))
+                } else {
+                    (self.url.clone(), fetched, None)
+                };
+                let keys = oidc::counted_keys(&fetched.body, &held.algorithms)
+                    .map_err(|why| failed(&url, why))?;
+                Ok(Read::Jwks {
+                    keys,
+                    max_age: fetched.max_age,
+                    discovered,
+                })
+            }
         }
     }
 }
 
 /// When `due`'s material is next read, given the last time this replica read it: at once when
 /// its source holds none; a bundle on its hint, between [`MIN_REFRESH`] and half its `max_age`; a
-/// CRL halfway to its `nextUpdate`, at least [`MIN_REFRESH`] on.
+/// CRL halfway to its `nextUpdate`, at least [`MIN_REFRESH`] on; a JWKS on its answer's `max-age`,
+/// between [`MIN_JWKS_REFRESH`] and [`MAX_JWKS_REFRESH`], and at most half its `max_age` when that
+/// is longer than [`MIN_JWKS_REFRESH`], so the one held is read again before it goes stale.
 pub fn next_read(due: &Due, last_read: Option<u64>) -> u64 {
     let Ok(held) = Held::of(&due.source) else {
         return 0;
@@ -346,6 +424,21 @@ pub fn next_read(due: &Due, last_read: Option<u64>) -> u64 {
             };
             let last = last_read.unwrap_or(0).max(issued);
             last.saturating_add((next_update.saturating_sub(last) / 2).max(MIN_REFRESH))
+        }
+        Material::Jwks | Material::Discovery => {
+            let Some(at) = held.jwks_at else {
+                return 0;
+            };
+            let max_age = settings::read::<OidcSettings>(&due.source.settings)
+                .ok()
+                .and_then(|settings| settings.max_age().ok())
+                .unwrap_or(settings::JWKS_MAX_AGE);
+            let ceiling = (max_age / 2).clamp(MIN_JWKS_REFRESH, MAX_JWKS_REFRESH);
+            let wait = held
+                .jwks_max_age
+                .unwrap_or(MAX_JWKS_REFRESH)
+                .clamp(MIN_JWKS_REFRESH, ceiling);
+            last_read.unwrap_or(0).max(at).saturating_add(wait)
         }
     }
 }
@@ -485,6 +578,7 @@ where
     let mut limits = Limits::default();
     loop {
         tokio::time::sleep(TICK).await;
+        let wanted = authority.as_ref().wanted_jwks();
         let planning = authority.clone();
         let due = match tokio::task::spawn_blocking(move || planning.as_ref().fetch_due()).await {
             Ok(Ok(due)) => due,
@@ -502,7 +596,10 @@ where
         let now = permguard_core::time::unix_now();
         for due in due {
             let key = due.key();
-            if !schedule.due(&due, now) {
+            // A JWT named a `kid` its source's JWKS lacks: read it now, whatever its schedule.
+            let asked = matches!(due.kind, Material::Jwks | Material::Discovery)
+                && wanted.contains(&due.source.reference().key());
+            if !asked && !schedule.due(&due, now) {
                 continue;
             }
             let permits = match limits.admit(&due.source.tenant.to_string()) {

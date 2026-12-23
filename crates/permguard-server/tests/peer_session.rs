@@ -187,7 +187,8 @@ impl permguard_host::membership::task::TaskHandler for Echo {
     }
 }
 
-const ADMIN: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/admin";
+const ADMIN: &str =
+    "permguard://localhost/global/local/authority-plane/tenants/administration/workload/admin";
 
 /// The administrator: an access token holding every operation on the Host and on the Planes' trees,
 /// where a grant's selector lies.
@@ -204,7 +205,7 @@ fn admin() -> permguard_core::authz::Actor {
             audience:
                 "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
                     .to_owned(),
-            confirmation: permguard_core::authz::Confirmation::Bearer,
+            confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
             details: [
                 Resource::host(),
                 Resource::plane("control"),

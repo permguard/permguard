@@ -481,8 +481,8 @@ fn removed_command(words: &[&str]) -> Option<String> {
     if follows(&["authority", "scopes"]).is_some() {
         return Some(
             "`authority scopes` is removed: one table gives rights, `permguard authority rights \
-             get …/authority-plane/tenants/<tenant>/service-account/<account>` and `permguard \
-             authority rights set …/service-account/<account> --resource <destination> --scope \
+             get …/authority-plane/tenants/<tenant>/workload/<account>` and `permguard \
+             authority rights set …/workload/<account> --resource <destination> --scope \
              <roles>@<selector>`"
                 .to_owned(),
         );
@@ -491,7 +491,7 @@ fn removed_command(words: &[&str]) -> Option<String> {
         return Some(
             "`authority service-accounts create --scope` is removed: an account is created with \
              `--tenant <tenant>` alone, and its rights given by `permguard authority rights set \
-             …/authority-plane/tenants/<tenant>/service-account/<name> --resource <destination> \
+             …/authority-plane/tenants/<tenant>/workload/<name> --resource <destination> \
              --scope <roles>@<selector>`"
                 .to_owned(),
         );
@@ -929,8 +929,7 @@ fn target_of(command: &Command) -> (&'static str, crate::target::Class) {
         Command::Inventory { .. } => ("inventory", Class::Planes),
         Command::Authority {
             action:
-                crate::args::AuthorityAction::AdminKey { .. }
-                | crate::args::AuthorityAction::Rights {
+                crate::args::AuthorityAction::Rights {
                     action: crate::args::RightsAction::Bootstrap { .. },
                 },
         } => ("authority", Class::Volume),

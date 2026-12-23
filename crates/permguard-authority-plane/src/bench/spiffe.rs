@@ -246,7 +246,6 @@ fn arch_004_a_jwt_svid_is_never_exchanged() {
     let jwt_svid = TokenRequest {
         grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer".to_owned(),
         client_id: "spiffe://acme.com/ns/payments/sa/payments-dp-01".to_owned(),
-        client_secret: Zeroizing::new("eyJhbGciOiJFUzI1NiJ9.e30.c2ln".to_owned()),
         ..TokenRequest::default()
     };
     assert!(matches!(

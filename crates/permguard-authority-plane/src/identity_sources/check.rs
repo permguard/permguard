@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! What an Identity Source must be to be written, and what its rules map
-//! (`req1-iam-community.md` Register the CA as an Identity Source, An external PKI, Why a mapping).
+//! (`req1-iam-community.md` Register the CA as an Identity Source, An external PKI, Why a mapping,
+//! Register an `oidc` issuer as an Identity Source).
 //!
 //! | Rule                          | Here                                                                                   |
 //! | ----------------------------- | -------------------------------------------------------------------------------------- |
@@ -10,7 +11,7 @@
 //! | Kinds                         | [`check`]: a kind the Authority Plane serves, its settings checked by it               |
 //! | Rules                         | [`check`]: 1 to 64, each of a form its kind maps, every Permguard ID in the namespace  |
 //! | What a tenant's source proves | [`check`]: its rules inside its tenant's identifiers (`identity_source_forbidden`)     |
-//! | One CA, one source            | [`one_per_tenant`]: an anchor and a trust domain each one source of a tenant at most   |
+//! | One CA, one source            | [`one_per_tenant`]: an anchor, a trust domain and an issuer each one source of a tenant at most |
 //! | Subject                       | [`mapped`], [`subject_mapped`]: exactly one subject mapped by exactly one rule; without rules, the one SAN URI |
 
 use std::sync::Arc;
@@ -19,9 +20,9 @@ use permguard_authority_contract::published::{MapRule, RuleForm};
 use permguard_core::identifier::{Identifier, Tenant};
 use permguard_host::x509;
 
-use super::settings::{self, SpiffeSettings, X509Settings};
+use super::settings::{self, OidcSettings, SpiffeSettings, X509Settings};
 use super::{
-    ANCHOR, IdentitySource, IdentitySourceKind, MAP, PERMGUARD, SPIFFE, SourceState, SubjectForm,
+    ANCHOR, IdentitySource, IdentitySourceKind, MAP, OIDC, SPIFFE, SourceState, SubjectForm,
     Verified, X509,
 };
 use crate::key::Key;
@@ -68,12 +69,13 @@ pub fn rules(source: &IdentitySource) -> Result<Vec<MapRule>, String> {
 }
 
 /// The forms of rule a source of `kind` maps by: an `x509` source a SAN URI or DNS name, a
-/// `spiffe` source a SPIFFE ID, a `permguard` one none, and a kind composed in any of the three.
+/// `spiffe` source a SPIFFE ID, an `oidc` source its claim's value, and a kind composed in a
+/// SPIFFE ID, a SAN URI or a DNS name.
 fn forms_of(kind: &str) -> &'static [RuleForm] {
     match kind {
-        PERMGUARD => &[],
         X509 => &[RuleForm::Uri, RuleForm::Dns],
         SPIFFE => &[RuleForm::Spiffe],
+        OIDC => &[RuleForm::Subject],
         _ => &[RuleForm::Spiffe, RuleForm::Uri, RuleForm::Dns],
     }
 }
@@ -157,9 +159,14 @@ fn maps_inside(rule: &MapRule, own: &Identifier, tenant: Tenant) -> bool {
 }
 
 /// The terms a source is found by: its kind, and what one source of a tenant holds alone, each
-/// anchor's fingerprint and its trust domain.
+/// anchor's fingerprint, its trust domain and its issuer.
 pub fn terms(source: &IdentitySource) -> Vec<String> {
     let mut terms = vec![format!("kind:{}", source.kind)];
+    if source.kind == OIDC
+        && let Ok(settings) = settings::read::<OidcSettings>(&source.settings)
+    {
+        terms.push(format!("issuer:{}", settings.issuer));
+    }
     let anchor = match source.kind.as_str() {
         X509 => settings::read::<X509Settings>(&source.settings)
             .ok()
@@ -181,8 +188,8 @@ pub fn terms(source: &IdentitySource) -> Vec<String> {
 }
 
 /// Checks that each of `written`, among `after`, the sources once a change applies, is the one
-/// source of its tenant that holds each of its anchors and its trust domain: two would claim the
-/// same certificates (One CA, one source).
+/// source of its tenant that holds each of its anchors, its trust domain and its issuer: two would
+/// claim the same certificates or JWTs (One CA, one source).
 pub fn one_per_tenant(written: &[IdentitySource], after: &[IdentitySource]) -> Result<(), Invalid> {
     for source in written
         .iter()
@@ -200,8 +207,8 @@ pub fn one_per_tenant(written: &[IdentitySource], after: &[IdentitySource]) -> R
         });
         if let Some(other) = other {
             return Err(Invalid::Taken(format!(
-                "`{}` holds a CA certificate or a trust domain the source `{}` of its tenant holds: \
-                 one CA, or one trust domain, is one source of a tenant",
+                "`{}` holds a CA certificate, a trust domain or an issuer the source `{}` of its \
+                 tenant holds: one CA, one trust domain or one issuer is one source of a tenant",
                 source.name, other.name
             )));
         }
@@ -211,7 +218,7 @@ pub fn one_per_tenant(written: &[IdentitySource], after: &[IdentitySource]) -> R
 
 /// What `verified`, a credential verified against `source`, proves: the subject its rules map, by
 /// exactly one rule, and the Permguard ID it maps to; without rules, the credential's one SAN URI
-/// is the Permguard ID. A service account's access key is no subject a rule maps.
+/// is the Permguard ID. An `oidc` source's claim is mapped by its `subject` rules.
 pub fn mapped(
     source: &IdentitySource,
     verified: &Verified,
@@ -219,14 +226,14 @@ pub fn mapped(
     let subjects: Vec<(RuleForm, &str)> = verified
         .subjects
         .iter()
-        .filter_map(|subject| {
+        .map(|subject| {
             let form = match subject.form {
                 SubjectForm::Uri => RuleForm::Uri,
                 SubjectForm::Dns => RuleForm::Dns,
                 SubjectForm::Spiffe => RuleForm::Spiffe,
-                SubjectForm::AccessKey => return None,
+                SubjectForm::Claim => RuleForm::Subject,
             };
-            Some((form, subject.value.as_str()))
+            (form, subject.value.as_str())
         })
         .collect();
     mapped_subjects(source, &subjects)
@@ -235,9 +242,12 @@ pub fn mapped(
 /// What the one `subject` an exact identity names maps to by `source`, as a credential of it
 /// carrying that subject alone would (`req1-iam-community.md` Identities and permissions,
 /// Subject): a SPIFFE ID of a `spiffe` source's trust domain, a SAN URI or DNS name of an `x509`
-/// source, mapped by exactly one rule; without rules, a SAN URI that is the Permguard ID itself.
+/// source, a value of an `oidc` source's claim, mapped by exactly one rule; without rules, a SAN
+/// URI that is the Permguard ID itself.
 pub fn subject_mapped(source: &IdentitySource, subject: &str) -> Result<Identifier, String> {
-    let form = if subject.starts_with("spiffe://") {
+    let form = if source.kind == OIDC {
+        RuleForm::Subject
+    } else if subject.starts_with("spiffe://") {
         RuleForm::Spiffe
     } else if subject.contains(':') {
         RuleForm::Uri

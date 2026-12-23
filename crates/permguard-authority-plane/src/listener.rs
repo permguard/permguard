@@ -9,7 +9,7 @@
 //!
 //! | Rule                    | Here                                                                       |
 //! | ----------------------- | -------------------------------------------------------------------------- |
-//! | asked, never required   | the listener's verifier; access keys come without a certificate            |
+//! | asked, never required   | the listener's verifier; a Host reading keys and lists comes without one   |
 //! | every source            | [`ListenerTrust::follow`]: the active sources, read at a revision          |
 //! | rebuilt and swapped     | one swap of the whole set: a handshake reads the old or the new, and no connection is dropped |
 //! | an optimisation         | `/token` verifies the credential again in its own transaction, against each source of its kind |

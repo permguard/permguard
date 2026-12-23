@@ -51,7 +51,6 @@ CREATE TABLE permguard_authority_tokens (
     list_id bytea NOT NULL CHECK (octet_length(list_id) = 16),
     entry integer NOT NULL CHECK (entry >= 0),
     subject text NOT NULL,
-    access_key text NOT NULL,
     audience text NOT NULL,
     identity_source text,
     anchor text,
@@ -68,8 +67,6 @@ CREATE TABLE permguard_authority_tokens (
         REFERENCES permguard_authority_lists (plane_id, list_id) ON DELETE CASCADE,
     UNIQUE (plane_id, list_id, entry)
 );
-CREATE INDEX permguard_authority_tokens_access_key
-    ON permguard_authority_tokens (plane_id, access_key);
 CREATE INDEX permguard_authority_tokens_subject
     ON permguard_authority_tokens (plane_id, subject);
 CREATE INDEX permguard_authority_tokens_key ON permguard_authority_tokens (plane_id, key);
@@ -84,6 +81,16 @@ CREATE TABLE permguard_authority_token_details (
     FOREIGN KEY (plane_id, tenant, jti)
         REFERENCES permguard_authority_tokens (plane_id, tenant, jti) ON DELETE CASCADE
 );
+CREATE TABLE permguard_authority_assertions (
+    plane_id bytea NOT NULL CHECK (octet_length(plane_id) = 16),
+    tenant text NOT NULL,
+    identity_source text NOT NULL,
+    jti text NOT NULL CHECK (char_length(jti) BETWEEN 1 AND 256),
+    until bigint NOT NULL,
+    PRIMARY KEY (plane_id, tenant, identity_source, jti)
+);
+CREATE INDEX permguard_authority_assertions_until
+    ON permguard_authority_assertions (plane_id, tenant, identity_source, until);
 CREATE TABLE permguard_authority_token_operations (
     plane_id bytea NOT NULL CHECK (octet_length(plane_id) = 16),
     operation_id bytea NOT NULL CHECK (octet_length(operation_id) = 16),

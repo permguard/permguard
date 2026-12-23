@@ -1,20 +1,20 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The identities at runtime (`req1-iam-community.md` Manage identities and permissions, Service
-//! accounts): each identity of its tenant with its credentials and its assignments, the permission
-//! catalogue read-only, and `authority bootstrap`. Reads under `identities.read`, changes under
+//! The identities at runtime (`req1-iam-community.md` Manage identities and permissions, A
+//! tenant's workloads): each identity of its tenant with its assignments, the permission catalogue
+//! read-only, and `authority bootstrap`. Reads under `identities.read`, changes under
 //! `identities.write`, the catalogue under `permissions.read`: on `plane/authority` for
 //! `administration`'s identities, on `plane/authority/tenant/<t>` for those t owns.
 //!
 //! | Rule                 | Where                                                                |
 //! | -------------------- | -------------------------------------------------------------------- |
 //! | One way to create    | [`Authority::create_identity`]: its input by the kind of its source  |
-//! | Credentials          | a service account's only, shown once, a hash kept, at most two live  |
+//! | No credential        | an identity's answer is the identity alone: Permguard keeps no secret |
 //! | One check            | [`check::check`], at commit, under the tokens' revision row          |
 //! | Revision             | the tenant's, against `expected_revision`; the identities' rises too |
 //! | `apply` and revision | the file's revision, its tenant's at export                          |
-//! | Revocation           | every token whose identifier's longest match the change moves, or whose credential it removes |
+//! | Revocation           | every token whose identifier's longest match the change moves        |
 //! | Moving a Data Plane  | the move recorded with T, the new Control Plane only through a barrier |
 //! | Audit                | a security mutation, each identity whole before and after in its tenant's trail |
 
@@ -28,18 +28,14 @@ use permguard_core::identifier::{Identifier, Kind, Tenant};
 use permguard_core::{AccessDenial, ApiError, ErrorClass, Fact, codes};
 use permguard_host::operations::mutation::{Applied, Applying, Failure};
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
 
 use super::plans::{self, Controlled};
 use super::{
     Authority, ChangeError, DEFAULT_PAGE, MAX_PAGE, ManagementAnswer, Refusal, RevokedTokens,
-    conflict, invalid, not_found, parse_time, refusal_of, rfc3339, unavailable,
+    conflict, invalid, not_found, refusal_of, rfc3339, unavailable,
 };
 use crate::identities::check::{self, Giver, Refused, Rules, identities_resource};
-use crate::identities::{
-    self, ADMIN, Assignment, Credential, Identity, IdentityRef, IdentityState,
-    MAX_LIVE_CREDENTIALS, MAX_SERVICE_ACCOUNTS, Move, actions, credentials,
-};
+use crate::identities::{self, Assignment, Identity, IdentityRef, IdentityState, Move, actions};
 use crate::identity_sources::{self, IdentitySource, SourceRef};
 use crate::key::Key;
 use crate::ports::IdentitiesChange;
@@ -62,8 +58,6 @@ mod journal {
     pub const SUSPEND: &str = "authority.identities.suspend";
     pub const RESUME: &str = "authority.identities.resume";
     pub const DELETE: &str = "authority.identities.delete";
-    pub const CREDENTIAL_CREATE: &str = "authority.identities.credentials.create";
-    pub const CREDENTIAL_REVOKE: &str = "authority.identities.credentials.revoke";
     pub const ATTACH: &str = "authority.identities.permissions.attach";
     pub const DETACH: &str = "authority.identities.permissions.detach";
     pub const APPLY: &str = "authority.identities.apply";
@@ -86,19 +80,6 @@ pub struct DestinationView {
     pub assignments: Vec<AssignmentView>,
 }
 
-/// One credential of a service account, as the API shows it: never its secret.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CredentialView {
-    pub access_key: String,
-    pub created_at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_used_at: Option<String>,
-    /// `active`, or `expired`.
-    pub status: String,
-}
-
 /// One identity, as `get` shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentityView {
@@ -114,14 +95,7 @@ pub struct IdentityView {
     /// `active` or `suspended`.
     pub state: String,
     pub description: String,
-    /// Whether it is a service account, an identity of the source `permguard`.
-    pub service_account: bool,
-    /// Whether it is the built-in `admin`.
-    pub administrator: bool,
     pub permissions: Vec<DestinationView>,
-    /// A service account's only, never a secret.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub credentials: Vec<CredentialView>,
     pub created_at: String,
     pub updated_at: String,
     /// Its tenant's revision.
@@ -168,7 +142,7 @@ pub struct CreateIdentity {
     #[serde(default)]
     pub description: String,
     pub sources: Vec<String>,
-    /// An exact identity's subject, for a source that maps one.
+    /// An exact identity's subject, which its source's rules map to its Permguard ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
     /// A prefix identity's prefix, ending with `/`.
@@ -176,32 +150,12 @@ pub struct CreateIdentity {
     pub identifier: Option<String>,
 }
 
-/// A credential just made: its secret, shown once, by the answer of the change that made it.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CredentialCreated {
-    pub access_key: String,
-    pub secret_key: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<String>,
-}
-
-impl std::fmt::Debug for CredentialCreated {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CredentialCreated")
-            .field("access_key", &self.access_key)
-            .field("expires_at", &self.expires_at)
-            .finish_non_exhaustive()
-    }
-}
-
-/// What a change of one identity answers: how far it went, and the identity as it left it; a
-/// service account's creation also its first credential, once.
+/// What a change of one identity answers: how far it went, and the identity as it left it, never
+/// a credential.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentityAnswer {
     pub answer: ManagementAnswer,
     pub identity: IdentityView,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub credential: Option<CredentialCreated>,
 }
 
 /// `PATCH …/identities/{name}`: the description, and the sources a prefix identity admits.
@@ -329,54 +283,6 @@ pub struct ApplyIdentities {
     pub dry_run: bool,
     #[serde(default)]
     pub allow_widen: bool,
-}
-
-/// `GET …/identities/{name}/credentials`: one page.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CredentialList {
-    pub credentials: Vec<CredentialView>,
-    pub next_page_token: String,
-}
-
-/// `POST …/identities/{name}/credentials`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CreateCredential {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    /// RFC 3339; never expires when absent.
-    #[serde(default)]
-    pub expires_at: Option<String>,
-}
-
-/// What a credential's creation answers: the secret once, by the call that made it.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CredentialAnswer {
-    pub answer: ManagementAnswer,
-    pub credential: CredentialCreated,
-}
-
-impl std::fmt::Debug for CredentialAnswer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CredentialAnswer")
-            .field("answer", &self.answer)
-            .field("credential", &self.credential)
-            .finish()
-    }
-}
-
-/// `DELETE …/identities/{name}/credentials/{access_key}`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RevokeCredential {
-    /// The request's idempotency key and what it is bound to: `Idempotency-Key` over REST,
-    /// `idempotency_key` over gRPC, never a member of the body.
-    #[serde(skip)]
-    pub idempotency: Idempotency,
-    #[serde(default)]
-    pub expected_revision: Option<u64>,
 }
 
 /// `GET …/identities/{name}/permissions`.
@@ -746,29 +652,7 @@ impl Authority {
         self.identities.tenant_revision(tenant).map_err(unavailable)
     }
 
-    fn credential_view(&self, credential: &Credential, now: u64) -> CredentialView {
-        CredentialView {
-            access_key: credential.access_key.clone(),
-            created_at: rfc3339(credential.created_at),
-            expires_at: credential.expires_at.map(rfc3339),
-            // A view never fails for it: a store that cannot say shows no last use.
-            last_used_at: self
-                .registry
-                .last_used(&credential.access_key)
-                .ok()
-                .flatten()
-                .map(rfc3339),
-            status: if credential.is_live(now) {
-                "active"
-            } else {
-                "expired"
-            }
-            .to_owned(),
-        }
-    }
-
     fn view(&self, identity: &Identity, revision: u64) -> IdentityView {
-        let now = self.now();
         IdentityView {
             tenant: identity.tenant.to_string(),
             name: identity.name.clone(),
@@ -777,14 +661,7 @@ impl Authority {
             sources: source_names(identity),
             state: identity.state.as_str().to_owned(),
             description: identity.description.clone(),
-            service_account: identity.is_service_account(),
-            administrator: identity.is_admin(),
             permissions: destination_views(identity),
-            credentials: identity
-                .credentials
-                .iter()
-                .map(|credential| self.credential_view(credential, now))
-                .collect(),
             created_at: rfc3339(identity.created_at),
             updated_at: rfc3339(identity.updated_at),
             revision,
@@ -815,10 +692,9 @@ impl Authority {
                             ))
                         });
                 }
-                let own = text == identity_sources::BUILT_IN
-                    || held
-                        .iter()
-                        .any(|source| source.tenant == tenant && source.name == text);
+                let own = held
+                    .iter()
+                    .any(|source| source.tenant == tenant && source.name == text);
                 Ok(SourceRef {
                     tenant: if own { tenant } else { Tenant::Administration },
                     name: text.to_owned(),
@@ -836,13 +712,11 @@ impl Authority {
             })
     }
 
-    /// The identifier and subject of a new identity of `tenant` named `name` admitting `sources`
-    /// (Identities and permissions, What `create` takes): a service account's derived; an exact
-    /// identity's what its subject maps to by its source; a prefix's as given, ending with `/`.
+    /// The identifier and subject of a new identity admitting `sources` (Identities and
+    /// permissions, What `create` takes): an exact identity's what its subject maps to by its
+    /// source; a prefix's as given, ending with `/`.
     fn identifier_of(
         &self,
-        tenant: Tenant,
-        name: &str,
         sources: &[SourceRef],
         subject: Option<&str>,
         identifier: Option<&str>,
@@ -850,20 +724,6 @@ impl Authority {
         let mut kinds = Vec::new();
         for reference in sources {
             kinds.push(self.source_held(reference)?);
-        }
-        if kinds
-            .iter()
-            .any(|source| source.kind == identity_sources::PERMGUARD)
-        {
-            if subject.is_some() || identifier.is_some() {
-                return Err(invalid(
-                    "a service account, of the source `permguard`, takes neither a subject nor an \
-                     identifier: its identifier is …/service-account/<name>",
-                ));
-            }
-            let identifier =
-                identities::service_account(&self.own, tenant, name).map_err(invalid)?;
-            return Ok((Key::Identifier(identifier), None));
         }
         match (subject.map(str::trim), identifier.map(str::trim)) {
             (Some(subject), None) => {
@@ -885,22 +745,16 @@ impl Authority {
                 Ok((key_of(prefix)?, None))
             }
             _ => Err(invalid(
-                "an identity of a certificate source gives its `subject`, exact, or its \
-                 `identifier`, a prefix ending with `/`: one of them",
+                "an identity gives its `subject`, exact, or its `identifier`, a prefix ending \
+                 with `/`: one of them",
             )),
         }
     }
 
-    /// The Permguard ID `subject` maps to by `source` (SEC-052): `subject_outside_source` when it
+    /// The Permguard ID `subject` maps to by `source` (SEC-060): `subject_outside_source` when it
     /// lies outside it, in another trust domain or partition, or, for a tenant's source, outside
     /// its tenant.
     fn mapped(&self, source: &IdentitySource, subject: &str) -> Result<Identifier, Refusal> {
-        if source.kind == identity_sources::PERMGUARD {
-            return Err(invalid(format!(
-                "the source {}/{} maps no subject: it proves service accounts by their access keys",
-                source.tenant, source.name
-            )));
-        }
         let outside = |why: &str| {
             Refusal::Api(ApiError::new(
                 ErrorClass::Validation,
@@ -945,12 +799,7 @@ impl Authority {
         after: &[Identity],
         allow_widen: bool,
     ) -> Result<check::Checked, ChangeError> {
-        let tenants: BTreeSet<Tenant> = before
-            .iter()
-            .chain(after)
-            .map(|identity| identity.tenant)
-            .collect();
-        let sources = self.sources_with_built_ins(tenants)?;
+        let sources = self.identity_sources.all()?;
         check::check(&self.rules(&sources), giver, before, after, allow_widen).map_err(refusal)
     }
 
@@ -969,16 +818,6 @@ impl Authority {
                 format!("the change expected revision {expected}, the tenant's is {held}"),
             ))
         }
-    }
-
-    /// The built-in `admin` changes only by its credentials (Configure).
-    fn not_admin(tenant: Tenant, name: &str) -> Result<(), Refusal> {
-        if tenant == Tenant::Administration && name == ADMIN {
-            return Err(invalid(
-                "the built-in `admin` and its assignment never change: only its credentials do",
-            ));
-        }
-        Ok(())
     }
 
     // ---- reads -----------------------------------------------------------------------------
@@ -1203,21 +1042,16 @@ impl Authority {
         }
     }
 
-    /// `GET …/identities:export`: every identity of `tenant` but the built-in `admin`, with the
-    /// tenant's revision `apply` compares, in the format `apply` reads; no credential.
+    /// `GET …/identities:export`: every identity of `tenant`, with the tenant's revision `apply`
+    /// compares, in the format `apply` reads; no credential.
     pub fn export_identities(
         &self,
         actor: &Actor,
         tenant: Tenant,
     ) -> Result<IdentitiesDocument, Refusal> {
         self.admit_identities(actor, op::READ, tenant)?;
-        let mut identities: Vec<Identity> = self
-            .identities
-            .of_tenant(tenant)
-            .map_err(unavailable)?
-            .into_iter()
-            .filter(|identity| !identity.is_admin())
-            .collect();
+        let mut identities: Vec<Identity> =
+            self.identities.of_tenant(tenant).map_err(unavailable)?;
         identities.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(IdentitiesDocument {
             version: 1,
@@ -1225,47 +1059,6 @@ impl Authority {
             revision: Some(self.tenant_revision(tenant)?),
             identities: identities.iter().map(Self::document_of).collect(),
         })
-    }
-
-    /// `GET …/identities/{name}/credentials`: a service account's, never a secret.
-    pub fn list_credentials(
-        &self,
-        actor: &Actor,
-        tenant: Tenant,
-        name: &str,
-        page_size: Option<usize>,
-        page_token: Option<&str>,
-    ) -> Result<CredentialList, Refusal> {
-        self.admit_identities(actor, op::READ, tenant)?;
-        let identity = self.held_identity(tenant, name)?;
-        Self::service_account_only(&identity)?;
-        let now = self.now();
-        let (held, next_page_token) = super::page(
-            identity.credentials,
-            |credential| credential.access_key.clone(),
-            page_size,
-            page_token,
-        )?;
-        Ok(CredentialList {
-            credentials: held
-                .iter()
-                .map(|credential| self.credential_view(credential, now))
-                .collect(),
-            next_page_token,
-        })
-    }
-
-    /// Credentials are a service account's only: any other identity's answer `invalid_argument`.
-    fn service_account_only(identity: &Identity) -> Result<(), Refusal> {
-        if identity.is_service_account() {
-            Ok(())
-        } else {
-            Err(invalid(format!(
-                "`{}` is not a service account: only an identity of the source `permguard` holds \
-                 credentials; its holder proves it with what its source issued it",
-                identity.name
-            )))
-        }
     }
 
     /// `GET …/identities/{name}/permissions`: its assignments by destination, each with its id.
@@ -1417,9 +1210,8 @@ impl Authority {
 
     /// `POST …/tenants/{tenant}/identities` (Identities and permissions, One way to create): an
     /// identity of `tenant`, its input by the kind of its source, with no assignment until
-    /// `permissions attach` gives one; a service account with its first credential, its secret
-    /// shown once in this answer and kept as a hash only (SEC-051); no credential for any other
-    /// (SEC-052).
+    /// `permissions attach` gives one. The answer is the identity alone: Permguard makes no key,
+    /// secret or certificate for any identity (SEC-059, SEC-060).
     pub fn create_identity(
         &self,
         actor: &Actor,
@@ -1433,14 +1225,12 @@ impl Authority {
         identities::check_name(&name).map_err(invalid)?;
         let sources = self.sources_named(tenant, &create.sources)?;
         let (identifier, subject) = self.identifier_of(
-            tenant,
-            &name,
             &sources,
             create.subject.as_deref(),
             create.identifier.as_deref(),
         )?;
         let now = self.now();
-        let mut identity = Identity {
+        let identity = Identity {
             tenant,
             name: name.clone(),
             identifier,
@@ -1448,28 +1238,13 @@ impl Authority {
             sources,
             state: IdentityState::Active,
             description: create.description.clone(),
-            credentials: Vec::new(),
             assignments: Vec::new(),
             created_at: now,
             updated_at: now,
         };
-        // A service account's first credential, drawn once: its secret answers this call alone.
-        let secret = if identity.is_service_account() {
-            let access_key = credentials::draw_access_key().map_err(unavailable)?;
-            let secret = credentials::draw_secret_key().map_err(unavailable)?;
-            identity.credentials.push(Credential {
-                access_key,
-                secret_hash: credentials::hash(&secret).map_err(unavailable)?,
-                created_at: now,
-                expires_at: None,
-            });
-            Some(secret)
-        } else {
-            None
-        };
         let reference = identity.reference();
         let target = reference.to_string();
-        let (mut answered, applied) = self.transact(
+        let (answered, _) = self.transact(
             &principal,
             identities::DOMAIN,
             journal::CREATE,
@@ -1483,18 +1258,6 @@ impl Authority {
                 if before.iter().any(|held| held.reference() == reference) {
                     return Err(Failure::Refused(ChangeError::Conflict(format!(
                         "the identity `{name}` of the tenant `{tenant}` exists"
-                    ))));
-                }
-                if identity.is_service_account()
-                    && before
-                        .iter()
-                        .filter(|held| held.is_service_account())
-                        .count()
-                        >= MAX_SERVICE_ACCOUNTS
-                {
-                    return Err(Failure::Refused(ChangeError::Conflict(format!(
-                        "this Authority Plane holds {MAX_SERVICE_ACCOUNTS} service accounts, the \
-                         most it holds"
                     ))));
                 }
                 let mut after = before.clone();
@@ -1520,20 +1283,10 @@ impl Authority {
             },
             |_| {
                 Err(conflict(
-                    "the identity was made before a restart: read it, and make a credential for a \
-                     service account whose secret is gone",
+                    "the identity was made before a restart: read it again",
                 ))
             },
         )?;
-        if let Some(secret) = secret.filter(|_| applied)
-            && let Some(credential) = identity.credentials.first()
-        {
-            answered.credential = Some(CredentialCreated {
-                access_key: credential.access_key.clone(),
-                secret_key: secret.to_string(),
-                expires_at: None,
-            });
-        }
         Ok(answered)
     }
 
@@ -1558,13 +1311,11 @@ impl Authority {
                 false,
             ),
             identity: self.view(identity, revision),
-            credential: None,
         })
     }
 
     /// Runs `change` on the identity `name` of `tenant` as it stands in the transaction, and
-    /// answers it as the change left it: what `update`, `suspend`, `resume` and the credentials'
-    /// changes share.
+    /// answers it as the change left it: what `update`, `suspend` and `resume` share.
     #[allow(clippy::too_many_arguments)]
     fn change_identity<R: Serialize>(
         &self,
@@ -1655,7 +1406,6 @@ impl Authority {
         name: &str,
         update: UpdateIdentity,
     ) -> Result<IdentityAnswer, Refusal> {
-        Self::not_admin(tenant, name)?;
         let sources = update
             .sources
             .as_ref()
@@ -1694,7 +1444,6 @@ impl Authority {
         state: IdentityState,
         change: IdentityChange,
     ) -> Result<IdentityAnswer, Refusal> {
-        Self::not_admin(tenant, name)?;
         let (operation, action) = match state {
             IdentityState::Active => (journal::RESUME, actions::RESUMED),
             IdentityState::Suspended => (journal::SUSPEND, actions::SUSPENDED),
@@ -1725,8 +1474,8 @@ impl Authority {
         .map(|(answer, _)| answer)
     }
 
-    /// `DELETE …/identities/{name}`: the identity, its assignments and, for a service account, its
-    /// credentials, every token it had revoked; answers what applies after it (Widening).
+    /// `DELETE …/identities/{name}`: the identity and its assignments, every token it had revoked;
+    /// answers what applies after it (Widening).
     pub fn delete_identity(
         &self,
         actor: &Actor,
@@ -1734,7 +1483,6 @@ impl Authority {
         name: &str,
         delete: IdentityChange,
     ) -> Result<IdentitiesAnswer, Refusal> {
-        Self::not_admin(tenant, name)?;
         let principal = self.admit_identities(actor, op::WRITE, tenant)?;
         self.admitted(actor, Some(tenant), op::WRITE)?;
         let giver = Self::giver(actor)?;
@@ -1818,142 +1566,6 @@ impl Authority {
         ))
     }
 
-    /// `POST …/identities/{name}/credentials`: another credential for a service account, for a
-    /// rotation, its secret shown once in this answer; refused (`conflict`) while it holds
-    /// [`MAX_LIVE_CREDENTIALS`] live.
-    pub fn create_credential(
-        &self,
-        actor: &Actor,
-        tenant: Tenant,
-        name: &str,
-        create: CreateCredential,
-    ) -> Result<CredentialAnswer, Refusal> {
-        Self::service_account_only(&self.held_identity(tenant, name)?)?;
-        let now = self.now();
-        let expires_at = create
-            .expires_at
-            .as_deref()
-            .map(|text| parse_time(text, "expires_at"))
-            .transpose()?;
-        if expires_at.is_some_and(|expires| expires <= now) {
-            return Err(invalid("`expires_at` is in the future"));
-        }
-        let access_key = credentials::draw_access_key().map_err(unavailable)?;
-        let secret: Zeroizing<String> = credentials::draw_secret_key().map_err(unavailable)?;
-        let credential = Credential {
-            access_key: access_key.clone(),
-            secret_hash: credentials::hash(&secret).map_err(unavailable)?,
-            created_at: now,
-            expires_at,
-        };
-        let (answered, applied) = self.change_identity(
-            actor,
-            tenant,
-            name,
-            (journal::CREDENTIAL_CREATE, actions::CREDENTIAL_CREATED),
-            &create.idempotency,
-            &create,
-            None,
-            &|held, now| {
-                if held.live_credentials(now).count() >= MAX_LIVE_CREDENTIALS {
-                    return Err(ChangeError::Conflict(format!(
-                        "`{}` holds {MAX_LIVE_CREDENTIALS} live credentials already: revoke one \
-                         first",
-                        held.name
-                    )));
-                }
-                let mut credentials = held.credentials.clone();
-                credentials.push(credential.clone());
-                Ok(Identity {
-                    credentials,
-                    updated_at: now,
-                    ..held.clone()
-                })
-            },
-        )?;
-        // The credential the change added, the last the identity holds: this call's when it
-        // applied, the first attempt's when it answers a retry from what that attempt committed.
-        let made = answered
-            .identity
-            .credentials
-            .last()
-            .cloned()
-            .ok_or_else(|| unavailable("the credential made is not held"))?;
-        Ok(CredentialAnswer {
-            answer: answered.answer,
-            credential: CredentialCreated {
-                // The secret went to the first attempt's caller alone: empty on a retry.
-                secret_key: if applied && made.access_key == access_key {
-                    secret.to_string()
-                } else {
-                    String::new()
-                },
-                access_key: made.access_key,
-                expires_at: made.expires_at,
-            },
-        })
-    }
-
-    /// `DELETE …/identities/{name}/credentials/{access_key}`: the credential, and every token it
-    /// obtained; `admin`'s last live credential that does not expire is never revoked, or the
-    /// Authority Plane would stand without a way in until `recover`.
-    pub fn revoke_credential(
-        &self,
-        actor: &Actor,
-        tenant: Tenant,
-        name: &str,
-        access_key: &str,
-        revoke: RevokeCredential,
-    ) -> Result<IdentityAnswer, Refusal> {
-        Self::service_account_only(&self.held_identity(tenant, name)?)?;
-        let access_key = access_key.trim().to_owned();
-        self.change_identity(
-            actor,
-            tenant,
-            name,
-            (journal::CREDENTIAL_REVOKE, actions::CREDENTIAL_REVOKED),
-            &revoke.idempotency,
-            &(&access_key, &revoke),
-            revoke.expected_revision,
-            &|held, now| {
-                if held.credential(&access_key).is_none() {
-                    return Err(ChangeError::NotFound(format!(
-                        "`{}` holds no credential `{access_key}`",
-                        held.name
-                    )));
-                }
-                let lasting = |credential: &&Credential| {
-                    credential.access_key != access_key
-                        && credential.is_live(now)
-                        && credential.expires_at.is_none()
-                };
-                if held.is_admin()
-                    && !held
-                        .credentials
-                        .iter()
-                        .any(|credential| lasting(&credential))
-                {
-                    return Err(ChangeError::Conflict(
-                        "`admin` keeps one live credential that does not expire: create another \
-                         first"
-                            .to_owned(),
-                    ));
-                }
-                Ok(Identity {
-                    credentials: held
-                        .credentials
-                        .iter()
-                        .filter(|credential| credential.access_key != access_key)
-                        .cloned()
-                        .collect(),
-                    updated_at: now,
-                    ..held.clone()
-                })
-            },
-        )
-        .map(|(answer, _)| answer)
-    }
-
     /// `POST …/identities/{name}/permissions`: toward `resource`, one assignment for each
     /// `<permission>@<selector>`, beside those the identity holds; one held already is a success.
     /// A moved Data Plane gets its new Control Plane only through the move's barrier.
@@ -1964,7 +1576,6 @@ impl Authority {
         name: &str,
         attach: AttachPermission,
     ) -> Result<AttachAnswer, Refusal> {
-        Self::not_admin(tenant, name)?;
         let principal = self.admit_identities(actor, op::WRITE, tenant)?;
         self.admitted(actor, Some(tenant), op::WRITE)?;
         let giver = Self::giver(actor)?;
@@ -2128,7 +1739,6 @@ impl Authority {
         name: &str,
         detach: DetachPermission,
     ) -> Result<IdentitiesAnswer, Refusal> {
-        Self::not_admin(tenant, name)?;
         let principal = self.admit_identities(actor, op::WRITE, tenant)?;
         self.admitted(actor, Some(tenant), op::WRITE)?;
         let giver = Self::giver(actor)?;
@@ -2245,8 +1855,7 @@ impl Authority {
     }
 
     /// The identities of `tenant` a file states, each replacing the live one of its name whole:
-    /// its sources, its state and every assignment, an assignment that stays keeping its id, a
-    /// service account its credentials. A service account of the file is made without one.
+    /// its sources, its state and every assignment, an assignment that stays keeping its id.
     fn documented(
         &self,
         tenant: Tenant,
@@ -2259,7 +1868,6 @@ impl Authority {
         for document in documents {
             let name = document.name.trim().to_owned();
             identities::check_name(&name).map_err(invalid)?;
-            Self::not_admin(tenant, &name)?;
             if !named.insert(name.clone()) {
                 return Err(invalid(format!("the file names `{name}` twice")));
             }
@@ -2267,16 +1875,14 @@ impl Authority {
             let identifier = key_of(&document.identifier)?;
             let (derived, subject) = match (&identifier, document.subject.as_deref()) {
                 (Key::Prefix(_), None) => {
-                    self.identifier_of(tenant, &name, &sources, None, Some(&document.identifier))?
+                    self.identifier_of(&sources, None, Some(&document.identifier))?
                 }
                 (Key::Prefix(_), Some(_)) => {
                     return Err(invalid(format!(
                         "`{name}`: a prefix identity names no subject"
                     )));
                 }
-                (Key::Identifier(_), subject) => {
-                    self.identifier_of(tenant, &name, &sources, subject, None)?
-                }
+                (Key::Identifier(_), subject) => self.identifier_of(&sources, subject, None)?,
             };
             if derived != identifier {
                 return Err(invalid(format!(
@@ -2306,9 +1912,6 @@ impl Authority {
                     .clone()
                     .or_else(|| held.map(|held| held.description.clone()))
                     .unwrap_or_default(),
-                credentials: held
-                    .map(|held| held.credentials.clone())
-                    .unwrap_or_default(),
                 assignments,
                 created_at: held.map_or(now, |held| held.created_at),
                 updated_at: now,
@@ -2329,7 +1932,7 @@ impl Authority {
     }
 
     /// The identities after `documents` apply to `before`, for `tenant`: each replaced whole, and
-    /// with `prune` every one of the tenant the file lacks removed, `admin` never.
+    /// with `prune` every one of the tenant the file lacks removed.
     fn applied_to(
         before: &[Identity],
         tenant: Tenant,
@@ -2340,10 +1943,7 @@ impl Authority {
         let mut after: BTreeMap<IdentityRef, Identity> = before
             .iter()
             .filter(|identity| {
-                !(prune
-                    && identity.tenant == tenant
-                    && !identity.is_admin()
-                    && !named.contains(&identity.reference()))
+                !(prune && identity.tenant == tenant && !named.contains(&identity.reference()))
             })
             .map(|identity| (identity.reference(), identity.clone()))
             .collect();
@@ -2354,7 +1954,7 @@ impl Authority {
     }
 
     /// `POST …/identities:apply`: the file in one change, all of it or nothing; with `prune` an
-    /// identity of the tenant the file lacks is removed, `admin` never; with `dry_run`, the
+    /// identity of the tenant the file lacks is removed; with `dry_run`, the
     /// difference, nothing applied.
     pub fn apply_identities(
         &self,
@@ -2448,7 +2048,7 @@ impl Authority {
     /// each identity in it new or replaced whole, every check of the two `apply`s run but
     /// `admin_lockout`. The bundle holds at least one person of `administration` given
     /// `authority-admin@plane/authority` toward this Authority Plane, proved by a certificate
-    /// source of the bundle that maps its subject to its identifier; it gives no service account.
+    /// source of the bundle that maps its subject to its identifier; never a workload.
     pub fn bootstrap(&self, bundle: crate::bootstrap::Bundle) -> Result<Bootstrapped, Refusal> {
         if bundle.version != 1 {
             return Err(invalid("the bootstrap bundle is version 1"));
@@ -2478,7 +2078,7 @@ impl Authority {
                 let documents = self
                     .documented(tenant, &bundle.identities, &before, now)
                     .map_err(|refusal| Failure::Refused(Self::change_error(refusal)))?;
-                self.bootstrap_holds_an_administrator(&documents, &sources)
+                self.bootstrap_holds_an_administrator(&documents, &bundle.identity_sources)
                     .map_err(|refusal| Failure::Refused(Self::change_error(refusal)))?;
                 let names: Vec<String> = documents
                     .iter()
@@ -2516,50 +2116,67 @@ impl Authority {
         Ok(answer)
     }
 
-    /// What `bootstrap` gives (Manage identities and permissions): no service account, and at least
-    /// one person of `administration`, exact, proved by a source of the bundle, given
-    /// `authority-admin@plane/authority` toward this Authority Plane.
+    /// What `bootstrap` gives (Manage identities and permissions, SEC-061): at least one
+    /// administrator, and every administrator of the bundle, an identity it gives `identities.write`
+    /// on `plane/authority` toward this Authority Plane, a person of `administration`, exact,
+    /// proved by an `x509` source of the bundle with its certificate: never a workload, never by
+    /// a source of another kind.
     fn bootstrap_holds_an_administrator(
         &self,
         identities: &[Identity],
-        sources: &[SourceRef],
+        sources: &[super::SourceBody],
     ) -> Result<(), Refusal> {
-        if let Some(account) = identities
-            .iter()
-            .find(|identity| identity.is_service_account())
-        {
-            return Err(invalid(format!(
-                "`{}` is a service account: bootstrap gives none, and no administrator to one",
-                account.name
-            )));
-        }
-        let administrator = identities.iter().any(|identity| {
-            matches!(&identity.identifier, Key::Identifier(identifier)
+        let authority = permguard_core::authz::Resource::plane(crate::PLANE);
+        let certified = |identity: &Identity| {
+            identity.sources.iter().all(|admitted| {
+                admitted.tenant == Tenant::Administration
+                    && sources.iter().any(|source| {
+                        source.name.trim() == admitted.name && source.kind == identity_sources::X509
+                    })
+            })
+        };
+        let mut administrators = 0;
+        for identity in identities {
+            let administers = identity.destination(&self.own).is_some_and(|(_, held)| {
+                identities::effective(held, Kind::AuthorityPlane, |_, _| true)
+                    .iter()
+                    .any(|detail| {
+                        detail.covers(
+                            permguard_core::authz::operations::IDENTITIES_WRITE,
+                            &authority,
+                        )
+                    })
+            });
+            if !administers {
+                continue;
+            }
+            let person = matches!(&identity.identifier, Key::Identifier(identifier)
                 if identities::is_person(identifier)
                     && identities::is_principal_of(&self.own, identifier)
-                    && identifier.tenant() == Some(Tenant::Administration))
-                && identity
-                    .sources
-                    .iter()
-                    .any(|source| sources.contains(source))
-                && identity
-                    .toward(&Key::Identifier(self.own.clone()))
-                    .iter()
-                    .any(|assignment| assignment.written() == "authority-admin@plane/authority")
-        });
-        if administrator {
+                    && identifier.tenant() == Some(Tenant::Administration));
+            if !person || !certified(identity) {
+                return Err(invalid(format!(
+                    "`{}` is given administration: bootstrap gives it only to a person under \
+                     {}/tenants/administration/identity/, proved with a certificate by an `x509` \
+                     source of the bundle",
+                    identity.name, self.own
+                )));
+            }
+            administrators += 1;
+        }
+        if administrators > 0 {
             Ok(())
         } else {
             Err(invalid(format!(
                 "the bootstrap bundle holds no administrator: a person under {}/tenants/\
-                 administration/identity/, proved by a source of the bundle, given \
+                 administration/identity/, proved by an `x509` source of the bundle, given \
                  `authority-admin@plane/authority` toward {}",
                 self.own, self.own
             )))
         }
     }
 
-    /// Removes every identity of `tenant`, with its credentials and assignments, inside
+    /// Removes every identity of `tenant`, with its assignments, inside
     /// `applying`: each recorded whole, and the tokens they had revoked. What deleting a tenant
     /// does once nothing names it any more; no check of the identities runs, since nothing is
     /// given. Answers how many identities went.
@@ -2731,8 +2348,8 @@ impl Authority {
         })
     }
 
-    /// Writes `plan` inside `applying`: the record of each identity whole before and after, its
-    /// credentials by access key and hash, never a secret, with the space's next `security_seq`,
+    /// Writes `plan` inside `applying`: the record of each identity whole before and after, with
+    /// the space's next `security_seq`,
     /// in its tenant's trail; the moves recorded before the identities and ended after them, so a
     /// crash between leaves a move recorded, never one lost; then the tokens the change takes away
     /// are revoked.
@@ -2891,8 +2508,7 @@ impl Authority {
 
     /// Revokes the live tokens the change takes away (Manage identities and permissions,
     /// Revocation): of every identifier whose longest match it moves, or changes in its
-    /// identifier, sources, state or assignments; and every token obtained by a credential it
-    /// removes.
+    /// identifier, sources, state or assignments.
     fn revoke_changed(
         &self,
         before: &[Identity],
@@ -2906,11 +2522,8 @@ impl Authority {
             };
             let was = identities::applying_among(before, &subject);
             let is = identities::applying_among(after, &subject);
-            let moved = was.map(|identity| (identity.reference(), governing(identity)))
-                != is.map(|identity| (identity.reference(), governing(identity)));
-            let unheld = !token.access_key.is_empty()
-                && is.is_none_or(|identity| identity.credential(&token.access_key).is_none());
-            moved || unheld
+            was.map(|identity| (identity.reference(), governing(identity)))
+                != is.map(|identity| (identity.reference(), governing(identity)))
         };
         self.revoke(None, &taken, crate::tokens::status::INVALID, by, now)
     }

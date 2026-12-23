@@ -51,9 +51,11 @@ error: no control-plane.identifier is configured: the Plane a command talks to i
 | `--platform-anchor <FILE>`            | `PERMGUARD_PLATFORM_ANCHOR`           | the authority that attests the Platform Plane and the Authority Plane                            |
 | `--credential-spiffe-socket <SOCKET>` | `PERMGUARD_CREDENTIAL_SPIFFE_SOCKET`  | the SPIFFE Workload API whose X.509-SVID is the credential, used only when named                 |
 | `--credential-spiffe-id <SPIFFE_ID>`  | `PERMGUARD_CREDENTIAL_SPIFFE_ID`      | the SVID taken, when the socket gives more than one                                              |
+| `--credential-jwt-file <FILE>`        | `PERMGUARD_CREDENTIAL_JWT_FILE`       | a file holding one JWT of an `oidc` source, the credential: read again for every token           |
 | `--host-endpoint <URL>`               | `PERMGUARD_HOST_ENDPOINT`             | where a Host's Operations API is reached: `admin`, port `5444` in the shipped templates          |
 | `--volume <DIR>`                      |                                       | a Server Host's volume, its `working_dir`, for the offline commands: server stopped              |
-| `--token-file <FILE>`                 | `PERMGUARD_TOKEN_FILE`                | a bearer token file, readable by its owner only, sent over verified TLS only                     |
+| `--token-file <FILE>`                 | `PERMGUARD_TOKEN_FILE`                | a token given, readable by its owner only, sent over verified TLS only with its key              |
+| `--token-key-file <FILE>`             | `PERMGUARD_TOKEN_KEY_FILE`            | the private key of that token's `cnf.jkt`, readable by its owner only                            |
 | `--access-key <KEY>`                  | `PERMGUARD_ACCESS_KEY`                | the access key the CLI obtains its tokens with                                                   |
 | `--secret-key-file <FILE>`            | `PERMGUARD_SECRET_KEY_FILE`           | the file holding that key's secret key, readable by its owner only                               |
 | `--authority-tls-ca-file <FILE>`      | `PERMGUARD_AUTHORITY_TLS_CA_FILE`     | the CA the Authority Plane is checked against, when it is not the Planes'                        |
@@ -137,8 +139,9 @@ A command authenticates with one credential:
 | ------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | a certificate       | `--credential-cert` and `--credential-key`, `--credential-chain` when it has intermediates, or `credential.*` | obtains a token bound to the certificate, for the Plane each command talks to   |
 | an SVID             | `--credential-spiffe-socket`, and `--credential-spiffe-id` when there are more                                | the same, with the X.509-SVID the Workload API gives                            |
+| a JWT               | `--credential-jwt-file`, or `credential.jwt.file`                                                             | obtains a token bound by DPoP to a key it keeps, for TLS listeners only         |
 | an access key       | `--secret-key-file` (and `--access-key`)                                                                      | obtains a bearer token, for TLS listeners only                                  |
-| a bearer token file | `--token-file`, or `auth.token_file`                                                                          | sends the token as it is, never renewed; the file is readable by its owner only |
+| a token given       | `--token-file` with `--token-key-file`, or with the certificate of its `cnf.x5t#S256`                         | sends it with its key's proofs, or beside its certificate on mTLS; never renews |
 
 One credential at a time: two configured together are refused, naming both.
 
@@ -148,6 +151,8 @@ error: one credential per configuration: an access key and a certificate are con
 
 An SVID is used only when `credential.spiffe.socket` names the Workload API: `SPIFFE_ENDPOINT_SOCKET` alone never changes the CLI's credential.
 A CLI with an SVID is the workload the authority's mapping names, and its rights are that identifier's.
+With a JWT the CLI reads `credential.jwt.file` again each time it asks a token, so the agent that writes it keeps it fresh; a JWT is spent at the token endpoint, and one already used is refused, which the CLI reports as a JWT to replace.
+It binds the token with DPoP to an EC P-256 key it makes when it first asks one, kept owner-only in `tokens/jwt-key.pem` beside the tokens it binds.
 An access key reaches no listener that asks for a client certificate: the CLI says so, and names the settings of a certificate.
 
 A token is asked of the Authority Plane the Platform Plane names, at the address the Platform Plane publishes, for the identifier of the Plane a command talks to, the token's `resource`.
@@ -205,11 +210,13 @@ These are the keys the file holds:
 | `credential.key_ref`            | `PERMGUARD_CREDENTIAL_KEY_REF`            |         | that key by reference instead: `env:NAME` or `file:PATH`                         |
 | `tls.server_name`               | `PERMGUARD_TLS_SERVER_NAME`               |         | the name a certificate is checked against, when not its host                     |
 | `workspace.one_policy_per_file` | `PERMGUARD_WORKSPACE_ONE_POLICY_PER_FILE` | `false` | whether `validate` refuses a file holding more than one policy                   |
-| `auth.token_file`               | `PERMGUARD_TOKEN_FILE`                    |         | the operator's bearer token file, readable by its owner only                     |
+| `auth.token_file`               | `PERMGUARD_TOKEN_FILE`                    |         | a token given, never renewed, readable by its owner only                         |
+| `auth.token_key_file`           | `PERMGUARD_TOKEN_KEY_FILE`                |         | the private key of that token's `cnf.jkt` (PEM), readable by its owner only      |
 | `auth.client.access_key`        | `PERMGUARD_ACCESS_KEY`                    |         | the access key the CLI obtains its tokens with                                   |
 | `auth.client.secret_file`       | `PERMGUARD_SECRET_KEY_FILE`               |         | the file holding that key's secret key, readable by its owner only               |
 | `credential.spiffe.socket`      | `PERMGUARD_CREDENTIAL_SPIFFE_SOCKET`      |         | the SPIFFE Workload API whose SVID is the credential                             |
 | `credential.spiffe.id`          | `PERMGUARD_CREDENTIAL_SPIFFE_ID`          |         | the SVID taken, when the socket gives more than one                              |
+| `credential.jwt.file`           | `PERMGUARD_CREDENTIAL_JWT_FILE`           |         | the file holding one JWT of an `oidc` source, readable by its owner only         |
 | `auth.client.platform`          | `PERMGUARD_PLATFORM`                      |         | the Platform Plane's identifier                                                  |
 | `auth.client.platform_endpoint` | `PERMGUARD_PLATFORM_ENDPOINT`             |         | where the Platform Plane is reached                                              |
 | `auth.client.platform_anchor`   | `PERMGUARD_PLATFORM_ANCHOR`               |         | the authority that attests the Platform Plane and the Authority Plane            |

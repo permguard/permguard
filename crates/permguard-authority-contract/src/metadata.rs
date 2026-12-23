@@ -16,8 +16,8 @@ pub struct AuthorizationServerMetadata {
     pub jwks_uri: String,
     /// [`crate::token::CLIENT_CREDENTIALS`].
     pub grant_types_supported: Vec<String>,
-    /// How a client proves itself at the token endpoint: `client_secret_basic`,
-    /// `client_secret_post`, `tls_client_auth`.
+    /// How a client proves itself at the token endpoint: `tls_client_auth`, and the methods a
+    /// source kind declares; never a client secret.
     pub token_endpoint_auth_methods_supported: Vec<String>,
     /// RFC 8705: a token may be bound to the certificate that obtained it.
     pub tls_client_certificate_bound_access_tokens: bool,

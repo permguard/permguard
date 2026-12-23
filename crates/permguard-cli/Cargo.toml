@@ -30,7 +30,7 @@ clap.workspace = true
 clap_complete = { workspace = true, optional = true }
 permguard-authority-contract.workspace = true
 permguard-core.workspace = true
-# The offline `authority admin-key`: the Authority Plane's accounts on a stopped server's volume.
+# The Authority Plane's state on a stopped server's volume, replayed offline by `reconcile`.
 permguard-authority-plane.workspace = true
 # The grant store of a volume, worked on offline by `host grants` (WP-2.4).
 permguard-host.workspace = true

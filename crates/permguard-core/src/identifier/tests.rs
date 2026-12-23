@@ -121,10 +121,10 @@ fn every_kind_reads_with_its_parts_and_writes_back_the_same() {
             Some("mario"),
         ),
         (
-            format!("authority-plane/tenants/{UUID}/service-account/billing"),
+            format!("authority-plane/tenants/{UUID}/workload/billing"),
             Kind::AuthorityPlane,
             Some(Tenant::Id(Uuid::parse(UUID).expect("a UUID"))),
-            Some(Principal::ServiceAccount),
+            Some(Principal::Workload),
             Some("billing"),
         ),
     ];
@@ -310,6 +310,14 @@ fn other_spellings_are_refused_never_normalised() {
             Reason::Principal,
         ),
         (
+            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/client/ci",
+            Reason::Principal,
+        ),
+        (
+            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing",
+            Reason::Principal,
+        ),
+        (
             "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/tenants",
             Reason::TenantsName,
         ),
@@ -462,7 +470,8 @@ fn a_prefix_writes_back_the_same() {
         "permguard://acme.com/global/eu-west-1/".to_owned(),
         "permguard://acme.com/global/eu-west-1/host/".to_owned(),
         "permguard://acme.com/global/eu-west-1/application/tenants/".to_owned(),
-        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/".to_owned(),
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/"
+            .to_owned(),
         format!("permguard://acme.com/{UUID}/eu-west-1/control-plane/"),
     ] {
         assert_eq!(prefix(&text).to_string(), text);

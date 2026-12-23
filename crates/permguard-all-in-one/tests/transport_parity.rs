@@ -19,9 +19,11 @@ mod support;
 use std::io::Read as _;
 use std::process::{Child, Command};
 
+use permguard_client::credentials::CredentialFiles;
 use permguard_client::documents::{self, Interface, Plane};
 use permguard_client::narrate::Silent;
 use permguard_client::tls::TlsOptions;
+use permguard_client::token_source::{AuthorityPlane, Credentials, Renewal, TokenSource};
 use serde_json::Value;
 
 fn binary() -> Command {
@@ -446,42 +448,27 @@ fn with_http_off_every_plane_is_found_and_read_over_grpc() {
         assert!(read.len() >= least(plane), "{}: {read:?}", plane.name());
         endpoints.insert(plane.name(), grpc);
     }
-    // A token issued over gRPC, with the administrator's key and for the Control Plane, admits an
-    // operation over gRPC: the whole chain with HTTP off, from the Authority Plane to a Plane that
-    // verifies its tokens.
-    let text = std::fs::read_to_string(
-        permguard_host::spaces::state_at(
-            &running.dir,
-            permguard_core::identifier::Kind::AuthorityPlane,
+    // A token issued over gRPC, with the development developer's certificate and for the Control
+    // Plane, admits an operation over gRPC: the whole chain with HTTP off, from the Authority
+    // Plane to a Plane that verifies its tokens, the token bound to the developer's key.
+    let tls_dir = running.dir.join("tls");
+    let source = std::sync::Arc::new(
+        TokenSource::new(
+            AuthorityPlane::at(&endpoints["authority-plane"]),
+            Credentials::Certificate(CredentialFiles::new(
+                tls_dir.join("developer.pem"),
+                tls_dir.join("developer.key"),
+            )),
+            None,
+            Renewal::Workload,
+            verified.clone(),
         )
-        .expect("the space registry")
-        .expect("the Authority Plane's space")
-        .join("admin.key"),
-    )
-    .expect("the administrator's key is written");
-    let field = |name: &str| {
-        text.lines()
-            .find_map(|line| line.strip_prefix(name).map(str::trim).map(str::to_owned))
-            .unwrap_or_else(|| panic!("no {name} in the key file"))
-    };
-    let authority = permguard_client::authority::client(
-        &endpoints["authority-plane"],
-        &verified,
-        Box::new(Silent),
-    )
-    .expect("the Authority Plane's client");
-    let token = authority
-        .issue_token(&permguard_client::authority::TokenAsk {
-            client_id: field("access_key:"),
-            secret_key: zeroize::Zeroizing::new(field("secret_key:")),
-            // The token is asked for the Plane it is sent to.
-            resource: Some("permguard://localhost/global/local/control-plane/local".to_owned()),
-            ..permguard_client::authority::TokenAsk::default()
-        })
-        .unwrap_or_else(|failure| panic!("a token over gRPC: {}", failure.detail))
-        .access_token;
+        .expect("the developer's token source"),
+    );
     let tls = TlsOptions {
-        token: Some(permguard_client::tls::Credential::new(token.into_bytes())),
+        authorizer: Some(source.toward(Some(
+            "permguard://localhost/global/local/control-plane/local",
+        ))),
         ..verified.clone()
     };
     let catalog = permguard_client::catalog::client(
@@ -491,22 +478,11 @@ fn with_http_off_every_plane_is_found_and_read_over_grpc() {
         None,
     )
     .expect("the catalog's client");
-    // The built-in `admin` entry gives `platform-admin`, `zone-manager`'s operations among them:
-    // it creates a zone, `zones.write` on the Control Plane, and reads it back.
-    let zone = catalog
-        .create_zone("billing")
-        .unwrap_or_else(|failure| panic!("a zone over gRPC: {}", failure.detail));
+    // The developer holds `ledger-reader` on its tenant's zones: it reads them, none made yet.
     let zones = catalog
         .list_zones(None, None)
         .unwrap_or_else(|failure| panic!("the zones over gRPC: {}", failure.detail));
-    assert_eq!(
-        zones
-            .zones
-            .iter()
-            .map(|found| &found.id)
-            .collect::<Vec<_>>(),
-        vec![&zone.id]
-    );
+    assert!(zones.zones.is_empty(), "{:?}", zones.zones);
 }
 
 #[test]

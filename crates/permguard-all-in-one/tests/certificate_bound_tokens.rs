@@ -257,23 +257,6 @@ fn seed_rights(dir: &Path) {
     );
 }
 
-/// The administrator's key the Authority Plane wrote on its first start.
-fn admin_key(dir: &Path) -> (String, String) {
-    let text = std::fs::read_to_string(
-        permguard_host::spaces::state_at(dir, permguard_core::identifier::Kind::AuthorityPlane)
-            .expect("the space registry")
-            .expect("the Authority Plane's space")
-            .join("admin.key"),
-    )
-    .expect("the administrator's key is written");
-    let field = |name: &str| {
-        text.lines()
-            .find_map(|line| line.strip_prefix(name).map(str::trim).map(str::to_owned))
-            .unwrap_or_else(|| panic!("no {name} in the key file"))
-    };
-    (field("access_key:"), field("secret_key:"))
-}
-
 fn tls(pki: &Pki, client: Option<&(PathBuf, PathBuf, Vec<u8>)>) -> TlsOptions {
     TlsOptions {
         ca_file: Some(pki.ca.clone()),
@@ -283,14 +266,12 @@ fn tls(pki: &Pki, client: Option<&(PathBuf, PathBuf, Vec<u8>)>) -> TlsOptions {
     }
 }
 
-/// A token for the Control Plane: with the access key `key`, or, without one, with the
-/// certificate `tls` presents attesting `client_id`.
-fn token(endpoint: &str, tls: &TlsOptions, client_id: &str, secret: Option<&str>) -> String {
+/// A token for the Control Plane, with the certificate `tls` presents attesting `client_id`.
+fn token(endpoint: &str, tls: &TlsOptions, client_id: &str) -> String {
     permguard_client::authority::client(endpoint, tls, Box::new(Silent))
         .expect("the Authority Plane's client")
         .issue_token(&permguard_client::authority::TokenAsk {
             client_id: client_id.to_owned(),
-            secret_key: zeroize::Zeroizing::new(secret.unwrap_or_default().to_owned()),
             resource: Some(CONTROL_PLANE.to_owned()),
             ..permguard_client::authority::TokenAsk::default()
         })
@@ -325,7 +306,7 @@ fn a_token_bound_to_a_certificate_is_refused_with_another_or_none() {
     let scratch = Scratch(dir);
     let pki = pki(&scratch.0);
     let ports = configure(&scratch.0);
-    let key = admin_key_after_first_start(&scratch.0, &pki, ports);
+    first_start(&scratch.0, &pki, ports);
     seed_rights(&scratch.0);
     let _running = start(&scratch.0);
     for (scheme, secure) in [("https", "REST"), ("grpcs", "gRPC")] {
@@ -335,7 +316,7 @@ fn a_token_bound_to_a_certificate_is_refused_with_another_or_none() {
         let other = tls(&pki, Some(&pki.other));
         let none = tls(&pki, None);
 
-        let bound = token(&authority, &one, &format!("{ATTESTED}client-one"), None);
+        let bound = token(&authority, &one, &format!("{ATTESTED}client-one"));
         let claims =
             permguard_host::authz::access_tokens::claims_of(&bound).expect("the claims read");
         assert_eq!(
@@ -359,43 +340,30 @@ fn a_token_bound_to_a_certificate_is_refused_with_another_or_none() {
             refused.contains("tls_client_certificate_required"),
             "{secure}: {refused}"
         );
-
-        // An access key's token is a bearer, though the connection presented a certificate, and
-        // its holder, with no certificate, never reaches the `credential` listener.
-        let unbound = token(&authority, &one, &key.0, Some(&key.1));
-        let claims =
-            permguard_host::authz::access_tokens::claims_of(&unbound).expect("the claims read");
-        assert!(claims.get("cnf").is_none(), "{secure}: {claims}");
-        let refused = zones(&control, &none, &unbound)
-            .expect_err("an access key reaches no `credential` listener");
-        assert!(
-            refused.contains("tls_client_certificate_required"),
-            "{secure}: {refused}"
-        );
-        // SEC-004: on a connection whose certificate proves a key, a token bound to none is
-        // refused.
-        let refused = zones(&control, &one, &unbound)
-            .expect_err("a bearer where the listener proves keys by certificate");
-        assert!(refused.contains("unauthenticated"), "{secure}: {refused}");
     }
 }
 
 /// Starts the runtime once, trusts the test's authority for the workloads under [`ATTESTED`]
-/// with the administrator's token, and stops it: the administrator's key.
-fn admin_key_after_first_start(dir: &Path, pki: &Pki, ports: Ports) -> (String, String) {
+/// with the development administrator's token, asked with its certificate, and stops it.
+fn first_start(dir: &Path, pki: &Pki, ports: Ports) {
     let running = start(dir);
-    let key = admin_key(dir);
     let endpoint = format!("https://localhost:{}", ports.authority);
     let none = tls(pki, None);
+    let administrator = TlsOptions {
+        cert_file: Some(dir.join("tls").join("administrator.pem")),
+        key_file: Some(dir.join("tls").join("administrator.key")),
+        ..none.clone()
+    };
     let admin = permguard_client::authority::client(
         &endpoint,
         &TlsOptions {
             token: Some(Credential::new(
-                permguard_client::authority::client(&endpoint, &none, Box::new(Silent))
+                permguard_client::authority::client(&endpoint, &administrator, Box::new(Silent))
                     .expect("the Authority Plane's client")
                     .issue_token(&permguard_client::authority::TokenAsk {
-                        client_id: key.0.clone(),
-                        secret_key: zeroize::Zeroizing::new(key.1.clone()),
+                        client_id: permguard_host::credential::DEVELOPMENT_PEOPLE[0]
+                            .identifier
+                            .to_owned(),
                         ..permguard_client::authority::TokenAsk::default()
                     })
                     .unwrap_or_else(|failure| {
@@ -430,7 +398,6 @@ fn admin_key_after_first_start(dir: &Path, pki: &Pki, ports: Ports) -> (String, 
         )
         .unwrap_or_else(|failure| panic!("the authority is set: {}", failure.detail));
     drop(running);
-    key
 }
 
 /// Writes, as `authority bootstrap` writes an identity, offline, the runtime stopped, the
@@ -479,7 +446,7 @@ fn seed_identity(
         None => {
             let tenant = identities::owner_of(&key);
             let service_account = matches!(&key, Key::Identifier(exact)
-                if exact.principal() == Some(permguard_core::identifier::Principal::ServiceAccount));
+                if exact.principal() == Some(permguard_core::identifier::Principal::Workload));
             let name = identifier
                 .trim_end_matches('/')
                 .rsplit('/')
@@ -505,7 +472,6 @@ fn seed_identity(
                 identifier: key,
                 state: IdentityState::Active,
                 description: String::new(),
-                credentials: Vec::new(),
                 assignments,
                 created_at: now,
                 updated_at: now,

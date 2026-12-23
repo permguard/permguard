@@ -326,18 +326,31 @@ mod tests {
 
     /// An access token's bearer `sa:<account>`, holding `operation` on `selector`.
     fn token(account: &str, operation: &str, selector: &str) -> Actor {
+        token_of(
+            &format!(
+                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/{account}"
+            ),
+            None,
+            operation,
+            selector,
+        )
+    }
+
+    /// A token of `subject`, its `permguard_tenant` `tenant`, giving `operation` on `selector`.
+    fn token_of(
+        subject: &str,
+        tenant: Option<permguard_core::authz::TenantClaim>,
+        operation: &str,
+        selector: &str,
+    ) -> Actor {
         Actor::Authenticated(ActorContext::of_token(
-            Principal::of_subject(
-                "https://authority.test",
-                &format!("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{account}"),
-            )
-            .expect("a principal"),
+            Principal::of_subject("https://authority.test", subject).expect("a principal"),
             TokenGrant {
-                tenant: None,
+                tenant,
                 expires_at: u64::MAX,
                 degraded: false,
                 audience: "permguard".to_owned(),
-                confirmation: permguard_core::authz::Confirmation::Bearer,
+                confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                 details: vec![AuthorizationDetail {
                     actions: std::iter::once(operation.to_owned()).collect(),
                     selector: Selector::parse(selector).expect("a selector"),
@@ -829,8 +842,9 @@ mod tests {
         );
     }
 
-    /// SEC-038: a Data Plane serves a tenant's zones only as the fence it holds of their
-    /// coordinator serves the call, whatever the token's selector covers; back from an absence,
+    /// SEC-038, SEC-066: a Data Plane serves a tenant's zones only as the fence it holds of their
+    /// coordinator serves the call, whatever the token's selector covers and whoever holds it, the
+    /// tenant's own workload included; back from an absence,
     /// with no fence confirmed by a round of this boot, it serves none of them.
     #[test]
     fn sec_038_a_data_plane_serves_a_fenced_tenant_only_as_its_fence_serves() {
@@ -849,6 +863,22 @@ mod tests {
             }],
         );
         let refused = ask().expect_err("suspended");
+        assert_eq!(
+            (refused.code(), refused.http_status()),
+            (permguard_core::codes::iam::TENANT_FENCED, 403)
+        );
+        // SEC-066: the tenant's own workload is stopped as everyone else is.
+        let workload = token_of(
+            "permguard://localhost/global/local/authority-plane/tenants/application/workload/billing",
+            Some(permguard_core::authz::TenantClaim {
+                id: Tenant::Application,
+                r#type: permguard_core::identifier::TenantType::Application,
+            }),
+            operations::DECISION_EVALUATE,
+            "plane/data/tenant/application/*",
+        );
+        let refused = evaluation_at(&closed, &workload, &root, Some("acme"), Some("main"))
+            .expect_err("its tenant suspended");
         assert_eq!(
             (refused.code(), refused.http_status()),
             (permguard_core::codes::iam::TENANT_FENCED, 403)
@@ -1111,7 +1141,7 @@ mod tests {
         .expect("admitted");
         assert_eq!(
             source,
-            "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/sensor",
+            "permguard://localhost/global/local/authority-plane/tenants/administration/workload/sensor",
             "the principal, never the caller's word"
         );
         assert!(

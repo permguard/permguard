@@ -9,9 +9,9 @@
 //!
 //! | Kind        | Settings                                                                    |
 //! | ----------- | --------------------------------------------------------------------------- |
-//! | `permguard` | none: Permguard's own credentials, access keys                              |
 //! | `x509`      | `anchor`, the CA certificates; `crl`, one CRL a CA; `map`, its rules        |
 //! | `spiffe`    | `trust_domain`; `bundle`, its endpoint, or `anchor`, a fixed root; `map`    |
+//! | `oidc`      | `issuer`; `audience`; `jwks`; `algorithms`; `claim`; `max_lifetime`; `map`  |
 //!
 //! Each schema is a file of the kinds' (`crate::identity_sources::kinds`), embedded when the crate
 //! is built; the settings a source states are checked by the Plane when it is written, the schema
@@ -87,7 +87,7 @@ mod tests {
     use permguard_authority_contract::discovery::{JSON_SCHEMA_DIALECT, MANAGEMENT, RUNTIME};
 
     use super::*;
-    use crate::identity_sources::{PERMGUARD, SPIFFE, X509};
+    use crate::identity_sources::{OIDC, SPIFFE, X509};
 
     const ISSUER: &str = "https://ap.acme.com:8443";
 
@@ -123,15 +123,15 @@ mod tests {
         }
     }
 
-    /// Community's three kinds, in their order, each with an object schema of the dialect the
-    /// contract names, closed to a member it does not name.
+    /// Community's kinds, in their order, each with an object schema of the dialect the contract
+    /// names, closed to a member it does not name.
     #[test]
-    fn the_three_kinds_are_served_each_with_an_object_schema_of_2020_12() {
+    fn community_s_kinds_are_served_each_with_an_object_schema_of_2020_12() {
         let kinds: Vec<&str> = identity_source_kinds()
             .iter()
             .map(|kind| kind.kind.as_str())
             .collect();
-        assert_eq!(kinds, ["permguard", "x509", "spiffe"]);
+        assert_eq!(kinds, ["x509", "spiffe", "oidc"]);
         for kind in identity_source_kinds() {
             assert_eq!(kind.settings_schema["$schema"], JSON_SCHEMA_DIALECT);
             assert_eq!(kind.settings_schema["type"], "object");
@@ -161,7 +161,6 @@ mod tests {
             members.sort();
             members
         };
-        assert!(members(PERMGUARD).is_empty());
         assert_eq!(members(X509), ["anchor", "crl", "map"]);
         assert_eq!(schema(X509)["properties"]["crl"]["type"], "array");
         assert_eq!(
@@ -185,6 +184,36 @@ mod tests {
         assert_eq!(
             schema(SPIFFE)["properties"]["bundle"]["properties"]["max_age"]["minimum"],
             1
+        );
+        // Register an `oidc` issuer as an Identity Source: the settings the specification lists.
+        assert_eq!(
+            members(OIDC),
+            [
+                "algorithms",
+                "audience",
+                "claim",
+                "issuer",
+                "jwks",
+                "map",
+                "max_lifetime"
+            ]
+        );
+        assert_eq!(
+            schema(OIDC)["required"],
+            serde_json::json!(["issuer", "audience", "algorithms", "map"])
+        );
+        assert_eq!(
+            schema(OIDC)["properties"]["algorithms"]["items"]["enum"],
+            serde_json::json!(crate::identity_sources::oidc::ALGORITHMS)
+        );
+        assert_eq!(schema(OIDC)["properties"]["algorithms"]["maxItems"], 9);
+        assert_eq!(
+            schema(OIDC)["properties"]["map"]["items"]["required"],
+            serde_json::json!(["subject", "permguard"])
+        );
+        assert_eq!(
+            schema(OIDC)["properties"]["map"]["maxItems"],
+            u64::try_from(permguard_host::rules::MAX_RULES).expect("a count")
         );
     }
 

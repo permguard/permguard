@@ -168,9 +168,9 @@ pub trait PlaneModule: Send + Sync + 'static {
         Vec::new()
     }
 
-    /// The paths where `Authorization` is the client's own credential, not a bearer token: a
-    /// token endpoint's `client_secret_basic`, which the boundary hands to the route unread. The
-    /// default names none.
+    /// The paths where `Authorization` is answered by the route, not read as a bearer token: a
+    /// token endpoint, which the boundary hands it to unread and which refuses a client secret
+    /// itself, `invalid_client`. The default names none.
     fn client_authentication_paths(&self) -> Vec<String> {
         Vec::new()
     }

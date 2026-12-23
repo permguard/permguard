@@ -694,7 +694,7 @@ mod mutating {
             operation: "notes.write",
             // A registered security action: the engine records every phase under it.
             action: permguard_host::operations::grants::AUDIT_COMMITTED,
-            initiator: Initiator::named("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/admin".to_owned()),
+            initiator: Initiator::named("permguard://localhost/global/local/authority-plane/tenants/administration/workload/admin".to_owned()),
             request: Some(RequestKey {
                 request_id: "r-1".to_owned(),
                 digest: "d".to_owned(),
@@ -1225,7 +1225,7 @@ mod stores {
             revision: 7,
             digest: "sha256:00".to_owned(),
             expires: now() + 600,
-            principal: "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/alice".to_owned(),
+            principal: "permguard://localhost/global/local/authority-plane/tenants/administration/workload/alice".to_owned(),
             kind: "keys.revoke".to_owned(),
             receipt: "cmVjZWlwdA".to_owned(),
             approvals_required: 1,
@@ -1272,7 +1272,7 @@ mod stores {
                 replay
                     .approve(applying, PLAN, &|_, _| {
                         Ok(PlanApproval {
-                            principal: "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/bob".to_owned(),
+                            principal: "permguard://localhost/global/local/authority-plane/tenants/administration/workload/bob".to_owned(),
                             approved_at: now(),
                             envelope: "ZW52ZWxvcGU".to_owned(),
                             operation_id: applying.operation_id().to_string(),
@@ -1297,7 +1297,7 @@ mod stores {
         let planner =
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/alice",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/alice",
             )
             .expect("a principal");
         consume_plan(&mutations, &replay, &planner, &plan()).expect("consumed");
@@ -1341,7 +1341,7 @@ mod stores {
         let planner =
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/alice",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/alice",
             )
             .expect("a principal");
         for point in POINTS_OF_A_WRITE {

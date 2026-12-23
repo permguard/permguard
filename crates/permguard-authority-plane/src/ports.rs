@@ -7,7 +7,7 @@
 //!
 //! | Port                       | What its backend holds                                             |
 //! | -------------------------- | ------------------------------------------------------------------ |
-//! | [`IdentityDirectory`]      | the identities, each with its credentials and its assignments      |
+//! | [`IdentityDirectory`]      | the identities, each with its assignments                          |
 //! | [`IdentitySourceRegistry`] | the Identity Sources, each with its settings, its rules among them |
 //! | [`PermissionCatalog`]      | the permission catalogue, read-only                                |
 //! | [`Backends`]               | one backend of each port, and the source kinds a composition adds  |
@@ -62,8 +62,7 @@ impl std::fmt::Display for BackendError {
 impl std::error::Error for BackendError {}
 
 /// One change of the identities: each identity of `written` replaces the one of its tenant and
-/// name whole, its credentials and its assignments with it; each of `removed` goes, with its
-/// credentials and its assignments.
+/// name whole, its assignments with it; each of `removed` goes, with its assignments.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IdentitiesChange {
     pub written: Vec<Identity>,
@@ -78,7 +77,7 @@ pub struct SourcesChange {
     pub removed: Vec<SourceRef>,
 }
 
-/// The identities of every tenant, each with its credentials and its assignments
+/// The identities of every tenant, each with its assignments
 /// (`req1-iam-community.md` Identities and permissions).
 pub trait IdentityDirectory: Send + Sync {
     /// The identities' revision: zero before their first change.
@@ -99,9 +98,6 @@ pub trait IdentityDirectory: Send + Sync {
     /// Every identity, of any tenant, whose identifier is `identifier` or whose prefix covers it:
     /// the longest match is the longest of them.
     fn covering(&self, identifier: &Identifier) -> Result<Vec<Identity>, BackendError>;
-
-    /// The identity one of whose credentials is `access_key`.
-    fn holding(&self, access_key: &str) -> Result<Option<Identity>, BackendError>;
 
     /// Writes `change` in one change, inside the operation `applying` names when one does: the
     /// identities' revision rises by one, and the revision of each tenant it touches by one.
@@ -125,7 +121,7 @@ pub trait IdentityDirectory: Send + Sync {
 }
 
 /// The Identity Sources of every tenant (`req1-iam-community.md` Register the CA as an Identity
-/// Source), the built-in `permguard` source of each tenant among them.
+/// Source).
 pub trait IdentitySourceRegistry: Send + Sync {
     /// The Identity Sources' revision: zero before their first change.
     fn revision(&self) -> Result<u64, BackendError>;

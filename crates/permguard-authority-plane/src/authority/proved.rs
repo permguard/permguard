@@ -21,9 +21,7 @@ use permguard_core::identifier::Tenant;
 
 use super::Authority;
 use crate::identity_sources::kinds::refused;
-use crate::identity_sources::{
-    BUILT_IN, IdentitySource, PERMGUARD, Proved, SourceRef, SourceState, X509, built_in, check,
-};
+use crate::identity_sources::{IdentitySource, Proved, SourceState, X509, check};
 use crate::key::Key;
 
 fn unavailable(error: impl std::fmt::Display) -> Unproved {
@@ -44,33 +42,13 @@ impl Authority {
     }
 
     /// What can be checked of `credential` before the token's transaction, once a request: the
-    /// slow part, a secret's hash.
+    /// slow part.
     pub(super) fn precheck(&self, credential: &Presented<'_>, now: u64) -> Result<(), Unproved> {
         self.kind_reading(credential)?.precheck(credential, now)
     }
 
-    /// The sources a credential of `kind` may be proved by: each of that kind held; for an access
-    /// key, only the `permguard` source of its service account's tenant, built in.
-    fn sources_for(
-        &self,
-        kind: &str,
-        credential: &Presented<'_>,
-    ) -> Result<Vec<IdentitySource>, Unproved> {
-        if kind == PERMGUARD {
-            let Some(identity) = self
-                .identities
-                .holding(credential.client_id)
-                .map_err(unavailable)?
-            else {
-                return Ok(Vec::new());
-            };
-            let reference = SourceRef {
-                tenant: identity.tenant,
-                name: BUILT_IN.to_owned(),
-            };
-            let held = self.identity_sources.get(&reference).map_err(unavailable)?;
-            return Ok(vec![held.unwrap_or_else(|| built_in(identity.tenant))]);
-        }
+    /// The sources a credential of `kind` may be proved by: each `active` one of that kind held.
+    fn sources_for(&self, kind: &str) -> Result<Vec<IdentitySource>, Unproved> {
         Ok(self
             .identity_sources
             .all()
@@ -91,31 +69,17 @@ impl Authority {
         let kind = self.kind_reading(credential)?;
         let mut proved = Vec::new();
         let mut last = "no source of its kind proves it";
-        for source in self.sources_for(kind.kind(), credential)? {
+        for source in self.sources_for(kind.kind())? {
             let verified = match kind.verify(&source, credential, now) {
                 Ok(verified) => verified,
                 Err(Unproved::InvalidClient) => continue,
                 Err(other) => return Err(other),
             };
-            let (subject, identifier) = if kind.kind() == PERMGUARD {
-                let Some(identity) = self
-                    .identities
-                    .holding(credential.client_id)
-                    .map_err(unavailable)?
-                else {
+            let (subject, identifier) = match check::mapped(&source, &verified) {
+                Ok(mapped) => mapped,
+                Err(_) => {
+                    last = "no rule, or two, map its subject";
                     continue;
-                };
-                let Key::Identifier(identifier) = identity.identifier else {
-                    continue;
-                };
-                (credential.client_id.to_owned(), identifier)
-            } else {
-                match check::mapped(&source, &verified) {
-                    Ok(mapped) => mapped,
-                    Err(_) => {
-                        last = "no rule, or two, map its subject";
-                        continue;
-                    }
                 }
             };
             if identifier.org() != self.own.org() || identifier.partition() != self.own.partition()
@@ -133,15 +97,14 @@ impl Authority {
                 last = "the Permguard ID its certificate maps to is not client_id";
                 continue;
             }
-            let access_key = (kind.kind() == PERMGUARD).then(|| subject.clone());
             proved.push(Proved {
                 source: source.reference(),
                 method: verified.method,
-                subject: (kind.kind() != PERMGUARD).then_some(subject),
+                subject: Some(subject),
                 identifier,
-                access_key,
                 certificate: verified.certificate,
                 not_after: verified.not_after,
+                asserted: None,
             });
         }
         if proved.is_empty() {

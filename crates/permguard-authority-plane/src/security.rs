@@ -46,8 +46,7 @@ pub const SUCCESSIONS: &str = crate::authority::actions::SUCCESSION_RECORDED;
 /// A security mutation of the Authority Plane, as its record replays it whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mutation {
-    /// An identity as the change left it, its credentials by access key and hash and its
-    /// assignments, `None` when it removed it; the move of its Data Plane the change recorded,
+    /// An identity as the change left it, its assignments with it, `None` when it removed it; the move of its Data Plane the change recorded,
     /// with its old Control Plane and T, and whether the change ended the move it held (Moving a
     /// Data Plane to another cluster, steps 2 and 4).
     Identity {

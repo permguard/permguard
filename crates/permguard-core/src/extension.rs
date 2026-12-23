@@ -159,28 +159,27 @@ impl Admission for AdmitAll {
     }
 }
 
-/// A credential as the token endpoint received it, what each kind of source reads: the client the request
-/// names, the secret it sent, and the certificate chain its TLS handshake proved.
+/// A credential as the token endpoint received it, what each kind of source reads: the client the
+/// request names, the certificate chain its TLS handshake proved, and the client assertion it
+/// sent. Permguard keeps no secret of any identity, so no credential is a secret (SEC-059).
 #[derive(Clone, Copy)]
 pub struct Presented<'a> {
-    /// `client_id`: an access key, the identifier a certificate attests, or an SVID's SPIFFE ID.
+    /// `client_id`: the identifier a certificate attests, or an SVID's SPIFFE ID.
     pub client_id: &'a str,
-    /// The client's secret; empty when none came.
-    pub secret: &'a str,
-    /// Whether the secret came in `Authorization: Basic` (`client_secret_basic`).
-    pub basic: bool,
     /// The certificate chain the handshake proved the key of, end entity first, DER; empty when
     /// none came. Never one a proxy asserted.
     pub chain: &'a [Vec<u8>],
+    /// The client assertion, a JWT its issuer signed (RFC 7523, section 2.2); empty when none
+    /// came.
+    pub assertion: &'a str,
 }
 
 impl std::fmt::Debug for Presented<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Presented")
             .field("client_id", &self.client_id)
-            .field("secret", &!self.secret.is_empty())
-            .field("basic", &self.basic)
             .field("certificates", &self.chain.len())
+            .field("assertion", &!self.assertion.is_empty())
             .finish()
     }
 }
@@ -203,7 +202,7 @@ pub struct CertificateProof {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unproved {
     /// No kind of source reads it, or none that reads it proves it: `invalid_client`, which names
-    /// no source, account or key.
+    /// no source or key.
     InvalidClient,
     /// The request does not carry what the credential needs: `invalid_request`.
     InvalidRequest(String),

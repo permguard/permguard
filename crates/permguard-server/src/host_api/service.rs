@@ -96,8 +96,8 @@ impl Service for HostApiService {
                 .tls(Some(&tls))
                 // On plain TLS a client certificate is asked without being required, as the Authority
                 // Plane's own listener asks it: the recovery principal `host grants bootstrap`
-                // commits proves its certificate's key, a credential binds its token by
-                // `cnf.x5t#S256`, and an access key shows none (`req1-iam-community.md` Who can use
+                // commits proves its certificate's key, and a credential binds its token by
+                // `cnf.x5t#S256` (`req1-iam-community.md` Who can use
                 // mTLS; Configuration and runtime state, Bootstrap and recovery).
                 .client_trust((!tls.is_mutual()).then(|| {
                     std::sync::Arc::new(ShownCertificate) as std::sync::Arc<dyn ClientTrust>

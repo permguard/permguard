@@ -98,7 +98,6 @@ fn token_out(token: TokenView) -> v1::TokenSummary {
         jti: token.jti,
         subject: token.subject,
         tenant: token.tenant.unwrap_or_default(),
-        access_key: token.access_key,
         audience: token.audience,
         authorization_details: token
             .authorization_details
@@ -310,11 +309,15 @@ fn plan_out(plan: PlanView) -> v1::Plan {
 fn token_status(refusal: &TokenRefusal) -> Status {
     let message = format!("{}: {}", refusal.error(), refusal.description());
     let mut status = match refusal {
-        TokenRefusal::InvalidClient => Status::unauthenticated(message),
+        TokenRefusal::InvalidClient | TokenRefusal::Assertion(_) => {
+            Status::unauthenticated(message)
+        }
         TokenRefusal::TenantForbidden(_)
         | TokenRefusal::TenantFenced
         | TokenRefusal::Admission(_) => Status::permission_denied(message),
-        TokenRefusal::SlowDown(_) => Status::resource_exhausted(message),
+        TokenRefusal::SlowDown(_) | TokenRefusal::RateLimited => {
+            Status::resource_exhausted(message)
+        }
         TokenRefusal::Unavailable(_) => Status::unavailable(message),
         _ => Status::invalid_argument(message),
     };
@@ -438,13 +441,13 @@ impl v1::token_service_server::TokenService for Served {
         let parsed = crate::authority::TokenRequest {
             grant_type: asked.grant_type,
             client_id: asked.client_id,
-            client_secret: zeroize::Zeroizing::new(asked.client_secret),
-            basic: false,
             scope: given(asked.scope),
             authorization_details: given(asked.authorization_details),
             resource: given(asked.resource),
             requested_lifetime: asked.requested_lifetime,
             chain,
+            client_assertion_type: given(asked.client_assertion_type),
+            client_assertion: zeroize::Zeroizing::new(asked.client_assertion),
             dpop,
         };
         let answered = crate::http::issue(&self.authority, parsed, source).await;

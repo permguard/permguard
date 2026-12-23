@@ -213,7 +213,7 @@ impl Report for RestoreReport {
             writeln!(
                 out,
                 "Every access token issued before the restore is refused: clients obtain new ones \
-                 with their access keys, as the snapshot holds them."
+                 with their credentials."
             )?;
             writeln!(out)?;
         }

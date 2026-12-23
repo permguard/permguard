@@ -37,7 +37,7 @@ PLATFORM="${PARTITION}/platform-plane"
 CONTROL_PLANE="${PARTITION}/control-plane/local"
 DATA_PLANE="${PARTITION}/data-plane/local"
 ADMINISTRATOR="${PARTITION}/authority-plane/tenants/administration/identity/administrator"
-BILLING="${PARTITION}/authority-plane/tenants/application/service-account/billing"
+BILLING="${PARTITION}/authority-plane/tenants/application/workload/billing"
 
 step() { printf '\n== %s\n' "$*"; }
 cleanup() {

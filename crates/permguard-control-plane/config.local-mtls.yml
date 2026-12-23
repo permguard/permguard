@@ -52,7 +52,7 @@ host:
 
 # The Authority Plane beside the control plane (`2-security/8`): the cluster's service accounts and
 # the token endpoint, uncommented to issue the tokens every Plane verifies. Its first start makes
-# `admin`, its access key and secret key in spaces/<plane_id>/data/admin.key on the volume.
+# no identity: the offline `bootstrap` gives the first administrator.
 # runtime:
 #   planes: [authority, control]
 # authorityPlane:

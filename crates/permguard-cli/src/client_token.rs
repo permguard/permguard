@@ -6,30 +6,33 @@
 //!
 //! | Credential   | Configured by                                                         | Toward             |
 //! | ------------ | --------------------------------------------------------------------- | ------------------ |
-//! | access key   | `--access-key`, `--secret-key-file`, `auth.client.access_key`, `auth.client.secret_file` | TLS listeners only, a bearer |
 //! | certificate  | `--credential-cert`, `--credential-key`, `credential.cert`, `credential.key`, `credential.key_ref` | the token endpoint, and the certificate on mTLS listeners |
 //! | SVID         | `--credential-spiffe-socket`, `--credential-spiffe-id`, `credential.spiffe.socket`, `credential.spiffe.id`, never `SPIFFE_ENDPOINT_SOCKET` alone | as a certificate |
-//! | token file   | `--token-file`, `auth.token_file`                                     | TLS listeners only, as given |
+//! | JWT          | `--credential-jwt-file`, `credential.jwt.file`, `PERMGUARD_CREDENTIAL_JWT_FILE`: one JWT of an `oidc` source, read again for every token | TLS listeners only, bound by DPoP to [`JWT_KEY`] |
+//! | token given  | `--token-file`, `auth.token_file`, never renewed, with the key it is bound to: `--token-key-file`, `auth.token_key_file`, the private key of its `cnf.jkt`; or the certificate of its `cnf.x5t#S256`, `credential.cert` and `credential.key`, counted as the same credential | a `cnf.jkt` token with its key's proofs on TLS listeners; a `cnf.x5t#S256` one beside its certificate on mTLS |
 //!
 //! One credential per configuration: two configured together are refused. Every token is asked
 //! for the identifier of the Plane or Host a command talks to, the Authority Plane when it names
 //! none, of the listener's profile, which the handshake tells: a certificate's or an SVID's
-//! `x5t#S256` on mTLS, its `jkt` with a DPoP proof on TLS, an access key's a bearer. A token is
+//! `x5t#S256` on mTLS, its `jkt` with a DPoP proof on TLS; none without `cnf`. A token is
 //! kept in `tokens/` beside the configuration file the command reads, `~/.permguard/cli/tokens/`
 //! by default, in a file only its owner reads, keyed as the token source keys it: the Authority
 //! Plane, the credential, the destination, the scope, the profile and the confirmation; and
-//! reused until a minute before it expires (`Renewal::Cli`). An access key's token bound to a key
-//! the source generated, as the Authority Plane requires under `regulated`, lives in the process
-//! alone, with its key. Nothing here traces a secret or a token.
+//! reused until a minute before it expires (`Renewal::Cli`). A JWT's tokens are bound to an EC
+//! P-256 key the command line makes when it first asks one, kept owner-only beside them,
+//! [`JWT_KEY`]; a JWT is spent at `/token`, so the file is read again for each token. Permguard
+//! keeps no secret of any identity, so no credential here is one. Nothing here traces a JWT or a
+//! token.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use permguard_client::credentials::{Attested, Authorizer, CredentialFiles, Listener};
+use permguard_client::dpop::ProofKey;
 use permguard_client::failure::Failure as ClientFailure;
 use permguard_client::tls::{Credential, TlsOptions};
 use permguard_client::token_source::{
-    AuthorityPlane, Credentials, Issued, Profile, REFRESH_AHEAD, Renewal, TokenSource,
+    AuthorityPlane, Credentials, Issued, Jwt, Profile, REFRESH_AHEAD, Renewal, TokenSource,
 };
 use zeroize::Zeroizing;
 
@@ -38,22 +41,72 @@ use crate::failure::Failure;
 use crate::settings::Store;
 use crate::trace::Trace;
 
-/// The most a secret or cache file may hold.
+/// The most a credential or cache file may hold.
 const FILE_MAX: u64 = 64 * 1024;
+/// The key a JWT's tokens are bound to, in `tokens/` beside them: PKCS#8, owner-only.
+pub const JWT_KEY: &str = "jwt-key.pem";
 
 /// The one credential a run is configured with.
 pub enum Configured {
-    /// A service account's access key and its secret key.
-    AccessKey {
-        access_key: String,
-        secret: Zeroizing<String>,
-    },
     /// A credential: a certificate, its intermediates and its key.
     Certificate(CertificateFiles),
     /// The X.509-SVID of a Workload API.
     Svid { socket: String, id: Option<String> },
-    /// A token given, sent as it is.
-    TokenFile(PathBuf),
+    /// A file holding one JWT of an `oidc` source, read again for every token.
+    JwtFile(PathBuf),
+    /// A token given, never renewed, with the key it is bound to.
+    TokenFile(GivenToken),
+}
+
+/// A token given in a file, never renewed, and what it is bound to (`req1-iam-community.md` CLI:
+/// `--token-file`): no token is issued without `cnf`, so none is sent without its key.
+pub struct GivenToken {
+    pub token: PathBuf,
+    pub bound: BoundBy,
+}
+
+/// The key a token given is bound to.
+pub enum BoundBy {
+    /// The private key of its `cnf.jkt`, `--token-key-file`: its proofs go with the token toward
+    /// TLS listeners.
+    Key(PathBuf),
+    /// The certificate of its `cnf.x5t#S256`, the one configured: shown on the handshake of an
+    /// mTLS listener, the token beside it.
+    Certificate(CertificateFiles),
+}
+
+impl GivenToken {
+    /// Puts the token on `tls`, bound as it is: with a proof of its key on each request, or beside
+    /// its certificate on the handshake. Answers the token, read once.
+    pub fn sent_on(&self, tls: &mut TlsOptions, trace: &Trace) -> Result<Credential, Failure> {
+        trace.say(format!("a token given: {}", self.token.display()));
+        let token = crate::target::read_token(&self.token)?;
+        match &self.bound {
+            BoundBy::Key(path) => {
+                trace.say(format!("bound to the key in {}", path.display()));
+                let key = private_file(path, "the token's key file")?;
+                let key = ProofKey::of_pem(key.expose()).map_err(|refused| {
+                    Failure::usage(format!(
+                        "{} holds no key a proof is signed with: {refused}",
+                        path.display()
+                    ))
+                })?;
+                tls.authorizer = Some(Arc::new(permguard_client::token_source::Given::new(
+                    token.clone(),
+                    key,
+                )));
+            }
+            BoundBy::Certificate(files) => {
+                trace.say(format!(
+                    "bound to the certificate {}",
+                    files.certificate.display()
+                ));
+                files.shown_on(tls);
+                tls.token = Some(token.clone());
+            }
+        }
+        Ok(token)
+    }
 }
 
 /// A credential kept in files: `credential.cert`, `credential.chain` when the intermediates are
@@ -88,30 +141,20 @@ impl Configured {
     /// The credential as a message names it.
     pub(crate) fn named(&self) -> &'static str {
         match self {
-            Self::AccessKey { .. } => "an access key",
             Self::Certificate { .. } => "a certificate",
             Self::Svid { .. } => "an SVID",
+            Self::JwtFile(_) => "a JWT file",
             Self::TokenFile(_) => "a token file",
         }
     }
 }
 
-/// The access key the flags or the configuration name.
-fn access_key(globals: &Globals, store: &Store) -> Option<String> {
-    globals
-        .access_key
-        .clone()
-        .or_else(|| {
-            crate::target::setting_value("auth.client.access_key", store).map(|(value, _)| value)
-        })
-        .map(|key| key.trim().to_owned())
-        .filter(|key| !key.is_empty())
-}
-
 /// The credential the flags, the environment and the configuration name, when they name one:
-/// refused when they name two, an access key, a certificate, an SVID or a token file, which one
-/// configuration never holds together (`req1-iam-community.md` CLI). The SVID is read only when
-/// its socket is named: `SPIFFE_ENDPOINT_SOCKET` alone never changes the credential.
+/// refused when they name two, a certificate, an SVID, a JWT or a token given, which one
+/// configuration never holds together (`req1-iam-community.md` CLI). A token given is given with
+/// the key it is bound to, `--token-key-file`, or with the certificate configured, which is then
+/// that one credential; without either it is refused. The SVID is read only when its socket is
+/// named: `SPIFFE_ENDPOINT_SOCKET` alone never changes the credential.
 pub fn configured(
     globals: &Globals,
     store: &Store,
@@ -122,14 +165,37 @@ pub fn configured(
         Some(flag) => Some(crate::target::rooted_at(&globals.workdir, flag)),
         None => crate::target::configured("auth.token_file", store, globals),
     };
-    if let Some(path) = token_file {
-        found.push(Configured::TokenFile(path));
-    }
-    if let Some((access_key, secret)) = credentials(globals, store)? {
-        found.push(Configured::AccessKey { access_key, secret });
-    }
-    if let Some(files) = crate::target::credential_files(globals, store, trace)? {
-        found.push(Configured::Certificate(files));
+    let token_key_file = match &globals.token_key_file {
+        Some(flag) => Some(crate::target::rooted_at(&globals.workdir, flag)),
+        None => crate::target::configured("auth.token_key_file", store, globals),
+    };
+    let certificate = crate::target::credential_files(globals, store, trace)?;
+    match (token_file, token_key_file, certificate) {
+        (Some(token), Some(key), certificate) => {
+            found.push(Configured::TokenFile(GivenToken {
+                token,
+                bound: BoundBy::Key(key),
+            }));
+            found.extend(certificate.map(Configured::Certificate));
+        }
+        // A token bound to the certificate configured: one credential, the token beside it.
+        (Some(token), None, Some(files)) => found.push(Configured::TokenFile(GivenToken {
+            token,
+            bound: BoundBy::Certificate(files),
+        })),
+        (Some(_), None, None) => {
+            return Err(Failure::usage(
+                "a token given is sent with the key it is bound to: the private key of its \
+                 cnf.jkt (--token-key-file, auth.token_key_file), or the certificate of its \
+                 cnf.x5t#S256 (--credential-cert, --credential-key)",
+            ));
+        }
+        (None, Some(_), _) => {
+            return Err(Failure::usage(
+                "--token-key-file is the key of a token given: set --token-file too, or drop it",
+            ));
+        }
+        (None, None, certificate) => found.extend(certificate.map(Configured::Certificate)),
     }
     let socket = globals
         .credential_spiffe_socket
@@ -154,6 +220,13 @@ pub fn configured(
             ));
         }
         (None, None) => {}
+    }
+    let jwt_file = match &globals.credential_jwt_file {
+        Some(flag) => Some(crate::target::rooted_at(&globals.workdir, flag)),
+        None => crate::target::configured("credential.jwt.file", store, globals),
+    };
+    if let Some(path) = jwt_file {
+        found.push(Configured::JwtFile(path));
     }
     if found.len() > 1 {
         let named: Vec<&str> = found.iter().map(Configured::named).collect();
@@ -231,74 +304,17 @@ pub fn authority_tls(
     Ok(tls)
 }
 
-/// The secret key a file holds: the `secret_key:` line of a key file the Authority Plane wrote,
-/// or the whole file.
-pub fn secret_of(text: &str) -> Option<Zeroizing<String>> {
-    text.lines()
-        .find_map(|line| line.trim().strip_prefix("secret_key:"))
-        .map(|secret| secret.trim().to_owned())
-        .or_else(|| Some(text.trim().to_owned()))
-        .filter(|secret| secret.starts_with("pgsk_"))
-        .map(Zeroizing::new)
-}
-
-/// The access key a key file names, when it names one.
-pub fn access_key_of(text: &str) -> Option<String> {
-    text.lines()
-        .find_map(|line| line.trim().strip_prefix("access_key:"))
-        .map(|key| key.trim().to_owned())
-        .filter(|key| key.starts_with("pgak_"))
-}
-
-/// The access key the flags or the configuration name, when there is one, and its secret key. A
-/// key file names its access key itself, so `--secret-key-file` alone is enough.
-pub fn credentials(
-    globals: &Globals,
-    store: &Store,
-) -> Result<Option<(String, Zeroizing<String>)>, Failure> {
-    let secret_file = match &globals.secret_key_file {
-        Some(flag) if flag.is_absolute() => Some(flag.clone()),
-        Some(flag) => Some(globals.workdir.join(flag)),
-        None => crate::target::configured("auth.client.secret_file", store, globals),
-    };
-    let named = access_key(globals, store);
-    if named.is_none() && secret_file.is_none() {
-        return Ok(None);
-    }
-    let secret_file = secret_file.ok_or_else(|| {
-        Failure::usage(
-            "the client's secret key is read from a file only its owner reads: \
-             --secret-key-file or auth.client.secret_file",
-        )
-    })?;
-    let held = read_secret_file(&secret_file)?;
-    let text = Zeroizing::new(
-        String::from_utf8(held.expose().to_vec())
-            .map_err(|_| Failure::usage("the secret key file is not text"))?,
-    );
-    let secret = secret_of(&text).ok_or_else(|| {
-        Failure::usage(format!(
-            "{} holds no secret key: a `secret_key: pgsk_…` line, or the key alone",
-            secret_file.display()
-        ))
-    })?;
-    let access_key = named.or_else(|| access_key_of(&text)).ok_or_else(|| {
-        Failure::usage("the client names its access key: --access-key or auth.client.access_key")
-    })?;
-    Ok(Some((access_key, secret)))
-}
-
 /// The configured credential's token source, and what its tokens are kept under; `None` without
 /// a credential that obtains tokens: none, or a token file.
 pub struct Client {
     source: Arc<TokenSource>,
     /// The Authority Plane's address.
     authority: String,
-    /// What a kept token's name is keyed by: an access key's secret, a credential's nothing.
-    secret: Zeroizing<String>,
     scope: Option<String>,
     /// `tokens/` beside the configuration file.
     folder: Option<PathBuf>,
+    /// The JWT file, when a JWT is the credential: what its tokens are kept under.
+    jwt: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Client {
@@ -313,18 +329,8 @@ impl std::fmt::Debug for Client {
 /// The configured client: its credential's token source at the Authority Plane, `None` without a
 /// credential that obtains tokens.
 pub fn client(globals: &Globals, store: &Store, trace: &Trace) -> Result<Option<Client>, Failure> {
-    let (credentials, secret) = match configured(globals, store, trace)? {
+    let credentials = match configured(globals, store, trace)? {
         None | Some(Configured::TokenFile(_)) => return Ok(None),
-        Some(Configured::AccessKey { access_key, secret }) => {
-            trace.say(format!("credential: the access key {access_key}"));
-            (
-                Credentials::AccessKey {
-                    access_key,
-                    secret_key: secret.clone(),
-                },
-                secret,
-            )
-        }
         Some(Configured::Certificate(CertificateFiles {
             certificate,
             chain,
@@ -355,30 +361,114 @@ pub fn client(globals: &Globals, store: &Store, trace: &Trace) -> Result<Option<
                     )
                 )));
             }
-            (
-                Credentials::Certificate(files),
-                Zeroizing::new(String::new()),
-            )
+            Credentials::Certificate(files)
         }
         Some(Configured::Svid { socket, id }) => {
             trace.say(format!(
                 "credential: the SVID of the Workload API at {socket}"
             ));
-            (
-                Credentials::Certificate(
-                    CredentialFiles::svid(&socket, id.as_deref()).map_err(Failure::usage)?,
-                ),
-                Zeroizing::new(String::new()),
+            Credentials::Certificate(
+                CredentialFiles::svid(&socket, id.as_deref()).map_err(Failure::usage)?,
             )
         }
+        Some(Configured::JwtFile(path)) => {
+            trace.say(format!("credential: the JWT in {}", path.display()));
+            // Read once now, so a file that does not read is the operator's to fix before
+            // anything is asked; read again for every token.
+            read_jwt_file(&path)?;
+            let read_from = path.clone();
+            let credentials = Credentials::Jwt(Jwt::provider(move || {
+                read_jwt_file(&read_from).map_err(|failure| failure.message)
+            }));
+            let mut client = build(credentials, globals, store, trace)?;
+            let key = jwt_key(client.folder.as_deref())?;
+            let source = Arc::try_unwrap(client.source)
+                .map_err(|_| Failure::internal("the token source is shared before it is bound"))?;
+            client.source = Arc::new(
+                source
+                    .bound_to(key)
+                    .map_err(|failure| Failure::from_client(&failure))?,
+            );
+            client.jwt = Some(path);
+            return Ok(Some(client));
+        }
     };
-    build(credentials, secret, globals, store, trace).map(Some)
+    build(credentials, globals, store, trace).map(Some)
+}
+
+/// The JWT a `credential.jwt.file` holds, read as a secret key file is (D-334): the reader's own
+/// file, named, which nobody else reads, or root's that its group may only read; what is read must
+/// be a compact JWS, else refused saying why.
+fn read_jwt_file(path: &Path) -> Result<Zeroizing<String>, Failure> {
+    let held = read_checked(path, "the JWT file", secret_file_refusal)?;
+    let text = Zeroizing::new(
+        String::from_utf8(held.expose().to_vec())
+            .map_err(|_| Failure::usage(format!("the JWT file {} is not text", path.display())))?
+            .trim()
+            .to_owned(),
+    );
+    let compact = text.split('.').count() == 3
+        && text.split('.').take(2).all(|part| !part.is_empty())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+    if !compact {
+        return Err(Failure::usage(format!(
+            "the JWT file {} holds no JWT: one compact JWS, header.payload.signature, of              base64url",
+            path.display()
+        )));
+    }
+    Ok(text)
+}
+
+/// The key a JWT's tokens are bound to: [`JWT_KEY`] in `folder`, made when it is first asked and
+/// kept owner-only beside the tokens, so a token kept for the next commands is still proved by
+/// it; in memory, for this run alone, without a folder.
+fn jwt_key(folder: Option<&Path>) -> Result<ProofKey, Failure> {
+    let Some(folder) = folder else {
+        return ProofKey::generate().map_err(Failure::usage);
+    };
+    let path = folder.join(JWT_KEY);
+    if path.exists() {
+        let held = private_file(&path, "the key a JWT's tokens are bound to")?;
+        let der = <rustls::pki_types::PrivatePkcs8KeyDer<'_> as rustls::pki_types::pem::PemObject>::from_pem_slice(held.expose())
+            .map(|key| Zeroizing::new(key.secret_pkcs8_der().to_vec()))
+            .map_err(|_| {
+                Failure::usage(format!(
+                    "{} holds no PKCS#8 key: remove it, and a new one is made",
+                    path.display()
+                ))
+            })?;
+        return ProofKey::p256(&der).map_err(Failure::usage);
+    }
+    let der = ProofKey::new_p256().map_err(Failure::usage)?;
+    let pem = Zeroizing::new(pem_of(&der));
+    if !write_private(&path, pem.as_bytes()) {
+        return Err(Failure::usage(format!(
+            "the key a JWT's tokens are bound to could not be kept in {}, a folder only its \
+             owner reads",
+            folder.display()
+        )));
+    }
+    ProofKey::p256(&der).map_err(Failure::usage)
+}
+
+/// `der` as one PEM block of a PKCS#8 private key.
+fn pem_of(der: &[u8]) -> String {
+    use base64::Engine as _;
+    let text = base64::engine::general_purpose::STANDARD.encode(der);
+    let mut pem = "-----BEGIN PRIVATE KEY-----\n".to_owned();
+    for line in text.as_bytes().chunks(64) {
+        pem.push_str(&String::from_utf8_lossy(line));
+        pem.push('\n');
+    }
+    pem.push_str("-----END PRIVATE KEY-----\n");
+    pem
 }
 
 /// The client of `credentials` at the configured Authority Plane.
 fn build(
     credentials: Credentials,
-    secret: Zeroizing<String>,
     globals: &Globals,
     store: &Store,
     trace: &Trace,
@@ -397,9 +487,9 @@ fn build(
     Ok(Client {
         source: Arc::new(source),
         authority,
-        secret,
         scope,
         folder: store.path().parent().map(|folder| folder.join("tokens")),
+        jwt: None,
     })
 }
 
@@ -408,8 +498,8 @@ static SENT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 impl Client {
     /// What a connection toward `resource`, the Authority Plane when `None`, shows and sends:
-    /// the credential's certificate, or none for an access key, and a token of the listener's
-    /// profile, kept for the next commands.
+    /// the credential's certificate and a token of the listener's profile, kept for the next
+    /// commands.
     pub fn toward(self: &Arc<Self>, resource: Option<&str>) -> Arc<dyn Authorizer> {
         Arc::new(Kept {
             client: Arc::clone(self),
@@ -435,17 +525,17 @@ impl Client {
 
     /// A new token toward `resource`, valid at most `lifetime` seconds, kept nowhere: what
     /// `authority token` writes out. A certificate's or an SVID's is bound to it, for mTLS
-    /// listeners; an access key's is a bearer.
+    /// listeners.
     pub fn issue(&self, resource: Option<&str>, lifetime: Option<u64>) -> Result<Issued, Failure> {
         self.source
             .issue(resource, self.listener(), lifetime)
             .map_err(|failure| Failure::from_client(&failure))
     }
 
-    /// The listener a token is shown for when no connection tells: an access key's TLS, a
-    /// credential's mTLS, where its certificate travels beside it.
+    /// The listener a token is shown for when no connection tells: mTLS, where the credential's
+    /// certificate travels beside it.
     pub fn listener(&self) -> Listener {
-        if self.source.access_key().is_some() {
+        if self.jwt.is_some() {
             Listener::Tls
         } else {
             Listener::Mtls
@@ -495,20 +585,13 @@ impl Client {
             self.source.hold(resource, held)?;
         }
         let issued = self.source.token(resource, listener, attested)?;
-        // An access key's token bound to the key the source generated lives with that key, in
-        // this process alone.
-        let kept = if issued.profile == profile {
-            path
-        } else {
-            None
-        };
-        if let Some(path) = &kept {
+        if let Some(path) = &path {
             write_cached(path, &issued);
             SENT.lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(path.clone());
         }
-        Ok((issued, kept))
+        Ok((issued, path))
     }
 
     /// The file the token toward `resource` of `profile`, bound to `attested`, is kept in.
@@ -519,26 +602,29 @@ impl Client {
         attested: Option<&Arc<Attested>>,
     ) -> Option<PathBuf> {
         let folder = self.folder.as_ref()?;
-        let (subject, confirmation) = match (self.source.access_key(), attested, profile) {
-            (Some(access_key), ..) => (access_key.to_owned(), String::new()),
-            (None, Some(attested), Profile::Dpop) => (
+        let (subject, confirmation) = match (attested, profile) {
+            (None, Profile::Dpop) if self.jwt.is_some() => (
+                self.jwt
+                    .as_deref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_default(),
+                self.source.bound_jkt().unwrap_or_default().to_owned(),
+            ),
+            (Some(attested), Profile::Dpop) => (
                 attested.identifier.clone(),
                 attested.proof_key.jkt().to_owned(),
             ),
-            (None, Some(attested), _) => (attested.identifier.clone(), attested.x5t.clone()),
-            (None, None, _) => return None,
+            (Some(attested), _) => (attested.identifier.clone(), attested.x5t.clone()),
+            (None, _) => return None,
         };
         Some(folder.join(format!(
             "{}.json",
-            cache_name(
-                &self.secret,
-                &format!(
-                    "{subject}\n{confirmation}\n{}\n{}\n{}\n{profile:?}",
-                    self.authority,
-                    resource.unwrap_or_default(),
-                    self.scope.as_deref().unwrap_or_default()
-                )
-            )
+            cache_name(&format!(
+                "{subject}\n{confirmation}\n{}\n{}\n{}\n{profile:?}",
+                self.authority,
+                resource.unwrap_or_default(),
+                self.scope.as_deref().unwrap_or_default()
+            ))
         )))
     }
 }
@@ -554,10 +640,10 @@ struct Kept {
 impl Kept {
     /// The profile of `listener` for this client's token. The Authority Plane's own listener asks
     /// for a client certificate without requiring one (`req1-iam-community.md` Who can use mTLS):
-    /// an access key comes without one, its handshake completes, and its token is a bearer there,
-    /// as on any TLS listener; any other listener that asks for a certificate is mTLS.
+    /// a JWT comes without one, its handshake completes, and its token is a `DPoP` one there, as
+    /// on any TLS listener; any other listener that asks for a certificate is mTLS.
     fn profile_of(&self, listener: Listener) -> Listener {
-        if self.resource.is_none() && self.client.source.access_key().is_some() {
+        if self.resource.is_none() && self.client.jwt.is_some() {
             Listener::Tls
         } else {
             listener
@@ -633,13 +719,11 @@ pub fn forget_refused(_globals: &Globals, code: &str) {
     }
 }
 
-/// The name a token is kept under: an HMAC of what keys it, the Authority Plane, the credential,
-/// the destination, the scope, the profile and the confirmation, keyed by an access key's secret
-/// key, so another key file, or the same access key with another secret, never reads it, and the
-/// name says nothing of the secret.
-fn cache_name(secret: &str, named: &str) -> String {
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
-    ring::hmac::sign(&key, named.as_bytes()).as_ref()[..16]
+/// The name a token is kept under: a digest of what keys it, the Authority Plane, the credential,
+/// the destination, the scope, the profile and the confirmation, so one credential's token is
+/// never another's.
+fn cache_name(named: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, named.as_bytes()).as_ref()[..16]
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
@@ -658,12 +742,12 @@ fn own_file_refusal(owner: u32, mode: u32, reader: u32, linked: bool) -> Option<
     secret_file_refusal(owner, mode, reader, linked)
 }
 
-/// Why a secret key file is refused, by its owner, its mode, the reader's user and whether the path
-/// named a link; `None` when it is read. As PostgreSQL decides for its key files: the reader's own
-/// file, which nobody else reads and which is named, not linked to; or a file root owns that its
-/// group may only read, which is how an orchestrator mounts a secret for a process that is not
-/// root (a Kubernetes Secret volume under `fsGroup`, reached through the volume's own links). Only
-/// root places such a file, and what is read must still be a `pgsk_` secret.
+/// Why a file holding a secret, a key or a token, is refused, by its owner, its mode, the reader's
+/// user and whether the path named a link; `None` when it is read. As PostgreSQL decides for its
+/// key files: the reader's own file, which nobody else reads and which is named, not linked to; or
+/// a file root owns that its group may only read, which is how an orchestrator mounts a secret for
+/// a process that is not root (a Kubernetes Secret volume under `fsGroup`, reached through the
+/// volume's own links). Only root places such a file.
 fn secret_file_refusal(owner: u32, mode: u32, reader: u32, linked: bool) -> Option<&'static str> {
     if owner == reader {
         if linked {
@@ -739,11 +823,6 @@ fn private_file(path: &Path, what: &str) -> Result<Credential, Failure> {
     read_checked(path, what, own_file_refusal)
 }
 
-/// The secret key file, read as [`secret_file_refusal`] allows.
-fn read_secret_file(path: &Path) -> Result<Credential, Failure> {
-    read_checked(path, "the secret key file", secret_file_refusal)
-}
-
 /// Whether `directory` is the user's own and only theirs: a cache anybody else could write or
 /// read is not used.
 fn private_directory(directory: &Path) -> bool {
@@ -793,10 +872,9 @@ fn read_kept(path: &Path, ahead: Option<u64>) -> Option<Issued> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
     let profile = match value["profile"].as_str() {
-        None | Some("bearer") => Profile::Bearer,
         Some("dpop") => Profile::Dpop,
         Some("certificate") => Profile::Certificate,
-        Some(_) => return None,
+        _ => return None,
     };
     (expires_at > now + ahead).then(|| Issued {
         token: Credential::new(token.as_bytes().to_vec()),
@@ -809,10 +887,29 @@ fn read_kept(path: &Path, ahead: Option<u64>) -> Option<Issued> {
 /// Keeps `issued` for the next command, in a directory and a file only their owner reads; a cache
 /// that cannot be written costs the next command a request, never this one.
 fn write_cached(path: &Path, issued: &Issued) {
+    let Ok(token) = std::str::from_utf8(issued.token.expose()) else {
+        return;
+    };
+    let body = serde_json::json!({
+        "token": token,
+        "expires_at": issued.expires_at,
+        "ahead": issued.ahead,
+        "profile": match issued.profile {
+            Profile::Dpop => "dpop",
+            Profile::Certificate => "certificate",
+        },
+    })
+    .to_string();
+    write_private(path, body.as_bytes());
+}
+
+/// Writes `body` to `path` whole, in a directory and a file only their owner reads, by a file
+/// beside it renamed into place; whether it was written.
+fn write_private(path: &Path, body: &[u8]) -> bool {
     use std::io::Write as _;
 
     let Some(directory) = path.parent() else {
-        return;
+        return false;
     };
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
@@ -826,25 +923,11 @@ fn write_cached(path: &Path, issued: &Issued) {
         || (created && crate::owner_only::restrict(directory).is_err())
         || !private_directory(directory)
     {
-        return;
+        return false;
     }
-    let Ok(token) = std::str::from_utf8(issued.token.expose()) else {
-        return;
-    };
-    let body = serde_json::json!({
-        "token": token,
-        "expires_at": issued.expires_at,
-        "ahead": issued.ahead,
-        "profile": match issued.profile {
-            Profile::Bearer => "bearer",
-            Profile::Dpop => "dpop",
-            Profile::Certificate => "certificate",
-        },
-    })
-    .to_string();
     let mut suffix = [0u8; 8];
     if ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut suffix).is_err() {
-        return;
+        return false;
     }
     let aside = directory.join(format!(
         ".{}.part",
@@ -866,16 +949,20 @@ fn write_cached(path: &Path, issued: &Issued) {
             crate::owner_only::restrict(&aside).map_err(std::io::Error::other)?;
             Ok(file)
         })
-        .and_then(|mut file| file.write_all(body.as_bytes()))
+        .and_then(|mut file| file.write_all(body))
         .and_then(|()| std::fs::rename(&aside, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&aside);
     }
+    written.is_ok()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{cache_name, own_file_refusal, read_secret_file, secret_file_refusal};
+    use super::{
+        JWT_KEY, cache_name, jwt_key, own_file_refusal, read_checked, read_jwt_file,
+        secret_file_refusal,
+    };
 
     /// BUG-0466: a token kept with the margin of a short lifetime, 40 s obtained with 20 s ahead,
     /// is reused while more than that margin remains, as the client holds it within one command;
@@ -896,7 +983,7 @@ mod tests {
         let now = permguard_core::time::unix_now();
         let issued = Issued {
             token: Credential::new(b"header.payload.signature".to_vec()),
-            profile: Profile::Bearer,
+            profile: Profile::Certificate,
             expires_at: now + 30,
             ahead: Renewal::Cli.ahead(40),
         };
@@ -911,8 +998,11 @@ mod tests {
         // As a file kept before the margin was recorded: a minute ahead, so 30 s left is not.
         std::fs::write(
             &path,
-            serde_json::json!({"token": "header.payload.signature", "expires_at": now + 30})
-                .to_string(),
+            serde_json::json!({
+                "token": "header.payload.signature", "expires_at": now + 30,
+                "profile": "certificate",
+            })
+            .to_string(),
         )
         .expect("written");
         {
@@ -992,6 +1082,79 @@ mod tests {
     /// On the filesystem: the reader's own key file is read when only its owner reads it, and
     /// refused when its group may read it or when the path is a link to it.
     #[cfg(unix)]
+    /// D-334, `req1-iam-community.md` CLI: a `credential.jwt.file` is read as a secret key file
+    /// is, the reader's own, named and private, and what it holds must be a compact JWS; its
+    /// tokens' key is made once, kept owner-only in `tokens/`, and read again by the next command.
+    #[cfg(unix)]
+    #[test]
+    fn a_jwt_file_is_read_private_and_its_tokens_key_is_kept() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        fn ok<T>(result: Result<T, crate::failure::Failure>) -> T {
+            result.unwrap_or_else(|failure| panic!("{}", failure.message))
+        }
+
+        let folder = std::env::temp_dir().join(format!(
+            "permguard-jwt-file-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_nanos())
+        ));
+        std::fs::create_dir_all(&folder).expect("the folder");
+        let file = folder.join("ci.jwt");
+        std::fs::write(&file, "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln\n").expect("written");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("0600");
+        assert_eq!(
+            ok(read_jwt_file(&file)).as_str(),
+            "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln"
+        );
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("0644");
+        let refused = read_jwt_file(&file).expect_err("readable by others");
+        assert!(refused.message.contains("chmod 600"), "{}", refused.message);
+        let link = folder.join("linked.jwt");
+        std::os::unix::fs::symlink(&file, &link).expect("the link");
+        assert!(
+            read_jwt_file(&link)
+                .expect_err("a link")
+                .message
+                .contains("is a link")
+        );
+        for text in ["pgsk_secret", "a.b", "a..c", "a.b.c d"] {
+            std::fs::write(&file, text).expect("written");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("0600");
+            let refused = read_jwt_file(&file).expect_err(text);
+            assert!(
+                refused.message.contains("holds no JWT"),
+                "{text}: {}",
+                refused.message
+            );
+            assert!(
+                !refused.message.contains(text),
+                "never shown: {}",
+                refused.message
+            );
+        }
+
+        let tokens = folder.join("tokens");
+        let made = ok(jwt_key(Some(&tokens)));
+        let kept = tokens.join(JWT_KEY);
+        let mode = std::fs::metadata(&kept).expect("kept").permissions().mode();
+        assert_eq!(mode & 0o077, 0, "owner-only: {mode:o}");
+        let dir_mode = std::fs::metadata(&tokens)
+            .expect("the folder")
+            .permissions()
+            .mode();
+        assert_eq!(dir_mode & 0o077, 0, "owner-only: {dir_mode:o}");
+        assert_eq!(
+            ok(jwt_key(Some(&tokens))).jkt(),
+            made.jkt(),
+            "the same key, run after run"
+        );
+        assert_ne!(ok(jwt_key(None)).jkt(), made.jkt());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     #[test]
     fn the_reader_reads_its_own_key_file_named_and_private_only() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -1005,42 +1168,47 @@ mod tests {
         ));
         std::fs::create_dir_all(&folder).expect("the folder");
         let file = folder.join("secret.key");
-        std::fs::write(&file, "secret_key: pgsk_test\n").expect("written");
+        std::fs::write(&file, "-----BEGIN PRIVATE KEY-----\n").expect("written");
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("0600");
-        assert!(read_secret_file(&file).is_ok());
+        let read = |path: &std::path::Path| read_checked(path, "the key file", secret_file_refusal);
+        assert!(read(&file).is_ok());
 
         let link = folder.join("linked.key");
         std::os::unix::fs::symlink(&file, &link).expect("the link");
-        let refused = read_secret_file(&link).expect_err("a link to the reader's own file");
+        let refused = read(&link).expect_err("a link to the reader's own file");
         assert!(refused.message.contains("is a link"), "{}", refused.message);
 
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).expect("0640");
-        let refused = read_secret_file(&file).expect_err("readable by its group");
+        let refused = read(&file).expect_err("readable by its group");
         assert!(refused.message.contains("chmod 600"), "{}", refused.message);
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    /// A token is kept apart for every credential, secret key, Authority Plane, destination,
-    /// scope, profile and confirmation: one client's token is never another's, and the name keeps
-    /// nothing of the secret.
+    /// A token is kept apart for every credential, Authority Plane, destination, scope, profile
+    /// and confirmation: one client's token is never another's.
     #[test]
     fn every_client_keeps_its_token_apart() {
-        let one = cache_name("pgsk_a", "pgak_A\n\nhttps://authority:8443\n\n\nBearer");
+        let lucia = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia";
+        let one = cache_name(&format!(
+            "{lucia}\nx5t\nhttps://authority:8443\n\n\nCertificate"
+        ));
         assert_eq!(
             one,
-            cache_name("pgsk_a", "pgak_A\n\nhttps://authority:8443\n\n\nBearer")
+            cache_name(&format!(
+                "{lucia}\nx5t\nhttps://authority:8443\n\n\nCertificate"
+            ))
         );
         assert_eq!(one.len(), 32);
         for other in [
-            cache_name("pgsk_b", "pgak_A\n\nhttps://authority:8443\n\n\nBearer"),
-            cache_name("pgsk_a", "pgak_B\n\nhttps://authority:8443\n\n\nBearer"),
-            cache_name(
-                "pgsk_a",
-                "pgak_A\n\nhttps://authority:8443\npermguard://acme.com/global/eu-west-1/control-plane/billing\n\nBearer",
-            ),
+            cache_name(&format!("{lucia}\njkt\nhttps://authority:8443\n\n\nDpop")),
+            cache_name(&format!(
+                "{lucia}\nx5t\nhttps://other:8443\n\n\nCertificate"
+            )),
+            cache_name(&format!(
+                "{lucia}\nx5t\nhttps://authority:8443\npermguard://acme.com/global/eu-west-1/control-plane/billing\n\nCertificate"
+            )),
         ] {
             assert_ne!(one, other);
         }
-        assert!(!one.contains("pgsk"));
     }
 }

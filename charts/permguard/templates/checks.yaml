@@ -759,8 +759,8 @@ The drain controller (TD-2): what it reaches and what it needs.
 {{- fail (printf "dataPlane.drainController.coordinator is %q: the coordinator's Host listener is reached over https only." $dc.coordinator) }}
 {{- end }}
 {{- $reclaim := include "permguard.drainControllerIdentifier" . }}
-{{- if not (regexMatch "^permguard://[^/]+/[^/]+/[^/]+/authority-plane/tenants/administration/service-account/[^/]+$" $reclaim) }}
-{{- fail (printf "dataPlane.drainController.identifier is %q: the controller is an automated operator, a service account of administration, permguard://<org>/<partition>/<region>/authority-plane/tenants/administration/service-account/<name>, the one URI SAN of its certificate." $reclaim) }}
+{{- if not (regexMatch "^permguard://[^/]+/[^/]+/[^/]+/authority-plane/tenants/administration/workload/[^/]+$" $reclaim) }}
+{{- fail (printf "dataPlane.drainController.identifier is %q: the controller is an automated operator, a service account of administration, permguard://<org>/<partition>/<region>/authority-plane/tenants/administration/workload/<name>, the one URI SAN of its certificate." $reclaim) }}
 {{- end }}
 {{- range $g := (include "permguard.dataPlaneGroups" $ | fromJson).groups }}
 {{- if and $g.persistence.enabled (not $g.control.identifier) }}

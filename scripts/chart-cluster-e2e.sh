@@ -429,7 +429,7 @@ log "eu-0 and us-0 joined, active"
 
 step "a service account's token decides on every member, its rights alone"
 pg authority service-accounts create e2e --tenant application >/dev/null
-pg authority rights set "${partition}/authority-plane/tenants/application/service-account/e2e" \
+pg authority rights set "${partition}/authority-plane/tenants/application/workload/e2e" \
     --resource "${partition}/data-plane/" \
     --scope "evaluator@plane/data/tenant/application/profile/native/*" >/dev/null
 pg authority keys create e2e --tenant application --secret-out /tmp/work/e2e.key >/dev/null

@@ -54,11 +54,11 @@ pub struct IdentitySourceClaim {
     pub name: String,
     /// The tenant the Identity Source is of.
     pub tenant: String,
-    /// The client authentication that proved the caller: `tls_client_auth`, `client_secret_basic`
-    /// or `client_secret_post`.
+    /// The client authentication that proved the caller: `tls_client_auth`, `private_key_jwt`,
+    /// or the method a source kind declares.
     pub method: String,
-    /// What the source vouched for, when it maps one: a SAN URI or a DNS name, or a SPIFFE ID;
-    /// absent for an access key.
+    /// What the source vouched for, when it maps one: a SAN URI or a DNS name, a SPIFFE ID, or
+    /// the value of an `oidc` source's claim; absent when it is the token's own `sub`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
 }
@@ -170,7 +170,7 @@ mod tests {
             })
         );
         let key: IdentitySourceClaim = serde_json::from_value(serde_json::json!({
-            "name": "permguard", "tenant": "application", "method": "client_secret_basic",
+            "name": "acme-ca", "tenant": "application", "method": "tls_client_auth",
         }))
         .expect("reads");
         assert_eq!(key.subject, None);

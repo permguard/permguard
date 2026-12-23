@@ -187,7 +187,7 @@ as_admin() {
         --secret-key-file /tmp/admin.key authority "$@"
 }
 for _ in $(seq 30); do as_admin whoami >/dev/null 2>&1 && break; sleep 2; done
-reclaim="${partition}/authority-plane/tenants/administration/service-account/reclaim"
+reclaim="${partition}/authority-plane/tenants/administration/workload/reclaim"
 as_admin service-accounts create reclaim --tenant administration --description "the drain controller"
 # The run's authority attests the controller's certificate, never an access key (D-962).
 cat >"${pki}/reclaim-ca.yml" <<EOF

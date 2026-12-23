@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The `permguard-authority-plane` binary (`2-security/8` Where it runs): it names its product,
-//! and started with `runtime.planes: [authority]` it serves the Authority Plane alone, making
-//! `admin` at its first start and issuing a token with its key, as the all-in-one does: a bearer,
-//! or, with a DPoP proof carrying the nonce the token endpoint gave, a token bound to the proof's
-//! key (`req1-iam-community.md` Who can use mTLS, RFC 9449).
+//! and started with `runtime.planes: [authority]` it serves the Authority Plane alone, making no
+//! identity of its own and writing no credential at its first start but the development people
+//! under `autogenerate`, and issuing the development administrator a token for its certificate, as
+//! the all-in-one does: bound to the certificate, or, with a DPoP proof by its key carrying the
+//! nonce the token endpoint gave, to that key (`req1-iam-community.md` Who can use mTLS, Configure,
+//! RFC 9449).
 
 #![allow(clippy::expect_used)]
 
@@ -15,6 +17,9 @@ use std::process::{Child, Command};
 // `--ssl-revoke-best-effort`: curl on Windows (Schannel) refuses a certificate whose revocation
 // it cannot check, and the test's own authority publishes no list a client could fetch; the
 // option is ignored by every other TLS backend.
+
+/// The development administrator, as provisioning attests it.
+const ADMINISTRATOR: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator";
 
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_permguard-authority-plane"));
@@ -98,24 +103,29 @@ fn the_binary_serves_the_authority_plane_alone_and_issues_a_token() {
         if !seen.contains("server.started") {
             return Err(format!("the binary did not start: {seen}"));
         }
-        let text = std::fs::read_to_string(
-            permguard_host::spaces::state_at(
-                &dir,
-                permguard_core::identifier::Kind::AuthorityPlane,
-            )
-            .expect("the space registry")
-            .expect("the Authority Plane's space")
-            .join("admin.key"),
+        // No identity is built in, and no credential written: the volume holds no key file.
+        let space = permguard_host::spaces::state_at(
+            &dir,
+            permguard_core::identifier::Kind::AuthorityPlane,
         )
-        .map_err(|error| format!("admin.key: {error}"))?;
-        let field = |name: &str| {
-            text.lines()
-                .find_map(|line| line.strip_prefix(name).map(str::trim).map(str::to_owned))
-                .ok_or(format!("no {name} in the key file"))
-        };
-        let (access_key, secret_key) = (field("access_key:")?, field("secret_key:")?);
-        // The listener serves the Authority Plane's credential, under the volume's authority.
+        .expect("the space registry")
+        .expect("the Authority Plane's space");
+        let written = std::fs::read_dir(&space)
+            .map_err(|error| format!("{}: {error}", space.display()))?
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".key"))
+            .collect::<Vec<_>>();
+        if !written.is_empty() {
+            return Err(format!("a key file in the space: {written:?}"));
+        }
+        // The listener serves the Authority Plane's credential, under the volume's authority; the
+        // development administrator shows its certificate.
         let ca = dir.join("tls").join("ca.pem");
+        let (certificate, key) = (
+            dir.join("tls").join("administrator.pem"),
+            dir.join("tls").join("administrator.key"),
+        );
         let issued = Command::new("curl")
             .args([
                 "-sS",
@@ -127,17 +137,20 @@ fn the_binary_serves_the_authority_plane_alone_and_issues_a_token() {
                 "--cacert",
             ])
             .arg(&ca)
-            .arg("-u")
-            .arg(format!("{access_key}:{secret_key}"))
-            .args(["--data", "grant_type=client_credentials"])
+            .arg("--cert")
+            .arg(&certificate)
+            .arg("--key")
+            .arg(&key)
+            .args(["--data", "grant_type=client_credentials", "--data"])
+            .arg(format!("client_id={ADMINISTRATOR}"))
             .arg(format!("https://localhost:{port}/authority/v1/token"))
             .output()
             .expect("curl runs");
         let issued = String::from_utf8_lossy(&issued.stdout).into_owned();
-        // With a proof of a key the client holds: refused first for the nonce, which the answer
+        // With a proof of the certificate's key: refused first for the nonce, which the answer
         // gives, then bound to the key.
         let url = format!("https://localhost:{port}/authority/v1/token");
-        let client = Prover::new();
+        let client = Prover::of(&key);
         let ask = |proof: &str| {
             let answered = Command::new("curl")
                 .args([
@@ -151,9 +164,13 @@ fn the_binary_serves_the_authority_plane_alone_and_issues_a_token() {
                     "--cacert",
                 ])
                 .arg(&ca)
-                .arg("-u")
-                .arg(format!("{access_key}:{secret_key}"))
-                .args(["--data", "grant_type=client_credentials", "-H"])
+                .arg("--cert")
+                .arg(&certificate)
+                .arg("--key")
+                .arg(&key)
+                .args(["--data", "grant_type=client_credentials", "--data"])
+                .arg(format!("client_id={ADMINISTRATOR}"))
+                .arg("-H")
                 .arg(format!("DPoP: {proof}"))
                 .arg(&url)
                 .output()
@@ -196,6 +213,17 @@ fn the_binary_serves_the_authority_plane_alone_and_issues_a_token() {
         outcome.unwrap_or_else(|reason| panic!("{reason}"));
     assert!(issued.trim_end().ends_with("200"), "{issued}");
     assert!(issued.contains("\"token_type\":\"Bearer\""), "{issued}");
+    let body = issued.rsplit_once('\n').map_or("", |(body, _)| body);
+    let answer: serde_json::Value = serde_json::from_str(body).expect("JSON");
+    let claims = permguard_host::authz::access_tokens::claims_of(
+        answer["access_token"].as_str().expect("a token"),
+    )
+    .expect("the claims read");
+    assert!(
+        claims["cnf"]["x5t#S256"].is_string(),
+        "bound to the certificate: {claims}"
+    );
+    assert_eq!(claims["sub"], ADMINISTRATOR);
     assert!(challenged.starts_with("HTTP/1.1 400"), "{challenged}");
     assert!(
         challenged.contains("\"error\":\"use_dpop_nonce\""),
@@ -214,7 +242,7 @@ fn the_binary_serves_the_authority_plane_alone_and_issues_a_token() {
         discovery.contains("\"plane\":\"authority-plane\""),
         "{discovery}"
     );
-    assert!(seen.contains("authority.admin_created"), "{seen}");
+    assert!(seen.contains("authority.development_seeded"), "{seen}");
 }
 
 /// Writes the configuration of a development Authority Plane alone in `dir`, its listener on
@@ -337,14 +365,25 @@ fn sec_055_a_volume_of_another_release_is_refused_at_start() {
 struct Prover(ring::signature::EcdsaKeyPair);
 
 impl Prover {
-    fn new() -> Self {
+    /// The prover of the P-256 key in the PKCS #8 PEM file `key`, a credential's.
+    fn of(key: &std::path::Path) -> Self {
+        use base64::Engine as _;
         use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
-        let random = ring::rand::SystemRandom::new();
-        let pkcs8 =
-            EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random).expect("a key");
+        let pem = std::fs::read_to_string(key).expect("the key reads");
+        let body: String = pem
+            .lines()
+            .filter(|line| !line.starts_with("-----"))
+            .collect();
+        let pkcs8 = base64::engine::general_purpose::STANDARD
+            .decode(body)
+            .expect("PEM is base64");
         Self(
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &random)
-                .expect("a key"),
+            EcdsaKeyPair::from_pkcs8(
+                &ECDSA_P256_SHA256_FIXED_SIGNING,
+                &pkcs8,
+                &ring::rand::SystemRandom::new(),
+            )
+            .expect("a P-256 key"),
         )
     }
 

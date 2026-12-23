@@ -1118,7 +1118,7 @@ pub(crate) mod testing {
             return principal;
         }
         let segment: String = name
-            .strip_prefix("permguard://localhost/global/local/authority-plane/tenants/administration/service-account/")
+            .strip_prefix("permguard://localhost/global/local/authority-plane/tenants/administration/workload/")
             .unwrap_or(name)
             .chars()
             .map(|c| match c {
@@ -1130,7 +1130,7 @@ pub(crate) mod testing {
         Principal::of_subject(
             "https://authority.test",
             &format!(
-                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/x{segment}"
+                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/x{segment}"
             ),
         )
         .expect("a principal")
@@ -1192,7 +1192,7 @@ pub(crate) mod testing {
                 degraded: false,
                 details: scopes,
                 audience: audience.to_owned(),
-                confirmation: permguard_core::authz::Confirmation::Bearer,
+                confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                 jti: format!("jti-of-{name}"),
                 list_uri: "https://authority.test/authority/v1/status-lists/l".to_owned(),
                 list_iat: 1,
@@ -1231,7 +1231,8 @@ pub(crate) mod testing {
         bearer(name, scopes)
     }
 
-    pub(crate) const ADMIN: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/admin";
+    pub(crate) const ADMIN: &str =
+        "permguard://localhost/global/local/authority-plane/tenants/administration/workload/admin";
 
     /// A facade whose administrator's token holds every Host operation, on a volume that
     /// outlives the test (the claim is leaked on purpose: the store keeps the directory open).

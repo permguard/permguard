@@ -344,7 +344,7 @@ pub fn resolve(
 /// What a connection toward `resource`, a Plane's or a Host's identifier, the Authority Plane when
 /// `None`, shows and sends (`req1-iam-community.md` CLI, After the token): the configured
 /// credential, one at most, its token asked for that destination and of the listener's profile;
-/// or the token a file gives, as it is. A relative path from a flag or the environment is resolved
+/// or the token a file gives, with the key it is bound to. A relative path from a flag or the environment is resolved
 /// against the working directory, one from the configuration file against that file's directory
 /// (owner decision of 2026-10-10). Nothing secret is ever traced.
 pub fn tls(
@@ -355,9 +355,8 @@ pub fn tls(
 ) -> Result<TlsOptions, Failure> {
     let mut options = base_tls(globals, store, trace)?;
     match crate::client_token::configured(globals, store, trace)? {
-        Some(crate::client_token::Configured::TokenFile(named)) => {
-            trace.say(format!("bearer token: {}", named.display()));
-            options.token = Some(read_token(&named)?);
+        Some(crate::client_token::Configured::TokenFile(given)) => {
+            given.sent_on(&mut options, trace)?;
         }
         Some(_) => {
             if let Some(client) = crate::client_token::client(globals, store, trace)? {
@@ -396,7 +395,7 @@ pub fn plane_tls(
 /// Authority Plane to ask it of. Otherwise the Host's own material alone, the one credential
 /// configured checked first: the certificate on the connection, which the Host's recovery
 /// principal is recognised by, or the token a file gives. A credential that obtains its tokens, an
-/// access key or an SVID, is refused before anything is sent: its token is asked for a destination,
+/// SVID, is refused before anything is sent: its token is asked for a destination,
 /// and a call naming none has none to ask for, so no token of another destination, the Authority
 /// Plane's included, ever reaches whatever answers at `--host-endpoint` (After the token: one
 /// `aud` per destination).
@@ -412,9 +411,8 @@ pub fn host_tls(
     let mut options = base_tls(globals, store, trace)?;
     match crate::client_token::configured(globals, store, trace)? {
         None => {}
-        Some(crate::client_token::Configured::TokenFile(named)) => {
-            trace.say(format!("bearer token: {}", named.display()));
-            options.token = Some(read_token(&named)?);
+        Some(crate::client_token::Configured::TokenFile(given)) => {
+            given.sent_on(&mut options, trace)?;
         }
         Some(crate::client_token::Configured::Certificate(files)) => {
             files.shown_on(&mut options);
@@ -796,12 +794,12 @@ mod tests {
             data_endpoint: Some("http://127.0.0.1:1".to_owned()),
             credential_spiffe_socket: None,
             credential_spiffe_id: None,
+            credential_jwt_file: None,
             platform_anchor: None,
             host_endpoint: None,
             volume: None,
             token_file: None,
-            access_key: None,
-            secret_key_file: None,
+            token_key_file: None,
             platform: None,
             platform_endpoint: None,
             accept_identity: None,

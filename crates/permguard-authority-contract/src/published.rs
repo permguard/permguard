@@ -75,16 +75,18 @@ pub struct PublishedBundle {
     pub fresh_until: Option<u64>,
 }
 
-/// What a rule maps: a SPIFFE ID, a SAN URI or a SAN DNS name.
+/// What a rule maps: a SPIFFE ID, a SAN URI, a SAN DNS name, or the value of an `oidc` source's
+/// claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RuleForm {
     Spiffe,
     Uri,
     Dns,
+    Subject,
 }
 
-/// One rule of a source's `map`, as its file writes it: exactly one pattern, `spiffe`, `uri` or
-/// `dns`, and the Permguard ID it maps to.
+/// One rule of a source's `map`, as its file writes it: exactly one pattern, `spiffe`, `uri`,
+/// `dns` or `subject`, and the Permguard ID it maps to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MapRule {
@@ -98,6 +100,10 @@ pub struct MapRule {
     /// labels last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns: Option<String>,
+    /// An `oidc` source's claim value: literal text and at most four `{name}`, never two side by
+    /// side, each standing for 1 to 63 characters of `[a-z0-9-]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
     /// `permguard://<org>/<partition>/…`, the names of its pattern as whole segments.
     pub permguard: String,
 }
@@ -105,10 +111,11 @@ pub struct MapRule {
 impl MapRule {
     /// Its one pattern and the form it maps; `None` when it states none, or more than one.
     pub fn pattern(&self) -> Option<(RuleForm, &str)> {
-        match (&self.spiffe, &self.uri, &self.dns) {
-            (Some(pattern), None, None) => Some((RuleForm::Spiffe, pattern)),
-            (None, Some(pattern), None) => Some((RuleForm::Uri, pattern)),
-            (None, None, Some(pattern)) => Some((RuleForm::Dns, pattern)),
+        match (&self.spiffe, &self.uri, &self.dns, &self.subject) {
+            (Some(pattern), None, None, None) => Some((RuleForm::Spiffe, pattern)),
+            (None, Some(pattern), None, None) => Some((RuleForm::Uri, pattern)),
+            (None, None, Some(pattern), None) => Some((RuleForm::Dns, pattern)),
+            (None, None, None, Some(pattern)) => Some((RuleForm::Subject, pattern)),
             _ => None,
         }
     }
@@ -161,6 +168,7 @@ mod tests {
                     spiffe: Some("spiffe://acme.com/{region}/{kind}/{name}".to_owned()),
                     uri: None,
                     dns: None,
+                    subject: None,
                     permguard: "permguard://acme.com/global/{region}/{kind}/{name}".to_owned(),
                 }],
                 identities: vec!["permguard://acme.com/global/eu-west-1/host/".to_owned()],
@@ -176,16 +184,33 @@ mod tests {
         assert!(serde_json::from_value::<IdentitySources>(written).is_err());
     }
 
-    /// `req1-iam-community.md` An external PKI: a rule states exactly one pattern, `spiffe`,
-    /// `uri` or `dns`.
+    /// `req1-iam-community.md` An external PKI, Register an `oidc` issuer as an Identity Source:
+    /// a rule states exactly one pattern, `spiffe`, `uri`, `dns` or `subject`.
     #[test]
     fn a_rule_states_exactly_one_pattern() {
         let rule = |spiffe: Option<&str>, uri: Option<&str>, dns: Option<&str>| MapRule {
             spiffe: spiffe.map(str::to_owned),
             uri: uri.map(str::to_owned),
             dns: dns.map(str::to_owned),
+            subject: None,
             permguard: "permguard://acme.com/global/eu-west-1/data-plane/{name}".to_owned(),
         };
+        let subject = MapRule {
+            subject: Some("pipeline/{name}".to_owned()),
+            ..rule(None, None, None)
+        };
+        assert_eq!(
+            subject.pattern(),
+            Some((RuleForm::Subject, "pipeline/{name}"))
+        );
+        assert_eq!(
+            MapRule {
+                dns: Some("{name}.acme.com".to_owned()),
+                ..subject
+            }
+            .pattern(),
+            None
+        );
         assert_eq!(
             rule(None, None, Some("{name}.dp.acme.internal")).pattern(),
             Some((RuleForm::Dns, "{name}.dp.acme.internal"))

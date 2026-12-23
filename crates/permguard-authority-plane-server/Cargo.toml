@@ -80,6 +80,8 @@ tracing.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+# The client a workload uses: a JWT of an `oidc` source exchanged at `/token` end to end.
+permguard-client = { workspace = true, features = ["authority", "http"] }
 permguard-host = { workspace = true, features = ["test-support"] }
 # The certificates of the endpoints the trust fetcher's tests reach.
 rcgen.workspace = true

@@ -4,7 +4,7 @@
   "info": {
     "title": "Permguard Authority Plane API",
     "version": "1",
-    "description": "The Authority Plane (`req1-iam-community.md` Authority Plane): `/authority/v1` and `permguard.authority.v1` on the Authority Plane's own listener, one facade behind both. The service accounts of each tenant with their access keys, the token endpoint, which issues a token for one destination from the rights table, the trusted authorities, and the keys and the status lists every Plane verifies tokens with. Every administration route decides by the caller's access token, its `authorization_details` on `plane/authority`; the keys, the lists and the metadata are open to every caller."
+    "description": "The Authority Plane (`req1-iam-community.md` Authority Plane): `/authority/v1` and `permguard.authority.v1` on the Authority Plane's own listener, one facade behind both. The service accounts of each tenant, the token endpoint, which issues a token for one destination from the rights table, the trusted authorities, and the keys and the status lists every Plane verifies tokens with. Every administration route decides by the caller's access token, its `authorization_details` on `plane/authority`; the keys, the lists and the metadata are open to every caller."
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -36,10 +36,10 @@
       "post": {
         "operationId": "issueAccessToken",
         "summary": "Issue an access token",
-        "description": "RFC 6749 `client_credentials` with the profile of RFC 9068, for one destination (RFC 8707): an access key and its secret key prove a service account, or a client certificate on the connection attests an identifier (`tls_client_auth`, RFC 8705), verified again against the trusted authorities in the token's own transaction. The token carries what the rights table gives the identifier for the destination, one element per selector in `authorization_details` (RFC 9396), narrowed by `scope` or `authorization_details` when asked; toward the Authority Plane, when the identifier's entry gives nothing there and nothing is asked, one element, `authority.whoami` on `plane/authority` (`plane/authority/tenant/<tenant>` for a tenant's principal), which no route asks: the token reads only the caller's own entry (`whoami`); with no entry, `invalid_target`. A token has one confirmation: with a DPoP proof in the `DPoP` header (RFC 9449), signed by the certificate's key when a certificate is the credential, it is bound to the proof's key (`cnf.jkt`, `token_type` `DPoP`), for TLS listeners; a certificate's token without one is bound to the certificate (`cnf.x5t#S256`, `Bearer`), for mTLS listeners; an access key's without one is a bearer. A token obtained with a certificate lives at most ten minutes, never past the certificate. A Host revoked, and a key denied, get none, whatever certificate or proof carries them. Signed by `authority.tokens`, with its entry in a status list. `Authorization: Basic` is read here and nowhere else; every answer is `Cache-Control: no-store`. The secret key travels only over TLS outside `development`.",
+        "description": "RFC 6749 `client_credentials` with the profile of RFC 9068, for one destination (RFC 8707): a client certificate on the connection attests an identifier (`tls_client_auth`, RFC 8705), verified again against the trusted authorities in the token's own transaction, or a JWT of an `oidc` Identity Source is a client assertion (`private_key_jwt`, RFC 7523), always with a DPoP proof, its issuer, audience, times, `jti`, signature by a key of the source's JWKS in force and claim checked in that order, each refusal `invalid_client` naming no source, a full replay cache `rate_limited`. The token carries what the rights table gives the identifier for the destination, one element per selector in `authorization_details` (RFC 9396), narrowed by `scope` or `authorization_details` when asked; toward the Authority Plane, when the identifier's entry gives nothing there and nothing is asked, one element, `authority.whoami` on `plane/authority` (`plane/authority/tenant/<tenant>` for a tenant's principal), which no route asks: the token reads only the caller's own entry (`whoami`); with no entry, `invalid_target`. A token has one confirmation: with a DPoP proof in the `DPoP` header (RFC 9449), signed by the certificate's key when a certificate is the credential and by the caller's own key with a JWT, it is bound to the proof's key (`cnf.jkt`, `token_type` `DPoP`), for TLS listeners; a certificate's token without one is bound to the certificate (`cnf.x5t#S256`), for mTLS listeners; with neither, no token is issued (`invalid_dpop_proof`): every token carries its key. A token obtained with a certificate lives at most ten minutes, never past the certificate. A Host revoked, and a key denied, get none, whatever certificate or proof carries them. Signed by `authority.tokens`, with its entry in a status list. Permguard holds no secret of a client: an `Authorization` header or a `client_secret` is `invalid_client`; every answer is `Cache-Control: no-store`.",
         "requestBody": {
           "required": true,
-          "description": "`grant_type=client_credentials`, the client's proof and, optionally, the destination, what is asked and the lifetime. The proof is `Authorization: Basic` (`client_secret_basic`), `client_id` and `client_secret` in the form (`client_secret_post`), never both, or the certificate the connection presented with its identifier as `client_id` (`tls_client_auth`).",
+          "description": "`grant_type=client_credentials`, the client's proof and, optionally, the destination, what is asked and the lifetime. The proof is the certificate the connection presented, with its identifier as `client_id` (`tls_client_auth`), or a JWT of an `oidc` Identity Source as `client_assertion`, with `client_assertion_type` jwt-bearer and a DPoP proof (`private_key_jwt`).",
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
@@ -53,11 +53,18 @@
                   },
                   "client_id": {
                     "type": "string",
-                    "description": "The access key, beside `client_secret` or as the Basic user; with `tls_client_auth`, the identifier the certificate attests."
+                    "description": "The identifier the certificate attests; beside `client_assertion`, when sent, the Permguard ID the JWT maps to."
                   },
-                  "client_secret": {
+                  "client_assertion_type": {
                     "type": "string",
-                    "description": "The secret key, with `client_secret_post`."
+                    "enum": [
+                      "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+                    ],
+                    "description": "With `client_assertion` (RFC 7523, section 2.2)."
+                  },
+                  "client_assertion": {
+                    "type": "string",
+                    "description": "A JWT of an `oidc` Identity Source, spent once: `private_key_jwt`, with a DPoP proof; `client_id`, when sent beside it, is the Permguard ID it maps to."
                   },
                   "scope": {
                     "type": "string",
@@ -122,7 +129,7 @@
             }
           },
           "401": {
-            "description": "`invalid_client`: the access key and secret key prove no live account, the certificate attests no identifier under an active authority, or the credential is of a Host revoked or a key denied. Carries `WWW-Authenticate: Basic realm=\"permguard\"`.",
+            "description": "`invalid_client`: no certificate, a certificate that attests no identifier under an active source, a client secret or an `Authorization` header, or the credential of a Host revoked or a key denied. Carries `WWW-Authenticate: Mutual-TLS realm=\"permguard\"`.",
             "headers": {
               "WWW-Authenticate": {
                 "schema": {
@@ -180,16 +187,17 @@
         "x-grpc-body": {
           "grant_type": "grant_type",
           "client_id": "client_id",
-          "client_secret": "client_secret",
           "scope": "scope",
           "requested_lifetime": "requested_lifetime",
           "resource": "resource",
-          "authorization_details": "authorization_details"
+          "authorization_details": "authorization_details",
+          "client_assertion_type": "client_assertion_type",
+          "client_assertion": "client_assertion"
         },
         "x-permguard-endpoint": {
           "plane": "authority",
           "category": "tokens",
-          "credential": "access key and secret key"
+          "credential": "certificate"
         },
         "parameters": [
           {
@@ -833,7 +841,7 @@
             }
           },
           "409": {
-            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key that never expires.",
+            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1090,7 +1098,7 @@
             }
           },
           "409": {
-            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key that never expires.",
+            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1122,7 +1130,7 @@
       "delete": {
         "operationId": "deleteServiceAccount",
         "summary": "Delete a service account",
-        "description": "Under `identities.write` on `plane/authority/tenant/<tenant>` or `plane/authority`: the account, its keys, and every live token of it marked `INVALID`. `admin` is never deleted.",
+        "description": "Under `identities.write` on `plane/authority/tenant/<tenant>` or `plane/authority`: the account and every live token of it marked `INVALID`.",
         "parameters": [
           {
             "name": "tenant",
@@ -1227,7 +1235,7 @@
             }
           },
           "409": {
-            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key that never expires.",
+            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1366,7 +1374,7 @@
             }
           },
           "409": {
-            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key that never expires.",
+            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1505,7 +1513,7 @@
             }
           },
           "409": {
-            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key that never expires.",
+            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1529,409 +1537,6 @@
         "x-permguard-endpoint": {
           "plane": "authority",
           "category": "service accounts",
-          "credential": "access token",
-          "operation": "identities.write",
-          "target": "plane/authority/tenant/<tenant>"
-        }
-      }
-    },
-    "/authority/v1/tenants/{tenant}/service-accounts/{name}/keys": {
-      "get": {
-        "operationId": "listAccessKeys",
-        "summary": "A service account's access keys",
-        "description": "Under `identities.read` on `plane/authority/tenant/<tenant>` or `plane/authority`. Never a secret.",
-        "parameters": [
-          {
-            "name": "tenant",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "The tenant the account belongs to: `administration` or `application` in Community.",
-            "x-grpc-field": "tenant"
-          },
-          {
-            "name": "name",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "The account's name.",
-            "x-grpc-field": "name"
-          },
-          {
-            "name": "page_size",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "description": "At most this many, 1 to 1000; 100 when absent.",
-            "x-grpc-field": "page_size"
-          },
-          {
-            "name": "page_token",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            },
-            "description": "Where the previous page ended.",
-            "x-grpc-field": "page_token"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Its keys.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AccessKeyList"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
-            "headers": {
-              "WWW-Authenticate": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireDenial"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "A token without `identities.read` on `plane/authority/tenant/<tenant>` or `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireDenial"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No account of that name in the tenant (`not_found`).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireError"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The tenant is none the directory holds (`tenant_unknown`).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireError"
-                }
-              }
-            }
-          }
-        },
-        "x-grpc-rpc": "permguard.authority.v1.ServiceAccountService/ListAccessKeys",
-        "x-permguard-endpoint": {
-          "plane": "authority",
-          "category": "access keys",
-          "credential": "access token",
-          "operation": "identities.read",
-          "target": "plane/authority/tenant/<tenant>"
-        }
-      },
-      "post": {
-        "operationId": "createAccessKey",
-        "summary": "Make an access key",
-        "description": "Under `identities.write` on `plane/authority/tenant/<tenant>` or `plane/authority`: at most two live keys per account. The secret key is answered here, once, and kept only as its Argon2id hash.",
-        "parameters": [
-          {
-            "name": "tenant",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "The tenant the account belongs to: `administration` or `application` in Community.",
-            "x-grpc-field": "tenant"
-          },
-          {
-            "name": "name",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "The account's name.",
-            "x-grpc-field": "name"
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": false,
-            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "x-grpc-field": "idempotency_key"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "description": "Optionally, when the key expires.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateAccessKeyBody"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "The key and its secret, once.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AccessKeyCreated"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The body is not the request's shape, a value or the idempotency key is invalid (`invalid_argument`), or the tenant is none the directory holds (`tenant_unknown`).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireError"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
-            "headers": {
-              "WWW-Authenticate": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireDenial"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "A token without `identities.write` on `plane/authority/tenant/<tenant>` or `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireDenial"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No account of that name in the tenant (`not_found`).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireError"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key that never expires.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireError"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The Authority Plane cannot record the change now (`unavailable`): its journal, the mutation engine or the audit trail.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireError"
-                }
-              }
-            }
-          }
-        },
-        "x-grpc-rpc": "permguard.authority.v1.ServiceAccountService/CreateAccessKey",
-        "x-permguard-endpoint": {
-          "plane": "authority",
-          "category": "access keys",
-          "credential": "access token",
-          "operation": "identities.write",
-          "target": "plane/authority/tenant/<tenant>"
-        }
-      }
-    },
-    "/authority/v1/tenants/{tenant}/service-accounts/{name}/keys/{access_key}": {
-      "delete": {
-        "operationId": "deleteAccessKey",
-        "summary": "Delete an access key",
-        "description": "Under `identities.write` on `plane/authority/tenant/<tenant>` or `plane/authority`: the key, and every live token it obtained marked `INVALID`. `admin`'s last live key is never deleted.",
-        "parameters": [
-          {
-            "name": "tenant",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "The tenant the account belongs to: `administration` or `application` in Community.",
-            "x-grpc-field": "tenant"
-          },
-          {
-            "name": "name",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "The account's name.",
-            "x-grpc-field": "name"
-          },
-          {
-            "name": "access_key",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "The access key, `pgak_…`.",
-            "x-grpc-field": "access_key"
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": false,
-            "description": "The change's idempotency key (Management APIs, Retry): printable text of 1 to 128 bytes, kept under the caller, (`iss`, `sub`, `aud`, operation, key), with the SHA-256 of the request's method, path, query and canonical body; the same key with the same request gets the first answer for 24 hours, authorized again first, and with another request `idempotency_conflict`. `idempotency_key` over gRPC.",
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "x-grpc-field": "idempotency_key"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "description": "The revision expected.",
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DeleteAccessKeyBody"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "What the deletion revoked.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AccessKeyDeleted"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The body is not the request's shape, a value or the idempotency key is invalid (`invalid_argument`), or the tenant is none the directory holds (`tenant_unknown`).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireError"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
-            "headers": {
-              "WWW-Authenticate": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireDenial"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "A token without `identities.write` on `plane/authority/tenant/<tenant>` or `plane/authority`. Carries `WWW-Authenticate: Bearer realm=\"permguard\", error=\"insufficient_scope\"`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireDenial"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No account of that name in the tenant (`not_found`).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireError"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "The revision stated is not the current one, or the change would break a rule of the accounts (`conflict`): a name taken, more than two live keys, `admin` deleted or left without a live key that never expires.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireError"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The Authority Plane cannot record the change now (`unavailable`): its journal, the mutation engine or the audit trail.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "common.json#/components/schemas/WireError"
-                }
-              }
-            }
-          }
-        },
-        "x-grpc-rpc": "permguard.authority.v1.ServiceAccountService/DeleteAccessKey",
-        "x-permguard-endpoint": {
-          "plane": "authority",
-          "category": "access keys",
           "credential": "access token",
           "operation": "identities.write",
           "target": "plane/authority/tenant/<tenant>"
@@ -3275,7 +2880,7 @@
       "get": {
         "operationId": "listRights",
         "summary": "The rights table",
-        "description": "Under `identities.read`: every entry the caller reads, the built-in `admin` entry among them, each destination with its scopes; `identifier` keeps the entries that match it, longest first.",
+        "description": "Under `identities.read`: every entry the caller reads, each destination with its scopes; `identifier` keeps the entries that match it, longest first.",
         "parameters": [
           {
             "name": "identifier",
@@ -3820,7 +3425,7 @@
       "get": {
         "operationId": "exportRights",
         "summary": "The rights table, as `apply` reads it",
-        "description": "Under `identities.read`: every entry the caller reads but the built-in `admin` entry, with the revision `apply` compares, version 1.",
+        "description": "Under `identities.read`: every entry the caller reads, with the revision `apply` compares, version 1.",
         "responses": {
           "200": {
             "description": "The document.",
@@ -3884,7 +3489,7 @@
       "post": {
         "operationId": "applyRights",
         "summary": "Apply a document of the rights table",
-        "description": "Under `identities.write`: the document in one change, all of it or nothing: each entry it holds replaces the live one whole; with `prune` an entry the caller manages that it lacks is removed, never the built-in `admin` entry; refused once the document's revision moved; never gives a Control Plane to a moved Data Plane. With `dry_run`, the difference, nothing applied.",
+        "description": "Under `identities.write`: the document in one change, all of it or nothing: each entry it holds replaces the live one whole; with `prune` an entry the caller manages that it lacks is removed; refused once the document's revision moved; never gives a Control Plane to a moved Data Plane. With `dry_run`, the difference, nothing applied.",
         "requestBody": {
           "required": true,
           "description": "The document `export` wrote, and how it applies.",
@@ -4661,48 +4266,6 @@
   },
   "components": {
     "schemas": {
-      "AccessKey": {
-        "type": "object",
-        "properties": {
-          "access_key": {
-            "type": "string",
-            "description": "`pgak_` and 20 base32 characters.",
-            "x-grpc-field": "access_key"
-          },
-          "created_at": {
-            "type": "string",
-            "description": "RFC 3339.",
-            "x-grpc-field": "created_at"
-          },
-          "expires_at": {
-            "type": "string",
-            "description": "RFC 3339; absent when it never expires.",
-            "x-grpc-field": "expires_at"
-          },
-          "last_used_at": {
-            "type": "string",
-            "description": "RFC 3339; absent when no token was obtained with it.",
-            "x-grpc-field": "last_used_at"
-          },
-          "status": {
-            "type": "string",
-            "description": "`active` or `expired`.",
-            "enum": [
-              "active",
-              "expired"
-            ],
-            "x-grpc-field": "status"
-          }
-        },
-        "required": [
-          "access_key",
-          "created_at",
-          "status"
-        ],
-        "additionalProperties": false,
-        "description": "One access key, never its secret.",
-        "x-grpc-message": "permguard.authority.v1.AccessKey"
-      },
       "ServiceAccount": {
         "type": "object",
         "properties": {
@@ -4735,19 +4298,6 @@
             ],
             "x-grpc-field": "status"
           },
-          "keys": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/AccessKey"
-            },
-            "description": "Its access keys, at most two live.",
-            "x-grpc-field": "keys"
-          },
-          "administrator": {
-            "type": "boolean",
-            "description": "Whether it is `admin`, which is never deleted.",
-            "x-grpc-field": "administrator"
-          },
           "created_at": {
             "type": "string",
             "description": "RFC 3339.",
@@ -4771,8 +4321,6 @@
           "identifier",
           "description",
           "status",
-          "keys",
-          "administrator",
           "created_at",
           "updated_at",
           "revision"
@@ -4811,7 +4359,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "An identifier segment, unique within the tenant; `admin` is taken in `administration`.",
+            "description": "An identifier segment, unique within the tenant.",
             "x-grpc-field": "name"
           },
           "description": {
@@ -4918,119 +4466,6 @@
         "description": "What a deletion answers.",
         "x-grpc-message": "permguard.authority.v1.DeleteServiceAccountResponse"
       },
-      "AccessKeyList": {
-        "type": "object",
-        "properties": {
-          "keys": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/AccessKey"
-            },
-            "description": "Its keys.",
-            "x-grpc-field": "keys"
-          },
-          "next_page_token": {
-            "type": "string",
-            "description": "Where the next page starts; empty after the last.",
-            "x-grpc-field": "next_page_token"
-          }
-        },
-        "required": [
-          "keys",
-          "next_page_token"
-        ],
-        "additionalProperties": false,
-        "description": "An account's access keys: one page.",
-        "x-grpc-message": "permguard.authority.v1.ListAccessKeysResponse"
-      },
-      "CreateAccessKeyBody": {
-        "type": "object",
-        "properties": {
-          "expires_at": {
-            "type": "string",
-            "description": "RFC 3339; the key never expires when absent.",
-            "x-grpc-field": "expires_at"
-          }
-        },
-        "additionalProperties": false,
-        "description": "A new access key.",
-        "x-grpc-message": "permguard.authority.v1.CreateAccessKeyRequest",
-        "x-grpc-only": [
-          "tenant",
-          "name",
-          "idempotency_key"
-        ]
-      },
-      "AccessKeyCreated": {
-        "type": "object",
-        "properties": {
-          "key": {
-            "$ref": "#/components/schemas/AccessKey",
-            "description": "The key made.",
-            "x-grpc-field": "key"
-          },
-          "secret_key": {
-            "type": "string",
-            "description": "`pgsk_` and 43 base64url characters, answered this once; empty on a retry answered from what the first attempt committed.",
-            "x-grpc-field": "secret_key"
-          },
-          "answer": {
-            "$ref": "#/components/schemas/ManagementAnswer",
-            "description": "How far the change went.",
-            "x-grpc-field": "answer"
-          }
-        },
-        "required": [
-          "key",
-          "secret_key",
-          "answer"
-        ],
-        "additionalProperties": false,
-        "description": "A key and its secret, once.",
-        "x-grpc-message": "permguard.authority.v1.CreateAccessKeyResponse"
-      },
-      "DeleteAccessKeyBody": {
-        "type": "object",
-        "properties": {
-          "expected_revision": {
-            "type": "integer",
-            "description": "The account's revision the change expects; a stale one is a `conflict`.",
-            "minimum": 0,
-            "x-grpc-field": "expected_revision"
-          }
-        },
-        "additionalProperties": false,
-        "description": "An access key's deletion.",
-        "x-grpc-message": "permguard.authority.v1.DeleteAccessKeyRequest",
-        "x-grpc-only": [
-          "tenant",
-          "name",
-          "access_key",
-          "idempotency_key"
-        ]
-      },
-      "AccessKeyDeleted": {
-        "type": "object",
-        "properties": {
-          "access_key": {
-            "type": "string",
-            "description": "The key deleted.",
-            "x-grpc-field": "access_key"
-          },
-          "answer": {
-            "$ref": "#/components/schemas/ManagementAnswer",
-            "description": "How far it went, with the live tokens marked `INVALID` with it.",
-            "x-grpc-field": "answer"
-          }
-        },
-        "required": [
-          "access_key",
-          "answer"
-        ],
-        "additionalProperties": false,
-        "description": "What a key's deletion answers.",
-        "x-grpc-message": "permguard.authority.v1.DeleteAccessKeyResponse"
-      },
       "Token": {
         "type": "object",
         "properties": {
@@ -5049,11 +4484,6 @@
             "description": "The tenant its `sub` names, when it names one.",
             "x-grpc-field": "tenant"
           },
-          "access_key": {
-            "type": "string",
-            "description": "The key it was obtained with; empty for a certificate or an SVID.",
-            "x-grpc-field": "access_key"
-          },
           "audience": {
             "type": "string",
             "description": "Its `aud`: the one destination it is for.",
@@ -5069,7 +4499,7 @@
           },
           "authority": {
             "type": "string",
-            "description": "The authority that attested its credential, `<owner>/<id>`; absent for an access key.",
+            "description": "The authority that attested its credential, `<owner>/<id>`.",
             "x-grpc-field": "authority"
           },
           "issued_at": {
@@ -5107,7 +4537,6 @@
         "required": [
           "jti",
           "subject",
-          "access_key",
           "audience",
           "authorization_details",
           "issued_at",
@@ -5333,7 +4762,7 @@
               ]
             },
             "minItems": 1,
-            "description": "The grants served: `client_credentials`, with an access key or a credential (`tls_client_auth`, RFC 8705)."
+            "description": "The grants served: `client_credentials`, with a credential (`tls_client_auth`, RFC 8705)."
           },
           "token_endpoint_auth_methods_supported": {
             "type": "array",
@@ -5341,7 +4770,7 @@
               "type": "string"
             },
             "minItems": 1,
-            "description": "How a client proves itself at the token endpoint: `client_secret_basic`, `client_secret_post`, `tls_client_auth`, and the methods an extension adds."
+            "description": "How a client proves itself at the token endpoint: `tls_client_auth`, `private_key_jwt`, and the methods an extension adds."
           },
           "tls_client_certificate_bound_access_tokens": {
             "type": "boolean",
@@ -6107,7 +5536,7 @@
             "items": {
               "$ref": "#/components/schemas/RightsEntry"
             },
-            "description": "Every entry but the built-in `admin` entry.",
+            "description": "Every entry.",
             "x-grpc-field": "rights"
           }
         },
@@ -6130,7 +5559,7 @@
           },
           "prune": {
             "type": "boolean",
-            "description": "Remove an entry the caller manages that the document lacks; never the built-in `admin` entry.",
+            "description": "Remove an entry the caller manages that the document lacks.",
             "x-grpc-field": "prune"
           },
           "dry_run": {

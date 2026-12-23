@@ -72,7 +72,7 @@ const SERVICES: [(&str, &str, &[&str]); 10] = [
 
 /// The changes that compare the revision of what they change when they name one: `Update` of the
 /// contract.
-const REVISED: [&str; 15] = [
+const REVISED: [&str; 14] = [
     "permguard.authority.v1.RightsService/SetGrant",
     "permguard.authority.v1.RightsService/DeleteGrant",
     "permguard.authority.v1.AttestationService/SetAuthority",
@@ -83,7 +83,6 @@ const REVISED: [&str; 15] = [
     "permguard.authority.v1.ServiceAccountService/DeleteServiceAccount",
     "permguard.authority.v1.ServiceAccountService/SuspendServiceAccount",
     "permguard.authority.v1.ServiceAccountService/ResumeServiceAccount",
-    "permguard.authority.v1.ServiceAccountService/DeleteAccessKey",
     "permguard.control.v1.TenantFenceService/SetFence",
     "permguard.host.v1.GrantService/SuspendGrant",
     "permguard.host.v1.GrantService/ResumeGrant",
@@ -191,9 +190,9 @@ fn arch_006_every_management_list_is_paginated_within_bounds() {
         assert_eq!(next.r#type(), Type::String, "{rpc}: next_page_token");
     }
     assert_eq!(
-        lists, 9,
-        "the rights, the roles, the authorities, the service accounts, their keys, the \
-         revocations, the zones, the grants and the memberships are listed"
+        lists, 8,
+        "the rights, the roles, the authorities, the service accounts, the revocations, the \
+         zones, the grants and the memberships are listed"
     );
 
     // REST: `page_size` 100 by default and at most 1 000, `page_token` the page before's.
@@ -275,7 +274,7 @@ fn arch_006_every_management_change_takes_expected_revision_and_answers_how_far_
             "{package}.ManagementAnswer is common.json's"
         );
     }
-    assert_eq!(changes, 36, "every change of the ten services was checked");
+    assert_eq!(changes, 34, "every change of the ten services was checked");
     for rpc in REVISED.iter().chain(&ALWAYS_REVISED) {
         assert!(
             methods(&set).iter().any(|(held, ..)| held == *rpc),
@@ -630,7 +629,7 @@ type Row = (&'static str, &'static str, Option<(u16, GrpcCode)>);
 
 #[test]
 fn every_code_of_the_specification_travels_as_its_table_says() {
-    let table: [Row; 33] = [
+    let table: [Row; 40] = [
         (
             "TENANT_FORBIDDEN",
             iam::TENANT_FORBIDDEN,
@@ -758,6 +757,15 @@ fn every_code_of_the_specification_travels_as_its_table_says() {
         ("SPACES_MISMATCH", iam::SPACES_MISMATCH, None),
         // Logged by a Host whose platform record changed: no API answers it.
         ("PLATFORM_CHANGED", iam::PLATFORM_CHANGED, None),
+        // The reasons a JWT of an `oidc` source is refused at `/token`, recorded in the trail and
+        // the log: the wire answers `invalid_client`, naming no source.
+        ("ISSUER_UNKNOWN", iam::ISSUER_UNKNOWN, None),
+        ("ASSERTION_MALFORMED", iam::ASSERTION_MALFORMED, None),
+        ("ASSERTION_AUDIENCE", iam::ASSERTION_AUDIENCE, None),
+        ("ASSERTION_EXPIRED", iam::ASSERTION_EXPIRED, None),
+        ("ASSERTION_REPLAYED", iam::ASSERTION_REPLAYED, None),
+        ("ASSERTION_SIGNATURE", iam::ASSERTION_SIGNATURE, None),
+        ("JWKS_STALE", iam::JWKS_STALE, None),
         (
             "DPOP_PROOF_REPLAYED",
             iam::DPOP_PROOF_REPLAYED,

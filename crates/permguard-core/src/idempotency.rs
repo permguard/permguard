@@ -177,7 +177,7 @@ mod tests {
                 expires_at: u64::MAX,
                 degraded: false,
                 audience: audience.to_owned(),
-                confirmation: Confirmation::Bearer,
+                confirmation: Confirmation::Key("jkt".to_owned()),
                 details: Vec::new(),
                 jti: "j".to_owned(),
                 list_uri: "u".to_owned(),

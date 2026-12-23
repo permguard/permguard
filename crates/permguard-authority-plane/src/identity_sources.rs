@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Identity Sources (`req1-iam-community.md` Register the CA as an Identity Source, An
-//! external PKI, Authority Plane and SPIFFE): what authenticates. A source vouches for a subject,
+//! external PKI, Authority Plane and SPIFFE, Authority Plane and OIDC): what authenticates. A source vouches for a subject,
 //! the Authority Plane maps the subject to a Permguard ID by the source's rules, and the identity
 //! of the longest match for that ID admits the source, or the credential gives no token. A source
 //! never signs a token, and no Plane needs it.
@@ -19,17 +19,18 @@
 //!
 //! | Kind          | What it verifies                                                     | Subject               |
 //! | ------------- | -------------------------------------------------------------------- | --------------------- |
-//! | [`PERMGUARD`] | a service account's access key and its secret, one source per tenant | the access key        |
 //! | [`X509`]      | a certificate over mTLS, chained to the source's anchors             | a SAN URI or DNS name |
 //! | [`SPIFFE`]    | an X.509-SVID over mTLS, chained to the trust domain's bundle        | the SPIFFE ID         |
+//! | [`OIDC`]      | an issuer's JWT, a client assertion with a DPoP proof, by its JWKS   | its claim's value     |
 //!
 //! A kind of another crate is composed in at build time, never loaded at run time, and the
 //! discovery document declares it with the schema of its settings.
 //!
 //! | Part          | What                                                                                          |
 //! | ------------- | --------------------------------------------------------------------------------------------- |
-//! | [`kinds`]     | Community's kinds, [`kinds::PermguardKind`], [`kinds::X509Kind`], [`kinds::SpiffeKind`]       |
-//! | [`settings`]  | the settings of `x509` and `spiffe` and the material the fetcher reads                        |
+//! | [`kinds`]     | Community's kinds, [`kinds::X509Kind`], [`kinds::SpiffeKind`], [`kinds::OidcKind`]            |
+//! | [`settings`]  | the settings of `x509`, `spiffe` and `oidc` and the material the fetcher reads                |
+//! | [`oidc`]      | an issuer's JWKS, and the checks a JWT presented at `/token` passes against its source        |
 //! | [`check`]     | what a source must be to be written, its rules inside its tenant; the subject mapped          |
 //! | [`local`]     | the local backend of [`crate::ports::IdentitySourceRegistry`], over the state layer           |
 //! | [`published`] | the `identity-sources` document every Host reads                                              |
@@ -41,6 +42,7 @@ use serde::{Deserialize, Serialize};
 pub mod check;
 pub mod kinds;
 pub mod local;
+pub mod oidc;
 pub mod published;
 pub mod settings;
 
@@ -52,20 +54,16 @@ pub const STORE: &str = crate::layout::IDENTITY_SOURCES;
 /// identities (`req1-iam-community.md` The infrastructure's sources, The trust root).
 pub const ANCHOR: &str = "anchor";
 
-/// The built-in kind of every tenant's `permguard` source: the credentials Permguard gives its
-/// service accounts.
-pub const PERMGUARD: &str = "permguard";
 /// A CA, private or of an external PKI: certificates chained to its anchors.
 pub const X509: &str = "x509";
 /// A SPIFFE trust domain: X.509-SVIDs chained to its bundle.
 pub const SPIFFE: &str = "spiffe";
-
-/// The name of every tenant's built-in source, of kind [`PERMGUARD`].
-pub const BUILT_IN: &str = PERMGUARD;
+/// An issuer of JWTs: each verified by a key of its JWKS, presented as a client assertion.
+pub const OIDC: &str = "oidc";
 
 /// The member of a source's settings that holds its rules, from a subject to a Permguard ID: 1 to
-/// 64, each `{ spiffe | uri | dns: <pattern>, permguard: <pattern> }`, in the one form the
-/// Authority Plane maps for every kind.
+/// 64, each `{ spiffe | uri | dns | subject: <pattern>, permguard: <pattern> }`, in the one form
+/// the Authority Plane maps for every kind.
 pub const MAP: &str = "map";
 
 /// The domain the sources' changes run in: each change one mutation of it, recorded whole as a
@@ -135,12 +133,13 @@ pub enum SourceState {
 pub struct IdentitySource {
     pub tenant: Tenant,
     pub name: String,
-    /// [`PERMGUARD`], [`X509`], [`SPIFFE`], or a kind composed in: never changed.
+    /// [`X509`], [`SPIFFE`], [`OIDC`], or a kind composed in: never changed.
     pub kind: String,
     pub state: SourceState,
     /// Its settings, as its kind's schema describes them, certificates whole, never a path.
     pub settings: Settings,
-    /// What the fetcher last read for it, a CRL or a bundle, in its kind's form: its material.
+    /// What the fetcher last read for it, a CRL, a bundle or a JWKS, in its kind's form: its
+    /// material.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<serde_json::Value>,
 }
@@ -185,7 +184,7 @@ impl IdentitySource {
 
     /// The source as its tenant states it now, keeping of `held`, the one it replaces, what the
     /// fetcher read from the same addresses: a bundle from the same endpoint, each CRL from the
-    /// same `url`.
+    /// same `url`, a JWKS of the same issuer from the same URL under the same algorithms.
     pub fn carried_from(mut self, held: Option<&IdentitySource>) -> Self {
         let Some(held) = held else {
             return self;
@@ -194,7 +193,8 @@ impl IdentitySource {
             return self;
         }
         // Where the material was read from: a bundle's endpoint and how it is trusted, each CRL's
-        // `url`; never how long a bundle serves.
+        // `url`, a JWKS's issuer, URL and the algorithms its keys counted for; never how long a
+        // bundle or a JWKS serves.
         let addresses = |source: &IdentitySource| {
             let endpoint = source.settings.get("bundle").map(|bundle| {
                 (
@@ -207,25 +207,23 @@ impl IdentitySource {
                     bundle.get("endpoint_spiffe_id").cloned(),
                 )
             });
-            (endpoint, source.settings.get("crl").cloned())
+            let jwks = (source.kind == OIDC).then(|| {
+                (
+                    source.settings.get("issuer").cloned(),
+                    source
+                        .settings
+                        .get("jwks")
+                        .and_then(|jwks| jwks.get("url"))
+                        .cloned(),
+                    source.settings.get("algorithms").cloned(),
+                )
+            });
+            (endpoint, source.settings.get("crl").cloned(), jwks)
         };
         if addresses(&self) == addresses(held) {
             self.material = held.material.clone();
         }
         self
-    }
-}
-
-/// Every tenant's built-in source, `permguard`, `active`: it proves the tenant's service accounts
-/// by the credentials Permguard gives them. The state holds it only once its state changed.
-pub fn built_in(tenant: Tenant) -> IdentitySource {
-    IdentitySource {
-        tenant,
-        name: BUILT_IN.to_owned(),
-        kind: PERMGUARD.to_owned(),
-        state: SourceState::Active,
-        settings: Settings::new(),
-        material: None,
     }
 }
 
@@ -330,8 +328,8 @@ pub enum SubjectForm {
     Dns,
     /// An SVID's SPIFFE ID, mapped by a `spiffe:` rule segment by segment.
     Spiffe,
-    /// A service account's access key: the credential it names is its service account's.
-    AccessKey,
+    /// The value of an `oidc` source's claim, mapped by a `subject:` rule as a whole.
+    Claim,
 }
 
 /// One name a credential proves: of a certificate's SAN URIs and DNS names, exactly one is mapped,
@@ -348,7 +346,7 @@ pub struct Subject {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verified {
     /// The method that proved the caller, as the token endpoint's metadata names it:
-    /// `tls_client_auth`, `client_secret_basic` or `client_secret_post`.
+    /// `tls_client_auth` or `private_key_jwt`.
     pub method: &'static str,
     pub subjects: Vec<Subject>,
     /// The certificate that proved the caller, when one did: what a revocation of it, its key or
@@ -360,9 +358,8 @@ pub struct Verified {
 
 /// A kind of Identity Source, pluggable (`req1-iam-community.md` An Authority Plane of another
 /// product): it verifies a credential into a subject, and the Authority Plane maps the subject,
-/// admits it and issues the token as for any kind. Community's kinds are [`PERMGUARD`], [`X509`]
-/// and [`SPIFFE`]; another, `oidc` or any other, is added by a crate outside Permguard, composed at
-/// build time.
+/// admits it and issues the token as for any kind. Community's kinds are [`X509`], [`SPIFFE`] and
+/// [`OIDC`]; another is added by a crate outside Permguard, composed at build time.
 pub trait IdentitySourceKind: Send + Sync {
     /// Its name, `[a-z0-9-]`: what a source's `kind` names and discovery declares.
     fn kind(&self) -> &'static str;
@@ -384,8 +381,8 @@ pub trait IdentitySourceKind: Send + Sync {
     /// Whether `credential` is of the form this kind verifies.
     fn reads(&self, credential: &Presented<'_>) -> bool;
 
-    /// What is checked once a request, before the token's transaction: the slow part, such as a
-    /// secret's hash, which a transaction run again must not repeat.
+    /// What is checked once a request, before the token's transaction: the slow part, which a
+    /// transaction run again must not repeat.
     fn precheck(&self, credential: &Presented<'_>, now: u64) -> Result<(), Unproved>;
 
     /// Verifies `credential` against `source`, in the token's transaction, under the state read
@@ -406,15 +403,28 @@ pub struct Proved {
     pub source: SourceRef,
     /// The method that proved the caller, as `permguard_identity_source.method` names it.
     pub method: &'static str,
-    /// The subject the source's rules mapped, when the source maps one: an access key is not.
+    /// The subject the source's rules mapped.
     pub subject: Option<String>,
     /// The Permguard ID the subject maps to: the `sub` of the token, once its identity admits.
     pub identifier: Identifier,
-    /// The access key that proved the caller: in `production` it holds no privileged operation,
-    /// and its tokens are bound only to a key a DPoP proof proves.
-    pub access_key: Option<String>,
+    /// The certificate that proved the caller over mTLS, when one did: without one, the token holds
+    /// no privileged operation in `production` and is bound only to a key a DPoP proof proves.
     pub certificate: Option<CertificateProof>,
     pub not_after: Option<u64>,
+    /// What a JWT of an `oidc` source proved beside its subject; none for any other credential.
+    pub asserted: Option<Asserted>,
+}
+
+/// What a JWT of an `oidc` source proved beside its subject: the key of its source's JWKS that
+/// signed it, which every token it obtains records, and its `jti`, spent with the token and kept
+/// until `spent_until`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asserted {
+    /// The RFC 7638 thumbprint of the JWKS key that signed the JWT.
+    pub key: String,
+    pub jti: String,
+    /// The JWT's `exp` and the leeway, in seconds: past it, the JWT is refused whatever is spent.
+    pub spent_until: u64,
 }
 
 /// The Identity Sources, as recovery of the mutation journal sees them: a change a crash left

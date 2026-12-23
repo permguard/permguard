@@ -31,13 +31,17 @@ A secret is never printed: it is written once, to a new file only its owner read
 | `--credential-cert`, `--credential-key` | `PERMGUARD_CREDENTIAL_CERT`, `…KEY_FILE`   | a credential: the credential at `/token`, and the certificate on mTLS  |
 | `--credential-spiffe-socket <SOCKET>`   | `PERMGUARD_CREDENTIAL_SPIFFE_SOCKET`       | an X.509-SVID from the SPIFFE Workload API, used only when named       |
 | `--credential-spiffe-id <SPIFFE_ID>`    | `PERMGUARD_CREDENTIAL_SPIFFE_ID`           | the SVID taken, when the socket gives more than one                    |
+| `--credential-jwt-file <FILE>`          | `PERMGUARD_CREDENTIAL_JWT_FILE`            | a JWT of an `oidc` source, read for every token: TLS listeners only    |
 | `--access-key`, `--secret-key-file`     | `PERMGUARD_ACCESS_KEY`, `…SECRET_KEY_FILE` | a service account's access key: TLS listeners only                     |
-| `--token-file <FILE>`                   | `PERMGUARD_TOKEN_FILE`                     | a bearer token to use as it is, instead of obtaining one               |
+| `--token-file <FILE>`                   | `PERMGUARD_TOKEN_FILE`                     | a token given, never renewed, sent with the key it is bound to         |
+| `--token-key-file <FILE>`               | `PERMGUARD_TOKEN_KEY_FILE`                 | the private key of that token's `cnf.jkt`: TLS listeners only          |
 
 One credential at a time: two configured together are refused.
 The CLI keeps the tokens it obtains in `tokens/` beside its configuration and renews them a minute before they expire; a token a Plane refuses, revoked by a rights change for instance, is dropped and asked again once, and the request sent once more.
 
-The same settings live in the configuration file under `auth.client.*`, `tls.*` and `auth.token_file`; see [Configuration](./configuration#tls-and-credentials).
+A token given bound to a certificate, `cnf.x5t#S256`, is given with that certificate, `--credential-cert` and `--credential-key`, and the two are one credential.
+
+The same settings live in the configuration file under `auth.client.*`, `tls.*`, `auth.token_file` and `auth.token_key_file`; see [Configuration](./configuration#tls-and-credentials).
 
 ## rights
 

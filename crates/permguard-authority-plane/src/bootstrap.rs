@@ -83,7 +83,7 @@ pub fn run(
         // Offline: the runtime publishes the Identity Sources once it starts on this state.
         publishing: None,
         issuer: String::new(),
-        // Bootstrap gives an identity, never an access key: no profile narrows it.
+        // Bootstrap gives an identity, never a token: no profile narrows it.
         profile: AssuranceProfile::Development,
         authorization: Arc::new(Authorization::closed()),
         mutations: Some(mutations),

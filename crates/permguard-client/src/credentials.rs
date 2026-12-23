@@ -483,7 +483,7 @@ fn digest_of(chain_pem: &[u8], key_pem: &[u8]) -> [u8; 32] {
 }
 
 /// `failure`, a refusal of the client's own credential toward the listener at `address`: when it
-/// is that the listener asks for a certificate an access key does not have, the sentence starts
+/// is that the listener asks for a certificate the credential does not have, the sentence starts
 /// with the address, which is the listener's (`req1-iam-community.md` Example 4).
 pub fn at_address(failure: Failure, address: &str) -> Failure {
     if failure.reason == permguard_core::codes::client::TLS_CLIENT_CERTIFICATE_REQUIRED {

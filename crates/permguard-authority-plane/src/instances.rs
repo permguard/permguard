@@ -33,8 +33,7 @@ use crate::tokens::postgres::{PostgresMarks, PostgresTokens};
 use crate::tokens::{TokenDraft, TokenStore, status};
 
 /// Seeds `identity` in the identities `authority` reads, as bootstrap does: an identity of its
-/// identifier held already keeps its name, its sources and its credentials, and takes its
-/// assignments.
+/// identifier held already keeps its name and its sources, and takes its assignments.
 fn seed(authority: &Authority, identity: crate::identities::Identity) {
     let held = authority
         .identities()
@@ -63,27 +62,45 @@ fn seed(authority: &Authority, identity: crate::identities::Identity) {
         .expect("seeded");
 }
 
-/// A service account of `tenant` named `name` holding `credentials`, as `authority` reads it.
-fn seed_account(
-    authority: &Authority,
-    tenant: permguard_core::identifier::Tenant,
-    name: &str,
-    credentials: Vec<crate::identities::Credential>,
-) {
-    let identifier =
-        crate::identities::service_account(authority.own(), tenant, name).expect("canonical");
-    let mut account = crate::bench::entry(&identifier.to_string(), &[]);
-    account.credentials = credentials;
-    seed(authority, account);
-}
-
-/// Seeds the built-in `admin` in `authority`'s identities, as the first start makes it: the giver
+/// Seeds the platform's root in `authority`'s identities, a person of `administration`: the giver
 /// the tests' administrator bearer names.
 fn seed_admin(authority: &Authority) {
-    seed(
-        authority,
-        crate::identities::admin(authority.own(), 1).expect("admin"),
-    );
+    seed(authority, crate::bench::root());
+}
+
+/// Holds the platform's `acme-ca`, of `ca`, in `authority`'s Identity Sources.
+fn trust(authority: &Authority, ca: &permguard_host::x509::testing::Ca) {
+    authority
+        .identity_sources()
+        .change(
+            None,
+            crate::ports::SourcesChange {
+                written: vec![crate::bench::x509_source(
+                    permguard_core::identifier::Tenant::Administration,
+                    "acme-ca",
+                    ca,
+                )],
+                removed: Vec::new(),
+            },
+            "t",
+            1,
+        )
+        .expect("the platform's source");
+}
+
+/// A token request with a certificate `ca` signed for `uri`, toward `resource`.
+fn attested(
+    ca: &permguard_host::x509::testing::Ca,
+    uri: &str,
+    resource: &str,
+) -> crate::authority::TokenRequest {
+    crate::authority::TokenRequest {
+        grant_type: permguard_authority_contract::token::CLIENT_CREDENTIALS.to_owned(),
+        client_id: uri.to_owned(),
+        resource: Some(resource.to_owned()),
+        chain: vec![ca.attest(uri).0],
+        ..crate::authority::TokenRequest::default()
+    }
 }
 
 /// An Authority Plane of one instance over `database`, signing with `rings`, the Host's.
@@ -315,7 +332,6 @@ fn instances_sign_one_list_past_each_other_and_lose_no_revocation_on_postgresql(
     let now = permguard_core::time::unix_now();
     let draft = || TokenDraft {
         subject: "billing".to_owned(),
-        access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
         audience: "permguard://acme.com/global/eu-west-1/data-plane/x".to_owned(),
         details: vec![AuthorizationDetail {
             actions: std::iter::once("decision.evaluate".to_owned()).collect(),
@@ -409,7 +425,6 @@ fn an_instance_behind_on_another_list_still_signs_on_postgresql() {
         .issue(
             TokenDraft {
                 subject: "billing".to_owned(),
-                access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
                 audience: "permguard://acme.com/global/eu-west-1/data-plane/x".to_owned(),
                 details: vec![AuthorizationDetail {
                     actions: std::iter::once("decision.evaluate".to_owned()).collect(),
@@ -461,7 +476,6 @@ fn a_list_another_instance_opened_is_fed_when_a_token_wants_it_on_postgresql() {
         .issue(
             TokenDraft {
                 subject: "billing".to_owned(),
-                access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
                 audience: "permguard://acme.com/global/eu-west-1/data-plane/x".to_owned(),
                 details: vec![AuthorizationDetail {
                     actions: std::iter::once("decision.evaluate".to_owned()).collect(),
@@ -591,7 +605,7 @@ fn sec_028_two_writers_racing_leave_one_control_plane_on_postgresql() {
     );
     let (one, other) = (writer(&database, &rings), writer(&database, &rings));
     let admin = crate::bench::bearer(
-        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/admin",
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/root",
         &[(
             &[operations::IDENTITIES_READ, operations::IDENTITIES_WRITE],
             "plane/authority",
@@ -794,21 +808,18 @@ fn a_host_revoked_gets_no_token_from_any_instance_on_postgresql() {
     );
 }
 
-/// SEC-008 and SEC-042 on PostgreSQL, Revocation, Credential revoked: a credential one instance
-/// revokes ends every token the other issued under it, and gets no token from either again; a
-/// token of another credential of the same service account stays valid.
+/// SEC-008 and SEC-042 on PostgreSQL, Revocation, an identity suspended: a workload suspended on
+/// one instance ends every token the other issued it, and gets no token from either again; a token
+/// of another workload stays valid.
 #[test]
-fn sec_008_a_revoked_credential_ends_every_token_it_got_on_postgresql() {
+fn sec_008_a_suspended_identity_ends_every_token_it_got_on_postgresql() {
     use permguard_core::authz::operations;
     use permguard_core::identifier::Tenant;
-    use zeroize::Zeroizing;
 
-    use crate::identities::{Credential, credentials};
-    use permguard_authority_contract::token::CLIENT_CREDENTIALS;
+    use crate::authority::{IdentityChange, TokenRefusal};
+    use crate::identities::IdentityState;
 
-    use crate::authority::{RevokeCredential, TokenRefusal, TokenRequest};
-
-    let Some(server) = server("sec_008_a_revoked_credential_ends_every_token_it_got_on_postgresql")
+    let Some(server) = server("sec_008_a_suspended_identity_ends_every_token_it_got_on_postgresql")
     else {
         return;
     };
@@ -818,71 +829,55 @@ fn sec_008_a_revoked_credential_ends_every_token_it_got_on_postgresql() {
         &std::env::temp_dir().join(format!("pg-authority-instances-key-{}", std::process::id())),
     );
     let (one, other) = (writer(&database, &rings), instance(&database, &rings));
-    let now = permguard_core::time::unix_now();
-    let drawn = || {
-        let access_key = credentials::draw_access_key().expect("an access key");
-        let secret = credentials::draw_secret_key().expect("a secret");
-        let credential = Credential {
-            access_key: access_key.clone(),
-            secret_hash: credentials::hash(&secret).expect("hashed"),
-            created_at: now,
-            expires_at: None,
-        };
-        (access_key, secret, credential)
-    };
-    let (deleted_key, deleted_secret, first) = drawn();
-    let (kept_key, kept_secret, second) = drawn();
+    let ca = permguard_host::x509::testing::Ca::new("acme CA", None);
+    trust(&one, &ca);
     seed_admin(&one);
-    seed_account(&one, Tenant::Application, "billing", vec![first, second]);
-    seed(
-        &one,
-        crate::bench::entry(
-            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing",
-            &[(
-                "permguard://acme.com/global/eu-west-1/data-plane/",
-                &[
-                    "evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*",
-                ],
-            )],
-        ),
-    );
-    let asked = |access_key: &str, secret: &Zeroizing<String>| TokenRequest {
-        grant_type: CLIENT_CREDENTIALS.to_owned(),
-        client_id: access_key.to_owned(),
-        client_secret: secret.clone(),
-        resource: Some("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned()),
-        ..TokenRequest::default()
-    };
+    const BILLING: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing";
+    let payroll = BILLING.replace("/billing", "/payroll");
+    for workload in [BILLING, payroll.as_str()] {
+        seed(
+            &one,
+            crate::bench::entry(
+                workload,
+                &[(
+                    "permguard://acme.com/global/eu-west-1/data-plane/",
+                    &[
+                        "evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*",
+                    ],
+                )],
+            ),
+        );
+    }
+    let dp = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
+    let asked = attested(&ca, BILLING, dp);
     let ended = [
-        other
-            .issue_token(&asked(&deleted_key, &deleted_secret), "192.0.2.1")
-            .expect("issued"),
-        one.issue_token(&asked(&deleted_key, &deleted_secret), "192.0.2.1")
-            .expect("issued"),
+        other.issue_token(&asked, "192.0.2.1").expect("issued"),
+        one.issue_token(&asked, "192.0.2.1").expect("issued"),
     ];
     let untouched = other
-        .issue_token(&asked(&kept_key, &kept_secret), "192.0.2.1")
+        .issue_token(&attested(&ca, &payroll, dp), "192.0.2.1")
         .expect("issued");
 
     let admin = crate::bench::bearer(
-        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/admin",
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/root",
         &[(&[operations::IDENTITIES_WRITE], "plane/authority")],
     );
-    let deleted = one
-        .revoke_credential(
+    let suspended = one
+        .set_identity_state(
             &admin,
             Tenant::Application,
             "billing",
-            &deleted_key,
-            RevokeCredential {
+            IdentityState::Suspended,
+            IdentityChange {
                 idempotency: permguard_core::idempotency::Idempotency::keyed(
-                    "pg-revoke-credential".to_owned(),
+                    "pg-suspend".to_owned(),
                 ),
                 expected_revision: None,
+                allow_widen: false,
             },
         )
-        .expect("revoked");
-    assert_eq!(deleted.answer.tokens_revoked, 2);
+        .expect("suspended");
+    assert_eq!(suspended.answer.tokens_revoked, 2);
     let registry = PostgresTokens::new(database.clone(), crate::state::postgres::space(&database));
     let status_of = |jti: &str| {
         registry
@@ -897,13 +892,10 @@ fn sec_008_a_revoked_credential_ends_every_token_it_got_on_postgresql() {
     assert_eq!(status_of(&untouched.jti), status::VALID);
     for instance in [&one, &other] {
         assert!(matches!(
-            instance.issue_token(&asked(&deleted_key, &deleted_secret), "192.0.2.1"),
+            instance.issue_token(&asked, "192.0.2.1"),
             Err(TokenRefusal::InvalidClient)
         ));
     }
-    other
-        .issue_token(&asked(&kept_key, &kept_secret), "192.0.2.1")
-        .expect("the other credential still gets one");
 }
 
 /// SEC-023 and SEC-042 on `postgresql-s3`: the Authority Plane's state is kept by its space, as a
@@ -948,15 +940,9 @@ fn sec_042_two_spaces_of_one_database_keep_the_authority_state_apart_on_postgres
     };
     let (identities, elsewhere) = (directory(one), directory(other));
     let billing = |tenant: Tenant| {
-        let identifier = crate::identities::service_account(
-            &permguard_core::identifier::Identifier::parse(
-                "permguard://acme.com/global/eu-west-1/authority-plane",
-            )
-            .expect("an identifier"),
-            tenant,
-            "billing",
-        )
-        .expect("canonical");
+        let identifier = format!(
+            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/{tenant}/workload/billing"
+        );
         IdentitiesChange {
             written: vec![crate::bench::entry(&identifier.to_string(), &[])],
             removed: Vec::new(),
@@ -1326,14 +1312,11 @@ fn sec_044_two_replicas_issue_side_by_side_and_a_change_orders_against_them_on_p
 
     use permguard_core::authz::operations;
     use permguard_core::identifier::Tenant;
-    use zeroize::Zeroizing;
 
-    use crate::identities::{Credential, IdentityRef, IdentityState, credentials};
-    use permguard_authority_contract::token::CLIENT_CREDENTIALS;
+    use crate::authority::{IdentityChange, TokenRefusal};
+    use crate::identities::{IdentityRef, IdentityState};
 
-    use crate::authority::{IdentityChange, TokenRefusal, TokenRequest};
-
-    const BILLING: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing";
+    const BILLING: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing";
     let test =
         "sec_044_two_replicas_issue_side_by_side_and_a_change_orders_against_them_on_postgresql";
     let Some(server) = server(test) else {
@@ -1354,20 +1337,8 @@ fn sec_044_two_replicas_issue_side_by_side_and_a_change_orders_against_them_on_p
     )));
     let replicas = [writer(&first, &rings), instance(&second, &rings)];
 
-    let now = permguard_core::time::unix_now();
-    let access_key = credentials::draw_access_key().expect("an access key");
-    let secret = credentials::draw_secret_key().expect("a secret");
-    seed_account(
-        &replicas[0],
-        Tenant::Application,
-        "billing",
-        vec![Credential {
-            access_key: access_key.clone(),
-            secret_hash: credentials::hash(&secret).expect("hashed"),
-            created_at: now,
-            expires_at: None,
-        }],
-    );
+    let ca = permguard_host::x509::testing::Ca::new("acme CA", None);
+    trust(&replicas[0], &ca);
     seed_admin(&replicas[0]);
     seed(
         &replicas[0],
@@ -1379,14 +1350,11 @@ fn sec_044_two_replicas_issue_side_by_side_and_a_change_orders_against_them_on_p
             )],
         ),
     );
-    let asked = |secret: &Zeroizing<String>| TokenRequest {
-        grant_type: CLIENT_CREDENTIALS.to_owned(),
-        client_id: access_key.clone(),
-        client_secret: secret.clone(),
-        resource: Some("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned()),
-        ..TokenRequest::default()
-    };
-    let request = asked(&secret);
+    let request = attested(
+        &ca,
+        BILLING,
+        "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+    );
     let registry = PostgresTokens::new(first.clone(), crate::state::postgres::space(&first));
     let of_billing = || -> Vec<crate::tokens::IssuedToken> {
         registry
@@ -1448,7 +1416,7 @@ fn sec_044_two_replicas_issue_side_by_side_and_a_change_orders_against_them_on_p
         let replica = &replicas[0];
         scope.spawn(move || {
             let admin = crate::bench::bearer(
-                "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/admin",
+                "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/root",
                 &[(&[operations::IDENTITIES_WRITE], "plane/authority")],
             );
             let _ = ended.send(replica.set_identity_state(

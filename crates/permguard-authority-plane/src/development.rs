@@ -110,7 +110,6 @@ fn identity(
         sources: vec![local()],
         state: IdentityState::Active,
         description: "a development identity".to_owned(),
-        credentials: Vec::new(),
         assignments,
         created_at: now,
         updated_at: now,

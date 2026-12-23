@@ -19,7 +19,8 @@ use permguard_host::authz::Authorization;
 use super::*;
 use crate::authority::AttachPermission;
 
-const ADMIN: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/admin";
+const ADMIN: &str =
+    "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/identity/root";
 
 /// A bench under `profile`, its answers witnessed by a witness over its trails whose nudge
 /// acknowledges when `acknowledging`, its active Audit Plane one of this Host's spaces when
@@ -69,7 +70,7 @@ fn answered(tag: &str, profile: AssuranceProfile, acknowledging: bool, own: bool
         max_session: None,
         plan: None,
     };
-    bench.seed(crate::identities::admin(&identifier(AP), 1).expect("admin"));
+    bench.seed(root());
     bench.seed(entry(MARIO, &[]));
     bench.seed(entry(LUCIA, &[]));
     let mario = name_of(&crate::key::Key::parse(MARIO).expect("a key"));

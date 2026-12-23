@@ -343,7 +343,7 @@ mod tests {
         Actor::Authenticated(ActorContext::of_token(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/billing",
             )
             .expect("a principal"),
             TokenGrant {
@@ -351,7 +351,7 @@ mod tests {
                 expires_at: u64::MAX,
                 degraded: false,
                 audience: "permguard".to_owned(),
-                confirmation: Confirmation::Bearer,
+                confirmation: Confirmation::Key("jkt".to_owned()),
                 details: vec![AuthorizationDetail {
                     actions: std::iter::once(operation.to_owned()).collect(),
                     selector: Granted::parse(selector).expect("a selector"),

@@ -169,18 +169,17 @@ impl Key {
         }
     }
 
-    /// Whether it names, or lies above, a service account: one of `…/tenants/<t>/service-account/`.
-    pub fn reaches_service_accounts(&self) -> bool {
+    /// Whether it names, or lies above, a tenant's workload: one of `…/tenants/<t>/workload/`.
+    pub fn reaches_workloads(&self) -> bool {
         match self {
             Self::Identifier(identifier) => {
-                identifier.principal()
-                    == Some(permguard_core::identifier::Principal::ServiceAccount)
+                identifier.principal() == Some(permguard_core::identifier::Principal::Workload)
             }
             Self::Prefix(_) => match self.path().as_slice() {
                 [] | [_] => true,
                 [_, kind, rest @ ..] if kind == Kind::AuthorityPlane.as_str() => match rest {
                     [] | [_] | [_, _] => true,
-                    [_, _, principal, ..] => principal == "service-account",
+                    [_, _, principal, ..] => principal == "workload",
                 },
                 _ => false,
             },

@@ -34,7 +34,7 @@ use permguard_host::composition::{
 
 use crate::authority::{Authority, AuthorityAudit, Parts};
 use crate::identities::local::LocalDirectory;
-use crate::identities::{self, Identity, admin};
+use crate::identities::{self, Identity};
 use crate::identity_sources::{self, IdentitySource, IdentitySourceKind, local::LocalSources};
 use crate::issuing::Issuing;
 use crate::ports::{Backends, IdentityDirectory};
@@ -113,11 +113,10 @@ impl Composition {
     }
 }
 
-/// Refuses a composition that serves a kind twice, Community's three included, or a kind whose
+/// Refuses a composition that serves a kind twice, Community's included, or a kind whose
 /// name is not `[a-z0-9-]`: a source's `kind` names one kind, and discovery declares each once.
 fn served_kinds(added: &[Arc<dyn IdentitySourceKind>]) -> Result<(), String> {
     let mut served: Vec<&str> = vec![
-        crate::identity_sources::PERMGUARD,
         crate::identity_sources::X509,
         crate::identity_sources::SPIFFE,
     ];
@@ -190,7 +189,7 @@ pub struct AuthorityStores {
 pub struct SpaceStores {
     pub tokens: Arc<dyn tokens::TokenStore>,
     pub marks: Arc<dyn crate::marks::MarkStore>,
-    /// The identities, each with its credentials and its assignments.
+    /// The identities, each with its assignments.
     pub identities: Arc<dyn Table<Identity>>,
     pub identity_sources: Arc<dyn Table<IdentitySource>>,
     pub moves: Arc<dyn Table<identities::Move>>,
@@ -246,8 +245,7 @@ fn compose(
         }
     };
     // On a shared backend the composition hands the stores over; on files they are this Plane's
-    // directory of the volume. Either way the administrator's first secret and an offline mark
-    // are files of this instance, beside its configuration (decision X105).
+    // directory of the volume.
     let backend = context.extension::<AuthorityStores>();
     // On the shared backend every store is the space's, by the plane id the Host registered it
     // with: a Plane the Host gives no space keeps nothing there.
@@ -593,22 +591,6 @@ fn compose(
         (Some(stores), Some(space)) => Issuing::Database(stores.database.clone(), space),
         _ => Issuing::volume(),
     };
-    match admin::ensure(&*directory, &issuing, &own, dir.path(), time.now_secs()) {
-        Ok(Some(access_key)) => tracing::warn!(
-            event.name = "authority.admin_created",
-            component = crate::COMPONENT,
-            access_key = %access_key,
-            file = %dir.path().join(admin::KEY_FILE).display(),
-            "the administrator `admin` is made: its first credential's secret is in the file \
-             named, readable by its owner alone; move it somewhere safe and delete the file"
-        ),
-        Ok(None) => {}
-        Err(error) => {
-            fail("the administrator could not be made", &error);
-            return None;
-        }
-    }
-    let offline = admin::offline_mark(dir.path());
     let signer = |what: &str| {
         tracing::warn!(
             event.name = "authority.unsigned",
@@ -748,7 +730,7 @@ fn compose(
     authority.feed_trust();
     // Its token listener asks a client certificate under the sources it holds from the start.
     authority.follow_identity_sources();
-    // A deleted tenant's credentials, revoked and removed under `gc.manage` on
+    // A deleted tenant's identities and tokens, revoked and removed under `gc.manage` on
     // `plane/authority/tenant/<tenant>` (Tenants on the volume, deleting a tenant; D-885).
     if let Err(error) = registration.provide_gc_job(
         permguard_host::gc::TENANT,
@@ -760,7 +742,7 @@ fn compose(
             event.name = "gc.job_unprovided",
             component = crate::COMPONENT,
             error = %error,
-            "the deletion of a tenant's credentials is not served by this plane"
+            "the deletion of a tenant's identities is not served by this plane"
         );
     }
     // Each platform record its Host holds, recorded as the succession it declares (Changing the
@@ -797,41 +779,6 @@ fn compose(
             .on("tokens")
             .with_facts(&facts);
             let _ = audit.record_event(&event).await;
-        });
-    }
-    if let (Some(access_key), Some(audit)) = (offline, audit) {
-        let plane_dir = dir.path().to_path_buf();
-        tokio::spawn(async move {
-            let facts = [("access_key_id", permguard_core::Fact::Text(&access_key))];
-            let event = permguard_core::AuditEvent::new(
-                identities::actions::RECOVERED,
-                permguard_core::Subject::System("offline"),
-            )
-            .on("administration/admin")
-            .with_facts(&facts);
-            // The mark goes once its record is in the trail; a record not written is said, and
-            // the next start writes it (BUG-0348).
-            match audit.record_event(&event).await {
-                Ok(()) => {
-                    if let Err(error) = admin::clear_offline_mark(&plane_dir) {
-                        tracing::warn!(
-                            event.name = "authority.admin.recovered_mark_kept",
-                            component = crate::COMPONENT,
-                            error = %error,
-                            "the credential `recover` made is recorded and its mark could not be \
-                             removed: the next start records it again"
-                        );
-                    }
-                }
-                Err(refused) => tracing::warn!(
-                    event.name = "authority.admin.recovered_unrecorded",
-                    component = crate::COMPONENT,
-                    access_key = %access_key,
-                    error = %refused,
-                    "the credential `recover` made for `admin` could not be recorded in the audit \
-                     trail: the next start tries again"
-                ),
-            }
         });
     }
     tracing::info!(
@@ -943,7 +890,7 @@ pub fn startup_check(config: &permguard_core::Config) -> anyhow::Result<()> {
     }
     // A list naming what no Plane may declare is a typo, refused before anything binds (HX-6).
     permguard_core::planes::settings::authority_operations(config)?;
-    // A secret key crosses only TLS outside `development` (`2-security/8` Profiles).
+    // Outside `development` the token endpoint is served over TLS only (`2-security/8` Profiles).
     let profile = config.assurance().profile();
     let tls = config.setting(SETTING_AUTHORITY_HTTP_TLS_CERT).is_some()
         || config.public_tls().is_some()
@@ -953,8 +900,8 @@ pub fn startup_check(config: &permguard_core::Config) -> anyhow::Result<()> {
         || config.public_tls_terminated_upstream();
     if profile != AssuranceProfile::Development && !tls {
         anyhow::bail!(
-            "the `{}` profile sends a secret key over TLS only: give the Authority Plane TLS \
-             material (authorityPlane.public.http.tls or public.tls)",
+            "the `{}` profile serves the token endpoint over TLS only: give the Authority Plane \
+             TLS material (authorityPlane.public.http.tls or public.tls)",
             profile.as_str()
         );
     }
@@ -962,10 +909,10 @@ pub fn startup_check(config: &permguard_core::Config) -> anyhow::Result<()> {
 }
 
 /// The Authority Plane's own listener asks for a client certificate without requiring one
-/// (`req1-iam-community.md` Who can use mTLS): certificates and SVIDs come with one, access keys
-/// without, and a Host verifying its tokens in another process fetches its key set and status
-/// lists with none (BUG-0487). `client_auth: credential` would close all three to them, so it is
-/// refused before anything binds, naming the setting.
+/// (`req1-iam-community.md` Who can use mTLS): certificates and SVIDs come with one, and a Host
+/// verifying its tokens in another process fetches its key set and status lists with none
+/// (BUG-0487). `client_auth: credential` would close the latter to them, so it is refused before
+/// anything binds, naming the setting.
 fn asks_without_requiring(config: &permguard_core::Config) -> anyhow::Result<()> {
     use permguard_core::planes::settings::{PlaneEndpointKeys, PlaneSettingKeys, tls_for};
 
@@ -991,8 +938,8 @@ fn asks_without_requiring(config: &permguard_core::Config) -> anyhow::Result<()>
             anyhow::bail!(
                 "the Authority Plane listener {section} ({address}) is `client_auth: \
                  credential`: its own listener asks for a client certificate without requiring \
-                 one, so access keys reach the token endpoint and a Host verifying its tokens \
-                 elsewhere fetches its key set and status lists; remove {} (or \
+                 one, so a Host verifying its tokens elsewhere fetches its key set and status \
+                 lists; remove {} (or \
                  public.tls.client_auth for a listener that takes public.tls)",
                 keys.tls.client_auth
             );

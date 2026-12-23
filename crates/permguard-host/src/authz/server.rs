@@ -557,6 +557,7 @@ mod tests {
                 spiffe: Some("spiffe://acme.com/{region}/{kind}/{name}".to_owned()),
                 uri: None,
                 dns: None,
+                subject: None,
                 permguard: "permguard://acme.com/global/{region}/{kind}/{name}".to_owned(),
             }],
             ..authority("acme-spire", "active", &spire, &[CONTROL_PLANE])
@@ -616,6 +617,7 @@ mod tests {
                 spiffe: Some("spiffe://acme.com/{region}/{kind}/{name}".to_owned()),
                 uri: None,
                 dns: None,
+                subject: None,
                 permguard: "permguard://acme.com/global/{region}/{kind}/{name}".to_owned(),
             }],
             ..authority(id, "active", &spire, prefixes)

@@ -113,7 +113,7 @@ fn admin_grant() -> permguard_core::authz::TokenGrant {
         degraded: false,
         audience: "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf"
             .to_owned(),
-        confirmation: permguard_core::authz::Confirmation::Bearer,
+        confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
         details: [
             Resource::host(),
             Resource::plane("control"),
@@ -147,7 +147,7 @@ impl Authenticator for Bearers {
                 Principal::of_subject(
                     "https://authority.test",
                     &format!(
-                        "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{}",
+                        "permguard://localhost/global/local/authority-plane/tenants/administration/workload/{}",
                         name.strip_prefix("sa:").unwrap_or(name)
                     ),
                 )
@@ -160,7 +160,7 @@ impl Authenticator for Bearers {
                         expires_at: u64::MAX,
                         degraded: false,
                         audience: "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
-                        confirmation: permguard_core::authz::Confirmation::Bearer,
+                        confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                         details: Vec::new(),
                         ..admin_grant()
                     }
@@ -3685,7 +3685,7 @@ impl Authenticator for TokenBearers {
                 Principal::of_subject(
                     "https://authority.test",
                     &format!(
-                        "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{}",
+                        "permguard://localhost/global/local/authority-plane/tenants/administration/workload/{}",
                         name.strip_prefix("sa:").unwrap_or(name)
                     ),
                 )
@@ -3695,7 +3695,7 @@ impl Authenticator for TokenBearers {
                     expires_at: u64::MAX,
                     degraded: false,
                     audience: "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
-                    confirmation: permguard_core::authz::Confirmation::Bearer,
+                    confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                     details: vec![permguard_core::authz::AuthorizationDetail {
                         actions: std::iter::once(operations::LIFECYCLE_READ.to_owned()).collect(),
                         selector: permguard_core::authz::Selector::parse("host").expect("host"),

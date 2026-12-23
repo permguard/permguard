@@ -4,15 +4,15 @@
 //! A deleted tenant's identities at the Authority Plane (`req1-iam-community.md` Tenants on the
 //! volume, deleting a tenant; D-089): once nothing names the tenant any more, and under the
 //! deletion's right, every token of the tenant is revoked, every identity of it deleted with its
-//! credentials and its assignments, and its tokens forgotten, on a volume and on `postgresql-s3`
-//! alike. A credential never outlives its tenant.
+//! assignments, and its tokens forgotten, on a volume and on `postgresql-s3` alike. A token never
+//! outlives its tenant.
 //!
 //! | Step                                      | How                                                       |
 //! | ----------------------------------------- | --------------------------------------------------------- |
 //! | no assignment names the tenant, no source of it unretired | else `deletion_incomplete`: steps 1 and 5 come first; the deletion's own `gc.manage` aside |
 //! | each identity's deletion recorded         | a security mutation, `authority.identities.recorded`, so `restore reconcile` deletes it again |
 //! | every token of the tenant revoked         | `INVALID` in its status list, in the same operation       |
-//! | the tenant's identities gone              | with their credentials and assignments, whole             |
+//! | the tenant's identities gone              | with their assignments, whole                             |
 //! | the tenant's data at rest gone            | its identities' and its retired Identity Sources', on a volume its directories |
 //! | the tenant's tokens gone                  | once every one has expired: a revoked token's list entry is read from it; the lists stay the space's |
 //!
@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Authority, ChangeError, Refusal, unavailable};
 use crate::identities::{self, actions};
-use crate::identity_sources::{BUILT_IN, SourceState};
+use crate::identity_sources::SourceState;
 use crate::tokens::{self, status};
 
 /// The operation that deletes a tenant's identities.
@@ -83,7 +83,7 @@ impl Authority {
             .of_tenant(tenant)
             .map_err(unavailable)?
             .into_iter()
-            .filter(|source| source.name != BUILT_IN && source.state != SourceState::Retired)
+            .filter(|source| source.state != SourceState::Retired)
             .map(|source| source.name)
             .collect();
         let mut why = Vec::new();

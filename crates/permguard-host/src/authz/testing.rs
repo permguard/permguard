@@ -33,10 +33,22 @@ pub fn audience() -> permguard_core::identifier::Identifier {
     permguard_core::identifier::Identifier::parse(AUDIENCE).expect("the test audience")
 }
 
-/// The subject of the test tokens of `account`: a service account of the tenant `administration`.
+/// The certificate the test tokens of [`TestAuthority::token`] are bound to (`cnf.x5t#S256`), as
+/// the acceptor of an mTLS connection attaches it: a caller presents it on a listener that proves
+/// keys by certificate, since no token is issued without `cnf`.
+pub fn certificate() -> permguard_core::PeerIdentity {
+    permguard_core::PeerIdentity::new("CN=test", Some("test".to_owned()), "ab".repeat(32), "01")
+}
+
+/// The `x5t#S256` of [`certificate`].
+pub fn certificate_thumbprint() -> String {
+    URL_SAFE_NO_PAD.encode([0xab_u8; 32])
+}
+
+/// The subject of the test tokens of `account`: a workload of the tenant `administration`.
 pub fn subject(account: &str) -> String {
     format!(
-        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/{account}"
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/workload/{account}"
     )
 }
 
@@ -573,25 +585,30 @@ impl TestAuthority {
         }
     }
 
-    /// A token for the service account `account` of the tenant `administration` ([`subject`]),
-    /// for [`AUDIENCE`], a bearer, holding `scopes`, each operations on a selector, as one element
-    /// each; its list index beside it, for [`Self::revoke`].
+    /// A token for the workload `account` of the tenant `administration` ([`subject`]), for
+    /// [`AUDIENCE`], bound to [`certificate`] (`cnf.x5t#S256`), holding `scopes`, each operations
+    /// on a selector, as one element each; its list index beside it, for [`Self::revoke`].
     pub fn token_with_index(&self, account: &str, scopes: &[(&[&str], &str)]) -> (String, u64) {
-        self.minted(account, scopes, None)
+        self.minted(
+            account,
+            scopes,
+            serde_json::json!({ "x5t#S256": certificate_thumbprint() }),
+        )
     }
 
-    /// A token for the service account `account` holding `scopes`, bound to the key whose RFC 7638
+    /// A token for the workload `account` holding `scopes`, bound to the key whose RFC 7638
     /// thumbprint is `jkt` (`cnf.jkt`): accepted only with a DPoP proof that key signed, on a TLS
     /// listener.
     pub fn bound_token(&self, account: &str, jkt: &str, scopes: &[(&[&str], &str)]) -> String {
-        self.minted(account, scopes, Some(jkt)).0
+        self.minted(account, scopes, serde_json::json!({ "jkt": jkt }))
+            .0
     }
 
     fn minted(
         &self,
         account: &str,
         scopes: &[(&[&str], &str)],
-        jkt: Option<&str>,
+        cnf: serde_json::Value,
     ) -> (String, u64) {
         let index = self.next.fetch_add(1, Ordering::SeqCst);
         let issued = permguard_core::time::unix_now();
@@ -605,24 +622,22 @@ impl TestAuthority {
                 })
             })
             .collect();
-        let mut claims = serde_json::json!({
-            "iss": ISSUER, "sub": subject(account), "client_id": "pgak_TESTTESTTESTTESTTEST",
+        let claims = serde_json::json!({
+            "iss": ISSUER, "sub": subject(account), "client_id": subject(account),
             "aud": AUDIENCE, "scope": "", "authorization_details": details,
             "permguard_tenant": {"id": "administration", "type": "administration"},
             "iat": issued, "nbf": issued, "exp": issued + 3_600,
             "jti": format!("test-{index}"),
             "status": {"status_list": {"idx": index, "uri": Self::uri()}},
+            "cnf": cnf,
         });
-        if let Some(jkt) = jkt {
-            claims["cnf"] = serde_json::json!({ "jkt": jkt });
-        }
         (
             self.sign(permguard_core::domains::jwt::ACCESS_TOKEN, &claims),
             index,
         )
     }
 
-    /// A token for the service account `account` holding `scopes`.
+    /// A token for the workload `account` holding `scopes`, bound to [`certificate`].
     pub fn token(&self, account: &str, scopes: &[(&[&str], &str)]) -> String {
         self.token_with_index(account, scopes).0
     }
@@ -697,7 +712,9 @@ mod tests {
         let (token, index) =
             authority.token_with_index("billing", &[(&["decision.evaluate"], "plane/data/*")]);
         let audiences = [audience()];
-        let presented = Presented::new(None, Some(&token)).on(ListenerProfile::Tls, &audiences);
+        let shown = certificate();
+        let presented =
+            Presented::new(Some(&shown), Some(&token)).on(ListenerProfile::Credential, &audiences);
         let Actor::Authenticated(context) =
             authenticator.authenticate(&presented).expect("verified")
         else {
@@ -755,10 +772,12 @@ mod tests {
             )),
         };
         let audiences = [audience()];
+        let shown = certificate();
         let scopes: &[(&[&str], &str)] = &[(&["decision.evaluate"], "plane/data/*")];
         let judged = |token: &str| {
             authenticator.authenticate(
-                &Presented::new(None, Some(token)).on(ListenerProfile::Tls, &audiences),
+                &Presented::new(Some(&shown), Some(token))
+                    .on(ListenerProfile::Credential, &audiences),
             )
         };
         // A token signed with `key` in place of the Authority Plane's.

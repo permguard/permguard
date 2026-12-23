@@ -210,8 +210,6 @@ const fn mutation_with_reason(action: &'static str, root: &'static str) -> Actio
 pub const AUDIT_TOKEN_ISSUED: &str = "authority.token.issued";
 /// A token request the Authority Plane refused.
 pub const AUDIT_TOKEN_REFUSED: &str = "authority.token.refused";
-/// A credential `authority recover` made offline for `admin`, recorded at the next start.
-pub const AUDIT_IDENTITY_RECOVERED: &str = "authority.identities.recovered";
 /// The tokens a start made what their identities say (`2-security/8` Stores): what a change of an
 /// identity had left to do of its tokens when the process stopped.
 pub const AUDIT_TOKENS_COMPLETED: &str = "authority.tokens.completed";
@@ -427,11 +425,6 @@ pub const REGISTRY: &[ActionSchema] = &[
         ],
         max_bytes: 4 * 1024,
         phases: false,
-    },
-    // The credential `recover` made offline, by its access key: never its secret (BUG-0348).
-    ActionSchema {
-        facts: &[("access_key_id", FactType::Text(64))],
-        ..action(AUDIT_IDENTITY_RECOVERED, Class::Security, AUTHORITY)
     },
     ActionSchema {
         action: AUDIT_TOKENS_COMPLETED,

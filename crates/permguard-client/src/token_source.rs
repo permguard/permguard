@@ -6,34 +6,29 @@
 //! destination the caller names, held while they serve and obtained again ahead of their end,
 //! always by presenting the credential again, never by sending a token anywhere.
 //!
-//! | Credential   | Listener | Token                                            | Sent as                          |
-//! | ------------ | -------- | ------------------------------------------------ | -------------------------------- |
-//! | Access key   | TLS      | A bearer, no `cnf`                               | `Authorization: Bearer`          |
-//! | Access key, a key bound | TLS | `token_type` `DPoP`, `cnf.jkt` of the source's own key, a proof at `/token` | `Authorization: DPoP` and `DPoP` |
-//! | Access key   | mTLS     | None: its holder has no certificate to show       | Refused                          |
+//! | Credential  | Listener | Token                                            | Sent as                          |
+//! | ----------- | -------- | ------------------------------------------------ | -------------------------------- |
 //! | Credential  | TLS      | `token_type` `DPoP`, `cnf.jkt`, a proof at `/token` | `Authorization: DPoP` and `DPoP` |
 //! | Credential  | mTLS     | `cnf.x5t#S256`, the certificate at `/token`       | `Authorization: Bearer`, the same certificate |
+//! | JWT          | TLS      | `token_type` `DPoP`, `cnf.jkt` of the source's own key, the JWT a client assertion with a proof at `/token` | `Authorization: DPoP` and `DPoP` |
+//! | JWT          | mTLS     | None: its holder has no certificate to show       | Refused                          |
 //!
 //! Tokens are held by issuer, subject, `resource`, scope, profile and confirmation, the
 //! certificate's or the key's thumbprint: a token is never sent toward another destination, on a
 //! listener of another profile, or beside a certificate it does not name. A workload's token is
 //! obtained again when a third of its lifetime is left, the CLI's a minute before it expires, and
 //! none outlives its credential's `notAfter`: once the certificate has expired no new token is
-//! asked, and the tokens held serve until they end. Nothing here prints, traces or logs a token or
-//! a secret: `Debug` of every type that holds one masks it.
-//!
-//! An access key's token is a bearer unless its client binds a key (Who can use mTLS): a source
-//! asked to ([`TokenSource::binding_access_key`]), or one whose Authority Plane requires it, as
-//! under `regulated`, where a bearer ask is refused `invalid_dpop_proof`, generates an EC P-256 key
-//! of its own, kept in memory for the source's life, and from then on sends a proof by it to
-//! `/token` and with every request toward a TLS listener.
+//! asked, and the tokens held serve until they end. Every token is bound to the credential's key;
+//! none is issued without `cnf`. A JWT of an `oidc` source binds its tokens to the key the source
+//! is given ([`TokenSource::bound_to`]) or generates, kept in memory for the source's life; its JWT
+//! is asked of its provider at each token, a JWT being spent at `/token`. Nothing here prints,
+//! traces or logs a token or a JWT: `Debug` of every type that holds one masks it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use permguard_core::platform::PlatformRecord;
-use zeroize::Zeroizing;
 
 use crate::authority::TokenAsk;
 use crate::credentials::{Attested, Authorizer, CredentialFiles, Listener};
@@ -41,11 +36,19 @@ use crate::dpop::ProofKey;
 use crate::endpoint::Endpoint;
 use crate::failure::Failure;
 use crate::tls::{Credential, TlsOptions};
+use zeroize::Zeroizing;
 
-/// Why an access key reaches no listener that asks for a client certificate, after the address
-/// the transport names (`req1-iam-community.md` Example 4).
-pub const CERTIFICATE_ASKED: &str = "asks for a client certificate, and this client signs in \
-     with an access key. Use a certificate (credential.cert, credential.key) or a listener without \
+/// Why a JWT reaches no listener that asks for a client certificate, after the address the
+/// transport names (`req1-iam-community.md` Example 4: the CLI with a JWT of an issuer).
+pub const JWT_CERTIFICATE_ASKED: &str = "asks for a client certificate, and this client proves \
+     itself with a JWT of an issuer. Use a certificate (credential.cert, credential.key) or an SVID \
+     (credential.spiffe.socket), or a listener without mutual TLS.";
+
+/// Why a `DPoP` token given reaches no listener that asks for a client certificate, after the
+/// address the transport names.
+pub const GIVEN_CERTIFICATE_ASKED: &str = "asks for a client certificate, and this client sends a \
+     token bound to a key, which reaches listeners without mutual TLS only. Give a token bound to a \
+     certificate with that certificate (credential.cert, credential.key), or use a listener without \
      mutual TLS.";
 
 /// How long before its `exp` the CLI obtains a token again.
@@ -74,8 +77,6 @@ impl Renewal {
 /// A token's profile (`req1-iam-community.md` Token profiles): exactly one, never combined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Profile {
-    /// An access key's token, without `cnf`, on TLS.
-    Bearer,
     /// Bound to the key by `cnf.jkt`, sent with a DPoP proof, on TLS.
     Dpop,
     /// Bound to the certificate by `cnf.x5t#S256`, sent beside it, on mTLS.
@@ -109,26 +110,38 @@ impl AuthorityPlane {
     }
 }
 
-/// What a client proves who it is with at the token endpoint: one, never two.
+/// What a client proves who it is with at the token endpoint: one, never two. Permguard keeps no
+/// secret of any identity, so a credential is never one.
+#[derive(Debug)]
 pub enum Credentials {
-    /// A service account's access key and its secret key: bearer tokens, TLS listeners only.
-    AccessKey {
-        access_key: String,
-        secret_key: Zeroizing<String>,
-    },
     /// A certificate and its key, attesting the client's identifier, read again on change.
     Certificate(CredentialFiles),
+    /// A JWT of an `oidc` source, asked of its provider at each token: TLS listeners only.
+    Jwt(Jwt),
 }
 
-impl std::fmt::Debug for Credentials {
+/// Where a JWT of an `oidc` source comes from: a function the client asks at each token, such as
+/// one that reads again the file the issuer's agent keeps fresh, since a JWT is spent at `/token`.
+#[derive(Clone)]
+pub struct Jwt(Arc<dyn Fn() -> Result<Zeroizing<String>, String> + Send + Sync>);
+
+impl Jwt {
+    /// The JWTs `provider` gives, one each time it is asked.
+    pub fn provider(
+        provider: impl Fn() -> Result<Zeroizing<String>, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(provider))
+    }
+
+    /// The JWT to present now.
+    fn current(&self) -> Result<Zeroizing<String>, String> {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for Jwt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::AccessKey { access_key, .. } => f
-                .debug_struct("AccessKey")
-                .field("access_key", access_key)
-                .finish_non_exhaustive(),
-            Self::Certificate(files) => f.debug_tuple("Certificate").field(files).finish(),
-        }
+        f.debug_struct("Jwt").finish_non_exhaustive()
     }
 }
 
@@ -187,8 +200,8 @@ pub struct TokenSource {
     /// of its own: the credential is what the source presents.
     tls: TlsOptions,
     held: Mutex<HashMap<Held, Issued>>,
-    /// The key an access key's tokens are bound to once the client binds one: generated for this
-    /// source, never written anywhere, kept for its life.
+    /// The key a JWT's tokens are bound to: generated for this source, never written anywhere,
+    /// kept for its life, or the one it is given.
     bound: OnceLock<Arc<ProofKey>>,
     metrics: permguard_core::Metrics,
 }
@@ -255,14 +268,6 @@ impl TokenSource {
                  it to whoever answered; trust the Authority Plane's authority instead",
             ));
         }
-        if let Credentials::AccessKey {
-            access_key,
-            secret_key,
-        } = &credentials
-            && (access_key.trim().is_empty() || secret_key.trim().is_empty())
-        {
-            return Err(usage("a client names its access key and its secret key"));
-        }
         tls.token = None;
         tls.authorizer = None;
         tls.cert_file = None;
@@ -287,21 +292,21 @@ impl TokenSource {
         self
     }
 
-    /// The same source, binding its access key's tokens to a key of its own from the first one
-    /// (Token profiles, DPoP: "an access key whose client bound a key"): every token toward a TLS
-    /// listener a `DPoP` one. A certificate's tokens are bound to its own key already.
-    pub fn binding_access_key(self) -> Result<Self, Failure> {
-        if matches!(self.credentials, Credentials::Certificate(_)) {
+    /// The same source of a JWT, binding its tokens to `key`, one its holder keeps between runs
+    /// rather than one generated for this source's life alone.
+    pub fn bound_to(self, key: ProofKey) -> Result<Self, Failure> {
+        if !matches!(self.credentials, Credentials::Jwt(_)) {
             return Err(usage(
-                "a credential's tokens are bound to its certificate's key: only an access key \
-                 binds a key of its own",
+                "a key kept between runs binds the tokens of a JWT; a certificate's are bound to \
+                 its own key",
             ));
         }
-        self.bind()?;
+        let _ = self.bound.set(Arc::new(key));
         Ok(self)
     }
 
-    /// The key the access key's tokens are bound to, generated the first time.
+    /// The key the JWT's tokens are bound to: the one the source was given, else generated the
+    /// first time.
     fn bind(&self) -> Result<Arc<ProofKey>, Failure> {
         if let Some(key) = self.bound.get() {
             return Ok(Arc::clone(key));
@@ -317,7 +322,7 @@ impl TokenSource {
     }
 
     /// The key a `DPoP` token of this source is proved with: the credential's, or the one the
-    /// access key bound.
+    /// JWT's tokens are bound to.
     fn proof_key<'a>(&'a self, attested: Option<&'a Arc<Attested>>) -> Option<&'a ProofKey> {
         match attested {
             Some(attested) => Some(&attested.proof_key),
@@ -325,19 +330,17 @@ impl TokenSource {
         }
     }
 
-    /// The access key the source obtains tokens with, when it is one.
-    pub fn access_key(&self) -> Option<&str> {
-        match &self.credentials {
-            Credentials::AccessKey { access_key, .. } => Some(access_key.trim()),
-            Credentials::Certificate(_) => None,
-        }
+    /// The thumbprint of the key the source binds its tokens to, once it binds one: what a JWT's
+    /// tokens are kept under beside the JWT's holder.
+    pub fn bound_jkt(&self) -> Option<&str> {
+        self.bound.get().map(|key| key.jkt())
     }
 
     /// The credential as its files hold it now, re-read: the one a connection shows and a token
-    /// is bound to. `None` for an access key.
+    /// is bound to.
     pub fn attested(&self) -> Result<Option<Arc<Attested>>, Failure> {
         match &self.credentials {
-            Credentials::AccessKey { .. } => Ok(None),
+            Credentials::Jwt(_) => Ok(None),
             Credentials::Certificate(files) => files.current().map(Some).map_err(usage),
         }
     }
@@ -345,17 +348,14 @@ impl TokenSource {
     /// The profile a token toward `listener` takes with this source's credential.
     pub fn profile(&self, listener: Listener) -> Result<Profile, Failure> {
         match (&self.credentials, listener) {
-            (Credentials::AccessKey { .. }, Listener::Tls) if self.bound.get().is_some() => {
-                Ok(Profile::Dpop)
-            }
-            (Credentials::AccessKey { .. }, Listener::Tls) => Ok(Profile::Bearer),
-            // `req1-iam-community.md` Example 4: an access key never reaches an mTLS listener.
-            (Credentials::AccessKey { .. }, Listener::Mtls) => Err(Failure {
-                reason: permguard_core::codes::client::TLS_CLIENT_CERTIFICATE_REQUIRED.to_owned(),
-                ..usage(CERTIFICATE_ASKED)
-            }),
             (Credentials::Certificate(_), Listener::Tls) => Ok(Profile::Dpop),
             (Credentials::Certificate(_), Listener::Mtls) => Ok(Profile::Certificate),
+            (Credentials::Jwt(_), Listener::Tls) => Ok(Profile::Dpop),
+            // `req1-iam-community.md` CLI: with a JWT it reaches TLS listeners only.
+            (Credentials::Jwt(_), Listener::Mtls) => Err(Failure {
+                reason: permguard_core::codes::client::TLS_CLIENT_CERTIFICATE_REQUIRED.to_owned(),
+                ..usage(JWT_CERTIFICATE_ASKED)
+            }),
         }
     }
 
@@ -372,14 +372,18 @@ impl TokenSource {
         let profile = self.profile(listener)?;
         let current;
         let attested = match (&self.credentials, attested) {
-            (Credentials::AccessKey { .. }, _) => None,
+            // A JWT's tokens are held under the key they are bound to, bound before the first.
+            (Credentials::Jwt(_), _) => {
+                self.bind()?;
+                None
+            }
             (Credentials::Certificate(_), Some(attested)) => Some(attested),
             (Credentials::Certificate(_), None) => {
                 current = self.attested()?;
                 current.as_ref()
             }
         };
-        let mut key = self.key(resource, profile, attested);
+        let key = self.key(resource, profile, attested);
         let now = permguard_core::time::unix_now();
         let held = self
             .held
@@ -397,19 +401,6 @@ impl TokenSource {
                 Err(crate::credentials::expired(attested))
             }
             _ => self.obtain(resource, profile, attested, now, None),
-        };
-        // The Authority Plane binds every token, as under `regulated`: a bearer ask is refused for
-        // the proof it lacked, and the access key binds a key of its own and asks once more.
-        let obtained = match obtained {
-            Err(failure)
-                if profile == Profile::Bearer
-                    && failure.reason == permguard_core::codes::iam::INVALID_DPOP_PROOF =>
-            {
-                self.bind()?;
-                key = self.key(resource, Profile::Dpop, attested);
-                self.obtain(resource, Profile::Dpop, attested, now, None)
-            }
-            obtained => obtained,
         };
         self.metrics.count(
             &RENEWALS,
@@ -440,8 +431,7 @@ impl TokenSource {
 
     /// A new token toward `resource` for `listener`, valid at most `lifetime` seconds when one is
     /// asked, never held: what a caller writes out for another holder of the same credential
-    /// (`permguard authority token`). An access key's is a bearer, never bound to a key the
-    /// source keeps in memory.
+    /// (`permguard authority token`).
     pub fn issue(
         &self,
         resource: Option<&str>,
@@ -449,12 +439,6 @@ impl TokenSource {
         lifetime: Option<u64>,
     ) -> Result<Issued, Failure> {
         let profile = self.profile(listener)?;
-        if profile == Profile::Dpop && self.access_key().is_some() {
-            return Err(usage(
-                "an access key's token is written out as a bearer only: its bound key lives in \
-                 this process alone",
-            ));
-        }
         let attested = self.attested()?;
         let now = permguard_core::time::unix_now();
         if let Some(attested) = &attested
@@ -503,16 +487,15 @@ impl TokenSource {
         attested: Option<&Arc<Attested>>,
     ) -> Held {
         let (subject, confirmation) = match (&self.credentials, attested, profile) {
-            (Credentials::AccessKey { access_key, .. }, _, Profile::Dpop) => (
-                access_key.trim().to_owned(),
+            // Its subject is what the JWT the provider gives maps to, unknown before a token: the
+            // key it is bound to names it.
+            (Credentials::Jwt(_), _, _) => (
+                String::new(),
                 self.bound
                     .get()
                     .map(|key| key.jkt().to_owned())
                     .unwrap_or_default(),
             ),
-            (Credentials::AccessKey { access_key, .. }, _, _) => {
-                (access_key.trim().to_owned(), String::new())
-            }
             (Credentials::Certificate(_), Some(attested), Profile::Dpop) => (
                 attested.identifier.clone(),
                 attested.proof_key.jkt().to_owned(),
@@ -547,32 +530,23 @@ impl TokenSource {
         lifetime: Option<u64>,
     ) -> Result<Issued, Failure> {
         let mut tls = self.tls.clone();
-        let (client_id, secret_key) = match (&self.credentials, attested) {
-            (
-                Credentials::AccessKey {
-                    access_key,
-                    secret_key,
-                },
-                _,
-            ) => {
-                if profile == Profile::Dpop {
-                    let key = self
-                        .bound
-                        .get()
-                        .ok_or_else(|| usage("no key is bound: nothing to prove at /token"))?;
-                    tls.authorizer = Some(Arc::new(AtTokenEndpoint {
-                        attested: None,
-                        proof: Some(Proving::Bound(Arc::clone(key))),
-                    }));
-                }
-                (access_key.trim().to_owned(), secret_key.clone())
+        let mut client_assertion = Zeroizing::new(String::new());
+        let client_id = match (&self.credentials, attested) {
+            (Credentials::Jwt(jwt), _) => {
+                let key = self.bind()?;
+                tls.authorizer = Some(Arc::new(AtTokenEndpoint {
+                    attested: None,
+                    proof: Some(Proving::Bound(key)),
+                }));
+                client_assertion = jwt.current().map_err(usage)?;
+                String::new()
             }
             (Credentials::Certificate(_), Some(attested)) => {
                 tls.authorizer = Some(Arc::new(AtTokenEndpoint {
                     attested: Some(Arc::clone(attested)),
                     proof: (profile == Profile::Dpop).then_some(Proving::Credential),
                 }));
-                (attested.identifier.clone(), Zeroizing::new(String::new()))
+                attested.identifier.clone()
             }
             (Credentials::Certificate(_), None) => {
                 return Err(usage("no credential is read: nothing to ask a token with"));
@@ -583,11 +557,11 @@ impl TokenSource {
                 .map_err(usage)?;
         let answer = authority.issue_token(&TokenAsk {
             client_id,
-            secret_key,
             scope: self.scope.clone(),
             lifetime,
             resource: resource.map(str::to_owned),
             authorization_details: None,
+            client_assertion,
         })?;
         let expected_type = if profile == Profile::Dpop {
             "dpop"
@@ -613,7 +587,6 @@ impl TokenSource {
             (Profile::Certificate, Some(attested), _) => {
                 claims["cnf"] == serde_json::json!({ "x5t#S256": attested.x5t })
             }
-            (Profile::Bearer, _, _) => claims.get("cnf").is_none(),
             _ => false,
         };
         if !bound {
@@ -693,9 +666,7 @@ impl Authorizer for Toward {
                 ])
             }
             (Profile::Dpop, None) => Err(usage("a DPoP token is sent only with its key's proof")),
-            (Profile::Bearer | Profile::Certificate, _) => {
-                Ok(vec![("Authorization", format!("Bearer {token}"))])
-            }
+            (Profile::Certificate, _) => Ok(vec![("Authorization", format!("Bearer {token}"))]),
         }
     }
 
@@ -704,21 +675,93 @@ impl Authorizer for Toward {
     }
 }
 
+/// A `DPoP` token given by its holder with the private key of its `cnf.jkt`, never renewed
+/// (`req1-iam-community.md` CLI: `--token-file` with `--token-key-file`; SDKs: a token given):
+/// every request toward a TLS listener carries it under the `DPoP` scheme with a proof of that
+/// key. A token bound to a certificate is given with that certificate instead, shown on mTLS
+/// beside [`TlsOptions::token`].
+pub struct Given {
+    token: Credential,
+    key: ProofKey,
+}
+
+impl Given {
+    /// `token`, bound to `key`.
+    pub fn new(token: Credential, key: ProofKey) -> Self {
+        Self { token, key }
+    }
+}
+
+impl std::fmt::Debug for Given {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Given")
+            .field("token", &Credential::MASK)
+            .field("key", &self.key)
+            .finish()
+    }
+}
+
+impl Authorizer for Given {
+    fn attested(&self) -> Result<Option<Arc<Attested>>, Failure> {
+        Ok(None)
+    }
+
+    fn prepare(&self, listener: Listener, _: Option<&Arc<Attested>>) -> Result<(), Failure> {
+        match listener {
+            Listener::Tls => Ok(()),
+            Listener::Mtls => Err(Failure {
+                reason: permguard_core::codes::client::TLS_CLIENT_CERTIFICATE_REQUIRED.to_owned(),
+                ..usage(GIVEN_CERTIFICATE_ASKED)
+            }),
+        }
+    }
+
+    fn headers(
+        &self,
+        listener: Listener,
+        attested: Option<&Arc<Attested>>,
+        method: &str,
+        url: &str,
+        nonce: Option<&str>,
+    ) -> Result<Vec<(&'static str, String)>, Failure> {
+        self.prepare(listener, attested)?;
+        let token = std::str::from_utf8(self.token.expose())
+            .ok()
+            .filter(|token| {
+                !token.is_empty() && token.bytes().all(|byte| (0x21..0x7f).contains(&byte))
+            })
+            .ok_or_else(|| usage("the token is not one printable word"))?;
+        let proof = self
+            .key
+            .proof(
+                method,
+                url,
+                Some(token),
+                nonce,
+                permguard_core::time::unix_now(),
+            )
+            .map_err(usage)?;
+        Ok(vec![
+            ("Authorization", format!("DPoP {token}")),
+            ("DPoP", proof),
+        ])
+    }
+}
+
 /// What a request to the token endpoint shows: a credential's certificate, on its connection,
-/// and, when a token bound to a key is asked, a proof by that key, the credential's or the one an
-/// access key bound.
+/// and, when a token bound to a key is asked, a proof by the credential's own key.
 #[derive(Debug)]
 struct AtTokenEndpoint {
     attested: Option<Arc<Attested>>,
     proof: Option<Proving>,
 }
 
-/// The key a proof at the token endpoint is signed with.
+/// The key a proof at `/token` is signed with.
 #[derive(Debug)]
 enum Proving {
     /// The credential's own key.
     Credential,
-    /// The key an access key bound.
+    /// The key a JWT's tokens are bound to.
     Bound(Arc<ProofKey>),
 }
 
@@ -782,77 +825,36 @@ mod tests {
         assert!(format!("{issued:?}").contains(Credential::MASK));
     }
 
-    fn secret() -> Zeroizing<String> {
-        Zeroizing::new("pgsk_x".to_owned())
+    fn certificate() -> Credentials {
+        Credentials::Certificate(CredentialFiles::new("cert.pem".into(), "key.pem".into()))
     }
 
-    fn key() -> Credentials {
-        Credentials::AccessKey {
-            access_key: "pgak_A".to_owned(),
-            secret_key: secret(),
-        }
-    }
-
+    /// A credential is presented over verified TLS only; its token is bound to its key, by DPoP
+    /// on a TLS listener and by its certificate on mTLS.
     #[test]
     fn a_source_refuses_the_clear_and_an_unverified_authority() {
-        let source = |url: &str, credentials, tls| {
+        let source = |url: &str, tls| {
             TokenSource::new(
                 AuthorityPlane::at(url),
-                credentials,
+                certificate(),
                 None,
                 Renewal::Cli,
                 tls,
             )
         };
-        assert!(source("http://127.0.0.1:8443", key(), TlsOptions::default()).is_err());
+        assert!(source("http://127.0.0.1:8443", TlsOptions::default()).is_err());
         let skip = TlsOptions {
             skip_verify: true,
             ..TlsOptions::default()
         };
-        assert!(source("https://authority:8443", key(), skip).is_err());
-        let empty = Credentials::AccessKey {
-            access_key: String::new(),
-            secret_key: secret(),
-        };
-        assert!(source("https://authority:8443", empty, TlsOptions::default()).is_err());
-        let held = source("grpcs://authority:8443", key(), TlsOptions::default())
+        assert!(source("https://authority:8443", skip).is_err());
+        let held = source("grpcs://authority:8443", TlsOptions::default())
             .unwrap_or_else(|_| unreachable!("a source"));
-        assert_eq!(held.access_key(), Some("pgak_A"));
-        assert!(!format!("{held:?}").contains("pgsk_"));
-        // An access key reaches TLS listeners only, as a bearer.
-        assert_eq!(held.profile(Listener::Tls).expect("TLS"), Profile::Bearer);
-        assert!(held.profile(Listener::Mtls).is_err());
-    }
-
-    /// Who can use mTLS: an access key's token is a bearer unless its client binds a key, which
-    /// it generates and keeps for the source's life; a certificate binds its own key already.
-    #[test]
-    fn an_access_key_binds_a_key_of_its_own_only_when_asked() {
-        let source = |credentials| {
-            TokenSource::new(
-                AuthorityPlane::at("https://authority:8443"),
-                credentials,
-                None,
-                Renewal::Workload,
-                TlsOptions::default(),
-            )
-            .unwrap_or_else(|_| unreachable!("a source"))
-        };
-        let bearer = source(key());
-        assert_eq!(bearer.profile(Listener::Tls).expect("TLS"), Profile::Bearer);
-        let bound = source(key()).binding_access_key().expect("bound");
-        assert_eq!(bound.profile(Listener::Tls).expect("TLS"), Profile::Dpop);
-        let first = bound.bind().expect("the key").jkt().to_owned();
-        assert_eq!(bound.bind().expect("the same key").jkt(), first, "one key");
-        assert!(
-            bound.profile(Listener::Mtls).is_err(),
-            "still no certificate"
+        assert_eq!(held.profile(Listener::Tls).expect("TLS"), Profile::Dpop);
+        assert_eq!(
+            held.profile(Listener::Mtls).expect("mTLS"),
+            Profile::Certificate
         );
-        let attested = source(Credentials::Certificate(CredentialFiles::new(
-            "cert.pem".into(),
-            "key.pem".into(),
-        )));
-        assert!(attested.binding_access_key().is_err());
     }
 
     /// The platform record names the Authority Plane a source asks: its address, and the issuer a

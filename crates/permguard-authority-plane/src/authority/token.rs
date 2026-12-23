@@ -7,10 +7,10 @@
 //!
 //! | Step | Check                                                                              |
 //! | ---: | ---------------------------------------------------------------------------------- |
-//! | 1-4  | who: the credential, proved by the Identity Source that vouches for it, in the token's transaction, into [`Proved`]: its source, the Permguard ID its subject maps to, the method |
+//! | 1-4  | who: the credential, proved by the Identity Source that vouches for it, in the token's transaction, into [`Proved`]: its source, the Permguard ID its subject maps to, the method; a JWT of an `oidc` source by its own steps (`assertion`) |
 //! | 5    | admission (SEC-053): the identity of the longest match for that Permguard ID admits the source, both `active`, and, exact, names the subject proved; otherwise `invalid_client`, naming no source, said in the log, and no shorter identity tried |
 //! | 6-7  | what: `resource`, the Authority Plane when left out, is a destination of that identity, the longest destination applying alone; its permissions resolved, one element per selector; toward the Authority Plane, when its assignments give nothing there and the request asks nothing, the one element that reads the caller's own identity ([`AuthorizationDetail::own_identity`]); no destination, `invalid_target` |
-//! | 8    | one confirmation: `cnf.jkt` and `token_type` `DPoP` when a DPoP proof came, signed by the certificate's key when a certificate is the credential; `cnf.x5t#S256` and `Bearer` for a certificate without one; none for an access key without one |
+//! | 8    | one confirmation: `cnf.jkt` and `token_type` `DPoP` when a DPoP proof came, signed by the certificate's key when a certificate is the credential, by the caller's own key with a JWT, which always sends one; `cnf.x5t#S256` and `Bearer` for a certificate without one; a credential with neither gets no token (`invalid_dpop_proof`): no token is issued without `cnf` |
 //! | 9    | the tenant held by the directory, every element admitted by `PermissionPolicy` and inside the tenant; `permguard_identity_source` names the source, the method and the subject |
 //!
 //! No token is issued to a Host revoked, or for a key denied, whatever certificate or proof
@@ -25,7 +25,6 @@ use permguard_authority_contract::claims::{
 use permguard_authority_contract::dpop::{BEARER, ConfirmationClaim, DPOP};
 use permguard_authority_contract::status::StatusClaim;
 use permguard_authority_contract::token::{CLIENT_CREDENTIALS, TokenAnswer};
-use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::TenantClaim;
 use permguard_core::authz::{AuthorizationDetail, Principal, contained};
 use permguard_core::extension::{AdmissionRequest, Presented, TenantState, Unproved};
@@ -38,8 +37,8 @@ use super::{
     max_lifetime, source_key,
 };
 use crate::identities::{self, Identity, IdentityState, check::privileged};
-use crate::identity_sources::{BUILT_IN, Proved, SPIFFE, SourceState, built_in};
-use crate::tokens::{IssuedToken, TokenDraft, status};
+use crate::identity_sources::{Proved, SPIFFE, SourceState};
+use crate::tokens::{IssuedToken, Spent, TokenDraft, TokenError, status};
 
 /// A workload's token: ten minutes, never past its credential's `notAfter`.
 pub const WORKLOAD_LIFETIME: u64 = 600;
@@ -164,8 +163,7 @@ fn asked(
 }
 
 impl Authority {
-    /// Issues a token for `request`, from `source`. Verifies a secret key with Argon2id: called
-    /// off the async workers, within [`Self::hashing`].
+    /// Issues a token for `request`, from `source`: called off the async workers.
     pub fn issue_token(
         &self,
         request: &TokenRequest,
@@ -184,10 +182,16 @@ impl Authority {
             )));
         }
         // Who asks is known before anything of the request is read: a client that names itself and
-        // presents a secret key or a certificate.
-        if request.client_id.is_empty()
-            || (request.client_secret.is_empty() && request.chain.is_empty())
-        {
+        // presents a certificate, or one that presents a client assertion alone.
+        let by_assertion =
+            !request.client_assertion.is_empty() || request.client_assertion_type.is_some();
+        if by_assertion {
+            if !request.chain.is_empty() {
+                return Err(TokenRefusal::InvalidRequest(
+                    "the client authenticates once: a client assertion or a certificate".to_owned(),
+                ));
+            }
+        } else if request.client_id.is_empty() || request.chain.is_empty() {
             return Err(TokenRefusal::InvalidClient);
         }
         if request.grant_type != CLIENT_CREDENTIALS {
@@ -199,33 +203,21 @@ impl Authority {
         self.limiter
             .admit(&source_key(source), SOURCE_REQUESTS_PER_MINUTE, now)?;
         let resource = destination(&self.own, request.resource.as_deref())?;
-        let by_key = !request.client_secret.is_empty();
-        // Without a DPoP proof a secret's token is a bearer: under `regulated` every token is
-        // bound, so it gets none without one (iteration 06, D17). The refusal names the missing
-        // proof, which a client answers by binding a key of its own, before the secret is read: it
-        // tells nothing of the key or its secret.
-        if by_key && self.profile == AssuranceProfile::Regulated && request.dpop.is_none() {
-            return Err(TokenRefusal::Dpop(
-                permguard_host::authz::dpop::Refusal::Invalid(
-                    "under `regulated` an access key's token is bound to a key: send a DPoP proof \
-                     to the token endpoint",
-                ),
-            ));
-        }
         // The one kind that reads the credential proves it; none reads it, no client.
         let presented = Presented {
             client_id: &request.client_id,
-            secret: &request.client_secret,
-            basic: request.basic,
             chain: &request.chain,
+            assertion: &request.client_assertion,
         };
-        // What costs, a secret's hash, is checked before the row is taken, once.
-        self.precheck(&presented, now).map_err(refusal)?;
-        if by_key {
-            // Only a request that proved its secret counts against its client (BUG-0334).
-            self.limiter
-                .admit(&request.client_id, super::CLIENT_REQUESTS_PER_MINUTE, now)?;
+        // Step 1 of a JWT: its token is bound to the caller's key, always (D-264).
+        if by_assertion && request.dpop.is_none() {
+            return Err(TokenRefusal::Dpop(dpop::Refusal::Invalid(
+                "a JWT's token is bound to the caller's key: send a DPoP proof to the token \
+                 endpoint",
+            )));
         }
+        // What costs is checked before the row is taken, once.
+        self.precheck(&presented, now).map_err(refusal)?;
         let requested_lifetime = match request.requested_lifetime {
             Some(0) => {
                 return Err(TokenRefusal::InvalidRequest(
@@ -254,12 +246,18 @@ impl Authority {
         let jkt = request
             .dpop
             .as_ref()
-            .map(|proof| self.proved_key(proof, request, by_key, now))
+            .map(|proof| self.proved_key(proof, request, now))
+            .transpose()?;
+        let assertion = by_assertion
+            .then(|| self.assertion_of(request))
             .transpose()?;
         let issued = self
             .issuing
             .share(|| {
-                let proved = self.prove(&presented, now).map_err(refusal)?;
+                let proved = match &assertion {
+                    Some(assertion) => self.prove_assertion(request, assertion, now)?,
+                    None => self.prove(&presented, now).map_err(refusal)?,
+                };
                 let (proved, identity, tenant) = self.admit(proved)?;
                 self.record_token(
                     &proved,
@@ -277,7 +275,7 @@ impl Authority {
         let mut claims = serde_json::json!({
             "iss": self.issuer,
             "sub": token.subject,
-            "client_id": if token.access_key.is_empty() { &token.subject } else { &token.access_key },
+            "client_id": token.subject,
             "aud": token.audience,
             "scope": scope_words(&token.details),
             AUTHORIZATION_DETAILS: token.details,
@@ -294,7 +292,7 @@ impl Authority {
                 .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
         }
         // One confirmation: the key a DPoP proof proved (RFC 9449 §6), else the certificate that
-        // proved the caller (RFC 8705 §3.1); never both.
+        // proved the caller (RFC 8705 §3.1); never both, and never none.
         let token_type = match (&jkt, &token.certificate) {
             (Some(jkt), _) => {
                 claims["cnf"] = serde_json::json!(ConfirmationClaim::key(jkt));
@@ -304,7 +302,7 @@ impl Authority {
                 claims["cnf"] = serde_json::json!(ConfirmationClaim::certificate(certificate));
                 BEARER
             }
-            (None, None) => BEARER,
+            (None, None) => unreachable!("record_token binds every token it records to a key"),
         };
         let bytes = serde_json::to_vec(&claims)
             .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
@@ -342,7 +340,11 @@ impl Authority {
                     .collect(),
             },
             subject: token.subject.clone(),
-            client_id: request.client_id.clone(),
+            client_id: if request.client_id.is_empty() {
+                token.subject.clone()
+            } else {
+                request.client_id.clone()
+            },
             jti: token.jti_text(),
             expires_at: token.expires_at,
         })
@@ -350,28 +352,32 @@ impl Authority {
 
     /// The key a DPoP proof sent to `/token` proves (RFC 9449, section 5): checked as a Plane checks
     /// one, with no access token and no `cnf.jkt` to match, its `jti` spent under the share of the
-    /// caller its credential proved: the access key, its secret verified, or the key of the
-    /// certificate the handshake proved, which signs the proof too, so one key proves both.
+    /// key of the certificate the handshake proved, which signs the proof too, so one key proves
+    /// both; with a JWT, which proves its holder only once the transaction has verified it, under
+    /// the share of the proof's own key.
     fn proved_key(
         &self,
         proof: &DpopProof,
         request: &TokenRequest,
-        by_key: bool,
         now: u64,
     ) -> Result<String, TokenRefusal> {
-        let certificate_key = if by_key {
-            None
-        } else {
-            let key = request
-                .chain
-                .first()
-                .and_then(|leaf| permguard_host::x509::key_of(leaf))
-                .ok_or(TokenRefusal::Dpop(dpop::Refusal::Invalid(
+        // A certificate's key signs the proof too, so one key proves both and its share is spent;
+        // a JWT proves its holder only once the transaction has verified it, so its proof spends
+        // the share of the proof's own key.
+        let certificate_key = match request.chain.first() {
+            Some(leaf) => Some(permguard_host::x509::key_of(leaf).ok_or(TokenRefusal::Dpop(
+                dpop::Refusal::Invalid(
                     "the certificate's key is of no type a DPoP proof's key may be",
-                )))?;
-            Some(key)
+                ),
+            ))?),
+            None => None,
         };
-        let principal = certificate_key.as_deref().unwrap_or(&request.client_id);
+        let principal = match &certificate_key {
+            Some(key) => key.clone(),
+            None => proof_thumbprint(&proof.proof).ok_or(TokenRefusal::Dpop(
+                dpop::Refusal::Invalid("the proof's header names no key"),
+            ))?,
+        };
         let accepted = self
             .dpop
             .check(
@@ -381,7 +387,7 @@ impl Authority {
                     url: &proof.url,
                     access_token: None,
                     jkt: None,
-                    principal,
+                    principal: &principal,
                 },
                 now,
             )
@@ -409,6 +415,13 @@ impl Authority {
         now: u64,
     ) -> Result<(IssuedToken, Option<TenantClaim>, IdentitySourceClaim), TokenRefusal> {
         let identifier = &proved.identifier;
+        // Every token is bound to its caller's key: by a DPoP proof, or by the certificate the
+        // handshake proved. A credential that proves neither gets none.
+        if jkt.is_none() && proved.certificate.is_none() {
+            return Err(TokenRefusal::Dpop(dpop::Refusal::Invalid(
+                "a token is bound to a key: send a DPoP proof to the token endpoint",
+            )));
+        }
         // A Host revoked, and a key denied, get no token, whatever certificate or proof carries
         // them (Revocation).
         let keys: Vec<&str> = proved
@@ -442,7 +455,7 @@ impl Authority {
         }
         // Toward the Authority Plane, a request that asks nothing gets a token that reads the
         // caller's own identity when its assignments give nothing there (Identities and
-        // permissions, Its own identity): a person's, a service account's or an application's,
+        // permissions, Its own identity): a person's, a workload's or an application's,
         // never a Host's or a Plane's, whose credential reaches nothing outside its memberships.
         let reads_itself = identifier.kind() == Kind::Application
             || (identifier.kind() == Kind::AuthorityPlane && identifier.principal().is_some());
@@ -458,15 +471,16 @@ impl Authority {
                 .is_none_or(|text| text.trim().is_empty());
         let details = match identity.destination(resource) {
             Some((_, assignments)) => {
-                // In `production` no access key holds a privileged operation, through any
-                // permission, `admin` included (Configure): its token carries what is left.
-                let keyless = proved.access_key.is_some()
+                // In `production` the privileged operations are held through a certificate or an
+                // SVID only (Configure, SEC-062): a credential the handshake did not prove, a JWT
+                // of an `oidc` source among them, gets a token of what is left.
+                let unproved_key = proved.certificate.is_none()
                     && self
                         .profile
                         .at_least(permguard_core::assurance::AssuranceProfile::Production);
                 let granted =
                     identities::effective(assignments, resource.kind(), |_, operation| {
-                        !(keyless && privileged(operation))
+                        !(unproved_key && privileged(operation))
                     });
                 asked(
                     granted,
@@ -533,8 +547,9 @@ impl Authority {
                 operation: None,
             })
             .map_err(|refusal| TokenRefusal::Admission(refusal.message().to_owned()))?;
-        let workload = proved.access_key.is_none()
-            && !(identifier.kind() == Kind::AuthorityPlane && identifier.principal().is_some());
+        // A person's token, the CLI's a person runs, lives an hour; every workload's, a tenant's
+        // among them, ten minutes (After the token: every API, Short).
+        let workload = !identities::is_person(identifier);
         let mut lifetime = requested_lifetime.unwrap_or(if workload {
             WORKLOAD_LIFETIME
         } else {
@@ -543,8 +558,8 @@ impl Authority {
         if workload || shared_write {
             lifetime = lifetime.min(WORKLOAD_LIFETIME);
         }
-        // The credential's end bounds its tokens: a certificate's `notAfter`, an access key's
-        // expiry.
+        // The credential's end bounds its tokens: a certificate's `notAfter`; a JWT is spent here,
+        // and its `exp` bounds when it is presented, not the token.
         let mut expires_at = now.saturating_add(lifetime);
         if let Some(end) = proved.not_after {
             expires_at = expires_at.min(end);
@@ -558,11 +573,19 @@ impl Authority {
             .issue(
                 TokenDraft {
                     subject: identifier.to_string(),
-                    access_key: proved.access_key.clone().unwrap_or_default(),
                     audience: resource.to_string(),
                     details,
                     identity_source: Some(proved.source.key()),
-                    anchor: certificate.map(|certificate| certificate.anchor.clone()),
+                    // What the credential chained to: the CA certificate, or the JWKS key that
+                    // signed the JWT, whose removal revokes the token.
+                    anchor: certificate
+                        .map(|certificate| certificate.anchor.clone())
+                        .or_else(|| {
+                            proved
+                                .asserted
+                                .as_ref()
+                                .map(|asserted| asserted.key.clone())
+                        }),
                     certificate: certificate.map(|certificate| certificate.thumbprint.clone()),
                     // The key's thumbprint whichever confirmation the token carries: a revocation
                     // of the key reaches it in both profiles.
@@ -572,10 +595,22 @@ impl Authority {
                     serial: certificate.map(|certificate| certificate.serial.clone()),
                     spiffe_id: proved.subject.clone(),
                     expires_at,
+                    spent: proved.asserted.as_ref().map(|asserted| Spent {
+                        source: proved.source.clone(),
+                        jti: asserted.jti.clone(),
+                        until: asserted.spent_until,
+                    }),
                 },
                 now,
             )
-            .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
+            .map_err(|error| match error {
+                // Another replica spent the JWT first, or its source filled meanwhile.
+                TokenError::Replayed => {
+                    TokenRefusal::Assertion(permguard_core::codes::iam::ASSERTION_REPLAYED)
+                }
+                TokenError::Saturated => TokenRefusal::RateLimited,
+                other => TokenRefusal::Unavailable(other.to_string()),
+            })?;
         // The subject the source's rules mapped, when it is not `sub`.
         let subject = proved
             .subject
@@ -666,13 +701,10 @@ impl Authority {
                 "the identity of its longest match does not admit the source that proved it",
             ));
         }
-        // The built-in `permguard` source of a tenant is `active` until the state holds it
-        // otherwise.
         let source = self
             .identity_sources
             .get(&proved.source)
-            .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?
-            .or_else(|| (proved.source.name == BUILT_IN).then(|| built_in(proved.source.tenant)));
+            .map_err(|error| TokenRefusal::Unavailable(error.to_string()))?;
         let Some(source) = source.filter(|source| source.state == SourceState::Active) else {
             return Err(refused("the source that proved it is not active"));
         };
@@ -735,6 +767,20 @@ pub fn scope_words(details: &[AuthorizationDetail]) -> String {
         .into_iter()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The RFC 7638 thumbprint of the key in a DPoP proof's header, read before the proof is checked:
+/// the share of the token endpoint's DPoP cache a proof with a JWT spends.
+fn proof_thumbprint(proof: &str) -> Option<String> {
+    use base64::Engine as _;
+    let header = proof.split('.').next()?;
+    let header: serde_json::Value = serde_json::from_slice(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(header)
+            .ok()?,
+    )
+    .ok()?;
+    dpop::thumbprint(header.get("jwk")?)
 }
 
 /// The tenant a token's `sub` names, for the trail: never decided from the claim itself.

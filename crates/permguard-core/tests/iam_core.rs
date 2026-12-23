@@ -43,7 +43,7 @@ fn grant(details: Vec<AuthorizationDetail>) -> TokenGrant {
         degraded: false,
         details,
         audience: "permguard://acme.com/global/eu-west-1/control-plane/billing".to_owned(),
-        confirmation: Confirmation::Bearer,
+        confirmation: Confirmation::Key("jkt".to_owned()),
         jti: "0198f2aa-0000-7000-8000-000000000020".to_owned(),
         list_uri: "https://ap.acme.com:8443/authority/v1/status-lists/1".to_owned(),
         list_iat: 1,
@@ -229,7 +229,7 @@ fn sec_025_the_same_elements_give_every_kind_of_caller_the_same_answer() {
         ),
         Principal::of_subject(
             ISSUER,
-            "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing",
+            "permguard://localhost/global/local/authority-plane/tenants/administration/workload/billing",
         )
         .expect("a principal"),
         Principal::identified(

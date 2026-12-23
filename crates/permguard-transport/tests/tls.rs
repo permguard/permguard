@@ -364,7 +364,7 @@ async fn test_a_credential_listener_requires_a_certificate_and_names_no_authorit
     let address = surface.address();
 
     // Without a certificate the connection never becomes a request: the server ends the
-    // handshake, and the application is never reached at all. An access key's holder has none.
+    // handshake, and the application is never reached at all.
     let refused = speak_tls(address, client(roots_of(&authority), None)).await;
     assert!(
         refused.is_err(),

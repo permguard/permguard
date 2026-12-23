@@ -445,7 +445,7 @@ Plane the Platform Plane names, `reclaim` unless stated, the one URI SAN of its 
 */}}
 {{- define "permguard.drainControllerIdentifier" -}}
 {{- $authority := (include "permguard.platformNames" . | fromJson).authority.identifier -}}
-{{- .Values.dataPlane.drainController.identifier | default (printf "%s/tenants/administration/service-account/reclaim" $authority) -}}
+{{- .Values.dataPlane.drainController.identifier | default (printf "%s/tenants/administration/workload/reclaim" $authority) -}}
 {{- end -}}
 
 {{/*

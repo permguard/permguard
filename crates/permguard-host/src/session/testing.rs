@@ -92,7 +92,7 @@ pub fn token_of(
                 .collect(),
             tenant: None,
             audience: audience.to_string(),
-            confirmation: Confirmation::Bearer,
+            confirmation: Confirmation::Key("jkt".to_owned()),
             expires_at,
             degraded: false,
             jti: "j".to_owned(),

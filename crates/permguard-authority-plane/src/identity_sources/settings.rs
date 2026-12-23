@@ -9,10 +9,11 @@
 //! | -------- | ---------------------------------------------------------------------------------------------- |
 //! | `x509`   | `anchor`, 1 to 16 CA certificates; `crl`, a list, one CRL a CA, each a `url` or a `pem`; `map` |
 //! | `spiffe` | `trust_domain`; `bundle`, its endpoint, or `anchor`, a fixed root, one of the two; `map`       |
+//! | `oidc`   | `issuer`; `audience`; `jwks`, its `url` and `max_age`; `algorithms`; `claim`; `max_lifetime`; `map` |
 //!
 //! A source holds its certificates whole, never a path: the command line reads a file and sends
-//! its content. What the fetcher reads, a bundle or a CRL, is the source's [`Material`], stored
-//! with it and never part of what its tenant states.
+//! its content. What the fetcher reads, a bundle, a CRL or a JWKS, is the source's [`Material`],
+//! stored with it and never part of what its tenant states.
 
 use std::collections::BTreeMap;
 
@@ -119,6 +120,91 @@ pub struct SpiffeSettings {
     pub map: Vec<MapRule>,
 }
 
+/// How long a JWKS serves without a fresh one when `jwks.max_age` is left out: 24 hours.
+pub const JWKS_MAX_AGE: u64 = 24 * 3_600;
+/// How far ahead a JWT's `exp` may lie when `max_lifetime` is left out: 10 minutes.
+pub const MAX_LIFETIME: u64 = 600;
+/// The longest `max_lifetime`: one hour.
+pub const MAX_LIFETIME_CEILING: u64 = 3_600;
+/// The claim mapped when `claim` is left out.
+pub const SUBJECT_CLAIM: &str = "sub";
+
+/// Where an `oidc` source's JWKS is read, and how long it serves.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Jwks {
+    /// The JWKS's `https` URL; left out, the `jwks_uri` of the issuer's discovery document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// A duration, `24h`: past it, without a fresh JWKS, no token is issued under the source;
+    /// [`JWKS_MAX_AGE`] when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age: Option<String>,
+}
+
+/// An `oidc` source's settings: an issuer of JWTs, which publishes the keys that verify them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OidcSettings {
+    /// An `https` URL, compared byte for byte with each JWT's `iss`.
+    pub issuer: String,
+    /// The one value each JWT's `aud` holds.
+    pub audience: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jwks: Option<Jwks>,
+    /// The signing algorithms admitted, 1 to 9, never `none` or an `HS*`.
+    pub algorithms: Vec<String>,
+    /// The top-level claim mapped, a string; [`SUBJECT_CLAIM`] when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim: Option<String>,
+    /// A duration, `10m`: how far ahead of now a JWT's `exp` may lie, at most one hour;
+    /// [`MAX_LIFETIME`] when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_lifetime: Option<String>,
+    /// From the claim's value to a Permguard ID, 1 to 64 `subject` rules.
+    pub map: Vec<MapRule>,
+}
+
+/// The whole seconds a duration of the settings, `30s`, `10m`, `24h` or `1d`, stands for.
+pub fn seconds(text: &str, what: &str) -> Result<u64, String> {
+    let duration = permguard_core::config::parse_duration(text)
+        .map_err(|error| format!("`{what}` `{text}` is no duration: {error}"))?;
+    if duration.subsec_nanos() != 0 || duration.as_secs() == 0 {
+        return Err(format!(
+            "`{what}` `{text}` is not a whole number of seconds, at least one"
+        ));
+    }
+    Ok(duration.as_secs())
+}
+
+impl OidcSettings {
+    /// How long a JWKS read serves without a fresh one, in seconds.
+    pub fn max_age(&self) -> Result<u64, String> {
+        match self.jwks.as_ref().and_then(|jwks| jwks.max_age.as_deref()) {
+            Some(text) => seconds(text, "jwks.max_age"),
+            None => Ok(JWKS_MAX_AGE),
+        }
+    }
+
+    /// How far ahead of now a JWT's `exp` may lie, in seconds.
+    pub fn max_lifetime(&self) -> Result<u64, String> {
+        match self.max_lifetime.as_deref() {
+            Some(text) => seconds(text, "max_lifetime"),
+            None => Ok(MAX_LIFETIME),
+        }
+    }
+
+    /// The claim mapped.
+    pub fn claim(&self) -> &str {
+        self.claim.as_deref().unwrap_or(SUBJECT_CLAIM)
+    }
+
+    /// The JWKS URL the source names, when it names one.
+    pub fn jwks_url(&self) -> Option<&str> {
+        self.jwks.as_ref().and_then(|jwks| jwks.url.as_deref())
+    }
+}
+
 /// `settings` read as `T`, the settings of one kind: what its schema states, refused naming why.
 pub fn read<T: serde::de::DeserializeOwned>(settings: &Settings) -> Result<T, String> {
     serde_json::from_value(serde_json::Value::Object(settings.clone()))
@@ -134,7 +220,7 @@ pub fn written<T: Serialize>(settings: &T) -> Result<Settings, String> {
 }
 
 /// What the fetcher last read for a source: the bundle from its endpoint, the CRLs from their
-/// `url`, each the last good one.
+/// `url`, the JWKS from its URL, each the last good one.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Material {
@@ -153,6 +239,18 @@ pub struct Material {
     /// Each CRL read, PEM, by the `url` it was read from.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub crls: BTreeMap<String, String>,
+    /// When the JWKS was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jwks_at: Option<u64>,
+    /// The JWKS's keys that count, each its public members only, as JWKs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<serde_json::Value>,
+    /// The JWKS URL the issuer's discovery document gave, when the source names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jwks_uri: Option<String>,
+    /// The JWKS answer's `Cache-Control` `max-age`, in seconds, when it gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jwks_max_age: Option<u64>,
 }
 
 impl Material {

@@ -11,8 +11,7 @@
 //!                                                 the commits of each table of the tenants' data
 //! spaces/<plane_id>/data/tenants/<tenant>/
 //!     identity-sources/                           the tenant's Identity Sources
-//!     identities/                                 its identities, each with its credentials and
-//!                                                 its assignments
+//!     identities/                                 its identities, each with its assignments
 //!     tokens/                                     the tokens issued to its identities
 //! ```
 //!

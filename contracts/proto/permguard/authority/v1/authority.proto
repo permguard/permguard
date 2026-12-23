@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The Authority Plane, `permguard.authority.v1` (`req1-iam-community.md` Authority Plane): the
-// service accounts of each tenant and their access keys, the token endpoint, the keys and status
+// service accounts of each tenant, the token endpoint, the keys and status
 // lists every Plane verifies a token with, and the tokens it issued; the rights table, the
 // built-in roles and the trusted authorities (Manage the rights, Trust the CA at the Authority
 // Plane).
@@ -19,11 +19,11 @@
 // query or the body of a REST route, never in its path.
 //
 // A call carries its access token as `authorization` metadata, as every Plane's does: `Bearer
-// <token>` on an mTLS listener or for an access key's token, `DPoP <token>` on a TLS listener with
-// the proof of its key as `dpop` metadata (`req1-iam-community.md`, Transport; `common.json`, the
-// `DPoP` scheme); the token endpoint carries the access key and secret key in the request, or the
-// credential the connection's certificate presents, and the keys, the status lists, the metadata
-// and the plane's info and health carry nothing.
+// <token>` on an mTLS listener, bound to the certificate it shows, `DPoP <token>` on a TLS
+// listener with the proof of its key as `dpop` metadata (`req1-iam-community.md`, Transport;
+// `common.json`, the `DPoP` scheme); the token endpoint reads the credential the connection's
+// certificate presents, or a JWT of an `oidc` source as a client assertion, and the keys, the
+// status lists, the metadata and the plane's info and health carry nothing.
 
 syntax = "proto3";
 
@@ -41,12 +41,13 @@ service AuthorityPlane {
 service TokenService {
   // The authorization server metadata (RFC 8414): `/.well-known/oauth-authorization-server`.
   rpc GetMetadata(GetMetadataRequest) returns (GetMetadataResponse);
-  // `POST /authority/v1/token`: a token for one destination, for an access key and its secret
-  // key, or for the credential the connection's client certificate presents (RFC 8705). With a
-  // DPoP proof as `dpop` metadata (RFC 9449, Permguard's gRPC profile: `POST`, its `htu` the
-  // listener's public URL and `/permguard.authority.v1.TokenService/IssueToken`) the token is bound
-  // to the proof's key, `cnf.jkt`, `token_type` `DPoP`; every answer to such a request carries
-  // the next nonce as `dpop-nonce` metadata.
+  // `POST /authority/v1/token`: a token for one destination, for the credential the connection's
+  // client certificate presents (RFC 8705), bound to it, or for a JWT of an `oidc` source as a
+  // client assertion (RFC 7523), always with a proof; with a DPoP proof as `dpop` metadata
+  // (RFC 9449, Permguard's gRPC profile: `POST`, its `htu` the listener's public URL and
+  // `/permguard.authority.v1.TokenService/IssueToken`) the token is bound to the proof's key,
+  // `cnf.jkt`, `token_type` `DPoP`; every answer to such a request carries the next nonce as
+  // `dpop-nonce` metadata.
   rpc IssueToken(IssueTokenRequest) returns (IssueTokenResponse);
   // `GET /authority/v1/keys`: the key sets `tokens` and `trust`, each bound to the Authority
   // Plane's Host identity with its purpose and epoch; `keys`, the `tokens` set, a JWK set.
@@ -67,7 +68,7 @@ service TokenService {
   rpc RevokeToken(RevokeTokenRequest) returns (RevokeTokenResponse);
 }
 
-// The service accounts of each tenant and their access keys, under `identities.read` and
+// The service accounts of each tenant, under `identities.read` and
 // `identities.write` on `plane/authority/tenant/<tenant>`, which `plane/authority` covers; REST
 // under `/authority/v1/tenants/{tenant}/service-accounts`. An account holds no scope: its rights
 // are the rights table's.
@@ -81,9 +82,6 @@ service ServiceAccountService {
   rpc DeleteServiceAccount(DeleteServiceAccountRequest) returns (DeleteServiceAccountResponse);
   rpc SuspendServiceAccount(ServiceAccountStatusRequest) returns (ServiceAccountResponse);
   rpc ResumeServiceAccount(ServiceAccountStatusRequest) returns (ServiceAccountResponse);
-  rpc ListAccessKeys(ListAccessKeysRequest) returns (ListAccessKeysResponse);
-  rpc CreateAccessKey(CreateAccessKeyRequest) returns (CreateAccessKeyResponse);
-  rpc DeleteAccessKey(DeleteAccessKeyRequest) returns (DeleteAccessKeyResponse);
 }
 
 // The rights table (Manage the rights): one entry per identifier or prefix, in canonical form,
@@ -109,8 +107,7 @@ service RightsService {
   // `GET /authority/v1/rights/explain?identifier=…&resource=…`: which entry and destination
   // apply, and what a token would carry; changes nothing.
   rpc ExplainRight(ExplainRightRequest) returns (ExplainRightResponse);
-  // `GET /authority/v1/rights/export`: the whole table but the built-in `admin` entry, in the
-  // format `apply` reads.
+  // `GET /authority/v1/rights/export`: the whole table, in the format `apply` reads.
   rpc ExportRights(ExportRightsRequest) returns (RightsDocument);
   // `POST /authority/v1/rights/apply`, body the document, `prune`, `dry_run`, `allow_widen`: the
   // document in one change, all of it or nothing.
@@ -240,11 +237,13 @@ message GetMetadataResponse {
 message IssueTokenRequest {
   // `client_credentials`, the only grant of the community edition.
   string grant_type = 1;
-  // The access key, `pgak_…`; or, for a certificate or an SVID, the identifier it proves,
-  // its one URI SAN (RFC 8705, `tls_client_auth`).
+  // For a certificate, the identifier it proves, its one URI SAN; for an SVID, its SPIFFE ID
+  // (RFC 8705, `tls_client_auth`); beside `client_assertion`, when sent, the Permguard ID the JWT
+  // maps to.
   string client_id = 2;
-  // The secret key, `pgsk_…`: never logged, never answered; empty for a certificate or an SVID.
-  string client_secret = 3;
+  // Permguard keeps no secret of any identity: no client secret is read.
+  reserved 3;
+  reserved "client_secret";
   // The operations asked, space separated, narrowing what the rights give; all of them when
   // empty.
   string scope = 4;
@@ -255,6 +254,12 @@ message IssueTokenRequest {
   string resource = 6;
   // Elements of the scope type, as JSON (RFC 9396), narrowing what the rights give.
   string authorization_details = 7;
+  // `urn:ietf:params:oauth:client-assertion-type:jwt-bearer` with `client_assertion`; empty
+  // otherwise (RFC 7523, section 2.2).
+  string client_assertion_type = 8;
+  // A JWT of an `oidc` Identity Source, presented with a DPoP proof (`private_key_jwt`): never
+  // logged, never answered; empty for any other credential.
+  string client_assertion = 9;
 }
 
 message IssueTokenResponse {
@@ -317,12 +322,12 @@ message TokenSummary {
   string subject = 2;
   // The tenant its `sub` names; empty for a workload of no tenant.
   string tenant = 3;
-  // The access key it was obtained with; empty for a certificate or an SVID.
-  string access_key = 4;
+  reserved 4;
+  reserved "access_key";
   // Its `aud`.
   string audience = 5;
   repeated AuthorizationDetail authorization_details = 6;
-  // The authority that attested its credential, `<owner>/<id>`; empty for an access key.
+  // The authority that attested its credential, `<owner>/<id>`.
   string authority = 7;
   // RFC 3339.
   string issued_at = 8;
@@ -350,18 +355,6 @@ message RevokeTokenResponse {
   ManagementAnswer answer = 2;
 }
 
-// One access key; never its secret.
-message AccessKey {
-  // `pgak_…`.
-  string access_key = 1;
-  // RFC 3339.
-  string created_at = 2;
-  optional string expires_at = 3;
-  optional string last_used_at = 4;
-  // `active` or `expired`.
-  string status = 5;
-}
-
 message ServiceAccount {
   // Its tenant: a name is unique within it.
   string tenant = 1;
@@ -371,9 +364,8 @@ message ServiceAccount {
   string description = 4;
   // `active` or `suspended`.
   string status = 5;
-  repeated AccessKey keys = 6;
-  // Whether it is `administration`'s `admin`: never deleted or suspended.
-  bool administrator = 7;
+  reserved 6, 7;
+  reserved "keys", "administrator";
   // RFC 3339.
   string created_at = 8;
   string updated_at = 9;
@@ -439,50 +431,6 @@ message ServiceAccountStatusRequest {
   string tenant = 2;
   string name = 3;
   optional uint64 expected_revision = 4;
-}
-
-message ListAccessKeysRequest {
-  string tenant = 1;
-  string name = 2;
-  // 100 when 0, at most 1 000.
-  uint32 page_size = 3;
-  string page_token = 4;
-}
-
-message ListAccessKeysResponse {
-  repeated AccessKey keys = 1;
-  // Empty on the last page.
-  string next_page_token = 2;
-}
-
-message CreateAccessKeyRequest {
-  string idempotency_key = 1;
-  string tenant = 2;
-  string name = 3;
-  // RFC 3339; the key never expires when absent.
-  optional string expires_at = 4;
-}
-
-message CreateAccessKeyResponse {
-  AccessKey key = 1;
-  // The secret key, answered once by the call that made it.
-  string secret_key = 2;
-  ManagementAnswer answer = 3;
-}
-
-message DeleteAccessKeyRequest {
-  string idempotency_key = 1;
-  string tenant = 2;
-  string name = 3;
-  string access_key = 4;
-  optional uint64 expected_revision = 5;
-}
-
-message DeleteAccessKeyResponse {
-  string access_key = 1;
-  reserved 2;
-  // How far it went, with the live tokens it obtained marked `INVALID` with it.
-  ManagementAnswer answer = 3;
 }
 
 // A change `operations.dual_control` holds until a principal other than the one that asked it
@@ -705,7 +653,7 @@ message RightsDocument {
 
 message ApplyRightsRequest {
   RightsDocument document = 1;
-  // Whether an entry the document lacks is removed; the built-in `admin` entry never is.
+  // Whether an entry the document lacks is removed.
   bool prune = 2;
   // Whether the difference is answered and nothing applied.
   bool dry_run = 3;

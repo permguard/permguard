@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! F-21 and F-22 on the control plane (WP-2.4): the catalog and the NOTP push answer `401` to
-//! nobody, `403` to a token without the scope, and a `billing` service account cannot read
+//! nobody, `403` to a token without the scope, and a `billing` workload cannot read
 //! `people`, nor learn whether `people` exists.
 
 #![allow(clippy::expect_used)]
@@ -63,7 +63,8 @@ struct Deployment {
     billing_index: u64,
 }
 
-/// Who sends a request: a token's bearer, or a certificate's holder.
+/// Who sends a request: a token's holder, on an mTLS connection showing the certificate the
+/// token is bound to, or a certificate's holder alone.
 #[derive(Clone)]
 enum Caller {
     Bearer(String),
@@ -205,6 +206,12 @@ fn attach(request: &mut Request<axum::body::Body>, caller: Option<Caller>) {
                 http::header::AUTHORIZATION,
                 format!("Bearer {token}").parse().expect("a header"),
             );
+            request
+                .extensions_mut()
+                .insert(Arc::new(permguard_host::authz::testing::certificate()));
+            request
+                .extensions_mut()
+                .insert(permguard_core::authz::ListenerProfile::Credential);
         }
         Some(Caller::Certificate(peer)) => {
             request.extensions_mut().insert(peer);

@@ -273,8 +273,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
     let issued = tokens
         .issue(
             TokenDraft {
-                subject: "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing".to_owned(),
-                access_key: "pgak_AAAAAAAAAAAAAAAAAAAA".to_owned(),
+                subject: "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing".to_owned(),
                 audience: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned(),
                 details: vec![AuthorizationDetail {
                     actions: std::iter::once("decision.evaluate".to_owned()).collect(),
@@ -287,6 +286,7 @@ fn a_volume_is_imported_whole_and_read_as_a_process_reads_it() {
                 serial: None,
                 spiffe_id: None,
                 expires_at: NOW + 3_600,
+                spent: None,
             },
             NOW,
         )

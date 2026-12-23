@@ -88,9 +88,7 @@ fn the_authorization_server_metadata_matches_its_schema() {
         grant_types_supported: vec![
             permguard_authority_contract::token::CLIENT_CREDENTIALS.to_owned(),
         ],
-        token_endpoint_auth_methods_supported: ["client_secret_basic", "tls_client_auth"]
-            .map(str::to_owned)
-            .into(),
+        token_endpoint_auth_methods_supported: ["tls_client_auth"].map(str::to_owned).into(),
         tls_client_certificate_bound_access_tokens: true,
         dpop_signing_alg_values_supported: permguard_authority_contract::dpop::ALGORITHMS
             .map(str::to_owned)

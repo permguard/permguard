@@ -14,8 +14,8 @@
 //! | `map`        | its rules                                                                           |
 //! | `identities` | the identifiers and prefixes of the identities of Hosts and Planes that admit it: the servers it may vouch for |
 //!
-//! Only the kinds a peer shows, `x509` and `spiffe`, are published: no Host verifies a server by
-//! an access key, and a kind composed in is verified at `/token` alone.
+//! Only the kinds a peer shows, `x509` and `spiffe`, are published: a kind composed in is
+//! verified at `/token` alone.
 
 use permguard_authority_contract::published::{
     PublishedBundle, PublishedCrl, PublishedIdentitySource,
@@ -127,7 +127,6 @@ mod tests {
                 .collect(),
             state: IdentityState::Active,
             description: String::new(),
-            credentials: Vec::new(),
             assignments: Vec::new(),
             created_at: 1,
             updated_at: 1,
@@ -136,7 +135,7 @@ mod tests {
 
     /// `req1-iam-community.md` Who the server is: a source is published with its anchors, its
     /// CRLs as the fetcher read them, its rules and the identities of Hosts and Planes that admit
-    /// it, a person's identity never among them; the built-in `permguard` source is no peer's.
+    /// it, a person's identity never among them; a kind composed in is no peer's.
     #[test]
     fn a_source_is_published_with_the_hosts_and_planes_that_admit_it() {
         let ca = Ca::new("acme CA", None);
@@ -193,8 +192,11 @@ mod tests {
                 "permguard://acme.com/global/eu-west-1/host/".to_owned(),
             ]
         );
-        let built_in = crate::identity_sources::built_in(Tenant::Administration);
-        assert_eq!(published_of(&built_in, &identities), None);
+        let composed = IdentitySource {
+            kind: "federated".to_owned(),
+            ..source.clone()
+        };
+        assert_eq!(published_of(&composed, &identities), None);
     }
 
     fn published_of(source: &IdentitySource, identities: &[Identity]) -> Option<String> {

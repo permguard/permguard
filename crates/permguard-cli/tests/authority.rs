@@ -42,7 +42,7 @@ const MARIO: &str =
 
 /// The identifier of the account `name` of `administration`.
 fn account_identifier(name: &str) -> String {
-    format!("{AUTHORITY_PLANE}/tenants/administration/service-account/{name}")
+    format!("{AUTHORITY_PLANE}/tenants/administration/workload/{name}")
 }
 
 /// The Authority Plane's credential under `dir`: a certificate whose one URI SAN is
@@ -127,7 +127,6 @@ fn seed_rights(volume: &Volume, root: &Path) {
             sources: vec![source],
             state: IdentityState::Active,
             description: String::new(),
-            credentials: Vec::new(),
             assignments,
             created_at: now,
             updated_at: now,
@@ -1824,7 +1823,7 @@ fn rights_bootstrap_gives_the_first_administrator_offline_inside_its_namespace()
         "{elsewhere:?}"
     );
     let account = bootstrap(&format!(
-        "{AUTHORITY_PLANE}/tenants/administration/service-account/ops"
+        "{AUTHORITY_PLANE}/tenants/administration/workload/ops"
     ));
     assert!(!account.status.success(), "{account:?}");
     let given = bootstrap(&mario);
@@ -1997,14 +1996,13 @@ fn example_3_a_certificate_obtains_a_token_bound_to_it_and_the_call_succeeds() {
     let dir = scratch("certificate");
     let (ca, certificate, key) = pki(&dir);
     let (address, _) = serve(&dir, &certificate, &key, true);
-    let (admin_access_key, admin_key) = admin_of(&dir);
     let (acme, mario, mario_key, mario_der) = acme_ca(&dir);
     let ca = ca.to_str().expect("a UTF-8 path").to_owned();
 
     // Once, as the administrator: the Authority Plane trusts acme-ca for its operators, the
     // administrator's token asked and sent by the client library, as a Host's would be.
     {
-        use permguard_client::authority::{Anchor, AuthorityTerms, TokenAsk, TrustedAuthority};
+        use permguard_client::authority::{Anchor, AuthorityTerms, TrustedAuthority};
         use permguard_client::narrate::Silent;
         use permguard_client::tls::{Credential, TlsOptions};
         let endpoint = format!("https://localhost:{}", address.port());
@@ -2012,24 +2010,7 @@ fn example_3_a_certificate_obtains_a_token_bound_to_it_and_the_call_succeeds() {
             ca_file: Some(PathBuf::from(&ca)),
             ..TlsOptions::default()
         };
-        let secret = std::fs::read_to_string(&admin_key)
-            .expect("the administrator's key")
-            .lines()
-            .find_map(|line| {
-                line.strip_prefix("secret_key:")
-                    .map(str::trim)
-                    .map(str::to_owned)
-            })
-            .expect("its secret");
-        let token = permguard_client::authority::client(&endpoint, &none, Box::new(Silent))
-            .expect("the Authority Plane's client")
-            .issue_token(&TokenAsk {
-                client_id: admin_access_key,
-                secret_key: zeroize::Zeroizing::new(secret),
-                ..TokenAsk::default()
-            })
-            .unwrap_or_else(|failure| panic!("the administrator's token: {}", failure.detail))
-            .access_token;
+        let token = admin_token(&endpoint, &ca, &dir);
         permguard_client::authority::client(
             &endpoint,
             &TlsOptions {
@@ -2134,7 +2115,7 @@ fn whoami_fails_when_its_own_entry_cannot_be_read() {
     let encode = |value: serde_json::Value| {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
     };
-    let subject = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing";
+    let subject = "permguard://localhost/global/local/authority-plane/tenants/administration/workload/billing";
     let token = format!(
         "{}.{}.c2lnbmF0dXJl",
         encode(serde_json::json!({ "alg": "EdDSA", "typ": "at+jwt" })),
@@ -2148,10 +2129,21 @@ fn whoami_fails_when_its_own_entry_cannot_be_read() {
     );
     let file = dir.join("token");
     std::fs::write(&file, &token).expect("written");
+    // The private key of its `cnf.jkt`, given with it.
+    let token_key = dir.join("token.key");
+    std::fs::write(
+        &token_key,
+        rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .expect("a key")
+            .serialize_pem(),
+    )
+    .expect("written");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("0600");
+        for path in [&file, &token_key] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).expect("0600");
+        }
     }
     // An Authority Plane that does not answer: nothing listens on the port.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
@@ -2166,6 +2158,8 @@ fn whoami_fails_when_its_own_entry_cannot_be_read() {
             "json",
             "--token-file",
             file.to_str().expect("a UTF-8 path"),
+            "--token-key-file",
+            token_key.to_str().expect("a UTF-8 path"),
             "--platform-endpoint",
             &format!("https://localhost:{}", platform.port()),
             "--tls-ca-file",
@@ -2187,33 +2181,28 @@ fn whoami_fails_when_its_own_entry_cannot_be_read() {
     );
 }
 
-/// The administrator's bearer token, asked with its access key by the client library, as a Host's
-/// would be: what the library's calls over gRPC carry.
-fn admin_token(endpoint: &str, ca: &str, access_key: &str, admin_key: &Path) -> String {
+/// The development administrator's token, asked with its certificate by the client library, as a
+/// Host's would be: what the library's calls over gRPC carry, bound to that certificate.
+fn admin_token(endpoint: &str, ca: &str, dir: &Path) -> String {
     use permguard_client::authority::TokenAsk;
     use permguard_client::narrate::Silent;
     use permguard_client::tls::TlsOptions;
-    let secret = std::fs::read_to_string(admin_key)
-        .expect("the administrator's key")
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix("secret_key:")
-                .map(str::trim)
-                .map(str::to_owned)
-        })
-        .expect("its secret");
+    let tls = dir.join("volume").join("tls");
     permguard_client::authority::client(
         endpoint,
         &TlsOptions {
             ca_file: Some(PathBuf::from(ca)),
+            cert_file: Some(tls.join("administrator.pem")),
+            key_file: Some(tls.join("administrator.key")),
             ..TlsOptions::default()
         },
         Box::new(Silent),
     )
     .expect("the Authority Plane's client")
     .issue_token(&TokenAsk {
-        client_id: access_key.to_owned(),
-        secret_key: zeroize::Zeroizing::new(secret),
+        client_id: permguard_host::credential::DEVELOPMENT_PEOPLE[0]
+            .identifier
+            .to_owned(),
         ..TokenAsk::default()
     })
     .unwrap_or_else(|failure| panic!("the administrator's token: {}", failure.detail))
@@ -2448,7 +2437,7 @@ fn the_attestations_commands_set_disable_retire_export_and_apply_over_both_trans
     );
 
     // Over gRPC, through the client library: the same routes, the same answers.
-    let token = admin_token(&endpoint, &ca, &admin_access_key, &admin_key);
+    let token = admin_token(&endpoint, &ca, &dir);
     let grpc = permguard_client::authority::client(
         &format!("grpcs://localhost:{}", address.port()),
         &permguard_client::tls::TlsOptions {
@@ -2981,7 +2970,7 @@ fn whoami_of_an_account_with_no_destination_at_the_authority_plane_reads_only_it
             .expect("the new access key")
             .to_owned();
         (
-            format!("{AUTHORITY_PLANE}/tenants/application/service-account/{name}"),
+            format!("{AUTHORITY_PLANE}/tenants/application/workload/{name}"),
             access_key,
             secret,
         )
@@ -3045,8 +3034,7 @@ fn whoami_of_an_account_with_no_destination_at_the_authority_plane_reads_only_it
     )
     .expect("the Authority Plane's client")
     .issue_token(&TokenAsk {
-        client_id: reader_key.clone(),
-        secret_key: zeroize::Zeroizing::new(reader_secret_key),
+        client_id: format!("{reader_key}{}", reader_secret_key.len()),
         ..TokenAsk::default()
     })
     .unwrap_or_else(|failure| panic!("the account's token: {}", failure.detail));
@@ -3058,7 +3046,7 @@ fn whoami_of_an_account_with_no_destination_at_the_authority_plane_reads_only_it
     );
     let token = issued.access_token;
     let jti = jti_of(&token);
-    let admin = format!("{AUTHORITY_PLANE}/tenants/administration/service-account/admin");
+    let admin = format!("{AUTHORITY_PLANE}/tenants/administration/workload/admin");
     for url in [
         endpoint.clone(),
         format!("grpcs://localhost:{}", address.port()),

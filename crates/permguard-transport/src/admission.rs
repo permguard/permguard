@@ -276,7 +276,7 @@ mod tests {
         Actor::Authenticated(ActorContext::of_token(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/billing",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/billing",
             )
             .expect("a principal"),
             TokenGrant {
@@ -284,7 +284,7 @@ mod tests {
                 expires_at: u64::MAX,
                 degraded: false,
                 audience: "permguard".to_owned(),
-                confirmation: permguard_core::authz::Confirmation::Bearer,
+                confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                 details: vec![permguard_core::authz::AuthorizationDetail {
                     actions: [operation.to_owned()].into_iter().collect(),
                     selector: permguard_core::authz::Selector::parse(selector).expect("a selector"),
@@ -542,7 +542,7 @@ mod tests {
         let both = Actor::Authenticated(ActorContext::of_token(
             Principal::of_subject(
                 "https://authority.test",
-                "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/ops",
+                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/ops",
             )
             .expect("a principal"),
             TokenGrant {
@@ -550,7 +550,7 @@ mod tests {
                 expires_at: u64::MAX,
                 degraded: false,
                 audience: "permguard".to_owned(),
-                confirmation: permguard_core::authz::Confirmation::Bearer,
+                confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                 details: vec![permguard_core::authz::AuthorizationDetail {
                     actions: ["catalog.write".to_owned(), "policy.push".to_owned()]
                         .into_iter()

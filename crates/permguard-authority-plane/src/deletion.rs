@@ -14,7 +14,7 @@
 //! It runs after the Control Planes' `gc tenant`: the administrator detaches every assignment that
 //! names the tenant and retires its Identity Sources (steps 1 and 5) once its grants and
 //! memberships are revoked, last; this job then revokes the tenant's tokens and deletes its
-//! identities with their credentials (D-089).
+//! identities with their assignments (D-089).
 
 use std::sync::Arc;
 

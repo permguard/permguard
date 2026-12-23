@@ -7,7 +7,7 @@
 //!
 //! | Mutation                     | Written back                                                       |
 //! | ---------------------------- | ------------------------------------------------------------------ |
-//! | an identity                  | the identity as the change left it, its credentials and assignments with it, or removed; its Data Plane's move recorded or ended |
+//! | an identity                  | the identity as the change left it, its assignments with it, or removed; its Data Plane's move recorded or ended |
 //! | an Identity Source           | the source as the change left it, its certificates whole           |
 //! | a revocation                 | a Host or a key revoked or reported; a token by `jti` needs nothing: a `dr` retired every key that signed one |
 //! | a succession, a document read | the row, with its T                                              |

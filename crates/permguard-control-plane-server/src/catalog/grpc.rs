@@ -542,7 +542,7 @@ mod tests {
             Principal::of_subject(
                 "https://authority.test",
                 &format!(
-                    "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{}",
+                    "permguard://localhost/global/local/authority-plane/tenants/administration/workload/{}",
                     principal.strip_prefix("sa:").unwrap_or(principal)
                 ),
             )
@@ -558,7 +558,7 @@ mod tests {
             Principal::of_subject(
                 "https://authority.test",
                 &format!(
-                    "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{}",
+                    "permguard://localhost/global/local/authority-plane/tenants/administration/workload/{}",
                     principal.strip_prefix("sa:").unwrap_or(principal)
                 ),
             )
@@ -568,7 +568,7 @@ mod tests {
                 expires_at: u64::MAX,
                 degraded: false,
                 audience: "permguard".to_owned(),
-                confirmation: permguard_core::authz::Confirmation::Bearer,
+                confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                 details: vec![AuthorizationDetail {
                     actions: operations.iter().map(|op| (*op).to_owned()).collect(),
                     selector: Selector::parse(selector).expect("a selector"),

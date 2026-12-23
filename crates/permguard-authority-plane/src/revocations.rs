@@ -31,9 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::identities::identifier_text;
 use crate::identity_sources::settings::{self, Material, SpiffeSettings, X509Settings};
-use crate::identity_sources::{
-    BUILT_IN, IdentitySource, PERMGUARD, SPIFFE, SourceState, X509, check,
-};
+use crate::identity_sources::{IdentitySource, OIDC, SPIFFE, SourceState, X509, check};
 use crate::state::Item;
 use crate::tokens::IssuedToken;
 use permguard_host::x509;
@@ -224,9 +222,20 @@ fn revoked_by(source: &IdentitySource) -> BTreeSet<String> {
     serials
 }
 
-/// The roots of `source` in force, by their SHA-256: its anchor, its fixed root, or the roots of
-/// the bundle it holds.
+/// The roots of `source` in force: by their SHA-256, its anchor, its fixed root, or the roots of
+/// the bundle it holds; by their RFC 7638 thumbprint, the keys of the JWKS an `oidc` source holds.
 fn roots_of(source: &IdentitySource) -> BTreeSet<String> {
+    if source.kind == OIDC {
+        return Material::of(source)
+            .map(|material| {
+                material
+                    .keys
+                    .iter()
+                    .filter_map(permguard_host::authz::dpop::thumbprint)
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
     let der = match source.kind.as_str() {
         X509 => settings::read::<X509Settings>(&source.settings)
             .ok()
@@ -291,9 +300,10 @@ impl Standing {
 
     /// Whether `token` is revoked: its `sub` a Host revoked, its key denied, its certificate
     /// revoked by a CRL of its source, or the source that proved it gone or no longer `active`,
-    /// the root it chained to no longer among the roots in force, its anchor or the bundle the
-    /// fetcher read, or the subject it was issued for no longer mapped to its `sub` by that
-    /// source's rules (Revocation: "a rule that maps a subject elsewhere").
+    /// the root it chained to no longer among the roots in force, its anchor, the bundle the
+    /// fetcher read or, for a JWT, the key of the JWKS that signed it, or the subject it was
+    /// issued for no longer mapped to its `sub` by that source's rules (Revocation: "a rule that
+    /// maps a subject elsewhere", "A key removed from an `oidc` source's JWKS").
     pub fn revokes(&self, token: &IssuedToken) -> bool {
         if self.hosts.contains(&token.subject)
             || token
@@ -307,19 +317,11 @@ impl Standing {
         let Some(proved_by) = &token.identity_source else {
             return false;
         };
-        let source = match self.sources.get(proved_by) {
-            Some(source) => source.clone(),
-            // A tenant's built-in source is `active` until the state holds it otherwise.
-            None if proved_by.ends_with(&format!("/{BUILT_IN}")) => {
-                return false;
-            }
-            None => return true,
+        let Some(source) = self.sources.get(proved_by).cloned() else {
+            return true;
         };
         if source.state != SourceState::Active {
             return true;
-        }
-        if source.kind == PERMGUARD {
-            return false;
         }
         let anchored = token
             .anchor
@@ -362,7 +364,9 @@ fn still_mapped(source: &IdentitySource, token: &IssuedToken) -> bool {
     let Some(subject) = token.spiffe_id.as_deref() else {
         return false;
     };
-    let form = if subject.starts_with(permguard_host::spiffe::SCHEME) {
+    let form = if source.kind == OIDC {
+        crate::identity_sources::SubjectForm::Claim
+    } else if subject.starts_with(permguard_host::spiffe::SCHEME) {
         crate::identity_sources::SubjectForm::Spiffe
     } else if subject.contains("://") {
         crate::identity_sources::SubjectForm::Uri

@@ -39,7 +39,8 @@ use permguard_host::time::TimeGuard;
 use permguard_transport::Surface;
 use serde_json::Value;
 
-const ADMIN: &str = "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/admin";
+const ADMIN: &str =
+    "permguard://localhost/global/local/authority-plane/tenants/administration/workload/admin";
 const SERVED: PeerSessionsReport = PeerSessionsReport {
     served: true,
     reason: None,
@@ -128,7 +129,7 @@ impl permguard_core::authz::Authenticator for MutualTlsAdmin {
                     degraded: false,
                     // A token for the Host: what a call about the Host's own asks.
                     audience: "permguard://localhost/global/local/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf".to_owned(),
-                    confirmation: permguard_core::authz::Confirmation::Bearer,
+                    confirmation: permguard_core::authz::Confirmation::Key("jkt".to_owned()),
                     details: vec![
                         scope(operations::ALL, "host"),
                         scope(&[operations::STREAMS_READ], "plane/data"),

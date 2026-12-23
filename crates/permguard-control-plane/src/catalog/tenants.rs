@@ -46,7 +46,7 @@ fn holding(tenant: Tenant, kind: TenantType, ops: &[&str], selector: &str) -> Ac
             expires_at: u64::MAX,
             degraded: false,
             audience: "permguard".to_owned(),
-            confirmation: Confirmation::Bearer,
+            confirmation: Confirmation::Key("jkt".to_owned()),
             details: vec![AuthorizationDetail {
                 actions: ops.iter().map(|op| (*op).to_owned()).collect(),
                 selector: Granted::parse(selector).expect("a selector"),

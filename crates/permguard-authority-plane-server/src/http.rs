@@ -14,12 +14,12 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use zeroize::Zeroizing;
 
 use permguard_authority_contract::status::StatusListIds;
 use permguard_authority_contract::token::TokenAnswer;
 use permguard_core::{ApiError, Disclosure, ErrorClass, codes};
 use permguard_transport::{ActorOf, Idempotent};
+use zeroize::Zeroizing;
 
 use crate::authority::{
     ApplySources, Authority, DpopProof, Refusal, ReportKeys, RevokeHost, RevokeToken, SourceAction,
@@ -188,7 +188,8 @@ fn no_store(mut response: Response) -> Response {
     response
 }
 
-/// RFC 6749's error answer: `no-store`, and `WWW-Authenticate: Basic` on a failed client proof.
+/// RFC 6749's error answer: `no-store`, and on a failed client proof the `Mutual-TLS` challenge,
+/// since a client proves itself by its certificate and never by a secret (SEC-059).
 fn token_refused(refusal: &TokenRefusal) -> Response {
     let status = StatusCode::from_u16(refusal.status()).unwrap_or(StatusCode::BAD_REQUEST);
     if let TokenRefusal::Unavailable(detail) = refusal {
@@ -213,7 +214,7 @@ fn token_refused(refusal: &TokenRefusal) -> Response {
     if status == StatusCode::UNAUTHORIZED {
         headers.insert(
             header::WWW_AUTHENTICATE,
-            HeaderValue::from_static("Basic realm=\"permguard\""),
+            HeaderValue::from_static(permguard_core::api::MUTUAL_TLS_CHALLENGE),
         );
     }
     if let TokenRefusal::SlowDown(seconds) = refusal
@@ -224,33 +225,17 @@ fn token_refused(refusal: &TokenRefusal) -> Response {
     response
 }
 
-/// `client_secret_basic` (RFC 6749 §2.3.1): the id and secret form-encoded, then Basic.
-fn basic_client(headers: &axum::http::HeaderMap) -> Result<Option<(String, String)>, ()> {
-    use base64::Engine as _;
-    let Some(value) = headers.get(header::AUTHORIZATION) else {
-        return Ok(None);
-    };
-    let (scheme, encoded) = value
-        .to_str()
-        .ok()
-        .and_then(|value| value.split_once(' '))
-        .ok_or(())?;
-    if !scheme.eq_ignore_ascii_case("basic") {
-        return Err(());
-    }
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(encoded.trim())
-        .map_err(|_| ())?;
-    let text = Zeroizing::new(String::from_utf8(decoded).map_err(|_| ())?);
-    let (id, secret) = text.split_once(':').ok_or(())?;
-    Ok(Some((percent_decode(id), percent_decode(secret))))
+/// Whether the request authenticates its client by a header, `client_secret_basic` (RFC 6749
+/// §2.3.1) or any other: Permguard holds no secret of any identity, so a client is proved by its
+/// certificate and never by a header (SEC-059).
+fn header_authenticated(headers: &axum::http::HeaderMap) -> bool {
+    headers.contains_key(header::AUTHORIZATION)
 }
 
-/// Reads the form of a token request: each member once, an unknown one ignored as RFC 6749 asks.
-pub(crate) fn token_request(
-    pairs: Vec<(String, String)>,
-    basic: Option<(String, String)>,
-) -> Result<TokenRequest, TokenRefusal> {
+/// Reads the form of a token request: each member once, an unknown one ignored as RFC 6749 asks;
+/// a `client_secret`, `client_secret_post`, is `invalid_client`, since Permguard holds no secret of
+/// any identity (SEC-059).
+pub(crate) fn token_request(pairs: Vec<(String, String)>) -> Result<TokenRequest, TokenRefusal> {
     let mut request = TokenRequest::default();
     let mut seen = std::collections::BTreeSet::new();
     for (name, value) in pairs {
@@ -258,11 +243,12 @@ pub(crate) fn token_request(
             name.as_str(),
             "grant_type"
                 | "client_id"
-                | "client_secret"
                 | "scope"
                 | "requested_lifetime"
                 | "resource"
                 | "authorization_details"
+                | "client_assertion_type"
+                | "client_assertion"
         ) && !seen.insert(name.clone())
         {
             return Err(TokenRefusal::InvalidRequest(format!(
@@ -272,10 +258,12 @@ pub(crate) fn token_request(
         match name.as_str() {
             "grant_type" => request.grant_type = value,
             "client_id" => request.client_id = value,
-            "client_secret" => request.client_secret = Zeroizing::new(value),
+            "client_secret" => return Err(TokenRefusal::InvalidClient),
             "scope" => request.scope = Some(value),
             "resource" => request.resource = Some(value),
             "authorization_details" => request.authorization_details = Some(value),
+            "client_assertion_type" => request.client_assertion_type = Some(value),
+            "client_assertion" => request.client_assertion = Zeroizing::new(value),
             "requested_lifetime" => {
                 request.requested_lifetime = Some(value.trim().parse().map_err(|_| {
                     TokenRefusal::InvalidRequest(
@@ -285,26 +273,6 @@ pub(crate) fn token_request(
             }
             _ => {}
         }
-    }
-    if let Some((id, secret)) = basic {
-        // One proof: the header, or the form, never both.
-        if seen.contains("client_secret") {
-            return Err(TokenRefusal::InvalidRequest(
-                "the client authenticates once: the Authorization header or the form".to_owned(),
-            ));
-        }
-        if seen.contains("client_id") && request.client_id != id {
-            return Err(TokenRefusal::InvalidRequest(
-                "`client_id` is not the header's".to_owned(),
-            ));
-        }
-        request.client_id = id;
-        request.client_secret = Zeroizing::new(secret);
-        request.basic = true;
-    }
-    // A secret, or a credential the connection presents: which, the endpoint decides.
-    if request.client_id.is_empty() && !request.client_secret.is_empty() {
-        return Err(TokenRefusal::InvalidClient);
     }
     Ok(request)
 }
@@ -326,9 +294,9 @@ async fn token(State(served): State<Served>, request: Request) -> Response {
             "the request is `application/x-www-form-urlencoded`".to_owned(),
         ));
     }
-    let Ok(basic) = basic_client(request.headers()) else {
+    if header_authenticated(request.headers()) {
         return token_refused(&TokenRefusal::InvalidClient);
-    };
+    }
     let source = request
         .extensions()
         .get::<Arc<permguard_transport::PeerAddress>>()
@@ -374,7 +342,7 @@ async fn token(State(served): State<Served>, request: Request) -> Response {
             (percent_decode(name), percent_decode(value))
         })
         .collect();
-    let parsed = match token_request(pairs, basic) {
+    let parsed = match token_request(pairs) {
         Ok(parsed) => TokenRequest {
             chain,
             dpop,
@@ -447,40 +415,14 @@ pub(crate) fn presented(peer: Option<&Arc<permguard_core::PeerIdentity>>) -> Vec
     peer.map(|peer| peer.chain().to_vec()).unwrap_or_default()
 }
 
-/// The place `request` takes in the bound every Argon2id verification shares: one when it carries
-/// a secret key to verify, `Err` when the bound is full; none for a request that hashes nothing.
-fn hashing_slot(
-    hashing: &Arc<tokio::sync::Semaphore>,
-    request: &TokenRequest,
-) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, ()> {
-    if request.client_secret.is_empty() {
-        return Ok(None);
-    }
-    Arc::clone(hashing)
-        .try_acquire_owned()
-        .map(Some)
-        .map_err(|_| ())
-}
-
-/// Issues a token off the async workers. A request that carries a secret key is verified with
-/// Argon2id within the bound every such verification shares: past it the request is answered
-/// `slow_down` rather than queued. A request proved by its certificate hashes nothing, and takes
-/// no part of that bound: it is held to the per-client and per-source rates alone, so a Host's
-/// Planes renewing their tokens never refuse a person's or a service account's (D-WP83-8).
-/// Shared by both transports.
+/// Issues a token off the async workers, the request held to the per-source rate alone. Shared by
+/// both transports.
 pub(crate) async fn issue(
     authority: &Arc<Authority>,
     request: TokenRequest,
     source: String,
 ) -> Result<TokenAnswer, TokenRefusal> {
     let client_id = request.client_id.clone();
-    let Ok(_slot) = hashing_slot(&authority.hashing, &request) else {
-        let refusal = TokenRefusal::SlowDown(1);
-        authority
-            .record_refused(&client_id, &source, &refusal)
-            .await;
-        return Err(refusal);
-    };
     let (issuing, from) = (Arc::clone(authority), source.clone());
     let answered = tokio::task::spawn_blocking(move || issuing.issue_token(&request, &from))
         .await
@@ -917,107 +859,106 @@ async fn plan_action(
 mod tests {
     use super::*;
 
+    /// SEC-059: a form reads each member once; a client secret, `client_secret_post`, is
+    /// `invalid_client`, as an `Authorization` header is, `client_secret_basic`: Permguard holds no
+    /// secret of any identity, and proves a client by its certificate alone.
     #[test]
-    fn a_form_reads_once_and_takes_one_proof() {
+    fn a_form_reads_once_and_a_client_secret_is_refused() {
         let pairs = |items: &[(&str, &str)]| {
             items
                 .iter()
                 .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
                 .collect::<Vec<_>>()
         };
-        let read = token_request(
-            pairs(&[
-                ("grant_type", "client_credentials"),
-                ("client_id", "pgak_A"),
-                ("client_secret", "pgsk_B"),
-                ("scope", "decision.evaluate"),
-            ]),
-            None,
-        )
+        let attested = token_request(pairs(&[
+            ("grant_type", "client_credentials"),
+            (
+                "client_id",
+                "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+            ),
+            (
+                "resource",
+                "permguard://acme.com/global/eu-west-1/control-plane/billing",
+            ),
+            ("scope", "decision.evaluate"),
+        ]))
         .unwrap_or_else(|_| unreachable!("read"));
-        assert_eq!(read.client_id, "pgak_A");
-        assert_eq!(read.scope.as_deref(), Some("decision.evaluate"));
-        assert!(token_request(pairs(&[("scope", "a"), ("scope", "b")]), None).is_err());
-        assert!(
-            token_request(
-                pairs(&[("grant_type", "client_credentials"), ("client_secret", "x")]),
-                Some(("pgak_A".to_owned(), "pgsk_B".to_owned()))
-            )
-            .is_err(),
-            "two proofs"
+        assert_eq!(
+            attested.client_id,
+            "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"
         );
-        let basic = token_request(
-            pairs(&[("grant_type", "client_credentials")]),
-            Some(("pgak_A".to_owned(), "pgsk_B".to_owned())),
-        )
-        .unwrap_or_else(|_| unreachable!("read"));
-        assert_eq!(basic.client_secret.as_str(), "pgsk_B");
-        assert!(basic.basic, "the secret came in the header");
-        let attested = token_request(
-            pairs(&[
-                ("grant_type", "client_credentials"),
-                (
-                    "client_id",
-                    "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
-                ),
-                (
-                    "resource",
-                    "permguard://acme.com/global/eu-west-1/control-plane/billing",
-                ),
-            ]),
-            None,
-        )
-        .unwrap_or_else(|_| unreachable!("read"));
-        assert!(
-            attested.client_secret.is_empty(),
-            "a credential carries no secret"
-        );
+        assert_eq!(attested.scope.as_deref(), Some("decision.evaluate"));
         assert_eq!(
             attested.resource.as_deref(),
             Some("permguard://acme.com/global/eu-west-1/control-plane/billing")
         );
-        assert!(matches!(
-            token_request(pairs(&[("client_secret", "pgsk_B")]), None),
-            Err(TokenRefusal::InvalidClient)
-        ));
+        assert!(token_request(pairs(&[("scope", "a"), ("scope", "b")])).is_err());
+        for secret in [
+            pairs(&[("grant_type", "client_credentials"), ("client_secret", "x")]),
+            pairs(&[
+                (
+                    "client_id",
+                    "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+                ),
+                ("client_secret", "y"),
+            ]),
+        ] {
+            assert!(matches!(
+                token_request(secret),
+                Err(TokenRefusal::InvalidClient)
+            ));
+        }
+        let mut headers = axum::http::HeaderMap::new();
+        assert!(!header_authenticated(&headers));
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Basic YTpi"),
+        );
+        assert!(header_authenticated(&headers), "client_secret_basic");
+        // The refusal asks for a certificate, never a password.
+        let refused = token_refused(&TokenRefusal::InvalidClient);
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            refused.headers().get(header::WWW_AUTHENTICATE),
+            Some(&HeaderValue::from_static(
+                permguard_core::api::MUTUAL_TLS_CHALLENGE
+            ))
+        );
         assert_eq!(percent_decode("a%2Fb+c%zz"), "a/b c%zz");
-    }
-
-    /// The Argon2id bound holds only the requests that carry a secret key: with every place taken,
-    /// an access key's request is refused `slow_down`, and a request proved by its certificate,
-    /// which hashes nothing, still goes on to be issued (D-WP83-8).
-    #[test]
-    fn only_a_secret_key_takes_a_place_in_the_hashing_bound() {
-        let hashing = Arc::new(tokio::sync::Semaphore::new(
-            permguard_authority_plane::authority::CONCURRENT_HASHES,
-        ));
-        let keyed = TokenRequest {
-            client_id: "pgak_A".to_owned(),
-            client_secret: Zeroizing::new("pgsk_B".to_owned()),
-            ..TokenRequest::default()
-        };
-        let attested = TokenRequest {
-            client_id: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned(),
-            chain: vec![vec![0x30]],
-            ..TokenRequest::default()
-        };
-        let held: Vec<_> = (0..permguard_authority_plane::authority::CONCURRENT_HASHES)
-            .map(|_| {
-                hashing_slot(&hashing, &keyed)
-                    .unwrap_or_else(|()| unreachable!("a place is free"))
-                    .unwrap_or_else(|| unreachable!("a secret key takes a place"))
-            })
-            .collect();
-        assert!(
-            hashing_slot(&hashing, &keyed).is_err(),
-            "every place taken: the access key's request is refused"
+        // A client assertion (RFC 7523, section 2.2): read once, never beside a secret.
+        let asserted = token_request(pairs(&[
+            ("grant_type", "client_credentials"),
+            (
+                "client_assertion_type",
+                permguard_authority_contract::token::JWT_BEARER,
+            ),
+            ("client_assertion", "h.p.s"),
+        ]))
+        .unwrap_or_else(|_| unreachable!("read"));
+        assert_eq!(asserted.client_assertion.as_str(), "h.p.s");
+        assert_eq!(
+            asserted.client_assertion_type.as_deref(),
+            Some(permguard_authority_contract::token::JWT_BEARER)
         );
+        assert!(!format!("{asserted:?}").contains("h.p.s"), "never shown");
         assert!(
-            matches!(hashing_slot(&hashing, &attested), Ok(None)),
-            "a certificate's request takes no place and is never refused for the bound"
+            token_request(pairs(&[
+                ("client_assertion", "a"),
+                ("client_assertion", "b")
+            ]))
+            .is_err()
         );
-        drop(held);
-        assert!(matches!(hashing_slot(&hashing, &keyed), Ok(Some(_))));
+        // A secret beside an assertion is still a secret: refused as every secret is.
+        assert!(
+            matches!(
+                token_request(pairs(&[
+                    ("client_assertion", "h.p.s"),
+                    ("client_secret", "y")
+                ])),
+                Err(TokenRefusal::InvalidClient)
+            ),
+            "one proof, never a secret"
+        );
     }
 
     /// A token request's DPoP proof: one at most, its `htu` the listener's public URL and the

@@ -60,7 +60,7 @@ audit_plane="${partition}/audit-plane"
 inventory_plane="${partition}/inventory-plane"
 control_plane="${partition}/control-plane/main"
 administrator="${partition}/authority-plane/tenants/administration/identity/administrator"
-lab_client="${partition}/authority-plane/tenants/application/service-account/lab-client"
+lab_client="${partition}/authority-plane/tenants/application/workload/lab-client"
 lab_app="${partition}/application/lab-app"
 
 # The CLI keeps its configuration under HOME, which the lab's user does not have.
@@ -1225,7 +1225,7 @@ assert_all_in_one_rotation() {
 # rotates and a token signed before still verifies.
 assert_authority() { # the Data Plane's service
     local service="$1" key="${state}/reader.key" reader answer jti
-    reader="${partition}/authority-plane/tenants/application/service-account/reader"
+    reader="${partition}/authority-plane/tenants/application/workload/reader"
     step "authority: a service account of application, its key and its rights"
     pg authority service-accounts get reader --tenant application >/dev/null 2>&1 ||
         pg authority service-accounts create reader --tenant application >/dev/null
@@ -1732,7 +1732,7 @@ drill_load() {
         pg authority service-accounts get "drill-load-${worker}" --tenant application >/dev/null 2>&1 ||
             pg authority service-accounts create "drill-load-${worker}" --tenant application >/dev/null ||
             fail "no account drill-load-${worker}"
-        right "${partition}/authority-plane/tenants/application/service-account/drill-load-${worker}" \
+        right "${partition}/authority-plane/tenants/application/workload/drill-load-${worker}" \
             "${partition}/data-plane/" "evaluator@plane/data/tenant/application/profile/native/*"
         rm -f "${key}"
         pg authority keys create "drill-load-${worker}" --tenant application --secret-out "${key}" >/dev/null ||

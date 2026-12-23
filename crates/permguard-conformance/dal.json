@@ -310,10 +310,6 @@
   ],
   "configured": [
     {
-      "source": "crates/permguard-authority-plane/src/identities/admin.rs",
-      "reason": "writes the first credential of `admin`, once, to `admin.key` in the Authority Plane's directory below the working directory the configuration names, on any backend: the secret is handed over as a file (`2-security/8`, decision X159); `authority recover` writes where `--secret-out` names"
-    },
-    {
       "source": "crates/permguard-database/src/settings.rs",
       "reason": "reads the password file a Plane's own `<plane>Database:` section names, on any backend: the secret is handed over as a file the configuration points at, never held in it (Enterprise 03-database)"
     },

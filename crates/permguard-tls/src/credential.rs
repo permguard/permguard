@@ -133,8 +133,8 @@ impl ClientCertVerifier for CredentialClients {
 }
 
 /// The Authority Plane's own listener's verifier (`req1-iam-community.md` Who can use mTLS, The
-/// listener follows): a client certificate is asked and not required, since access keys come
-/// without one; one presented proves its key in the handshake, is within its dates, and chains to
+/// listener follows): a client certificate is asked and not required, since the key sets and the
+/// status lists are read with none; one presented proves its key in the handshake, is within its dates, and chains to
 /// an authority `trust` holds at the moment of the handshake.
 pub struct TrustedClients {
     trust: Arc<dyn ClientTrust>,

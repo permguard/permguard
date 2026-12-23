@@ -259,13 +259,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "access_key_verify"
-path = "fuzz_targets/access_key_verify.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "platform_document"
 path = "fuzz_targets/platform_document.rs"
 test = false
@@ -275,6 +268,13 @@ bench = false
 [[bin]]
 name = "inventory_report"
 path = "fuzz_targets/inventory_report.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oidc_assertion"
+path = "fuzz_targets/oidc_assertion.rs"
 test = false
 doc = false
 bench = false

@@ -8,9 +8,9 @@
 //! they were, and recovery of the mutation journal finds the change applied. What the tokens
 //! must be follows from the identities alone, so a start reads the identities and completes it,
 //! before the Authority Plane serves: a token stands only while the identity of the longest
-//! match for its `sub` is `active`, admits the source that proved it, holds the credential it was
-//! obtained with, and gives toward its `aud` every element it carries (Identities and
-//! permissions, Revocation); any other is made `INVALID`.
+//! match for its `sub` is `active`, admits the source that proved it, and gives toward its `aud`
+//! every element it carries (Identities and permissions, Revocation); any other is made
+//! `INVALID`.
 //!
 //! The Identity Sources' changes and the revocations end their tokens in their own change, and a
 //! start completes what a crash between the change and its tokens left, from the state alone
@@ -20,10 +20,6 @@
 //!
 //! Each row is what the change itself writes, so on tokens that are as their identities say the
 //! pass changes nothing, and running it twice is running it once.
-//!
-//! One change reaches its tokens only here: `authority recover`, run with the server stopped,
-//! removes `admin`'s oldest credential to make room and opens the identities alone, so the tokens
-//! that credential obtained end at the next start (decision E18 of iteration 03).
 //!
 //! The pass reads the identities, then writes the tokens: it is right while nothing else changes
 //! either, which is so at a start, before the plane serves.
@@ -55,9 +51,8 @@ impl Completed {
 }
 
 /// Whether `token` stands on `identities`: the identity of the longest match for its `sub` is
-/// `active`, admits the source that proved it, holds the credential it was obtained with, and
-/// gives toward its `aud` every element it carries, but the one that reads the caller's own
-/// identity.
+/// `active`, admits the source that proved it, and gives toward its `aud` every element it
+/// carries, but the one that reads the caller's own identity.
 fn stands(identities: &[Identity], token: &IssuedToken) -> bool {
     let Ok(subject) = Identifier::parse(&token.subject) else {
         return false;
@@ -66,7 +61,6 @@ fn stands(identities: &[Identity], token: &IssuedToken) -> bool {
         return false;
     };
     if identity.state != IdentityState::Active
-        || (!token.access_key.is_empty() && identity.credential(&token.access_key).is_none())
         || token.identity_source.as_ref().is_some_and(|source| {
             !identity
                 .sources
@@ -151,8 +145,8 @@ mod tests {
     use permguard_host::storage::journal::Options;
 
     use super::*;
+    use crate::identities::Assignment;
     use crate::identities::local::LocalDirectory;
-    use crate::identities::{Assignment, Credential};
     use crate::identity_sources::SourceRef;
     use crate::key::Key;
     use crate::ports::IdentitiesChange;
@@ -160,9 +154,11 @@ mod tests {
     use crate::tokens::files::FileTokens;
 
     const NOW: u64 = 1_800_000_000;
-    const FIRST: &str = "pgak_AAAAAAAAAAAAAAAAAAAA";
-    const SECOND: &str = "pgak_BBBBBBBBBBBBBBBBBBBB";
-    const BILLING: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing";
+    const FIRST: &str = "corporate-ca";
+    const SECOND: &str = "corporate-spire";
+    const WORKLOADS: &str =
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/";
+    const BILLING: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing";
     const DP: &str = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
     const ZONE: &str =
         "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
@@ -185,28 +181,21 @@ mod tests {
         (LocalDirectory::new(table), tokens)
     }
 
-    fn credential(id: &str) -> Credential {
-        Credential {
-            access_key: id.to_owned(),
-            secret_hash: "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA".to_owned(),
-            created_at: NOW,
-            expires_at: None,
-        }
-    }
-
+    /// The tenant's workloads, one prefix identity admitting two of its sources.
     fn billing() -> Identity {
         Identity {
             tenant: Tenant::Application,
-            name: "billing".to_owned(),
-            identifier: Key::parse(BILLING).expect("a key"),
+            name: "workloads".to_owned(),
+            identifier: Key::parse(WORKLOADS).expect("a key"),
             subject: None,
-            sources: vec![SourceRef {
-                tenant: Tenant::Application,
-                name: crate::identity_sources::BUILT_IN.to_owned(),
-            }],
+            sources: [FIRST, SECOND]
+                .map(|name| SourceRef {
+                    tenant: Tenant::Application,
+                    name: name.to_owned(),
+                })
+                .into(),
             state: IdentityState::Active,
             description: String::new(),
-            credentials: vec![credential(FIRST), credential(SECOND)],
             assignments: vec![Assignment {
                 id: "0198f2b1-0000-7000-8000-000000000021".to_owned(),
                 resource: Key::parse("permguard://acme.com/global/eu-west-1/data-plane/")
@@ -233,19 +222,19 @@ mod tests {
             .expect("written");
     }
 
-    /// A token `access_key` obtained for the service account `billing`, toward a Data Plane.
-    fn issue(tokens: &FileTokens, access_key: &str) -> IssuedToken {
+    /// A token the tenant's source `source` proved for the workload `billing`, toward a Data
+    /// Plane.
+    fn issue(tokens: &FileTokens, source: &str) -> IssuedToken {
         tokens
             .issue(
                 TokenDraft {
                     subject: BILLING.to_owned(),
-                    access_key: access_key.to_owned(),
                     audience: DP.to_owned(),
                     details: vec![AuthorizationDetail {
                         actions: std::iter::once("decision.evaluate".to_owned()).collect(),
                         selector: Selector::parse(ZONE).expect("a selector"),
                     }],
-                    identity_source: Some("application/permguard".to_owned()),
+                    identity_source: Some(format!("application/{source}")),
                     expires_at: NOW + 3_600,
                     ..TokenDraft::default()
                 },
@@ -273,16 +262,16 @@ mod tests {
         assert_eq!(status_of(&tokens, &second), status::VALID);
     }
 
-    /// What a crash between an identity's change and its tokens left: a credential removed, an
-    /// identity suspended, an assignment detached, a source taken away, an identity deleted; each
-    /// ends the tokens it reaches, and no other, once.
+    /// What a crash between an identity's change and its tokens left: a source taken away, an
+    /// identity suspended, an assignment detached, an identity deleted; each ends the tokens it
+    /// reaches, and no other, once.
     #[test]
     fn a_change_an_identity_made_reaches_its_tokens_at_the_next_start() {
         let (directory, tokens) = stores("changes");
         write(&directory, billing());
         let (first, second) = (issue(&tokens, FIRST), issue(&tokens, SECOND));
         let mut changed = billing();
-        changed.credentials.retain(|held| held.access_key != FIRST);
+        changed.sources.retain(|held| held.name != FIRST);
         write(&directory, changed.clone());
         assert_eq!(
             complete_tokens(&directory, &*tokens, NOW + 2).expect("completed"),
@@ -330,49 +319,5 @@ mod tests {
             .expect("removed");
         complete_tokens(&directory, &*tokens, NOW + 6).expect("completed");
         assert_eq!(status_of(&tokens, &token), status::INVALID);
-    }
-
-    /// `authority recover` removed `admin`'s oldest credential offline, the tokens untouched: the
-    /// next start ends the tokens that credential obtained (decision E18).
-    #[test]
-    fn a_credential_removed_offline_ends_its_tokens_at_the_next_start() {
-        let (directory, tokens) = stores("offline");
-        let own = Identifier::parse("permguard://acme.com/global/eu-west-1/authority-plane")
-            .expect("an identifier");
-        let mut admin = identities::admin(&own, NOW).expect("admin");
-        admin.credentials = vec![credential(FIRST), credential(SECOND)];
-        write(&directory, admin.clone());
-        let subject = identities::admin_identifier(&own).to_string();
-        let draft = |access_key: &str| TokenDraft {
-            subject: subject.clone(),
-            access_key: access_key.to_owned(),
-            audience: own.to_string(),
-            details: vec![AuthorizationDetail {
-                actions: std::iter::once("identities.read".to_owned()).collect(),
-                selector: Selector::parse("plane/authority").expect("a selector"),
-            }],
-            identity_source: Some("administration/permguard".to_owned()),
-            expires_at: NOW + 3_600,
-            ..TokenDraft::default()
-        };
-        let oldest = tokens.issue(draft(FIRST), NOW).expect("issued");
-        let kept = tokens.issue(draft(SECOND), NOW).expect("issued");
-        let root = std::env::temp_dir().join(format!(
-            "pg-authority-completion-offline-out-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("scratch");
-        crate::identities::admin::recover(&directory, &root, &root.join("new.key"), NOW + 1)
-            .expect("a credential made offline");
-        assert_eq!(
-            status_of(&tokens, &oldest),
-            status::VALID,
-            "untouched offline"
-        );
-        let completed = complete_tokens(&directory, &*tokens, NOW + 2).expect("completed");
-        assert_eq!(completed, Completed { invalidated: 1 });
-        assert_eq!(status_of(&tokens, &oldest), status::INVALID);
-        assert_eq!(status_of(&tokens, &kept), status::VALID);
     }
 }

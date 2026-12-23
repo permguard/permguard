@@ -40,9 +40,6 @@ control,tenant fences,GET,/catalog/v1/tenants/{tenant}/fence,access token,tenant
 control,tenant fences,PUT,/catalog/v1/tenants/{tenant}/fence,access token,tenants.fence,plane/control/tenant/<tenant>
 control,tenant fences,POST,/catalog/v1/tenants/{tenant}/fence/exclusions,access token,tenants.fence,plane/control/tenant/<tenant>
 control,tenant fences,POST,/catalog/v1/tenants/{tenant}/fence/plans/{plan}:approve,access token,tenants.fence,plane/control/tenant/<tenant>
-authority,access keys,GET,/authority/v1/tenants/{tenant}/service-accounts/{name}/keys,access token,identities.read,plane/authority/tenant/<tenant>
-authority,access keys,POST,/authority/v1/tenants/{tenant}/service-accounts/{name}/keys,access token,identities.write,plane/authority/tenant/<tenant>
-authority,access keys,DELETE,/authority/v1/tenants/{tenant}/service-accounts/{name}/keys/{access_key},access token,identities.write,plane/authority/tenant/<tenant>
 authority,attestations,GET,/authority/v1/attestations,access token,identity-sources.read,plane/authority | plane/authority/tenant/<tenant>
 authority,attestations,POST,/authority/v1/attestations,access token,identity-sources.write,plane/authority | plane/authority/tenant/<tenant>
 authority,attestations,GET,/authority/v1/attestations/{name},access token,identity-sources.read,plane/authority | plane/authority/tenant/<tenant>
@@ -81,7 +78,7 @@ authority,tokens,POST,/authority/v1/revocations/keys,access token,keys.report,pl
 authority,tokens,GET,/authority/v1/status-lists,no,,
 authority,tokens,GET,/authority/v1/status-lists/{id},no,,
 authority,tokens,GET,/authority/v1/tenants/{tenant}/service-accounts/{name}/tokens,access token,tokens.read,plane/authority/tenant/<tenant>
-authority,tokens,POST,/authority/v1/token,access key and secret key,,
+authority,tokens,POST,/authority/v1/token,certificate,,
 authority,tokens,GET,/authority/v1/tokens,access token,tokens.read,plane/authority
 authority,tokens,POST,/authority/v1/tokens/{jti}/revoke,access token,tokens.revoke,plane/authority
 audit,hosts,GET,/audit/v1/hosts,access token,audit.read,plane/audit/*

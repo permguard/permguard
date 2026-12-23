@@ -448,7 +448,7 @@ mod tests {
                 }],
                 tenant: None,
                 audience: audience.to_owned(),
-                confirmation: Confirmation::Bearer,
+                confirmation: Confirmation::Key("jkt".to_owned()),
                 expires_at: NOW + 600,
                 degraded: false,
                 jti: "j".to_owned(),

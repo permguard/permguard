@@ -60,9 +60,9 @@ pub const CRASH_POINTS: [&str; 3] = ["backup.barrier_raised", "backup.prepared",
 
 /// The tables a writer the barrier does not pause adds rows to past the prepare: the mutation
 /// engine's own log, the prepare's and a cut-off's operations among them; the audit trails; the
-/// stream consumers' runs; the tokens the Authority Plane issues. A row of theirs the inventory
-/// does not bind is information, never a difference.
-const STARTED_OUTSIDE_THE_BARRIER: [&str; 13] = [
+/// stream consumers' runs; the tokens the Authority Plane issues and the JWTs' `jti`s they spend. A
+/// row of theirs the inventory does not bind is information, never a difference.
+const STARTED_OUTSIDE_THE_BARRIER: [&str; 14] = [
     "permguard_mutations",
     "permguard_audit_trails",
     "permguard_audit_days",
@@ -76,6 +76,7 @@ const STARTED_OUTSIDE_THE_BARRIER: [&str; 13] = [
     "permguard_authority_token_details",
     "permguard_authority_token_operations",
     "permguard_authority_token_scopes",
+    "permguard_authority_assertions",
 ];
 
 /// The tables whose rows such a writer replaces with a later value, never another state: the

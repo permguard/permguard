@@ -101,8 +101,20 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use crate::identity_sources::{PERMGUARD, SourceState, built_in};
+    use crate::identity_sources::{SPIFFE, SourceState, X509};
     use crate::state::files::FileTable;
+
+    /// A source of `tenant` named `name`, of `kind`, `active`.
+    fn source(tenant: Tenant, name: &str, kind: &str) -> IdentitySource {
+        IdentitySource {
+            tenant,
+            name: name.to_owned(),
+            kind: kind.to_owned(),
+            state: SourceState::Active,
+            settings: crate::identity_sources::Settings::new(),
+            material: None,
+        }
+    }
 
     /// The port keeps the state layer's contract: a change raises the revision and its tenant's,
     /// a read answers what the change left, a removal takes the source away and only it.
@@ -121,13 +133,16 @@ mod tests {
         .expect("a table");
         let sources = LocalSources::new(table);
         assert_eq!(sources.revision().expect("read"), 0);
-        let mut disabled = built_in(Tenant::Application);
+        let mut disabled = source(Tenant::Application, "corporate-ca", X509);
         disabled.state = SourceState::Disabled;
         let revision = sources
             .change(
                 None,
                 SourcesChange {
-                    written: vec![built_in(Tenant::Administration), disabled.clone()],
+                    written: vec![
+                        source(Tenant::Administration, "acme-spire", SPIFFE),
+                        disabled.clone(),
+                    ],
                     removed: Vec::new(),
                 },
                 "test",
@@ -170,7 +185,7 @@ mod tests {
         );
         let held = sources.all().expect("read");
         assert_eq!(held.len(), 1);
-        assert_eq!(held[0].kind, PERMGUARD);
+        assert_eq!(held[0].kind, SPIFFE);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

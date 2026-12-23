@@ -74,10 +74,13 @@ fn main() {
         })
         .expect("held");
     let header = serde_json::json!({"alg": "EdDSA", "kid": "authority.tokens:k1", "typ": "at+jwt"});
+    // Every token is bound to its caller's key: here the certificate the connection shows.
+    let thumbprint = URL_SAFE_NO_PAD.encode([0xab_u8; 32]);
     let claims = serde_json::json!({
         "iss": ISSUER,
-        "sub": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing",
-        "client_id": "pgak_BILLINGBILLINGBILLI",
+        "sub": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing",
+        "client_id": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing",
+        "cnf": {"x5t#S256": thumbprint},
         "aud": "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
         "scope": "decision.evaluate event.submit",
         "permguard_tenant": {"id": "application", "type": "application"},
@@ -111,8 +114,8 @@ fn main() {
     )
     .expect("the Data Plane")];
     let listener = Listener {
-        profile: permguard_core::authz::ListenerProfile::Tls,
-        certificate: None,
+        profile: permguard_core::authz::ListenerProfile::Credential,
+        certificate: Some(&thumbprint),
         audiences: &audiences,
         scheme: permguard_core::authz::TokenScheme::Bearer,
         proof: None,

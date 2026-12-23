@@ -100,7 +100,6 @@ fn sec_048_arch_010_every_persisted_resource_keeps_profile_native_on_postgresql_
         .issue(
             TokenDraft {
                 subject: "permguard://acme.com/global/eu-west-1/application/orders".to_owned(),
-                access_key: String::new(),
                 audience: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"
                     .to_owned(),
                 details: vec![AuthorizationDetail {
@@ -114,6 +113,7 @@ fn sec_048_arch_010_every_persisted_resource_keeps_profile_native_on_postgresql_
                 serial: None,
                 spiffe_id: None,
                 expires_at: NOW + 600,
+                spent: None,
             },
             NOW,
         )

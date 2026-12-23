@@ -18,6 +18,7 @@
 //! | `the_open_list_never_retires`   | an open list never retires, whatever expired in it         |
 //! | `the_newest_token_reads_first`  | live tokens newest first; a key's last use                 |
 //! | `an_operation_is_found`         | a status changed in an operation is found by it            |
+//! | `a_jti_is_spent_once`           | a JWT's `jti` spent with its token, once a source, until its end |
 //!
 //! The suite does not retire a closed list: closing one takes every entry of a list drawn.
 
@@ -32,15 +33,14 @@ use permguard_host::operations::journal::OperationId;
 use permguard_host::operations::mutation::Applying;
 use permguard_objects::status_list::ENTRIES;
 
-use super::{IssuedToken, TokenDraft, TokenError, TokenStore, status};
+use super::{IssuedToken, Spending, Spent, TokenDraft, TokenError, TokenStore, status};
+use crate::identity_sources::SourceRef;
 
 const NOW: u64 = 1_800_000_000;
-const KEY: &str = "pgak_AAAAAAAAAAAAAAAAAAAA";
 
 fn draft(subject: &str) -> TokenDraft {
     TokenDraft {
         subject: subject.to_owned(),
-        access_key: KEY.to_owned(),
         audience: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01".to_owned(),
         details: vec![AuthorizationDetail {
             actions: std::iter::once("decision.evaluate".to_owned()).collect(),
@@ -53,6 +53,7 @@ fn draft(subject: &str) -> TokenDraft {
         serial: Some("0a1b2c".to_owned()),
         spiffe_id: Some("spiffe://acme.com/ns/billing/sa/billing".to_owned()),
         expires_at: NOW + 3_600,
+        spent: None,
     }
 }
 
@@ -99,6 +100,63 @@ pub fn run<S: TokenStore + ?Sized>(make: &dyn Fn() -> Arc<S>, operate: Operate<'
     the_newest_token_reads_first(&*make());
     a_dr_retires_every_list(&*make());
     a_deleted_tenant_is_forgotten(&*make());
+    a_jti_is_spent_once(&*make());
+}
+
+/// The `jti` replay cache (SEC-064): a JWT's `jti` is spent with the token it obtains, refused
+/// `Replayed` while unexpired with nothing written, read as spent by [`TokenStore::spending`],
+/// spent again once its end has passed; another source's `jti` of the same text is its own; a
+/// tenant's deletion forgets its sources' `jti`s.
+fn a_jti_is_spent_once<S: TokenStore + ?Sized>(store: &S) {
+    let source = |name: &str| SourceRef {
+        tenant: permguard_core::identifier::Tenant::Administration,
+        name: name.to_owned(),
+    };
+    let asserted = |name: &str, jti: &str, until: u64| TokenDraft {
+        spent: Some(Spent {
+            source: source(name),
+            jti: jti.to_owned(),
+            until,
+        }),
+        ..draft("lucia")
+    };
+    let corp = source("corp-idp");
+    assert_eq!(
+        store.spending(&corp, "j-1", NOW).expect("read"),
+        Spending::Unspent
+    );
+    store
+        .issue(asserted("corp-idp", "j-1", NOW + 360), NOW)
+        .expect("spent with its token");
+    assert_eq!(
+        store.spending(&corp, "j-1", NOW).expect("read"),
+        Spending::Spent
+    );
+    let before = store.live_tokens(NOW).expect("read").len();
+    assert!(matches!(
+        store.issue(asserted("corp-idp", "j-1", NOW + 360), NOW + 10),
+        Err(TokenError::Replayed)
+    ));
+    assert_eq!(
+        store.live_tokens(NOW).expect("read").len(),
+        before,
+        "nothing written"
+    );
+    store
+        .issue(asserted("partner-idp", "j-1", NOW + 360), NOW)
+        .expect("another source's jti is its own");
+    assert_eq!(
+        store.spending(&corp, "j-1", NOW + 360).expect("read"),
+        Spending::Unspent,
+        "past its end"
+    );
+    store
+        .issue(asserted("corp-idp", "j-1", NOW + 720), NOW + 360)
+        .expect("spent again past its end");
+    assert!(matches!(
+        store.issue(asserted("corp-idp", "j-1", NOW + 720), NOW + 361),
+        Err(TokenError::Replayed)
+    ));
 }
 
 /// Tenants on the volume, deleting a tenant (D-885): a tenant's tokens are refused forgetting
@@ -108,7 +166,7 @@ pub fn run<S: TokenStore + ?Sized>(make: &dyn Fn() -> Arc<S>, operate: Operate<'
 fn a_deleted_tenant_is_forgotten<S: TokenStore + ?Sized>(store: &S) {
     let tenant = "0198f2aa-0000-7000-8000-0000000000d1";
     let theirs = format!(
-        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/{tenant}/service-account/payroll"
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/{tenant}/workload/payroll"
     );
     let gone = permguard_core::identifier::Tenant::parse(tenant).expect("a tenant");
     let token = store.issue(draft(&theirs), NOW).expect("issued");
@@ -173,7 +231,6 @@ fn an_empty_store<S: TokenStore + ?Sized>(store: &S) {
             .expect("the list reads")
             .is_none()
     );
-    assert!(store.last_used(KEY).expect("the key reads").is_none());
     assert!(
         store
             .operation(&OperationId::from_bytes([7; 16]))
@@ -216,7 +273,6 @@ fn a_token_draws_an_entry<S: TokenStore + ?Sized>(store: &S) {
         assert_eq!(token.status, status::VALID);
         assert_eq!(token.issued_at, NOW);
         assert_eq!(token.expires_at, NOW + 3_600);
-        assert_eq!(token.access_key, KEY);
         assert_eq!(&held(store, token), token);
         assert_eq!(entry(store, token), status::VALID);
     }
@@ -368,7 +424,6 @@ fn the_newest_token_reads_first<S: TokenStore + ?Sized>(store: &S) {
         .map(|token| token.jti)
         .collect();
     assert_eq!(live, vec![second.jti, first.jti]);
-    assert_eq!(store.last_used(KEY).expect("the key reads"), Some(NOW + 10));
     // Not yet expired is live; at its expiry a token is not.
     let live = store
         .live_tokens(first.expires_at)

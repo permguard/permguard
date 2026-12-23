@@ -646,7 +646,7 @@ fn authority_samples() -> Vec<Sample> {
     let at = |mut transition: TokenTransition, revision: u64| {
         transition.revision = revision;
         transition.at = 1_800_000_000;
-        transition.by = "sa:billing".to_owned();
+        transition.by = "authority".to_owned();
         transition
     };
     let mut opened = at(TokenTransition::new(kinds::LIST_OPEN), 1);
@@ -656,10 +656,9 @@ fn authority_samples() -> Vec<Sample> {
     issued.index = Some(424_242);
     issued.jti = Some(SCOPE_ID);
     issued.subject = Some(
-        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/billing"
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing"
             .to_owned(),
     );
-    issued.access_key = Some("pgak_AAAAAAAAAAAAAAAAAAAA".to_owned());
     issued.details = Some(vec![detail.clone()]);
     issued.expires_at = Some(1_800_003_600);
     issued.audience =
@@ -686,6 +685,10 @@ fn authority_samples() -> Vec<Sample> {
     let mut retired = at(TokenTransition::new(kinds::LIST_RETIRE), 4);
     retired.list_id = Some(ZONE_ID);
     let bare = at(TokenTransition::new(kinds::LIST_RETIRE), 5);
+    let mut spent = at(TokenTransition::new(kinds::ASSERTION_SPEND), 6);
+    spent.identity_source = Some("administration/corp-idp".to_owned());
+    spent.assertion = Some("jti-0198f2aa".to_owned());
+    spent.expires_at = Some(1_800_000_360);
     let token_decoder = || -> Option<Decoder> {
         Some(Box::new(|bytes: &[u8]| {
             verdict(TokenTransition::decode(bytes))
@@ -709,7 +712,6 @@ fn authority_samples() -> Vec<Sample> {
                 "token_transition.index",
                 "token_transition.jti",
                 "token_transition.subject",
-                "token_transition.access_key",
                 "token_transition.details",
                 "token_transition.expires_at",
                 "token_transition.audience",
@@ -753,6 +755,16 @@ fn authority_samples() -> Vec<Sample> {
             token_decoder(),
         ),
         sample("token_transition", encoded(&bare), &[], token_decoder()),
+        sample(
+            "token_transition",
+            encoded(&spent),
+            &[
+                "token_transition.identity_source",
+                "token_transition.assertion",
+                "token_transition.expires_at",
+            ],
+            token_decoder(),
+        ),
         sample(
             "state_change",
             Change {

@@ -2,25 +2,22 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The identities (`req1-iam-community.md` Identities and permissions, Manage identities and
-//! permissions, Service accounts): who. An identity is a resource of its tenant, named there: a
-//! Permguard ID, exact or a prefix, the Identity Sources it admits, its state and the permissions
-//! attached to it; a service account, an identity of the `permguard` source, also holds the
-//! credentials Permguard gives it.
+//! permissions, A tenant's workloads): who. An identity is a resource of its tenant, named there:
+//! a Permguard ID, exact or a prefix, the Identity Sources it admits, its state and the permissions
+//! attached to it. Permguard keeps no secret of any identity: what proves one is its source's, a
+//! certificate or an SVID (SEC-059).
 //!
 //! | Here                    | What                                                                   |
 //! | ----------------------- | ---------------------------------------------------------------------- |
-//! | [`Identity`]            | one identity of one tenant, its credentials and assignments with it    |
+//! | [`Identity`]            | one identity of one tenant, its assignments with it                    |
 //! | [`IdentityRef`]         | an identity by its tenant and its name                                 |
 //! | [`IdentityState`]       | `active` admits; `suspended` gets no token and stays the longest match |
-//! | [`Credential`]          | a service account's access key, its secret kept as a hash only         |
 //! | [`Assignment`]          | a permission given on a selector, toward one destination               |
 //! | [`DOMAIN`], [`actions`] | the domain the identities' changes run in, and their audit actions     |
 //! | [`Move`]                | a Data Plane's move to another cluster, recorded until its barrier     |
 //! | [`effective`]           | what a token for one destination carries of an identity's assignments  |
 //! | [`check`]               | the one check every change of the identities passes                    |
-//! | [`credentials`]         | a service account's access keys and the hashes of their secrets       |
 //! | [`local`]               | the local backend of [`crate::ports::IdentityDirectory`]               |
-//! | [`admin`]               | the built-in `admin`: its first credential, and `recover`              |
 //!
 //! | Rule             | What it means                                                                      |
 //! | ---------------- | ---------------------------------------------------------------------------------- |
@@ -28,22 +25,20 @@
 //! | Sources admitted | exactly one for an exact identity, one or more for a prefix                        |
 //! | Never changed    | its identifier, its subject and an exact identity's source                         |
 //! | Longest match    | the identity with the longest matching identifier or prefix applies, alone         |
-//! | Credentials      | a service account's only: at most [`MAX_LIVE_CREDENTIALS`] live, secret shown once |
+//! | No credential    | no identity holds a credential, a secret or a key: its source's credential proves it |
 
 use std::collections::BTreeMap;
 
 use permguard_core::authz::operations::{self, Reach};
 use permguard_core::authz::{self, AuthorizationDetail, Selector};
-use permguard_core::identifier::{Identifier, Kind, Principal, SCHEME, Tenant};
+use permguard_core::identifier::{Identifier, Kind, Principal, Tenant};
 use serde::{Deserialize, Serialize};
 
-use crate::identity_sources::{BUILT_IN, SourceRef};
+use crate::identity_sources::SourceRef;
 use crate::key::{self, Key};
 use crate::state::Item;
 
-pub mod admin;
 pub mod check;
-pub mod credentials;
 pub mod local;
 
 /// The identities' table among the Authority Plane's state.
@@ -57,8 +52,8 @@ pub const MOVES: &str = "moves";
 /// beside the plans and the successions.
 pub const MOVES_DIRECTORY: &str = "trust/moves";
 
-/// The domain the identities' changes run in, their credentials and assignments included: each
-/// change one mutation of it, recorded whole as a security mutation.
+/// The domain the identities' changes run in, their assignments included: each change one mutation
+/// of it, recorded whole as a security mutation.
 pub const DOMAIN: &str = "authority.identities";
 
 /// The audit actions of the identities' changes.
@@ -68,34 +63,21 @@ pub mod actions {
     pub const SUSPENDED: &str = "authority.identities.suspended";
     pub const RESUMED: &str = "authority.identities.resumed";
     pub const DELETED: &str = "authority.identities.deleted";
-    pub const CREDENTIAL_CREATED: &str = "authority.identities.credential_created";
-    pub const CREDENTIAL_REVOKED: &str = "authority.identities.credential_revoked";
     pub const PERMISSIONS_ATTACHED: &str = "authority.identities.permissions_attached";
     pub const PERMISSIONS_DETACHED: &str = "authority.identities.permissions_detached";
     pub const APPLIED: &str = "authority.identities.applied";
     /// The bootstrap bundle applied offline, recorded at the next start.
     pub const BOOTSTRAPPED: &str = "authority.identities.bootstrapped";
-    /// A credential `recover` gave `admin` offline, recorded at the next start.
-    pub const RECOVERED: &str = permguard_host::audit::AUDIT_IDENTITY_RECOVERED;
-    /// The whole identity after a change, its assignments and its credentials by access key,
-    /// never a secret, with its `security_seq`: what `restore reconcile` replays.
+    /// The whole identity after a change, its assignments with it, with its `security_seq`: what
+    /// `restore reconcile` replays.
     pub const RECORDED: &str = permguard_host::audit::AUDIT_IDENTITY_RECORDED;
 }
 
-/// The service account every Authority Plane makes at its first start, in the tenant
-/// `administration`: built in, its assignment `platform-admin`, only its credentials change.
-pub const ADMIN: &str = "admin";
-/// The most live credentials of one service account: room for a rotation's overlap, no more.
-pub const MAX_LIVE_CREDENTIALS: usize = 2;
-/// The most service accounts one Authority Plane holds.
-pub const MAX_SERVICE_ACCOUNTS: usize = 10_000;
 /// The longest description, in bytes.
 pub const MAX_DESCRIPTION: usize = 1_024;
-/// The term an identity is found by for each of its credentials: what `holding` reads.
-const ACCESS_KEY_TERM: &str = "access_key:";
 
 /// Checks an identity's name: `[a-z0-9-]`, 1 to 63 characters, not starting with `-`, and never
-/// `tenants`, since a service account's name is the last segment of its identifier.
+/// `tenants`, which no segment of an identifier is.
 pub fn check_name(name: &str) -> Result<(), String> {
     let valid = (1..=63).contains(&name.len())
         && name
@@ -124,13 +106,6 @@ pub fn check_description(description: &str) -> Result<(), String> {
         return Err("a description holds no control character".to_owned());
     }
     Ok(())
-}
-
-/// The identifier of the service account `name` of `tenant`, under the Authority Plane `own`:
-/// `<own>/tenants/<tenant>/service-account/<name>`, the `sub` of its tokens.
-pub fn service_account(own: &Identifier, tenant: Tenant, name: &str) -> Result<Identifier, String> {
-    Identifier::parse(&format!("{own}/tenants/{tenant}/service-account/{name}"))
-        .map_err(|error| error.to_string())
 }
 
 /// The tenant an identity of `identifier` belongs to, read from it, never given: a tenant's
@@ -171,37 +146,6 @@ impl IdentityState {
             Self::Active => "active",
             Self::Suspended => "suspended",
         }
-    }
-}
-
-/// One credential of a service account: an access key, `pgak_…`, and the hash of its secret,
-/// `pgsk_…`, which is shown once, in the answer that creates it, and never read back.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Credential {
-    pub access_key: String,
-    /// The secret's Argon2id hash, in its PHC string.
-    pub secret_hash: String,
-    pub created_at: u64,
-    /// Past it the credential obtains no token; never when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<u64>,
-}
-
-impl Credential {
-    /// Whether it may obtain a token at `now`.
-    pub fn is_live(&self, now: u64) -> bool {
-        self.expires_at.is_none_or(|expires| now < expires)
-    }
-}
-
-impl std::fmt::Debug for Credential {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Credential")
-            .field("access_key", &self.access_key)
-            .field("created_at", &self.created_at)
-            .field("expires_at", &self.expires_at)
-            .finish_non_exhaustive()
     }
 }
 
@@ -257,9 +201,8 @@ pub struct Identity {
     /// Its Permguard ID, or a prefix of them ending with `/`: the `sub` of every token it is the
     /// longest match for.
     pub identifier: Key,
-    /// What its source vouches for, for an exact identity of a source that maps one: a SAN URI or
-    /// a DNS name, or a SPIFFE ID. None for a prefix, which takes every subject its sources map
-    /// under it, and for a service account.
+    /// What its source vouches for, for an exact identity: a SAN URI or a DNS name, or a SPIFFE
+    /// ID. None for a prefix, which takes every subject its sources map under it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
     /// The sources it admits, each of its own tenant or of `administration`, resolved when it is
@@ -267,9 +210,6 @@ pub struct Identity {
     pub sources: Vec<SourceRef>,
     pub state: IdentityState,
     pub description: String,
-    /// A service account's only.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub credentials: Vec<Credential>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assignments: Vec<Assignment>,
     pub created_at: u64,
@@ -285,39 +225,14 @@ impl Identity {
         }
     }
 
-    /// Whether it is the built-in `admin`, `administration`'s: only its credentials change.
-    pub fn is_admin(&self) -> bool {
-        self.tenant == Tenant::Administration && self.name == ADMIN
-    }
-
     /// Whether it is a prefix, covering every identifier under it.
     pub fn is_prefix(&self) -> bool {
         matches!(self.identifier, Key::Prefix(_))
     }
 
-    /// Whether it is a service account: it admits its tenant's built-in `permguard` source, the
-    /// only kind of identity Permguard gives credentials to.
-    pub fn is_service_account(&self) -> bool {
-        self.sources.iter().any(|source| source.name == BUILT_IN)
-    }
-
     /// Whether it admits `source`.
     pub fn admits(&self, source: &SourceRef) -> bool {
         self.sources.contains(source)
-    }
-
-    /// Its credentials live at `now`.
-    pub fn live_credentials(&self, now: u64) -> impl Iterator<Item = &Credential> {
-        self.credentials
-            .iter()
-            .filter(move |credential| credential.is_live(now))
-    }
-
-    /// The credential `access_key` names.
-    pub fn credential(&self, access_key: &str) -> Option<&Credential> {
-        self.credentials
-            .iter()
-            .find(|credential| credential.access_key == access_key)
     }
 
     /// Its destinations, each with the assignments toward it, in the order first attached.
@@ -372,22 +287,10 @@ impl Item for Identity {
         Some(self.tenant)
     }
 
-    /// Its identifier or prefix, which `covering` finds it by, and each of its access keys, which
-    /// `holding` finds it by.
+    /// Its identifier or prefix, which `covering` finds it by.
     fn terms(&self) -> Vec<String> {
-        let mut terms = vec![self.identifier.to_string()];
-        terms.extend(
-            self.credentials
-                .iter()
-                .map(|credential| access_key_term(&credential.access_key)),
-        );
-        terms
+        vec![self.identifier.to_string()]
     }
-}
-
-/// The term an identity holding `access_key` is found by.
-pub fn access_key_term(access_key: &str) -> String {
-    format!("{ACCESS_KEY_TERM}{access_key}")
 }
 
 /// The identity of `identities` that applies to `identifier`: the longest match, alone, whatever
@@ -397,57 +300,6 @@ pub fn applying_among<'a>(
     identifier: &Identifier,
 ) -> Option<&'a Identity> {
     key::longest(identities, |identity| &identity.identifier, identifier)
-}
-
-/// The identifier of the built-in `admin` under the Authority Plane `own`.
-pub fn admin_identifier(own: &Identifier) -> Identifier {
-    service_account(own, Tenant::Administration, ADMIN)
-        .unwrap_or_else(|_| unreachable!("the administrator's identifier is canonical"))
-}
-
-/// The selectors of the built-in `admin`'s assignment, `platform-admin` on every selector of the
-/// Plane or Host a token is for.
-const ADMIN_SELECTORS: [&str; 6] = [
-    "host",
-    "plane/authority",
-    "plane/control/*",
-    "plane/data/*",
-    "plane/audit/*",
-    "plane/inventory/*",
-];
-
-/// The built-in `admin` (Configure), as its first start makes it: `administration`'s service
-/// account, `platform-admin` on every selector of the Plane or Host a token is for, toward every
-/// Plane and Host of the partition that trusts this Authority Plane. No change but its
-/// credentials' ever writes it again.
-pub fn admin(own: &Identifier, now: u64) -> Result<Identity, String> {
-    let partition = Key::parse(&format!("{SCHEME}{}/{}/", own.org(), own.partition()))
-        .unwrap_or_else(|_| unreachable!("a partition is a prefix"));
-    let mut assignments = Vec::with_capacity(ADMIN_SELECTORS.len());
-    for selector in ADMIN_SELECTORS {
-        assignments.push(Assignment {
-            id: assignment_id(now.saturating_mul(1_000))?,
-            resource: partition.clone(),
-            permission: "platform-admin".to_owned(),
-            selector: selector.to_owned(),
-        });
-    }
-    Ok(Identity {
-        tenant: Tenant::Administration,
-        name: ADMIN.to_owned(),
-        identifier: Key::Identifier(admin_identifier(own)),
-        subject: None,
-        sources: vec![SourceRef {
-            tenant: Tenant::Administration,
-            name: BUILT_IN.to_owned(),
-        }],
-        state: IdentityState::Active,
-        description: "the built-in administrator".to_owned(),
-        credentials: Vec::new(),
-        assignments,
-        created_at: now,
-        updated_at: now,
-    })
 }
 
 /// A new assignment id: a UUID, version 7.
@@ -598,8 +450,8 @@ pub fn by_reference(identities: &[Identity]) -> BTreeMap<IdentityRef, &Identity>
         .collect()
 }
 
-/// Whether `identifier` names a principal of the Authority Plane `own`: a person or a service
-/// account of one of its tenants.
+/// Whether `identifier` names a principal of the Authority Plane `own`: a person or a workload of
+/// one of its tenants.
 pub fn is_principal_of(own: &Identifier, identifier: &Identifier) -> bool {
     identifier.kind() == Kind::AuthorityPlane
         && identifier.principal().is_some()

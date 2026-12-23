@@ -2,25 +2,24 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `permguard authority …` (`req1-iam-community.md` Authority Plane): the Authority Plane's
-//! service accounts by tenant and their access keys, its tokens and its trusted authorities, at the
-//! address the Platform Plane publishes for it; offline, a new key for `admin` on a
-//! stopped server's volume. A secret key is written once to a new file only its owner reads, and
-//! never printed.
+//! service accounts by tenant, its tokens and its trusted authorities, at the address the Platform
+//! Plane publishes for it; offline, the bootstrap bundle on a stopped server's volume. Permguard
+//! keeps no secret of any identity: no command makes or prints one.
 
 use std::path::Path;
 use std::process::ExitCode;
 
 use permguard_client::authority::{
     Anchor, AuthoritiesDocument, Authority, AuthorityTerms, Crl, GrantTerms, RightsDocument,
-    TokenAsk, TrustedAuthority,
+    TrustedAuthority,
 };
 use permguard_client::tls::Credential;
 use serde::Deserialize;
 
 use super::host::{Reserved, idempotency_key, render_json, rooted_file, volume_of};
 use crate::args::{
-    AttestationsAction, AuthorityAction, AuthorityPlansAction, Globals, KeysOfAccountAction,
-    PlanArgs, RightsAction, RolesAction, ServiceAccountsAction, TokenAction, TokensAction,
+    AttestationsAction, AuthorityAction, AuthorityPlansAction, Globals, PlanArgs, RightsAction,
+    RolesAction, ServiceAccountsAction, TokenAction, TokensAction,
 };
 use crate::failure::{EXIT_READY, Failure};
 use crate::trace::Trace;
@@ -37,8 +36,8 @@ fn authority(
     let store = crate::session::open_store(globals, trace)?;
     let mut tls = crate::client_token::authority_tls(globals, &store, trace)?;
     match crate::client_token::configured(globals, &store, trace)? {
-        Some(crate::client_token::Configured::TokenFile(path)) => {
-            tls.token = Some(crate::target::read_token(&path)?);
+        Some(crate::client_token::Configured::TokenFile(given)) => {
+            given.sent_on(&mut tls, trace)?;
         }
         Some(_) => {
             if let Some(client) = crate::client_token::client(globals, &store, trace)? {
@@ -48,20 +47,6 @@ fn authority(
         None => {}
     }
     authority_over(globals, &store, tls, trace)
-}
-
-/// The Authority Plane over its own connection, presenting `bearer`, a token a file gave.
-fn authority_as(
-    globals: &Globals,
-    store: &crate::settings::Store,
-    bearer: Option<Credential>,
-    trace: &Trace,
-) -> Result<Box<dyn Authority + Send + Sync>, Failure> {
-    let tls = permguard_client::tls::TlsOptions {
-        token: bearer,
-        ..crate::client_token::authority_tls(globals, store, trace)?
-    };
-    authority_over(globals, store, tls, trace)
 }
 
 /// The Authority Plane the Platform Plane names, over `tls`, its server proved as the Platform
@@ -89,9 +74,9 @@ fn authority_over(
 /// Without a credential and without `--token-file`, there is no token in use.
 fn no_client() -> Failure {
     Failure::usage(
-        "no credential is configured: a certificate (--credential-cert and --credential-key), an \
-         SVID (--credential-spiffe-socket) or an access key (--secret-key-file), with the Platform Plane \
-         (--platform-endpoint or auth.client.platform_endpoint); or --token-file",
+        "no credential is configured: a certificate (--credential-cert and --credential-key) or an \
+         SVID (--credential-spiffe-socket), with the Platform Plane (--platform-endpoint or \
+         auth.client.platform_endpoint); or --token-file",
     )
 }
 
@@ -136,9 +121,10 @@ fn whoami(globals: &Globals, resource: Option<String>, trace: &Trace) -> Result<
     let resource = destination(resource)?;
     let (token, kept_in, explaining, client) =
         match crate::client_token::configured(globals, &store, trace)? {
-            Some(crate::client_token::Configured::TokenFile(path)) => {
-                let token = crate::target::read_token(&path)?;
-                let explaining = authority_as(globals, &store, Some(token.clone()), trace)?;
+            Some(crate::client_token::Configured::TokenFile(given)) => {
+                let mut tls = crate::client_token::authority_tls(globals, &store, trace)?;
+                let token = given.sent_on(&mut tls, trace)?;
+                let explaining = authority_over(globals, &store, tls, trace)?;
                 (token, None, explaining, None)
             }
             Some(_) => {
@@ -268,7 +254,7 @@ impl crate::output::Report for WhoamiReport {
             self.attestation["method"].as_str(),
         ) {
             (Some(authority), Some(method)) => format!("{authority}, {method}"),
-            _ => format!("an access key, {}", text(&self.client_id)),
+            _ => text(&self.client_id),
         };
         writeln!(out, "attested:   {attested}")?;
         writeln!(out, "resource:   {}", text(&self.resource))?;
@@ -312,17 +298,14 @@ fn forget(globals: &Globals, trace: &Trace) -> Result<ExitCode, Failure> {
 fn revoke_in_use(globals: &Globals, trace: &Trace) -> Result<ExitCode, Failure> {
     let store = crate::session::open_store(globals, trace)?;
     let (jti, kept_in, authority) = match crate::client_token::configured(globals, &store, trace)? {
-        Some(crate::client_token::Configured::TokenFile(path)) => {
-            let token = crate::target::read_token(&path)?;
+        Some(crate::client_token::Configured::TokenFile(given)) => {
+            let mut tls = crate::client_token::authority_tls(globals, &store, trace)?;
+            let token = given.sent_on(&mut tls, trace)?;
             let jti = claims_of(&token)?["jti"]
                 .as_str()
                 .unwrap_or_default()
                 .to_owned();
-            (
-                jti,
-                None,
-                authority_as(globals, &store, Some(token), trace)?,
-            )
+            (jti, None, authority_over(globals, &store, tls, trace)?)
         }
         Some(_) => {
             let client =
@@ -377,7 +360,6 @@ pub fn authority_command(
 ) -> Result<ExitCode, Failure> {
     match action {
         AuthorityAction::ServiceAccounts { action } => accounts(globals, action, trace),
-        AuthorityAction::Keys { action } => keys(globals, action, trace),
         AuthorityAction::Tokens { action } => tokens(globals, action, trace),
         AuthorityAction::Attestations { action } => attestations(globals, action, trace),
         AuthorityAction::Rights { action } => rights(globals, action, trace),
@@ -395,14 +377,12 @@ pub fn authority_command(
         AuthorityAction::Token {
             action: None,
             resource,
-            scope,
             lifetime,
             out,
         } => {
             let out = out.ok_or_else(|| Failure::usage("the token is written to --out <file>"))?;
-            token(globals, resource, scope, lifetime, &out, trace)
+            token(globals, resource, lifetime, &out, trace)
         }
-        AuthorityAction::AdminKey { secret_out } => admin_key(globals, &secret_out, trace),
     }
 }
 
@@ -502,64 +482,6 @@ fn plans(
     Ok(ExitCode::from(EXIT_READY))
 }
 
-/// The text a key file holds: the access key and its secret key, one per line.
-fn key_file(access_key: &str, secret_key: &str) -> zeroize::Zeroizing<String> {
-    zeroize::Zeroizing::new(format!(
-        "access_key: {access_key}\nsecret_key: {secret_key}\n"
-    ))
-}
-
-fn keys(
-    globals: &Globals,
-    action: KeysOfAccountAction,
-    trace: &Trace,
-) -> Result<ExitCode, Failure> {
-    let authority = authority(globals, trace)?;
-    match action {
-        KeysOfAccountAction::List { name, tenant } => {
-            let keys = every_page(|page| {
-                let listed = authority.access_keys(&tenant, &name, page)?;
-                Ok((listed.keys, listed.next_page_token))
-            })?;
-            render_json(&keys, globals, trace)?;
-        }
-        KeysOfAccountAction::Create {
-            name,
-            tenant,
-            secret_out,
-            expires,
-        } => {
-            // The file first: a secret the Authority Plane answered has somewhere to go.
-            let reserved = Reserved::claim(&rooted_file(globals, &secret_out))?;
-            let created = authority
-                .create_access_key(&idempotency_key(), &tenant, &name, expires.as_deref())
-                .map_err(failed)?;
-            if created.secret_key.is_empty() {
-                return Err(Failure::internal(
-                    "the Authority Plane answered no secret key: delete the key and make another",
-                ));
-            }
-            reserved.fill(key_file(&created.key.access_key, &created.secret_key).as_bytes())?;
-            trace.say(format!(
-                "the secret key is written to {}",
-                secret_out.display()
-            ));
-            render_json(
-                &serde_json::json!({ "answer": created.answer, "key": created.key }),
-                globals,
-                trace,
-            )?;
-        }
-        KeysOfAccountAction::Delete { name, key, tenant } => {
-            let deleted = authority
-                .delete_access_key(&idempotency_key(), &tenant, &name, &key)
-                .map_err(failed)?;
-            render_json(&deleted, globals, trace)?;
-        }
-    }
-    Ok(ExitCode::from(EXIT_READY))
-}
-
 fn tokens(globals: &Globals, action: TokensAction, trace: &Trace) -> Result<ExitCode, Failure> {
     let authority = authority(globals, trace)?;
     match action {
@@ -586,12 +508,11 @@ fn tokens(globals: &Globals, action: TokensAction, trace: &Trace) -> Result<Exit
 }
 
 /// `authority token [--resource <identifier>]`: a token toward the destination, the Authority
-/// Plane when left out, for the configured credential, written to a new owner-only file: an
-/// access key's a bearer, a certificate's or an SVID's bound to it, for mTLS listeners.
+/// Plane when left out, for the configured credential, written to a new owner-only file: a
+/// certificate's or an SVID's, bound to it, for mTLS listeners.
 fn token(
     globals: &Globals,
     resource: Option<String>,
-    scope: Option<String>,
     lifetime: Option<u64>,
     out: &Path,
     trace: &Trace,
@@ -600,46 +521,13 @@ fn token(
     let resource = destination(resource)?;
     let reserved;
     let answer = match crate::client_token::configured(globals, &store, trace)? {
-        // An access key asks with the scope given here, as before, else `auth.client.scope`: the
-        // flag over the setting, as every flag; either narrows, never widens.
-        Some(crate::client_token::Configured::AccessKey { access_key, secret }) => {
-            let scope = scope
-                .map(|scope| scope.replace(',', " "))
-                .or_else(|| crate::client_token::scope(&store));
-            let tls = crate::client_token::authority_tls(globals, &store, trace)?;
-            reserved = Reserved::claim(&rooted_file(globals, out))?;
-            let authority = authority_over(globals, &store, tls, trace)?;
-            let answer = authority
-                .issue_token(&TokenAsk {
-                    client_id: access_key,
-                    secret_key: secret,
-                    scope,
-                    lifetime,
-                    resource,
-                    authorization_details: None,
-                })
-                .map_err(failed)?;
-            serde_json::json!({
-                "token": answer.access_token,
-                "expires_in": answer.expires_in,
-                "scope": answer.scope,
-                "authorization_details": answer.authorization_details,
-            })
-        }
         Some(crate::client_token::Configured::TokenFile(_)) | None => {
             return Err(Failure::usage(
                 "a token is obtained with the client's credential: a certificate \
-                 (--credential-cert), an SVID (--credential-spiffe-socket) or an access key \
-                 (--secret-key-file)",
+                 (--credential-cert) or an SVID (--credential-spiffe-socket)",
             ));
         }
         Some(_) => {
-            if scope.is_some() {
-                return Err(Failure::usage(
-                    "--scope narrows an access key's token: a credential's token narrows by \
-                     auth.client.scope",
-                ));
-            }
             let client =
                 crate::client_token::client(globals, &store, trace)?.ok_or_else(no_client)?;
             reserved = Reserved::claim(&rooted_file(globals, out))?;
@@ -709,41 +597,6 @@ fn authority_space(
             .map_err(|refused| Failure::usage(refused.to_string()))?;
         Ok(found)
     })
-}
-
-/// `authority admin-key --volume <dir>`: a new credential for `admin`, the server stopped.
-fn admin_key(globals: &Globals, secret_out: &Path, trace: &Trace) -> Result<ExitCode, Failure> {
-    use permguard_authority_plane::identities::{self, Identity, admin, local::LocalDirectory};
-    use permguard_authority_plane::state::files::FileTable;
-    use permguard_host::storage::Dir;
-
-    let volume = volume_of(globals)?;
-    let held = super::host::claim(&volume, trace)?;
-    let (_, plane_dir) = authority_space(&held, &volume)?;
-    let dir = Dir::open(&plane_dir)
-        .map_err(|error| Failure::unavailable(format!("{}: {error}", plane_dir.display())))?;
-    let options = held.journal_options(permguard_host::storage::journal::Options::default());
-    let (table, _) = FileTable::<Identity>::of_tenants(&dir, identities::DIRECTORY, options)
-        .map_err(|error| Failure::unavailable(format!("opening the identities: {error}")))?;
-    let out = rooted_file(globals, secret_out);
-    let access_key = admin::recover(
-        &LocalDirectory::new(table),
-        &plane_dir,
-        &out,
-        permguard_core::time::unix_now(),
-    )
-    .map_err(Failure::unavailable)?;
-    drop(held);
-    render_json(
-        &serde_json::json!({
-            "identity": "admin",
-            "access_key": access_key,
-            "secret_file": out.display().to_string(),
-        }),
-        globals,
-        trace,
-    )?;
-    Ok(ExitCode::from(EXIT_READY))
 }
 
 /// An anchor or a CRL as an authority file names it: a file the CLI reads and sends, its `pem`

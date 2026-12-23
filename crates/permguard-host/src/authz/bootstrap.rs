@@ -201,7 +201,7 @@ mod tests {
                 None => Principal::of_subject(
                     "https://authority.test",
                     &format!(
-                        "permguard://localhost/global/local/authority-plane/tenants/administration/service-account/{}",
+                        "permguard://localhost/global/local/authority-plane/tenants/administration/workload/{}",
                         bearer
                     ),
                 ),

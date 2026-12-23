@@ -1,16 +1,18 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The rules of an Identity Source (`req1-iam-community.md` Why a mapping, An external PKI): what
-//! maps a subject a source vouches for, a SPIFFE ID, a SAN URI or a SAN DNS name, to the Permguard
+//! The rules of an Identity Source (`req1-iam-community.md` Why a mapping, An external PKI,
+//! Register an `oidc` issuer as an Identity Source): what maps a subject a source vouches for, a
+//! SPIFFE ID, a SAN URI, a SAN DNS name or the value of an `oidc` source's claim, to the Permguard
 //! ID every Plane uses. The Authority Plane maps by them at `/token`, a Host by the published
 //! document's when it verifies a peer.
 //!
-//! | Rule      | Pattern                                                                                    |
-//! | --------- | ------------------------------------------------------------------------------------------ |
-//! | `spiffe:` | `spiffe://<trust domain>/<path>`, each segment a literal or a `{name}`; of the source's trust domain |
-//! | `uri:`    | `scheme://host/path`, each path segment a literal or a `{name}`, as a SPIFFE rule is      |
-//! | `dns:`    | labels, each a literal or a `{name}` standing for one whole label; the `{name}` labels first, at least two literal labels last; compared in lower case |
+//! | Rule       | Pattern                                                                                   |
+//! | ---------- | ----------------------------------------------------------------------------------------- |
+//! | `spiffe:`  | `spiffe://<trust domain>/<path>`, each segment a literal or a `{name}`; of the source's trust domain |
+//! | `uri:`     | `scheme://host/path`, each path segment a literal or a `{name}`, as a SPIFFE rule is     |
+//! | `dns:`     | labels, each a literal or a `{name}` standing for one whole label; the `{name}` labels first, at least two literal labels last; compared in lower case |
+//! | `subject:` | literal text and at most [`MAX_SUBJECT_NAMES`] `{name}`, never two side by side; the text compared exactly, case included, each `{name}` standing for 1 to 63 of `[a-z0-9-]`; a value it matches two ways is mapped by none |
 //!
 //! Every rule's `permguard` is an identifier of the Authority Plane's trust domain and partition,
 //! written literally, using only names its pattern names, each a whole segment; `*` is refused.
@@ -26,6 +28,10 @@ use crate::spiffe::{SCHEME as SPIFFE_SCHEME, SpiffeId};
 
 /// The most rules a source maps by.
 pub const MAX_RULES: usize = 64;
+/// The most `{name}` a `subject:` rule holds.
+pub const MAX_SUBJECT_NAMES: usize = 4;
+/// The most characters a `{name}` of a `subject:` rule stands for: one segment of a Permguard ID.
+const MAX_SUBJECT_NAME_CHARS: usize = 63;
 
 /// One part of a pattern: a literal, or a `{name}` standing for one whole segment or label.
 #[derive(Debug, PartialEq, Eq)]
@@ -118,6 +124,76 @@ fn pattern_of(form: RuleForm, text: &str) -> Option<Pattern<'_>> {
             origin: String::new(),
             parts: parts(text.split('.')),
         }),
+        RuleForm::Subject => Some(Pattern {
+            origin: String::new(),
+            parts: subject_parts(text)?,
+        }),
+    }
+}
+
+/// The parts of a `subject:` pattern: literal text, and each `{name}` between braces; `None` when
+/// a brace is left open or closed alone.
+fn subject_parts(text: &str) -> Option<Vec<Part<'_>>> {
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        match rest.find(['{', '}']) {
+            None => {
+                parts.push(Part::Literal(rest));
+                rest = "";
+            }
+            Some(at) if rest[at..].starts_with('}') => return None,
+            Some(at) => {
+                if at > 0 {
+                    parts.push(Part::Literal(&rest[..at]));
+                }
+                let close = rest[at..].find('}')? + at;
+                let name = &rest[at + 1..close];
+                if name.contains('{') {
+                    return None;
+                }
+                parts.push(Part::Name(name));
+                rest = &rest[close + 1..];
+            }
+        }
+    }
+    Some(parts)
+}
+
+/// What `parts`, a `subject:` pattern's, bind of `value`: every way it matches, each `{name}` 1 to
+/// 63 of `[a-z0-9-]`, each literal exactly.
+fn subject_bindings<'a>(parts: &[Part<'a>], value: &'a str) -> Vec<Vec<(&'a str, &'a str)>> {
+    let Some((first, rest)) = parts.split_first() else {
+        return if value.is_empty() {
+            vec![Vec::new()]
+        } else {
+            Vec::new()
+        };
+    };
+    match first {
+        Part::Literal(literal) => value
+            .strip_prefix(literal)
+            .map(|after| subject_bindings(rest, after))
+            .unwrap_or_default(),
+        Part::Name(name) => {
+            let taken = value
+                .bytes()
+                .take(MAX_SUBJECT_NAME_CHARS)
+                .take_while(|byte| {
+                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-'
+                })
+                .count();
+            (1..=taken)
+                .flat_map(|length| {
+                    subject_bindings(rest, &value[length..])
+                        .into_iter()
+                        .map(move |mut bound| {
+                            bound.insert(0, (*name, &value[..length]));
+                            bound
+                        })
+                })
+                .collect()
+        }
     }
 }
 
@@ -132,7 +208,8 @@ pub fn check(
     own: &Identifier,
 ) -> Result<RuleForm, String> {
     let (form, text) = rule.pattern().ok_or_else(|| {
-        "a rule states exactly one pattern, `spiffe`, `uri` or `dns`, and its `permguard`"
+        "a rule states exactly one pattern, `spiffe`, `uri`, `dns` or `subject`, and its \
+         `permguard`"
             .to_owned()
     })?;
     if !forms.contains(&form) {
@@ -149,6 +226,7 @@ pub fn check(
         RuleForm::Spiffe => format!("the rule `{text}` is not `spiffe://<trust domain>/<path>`"),
         RuleForm::Uri => format!("the rule `{text}` is not `scheme://host/path`"),
         RuleForm::Dns => format!("the rule `{text}` is not a DNS name of labels"),
+        RuleForm::Subject => format!("the rule `{text}` opens or closes a brace alone"),
     })?;
     if form == RuleForm::Spiffe && Some(pattern.origin.as_str()) != trust_domain {
         return Err(format!(
@@ -176,6 +254,7 @@ pub fn check(
                     .is_ok(),
                     RuleForm::Uri => !literal.is_empty() && !literal.contains(['{', '}']),
                     RuleForm::Dns => valid_label(literal),
+                    RuleForm::Subject => !literal.chars().any(char::is_control),
                 };
                 if !valid {
                     return Err(format!(
@@ -199,6 +278,23 @@ pub fn check(
             return Err(format!(
                 "the rule `{text}` is not `{{name}}` labels first and at least two literal \
                  labels last: a DNS rule names a domain of the PKI"
+            ));
+        }
+    }
+    if form == RuleForm::Subject {
+        if names.len() > MAX_SUBJECT_NAMES {
+            return Err(format!(
+                "the rule `{text}` holds more than {MAX_SUBJECT_NAMES} names"
+            ));
+        }
+        if pattern
+            .parts
+            .windows(2)
+            .any(|pair| matches!(pair, [Part::Name(_), Part::Name(_)]))
+        {
+            return Err(format!(
+                "the rule `{text}` holds two names side by side: literal text stands between \
+                 them"
             ));
         }
     }
@@ -279,6 +375,8 @@ fn subject_of(form: RuleForm, subject: &str) -> Option<(String, Vec<String>)> {
                 .all(|label| valid_label(label))
                 .then_some((String::new(), labels))
         }
+        // Matched whole, not by segments: `subject_bindings`.
+        RuleForm::Subject => None,
     }
 }
 
@@ -289,6 +387,11 @@ fn apply(rule: &MapRule, form: RuleForm, subject: &str) -> Option<String> {
         return None;
     }
     let pattern = pattern_of(form, text)?;
+    if form == RuleForm::Subject {
+        // A value the pattern matches two ways names no one identifier: no rule maps it.
+        let [bound] = subject_bindings(&pattern.parts, subject).try_into().ok()?;
+        return Some(written(rule, &bound.into_iter().collect()));
+    }
     let (origin, segments) = subject_of(form, subject)?;
     if origin != pattern.origin || segments.len() != pattern.parts.len() {
         return None;
@@ -309,16 +412,19 @@ fn apply(rule: &MapRule, form: RuleForm, subject: &str) -> Option<String> {
             }
         }
     }
-    Some(
-        rule.permguard
-            .split('/')
-            .map(|segment| match name_of(segment) {
-                Some(name) => bound.get(name).copied().unwrap_or(segment),
-                None => segment,
-            })
-            .collect::<Vec<_>>()
-            .join("/"),
-    )
+    Some(written(rule, &bound))
+}
+
+/// `rule`'s Permguard ID, each of its names replaced by what `bound` binds it to.
+fn written(rule: &MapRule, bound: &BTreeMap<&str, &str>) -> String {
+    rule.permguard
+        .split('/')
+        .map(|segment| match name_of(segment) {
+            Some(name) => bound.get(name).copied().unwrap_or(segment),
+            None => segment,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// What `rules` map of `subjects`: the one subject exactly one rule maps, by its index, and the
@@ -380,7 +486,8 @@ mod tests {
         MapRule {
             spiffe: (form == RuleForm::Spiffe).then(|| text.clone()).flatten(),
             uri: (form == RuleForm::Uri).then(|| text.clone()).flatten(),
-            dns: (form == RuleForm::Dns).then_some(text).flatten(),
+            dns: (form == RuleForm::Dns).then(|| text.clone()).flatten(),
+            subject: (form == RuleForm::Subject).then_some(text).flatten(),
             permguard: permguard.to_owned(),
         }
     }
@@ -425,6 +532,96 @@ mod tests {
                 "permguard://acme.com/global/eu-west-1/application/{name}",
             ),
         ]
+    }
+
+    /// `req1-iam-community.md` Register an `oidc` issuer as an Identity Source (A pattern, One rule
+    /// a subject, The Permguard ID): a `subject:` rule is literal text and at most four names,
+    /// never two side by side; its text is compared exactly, case included, and a name stands for
+    /// 1 to 63 of `[a-z0-9-]`, so a value that could not name a segment is mapped by no rule.
+    #[test]
+    fn an_oidc_rule_maps_a_claim_value_by_literal_text_and_names() {
+        const USERS: &str = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/{name}";
+        let users = rule(RuleForm::Subject, "user/{name}", USERS);
+        let builds = rule(
+            RuleForm::Subject,
+            "repo:{org}/{name}:ref:main",
+            "permguard://acme.com/global/eu-west-1/application/tenants/{org}/{name}",
+        );
+        for held in [&users, &builds] {
+            assert_eq!(
+                check(held, &[RuleForm::Subject], None, &own()).expect("a rule"),
+                RuleForm::Subject
+            );
+        }
+        let subject = |rules: &[MapRule], value: &str| {
+            map(rules, &[(RuleForm::Subject, value)]).map(|(_, found)| found.to_string())
+        };
+        let rules = [users.clone(), builds.clone()];
+        assert_eq!(
+            subject(&rules, "user/mario").as_deref(),
+            Ok(
+                "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/mario"
+            )
+        );
+        assert_eq!(
+            subject(&rules, "repo:application/billing:ref:main").as_deref(),
+            Ok("permguard://acme.com/global/eu-west-1/application/tenants/application/billing")
+        );
+        for unmapped in [
+            "User/mario",
+            "user/Mario",
+            "user/",
+            "user/ma.rio",
+            "user/mario/x",
+            "xuser/mario",
+            &format!("user/{}", "a".repeat(64)),
+        ] {
+            assert_eq!(
+                subject(&rules, unmapped),
+                Err(format!("no rule maps `{unmapped}`")),
+                "{unmapped}"
+            );
+        }
+        // A value one pattern matches two ways names no one identifier: no rule maps it.
+        let twice = rule(
+            RuleForm::Subject,
+            "{name}-{zone}",
+            "permguard://acme.com/global/eu-west-1/data-plane/{name}",
+        );
+        check(&twice, &[RuleForm::Subject], None, &own()).expect("a rule");
+        assert!(subject(std::slice::from_ref(&twice), "a-b-c").is_err());
+        assert!(subject(std::slice::from_ref(&twice), "a-b").is_ok());
+        // Two rules mapping one value: refused.
+        let again = rule(
+            RuleForm::Subject,
+            "user/{who}",
+            &USERS.replace("{name}", "{who}"),
+        );
+        assert_eq!(
+            subject(&[users.clone(), again], "user/mario"),
+            Err("two rules map `user/mario`".to_owned())
+        );
+        for (pattern, why) in [
+            ("{a}{b}", "side by side"),
+            ("{a}/{b}/{c}/{d}/{e}", "more than 4 names"),
+            ("user/{name", "brace alone"),
+            ("user/name}", "brace alone"),
+            ("user/*", "`*`"),
+            ("user/{Name}", "badly"),
+        ] {
+            let message = check(
+                &rule(RuleForm::Subject, pattern, USERS),
+                &[RuleForm::Subject],
+                None,
+                &own(),
+            )
+            .expect_err(pattern);
+            assert!(message.contains(why), "{pattern}: {message}");
+        }
+        assert!(
+            check(&users, ALL, None, &own()).is_err(),
+            "a kind that maps no claim"
+        );
     }
 
     fn spiffe(id: &str) -> Result<String, String> {
@@ -570,6 +767,7 @@ mod tests {
             spiffe: None,
             uri: None,
             dns: None,
+            subject: None,
             permguard: app.to_owned(),
         };
         assert!(check(&none, ALL, None, &own()).is_err(), "no pattern");

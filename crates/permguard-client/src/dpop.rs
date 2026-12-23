@@ -137,6 +137,71 @@ impl ProofKey {
         })
     }
 
+    /// The key `key_pem` holds, PKCS#8 (EC P-256 or P-384, Ed25519, RSA) or PKCS#1 (RSA), with no
+    /// certificate to match: the key a token given is bound to, `cnf.jkt` its thumbprint
+    /// (`req1-iam-community.md` CLI: `--token-key-file`; SDKs: a token given with its key).
+    pub fn of_pem(key_pem: &[u8]) -> Result<Self, String> {
+        let random = SystemRandom::new();
+        let key = PrivateKeyDer::from_pem_slice(key_pem)
+            .map_err(|_| "the key is not a PEM private key".to_owned())?;
+        let (alg, signer, jwk) = match &key {
+            PrivateKeyDer::Pkcs8(pkcs8) => {
+                let der = pkcs8.secret_pkcs8_der();
+                if let Ok(pair) = EcdsaKeyPair::from_pkcs8(
+                    &signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+                    der,
+                    &random,
+                ) {
+                    let jwk = point_jwk(pair.public_key().as_ref(), "P-256", 32);
+                    ("ES256", Signer::Ecdsa(pair), jwk)
+                } else if let Ok(pair) = EcdsaKeyPair::from_pkcs8(
+                    &signature::ECDSA_P384_SHA384_FIXED_SIGNING,
+                    der,
+                    &random,
+                ) {
+                    let jwk = point_jwk(pair.public_key().as_ref(), "P-384", 48);
+                    ("ES384", Signer::Ecdsa(pair), jwk)
+                } else if let Ok(pair) = Ed25519KeyPair::from_pkcs8_maybe_unchecked(der) {
+                    let jwk = serde_json::json!({
+                        "kty": "OKP", "crv": "Ed25519",
+                        "x": URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()),
+                    });
+                    ("EdDSA", Signer::Ed25519(pair), jwk)
+                } else {
+                    let pair = RsaKeyPair::from_pkcs8(der).map_err(|error| {
+                        format!(
+                            "the key is none a proof is signed with (EC P-256, P-384, Ed25519 or \
+                             RSA): {error}"
+                        )
+                    })?;
+                    let jwk = rsa_jwk(&pair);
+                    ("PS256", Signer::Rsa(pair), jwk)
+                }
+            }
+            PrivateKeyDer::Pkcs1(pkcs1) => {
+                let pair = RsaKeyPair::from_der(pkcs1.secret_pkcs1_der())
+                    .map_err(|error| format!("the RSA key does not read: {error}"))?;
+                let jwk = rsa_jwk(&pair);
+                ("PS256", Signer::Rsa(pair), jwk)
+            }
+            _ => {
+                return Err(
+                    "the key is a SEC1 key: write it as PKCS#8 (`openssl pkcs8 -topk8 \
+                            -nocrypt`)"
+                        .to_owned(),
+                );
+            }
+        };
+        let jkt = permguard_host::authz::dpop::thumbprint(&jwk)
+            .ok_or_else(|| "the key has no thumbprint".to_owned())?;
+        Ok(Self {
+            alg,
+            signer,
+            jwk,
+            jkt,
+        })
+    }
+
     /// The key the Host's custody holds for a credential, already matched to its certificate
     /// ([`HeldKey::in_custody`](permguard_host::credential::HeldKey::in_custody)): `ES256` or `EdDSA`, each
     /// proof signed in the custody (`req1-iam-community.md` CL Host: sign DPoP proofs with the
@@ -163,20 +228,32 @@ impl ProofKey {
         })
     }
 
-    /// A new EC P-256 key the client generates for itself, kept in memory only: what binds an
-    /// access key's token when its client sends a DPoP proof to `/token` (`req1-iam-community.md`
-    /// Who can use mTLS), an `ES256` signer.
+    /// A new EC P-256 key the client generates for itself, kept in memory only, an `ES256` signer:
+    /// what binds a token when its client sends a DPoP proof to `/token` with no key of its
+    /// credential to sign with (`req1-iam-community.md` Who can use mTLS).
     pub fn generate() -> Result<Self, String> {
-        let random = SystemRandom::new();
-        let pkcs8 =
-            EcdsaKeyPair::generate_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, &random)
-                .map_err(|_| "the system's random source refused a key".to_owned())?;
+        Self::p256(&Self::new_p256()?)
+    }
+
+    /// A new EC P-256 key, PKCS#8 DER: what a client that binds its tokens to one key across runs
+    /// writes, owner-only, beside the tokens it binds (`req1-iam-community.md` CLI).
+    pub fn new_p256() -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+        EcdsaKeyPair::generate_pkcs8(
+            &signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+            &SystemRandom::new(),
+        )
+        .map(|pkcs8| zeroize::Zeroizing::new(pkcs8.as_ref().to_vec()))
+        .map_err(|_| "the system's random source refused a key".to_owned())
+    }
+
+    /// The EC P-256 key `pkcs8` holds, PKCS#8 DER, an `ES256` signer.
+    pub fn p256(pkcs8: &[u8]) -> Result<Self, String> {
         let pair = EcdsaKeyPair::from_pkcs8(
             &signature::ECDSA_P256_SHA256_FIXED_SIGNING,
-            pkcs8.as_ref(),
-            &random,
+            pkcs8,
+            &SystemRandom::new(),
         )
-        .map_err(|_| "the key generated does not read".to_owned())?;
+        .map_err(|_| "the key is no EC P-256 key in PKCS#8".to_owned())?;
         let jwk = point_jwk(pair.public_key().as_ref(), "P-256", 32);
         let jkt = permguard_host::authz::dpop::thumbprint(&jwk)
             .ok_or_else(|| "the key has no thumbprint".to_owned())?;
@@ -312,6 +389,19 @@ fn rsa(
     Ok(("PS256", Signer::Rsa(pair), jwk))
 }
 
+/// The public JWK of an RSA key pair: its modulus and exponent, unsigned big-endian.
+fn rsa_jwk(pair: &RsaKeyPair) -> serde_json::Value {
+    let public = ring::rsa::PublicKeyComponents::<Vec<u8>>::from(pair.public());
+    let unsigned = |bytes: &[u8]| {
+        let first = bytes
+            .iter()
+            .position(|byte| *byte != 0)
+            .unwrap_or(bytes.len());
+        URL_SAFE_NO_PAD.encode(&bytes[first..])
+    };
+    serde_json::json!({ "kty": "RSA", "n": unsigned(&public.n), "e": unsigned(&public.e) })
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -414,6 +504,39 @@ mod tests {
         let (_, ed25519) = credential(&rcgen::PKCS_ED25519);
         assert!(ProofKey::of_certificate(&certificate, ed25519.as_bytes()).is_err());
         assert!(ProofKey::of_certificate(&certificate, b"not a key").is_err());
+    }
+
+    /// A token given is given with its key alone (`req1-iam-community.md` CLI: `--token-key-file`):
+    /// read with no certificate, each kind a proof may use names the thumbprint its certificate's
+    /// key names, and signs a proof the Planes' verifier accepts; a SEC1 key or no key is refused.
+    #[test]
+    fn a_token_s_key_reads_alone_with_the_thumbprint_of_its_certificate_s() {
+        for algorithm in [
+            &rcgen::PKCS_ECDSA_P256_SHA256,
+            &rcgen::PKCS_ECDSA_P384_SHA384,
+            &rcgen::PKCS_ED25519,
+        ] {
+            let (certificate, pem) = credential(algorithm);
+            let alone = ProofKey::of_pem(pem.as_bytes()).expect("the key reads alone");
+            let of_certificate =
+                ProofKey::of_certificate(&certificate, pem.as_bytes()).expect("a proof key");
+            assert_eq!(alone.jkt(), of_certificate.jkt(), "{algorithm:?}");
+            let replica = Replica::new(Settings::default(), Metrics::none(), NOW);
+            let nonce = replica.nonce(NOW).expect("a nonce");
+            let proof = alone
+                .proof("GET", URL, Some(TOKEN), Some(&nonce), NOW)
+                .expect("a proof");
+            let proved = replica
+                .check(&proof, &expected(alone.jkt(), Some(TOKEN)), NOW)
+                .unwrap_or_else(|refusal| panic!("{algorithm:?}: {}", refusal.sentence()));
+            assert_eq!(proved.jkt, alone.jkt());
+        }
+        assert!(ProofKey::of_pem(b"not a key").is_err());
+        let sec1 = "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIA==\n-----END EC PRIVATE KEY-----\n";
+        assert!(
+            ProofKey::of_pem(sec1.as_bytes()).is_err_and(|refused| refused.contains("PKCS#8")),
+            "SEC1 is named with what to do"
+        );
     }
 
     #[test]

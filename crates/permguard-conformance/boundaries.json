@@ -581,6 +581,36 @@
       "fuzz": "access_token"
     },
     {
+      "crate": "permguard-authority-plane",
+      "source": "crates/permguard-authority-plane/src/identity_sources/oidc.rs",
+      "item": "Assertion::read",
+      "entry": "permguard_authority_plane::identity_sources::oidc::Assertion::read",
+      "max_input_bytes": 16384,
+      "limit": "`oidc::MAX_ASSERTION_BYTES`, checked before the JWT is split: the `client_assertion` of a token request, a form of at most the token endpoint's form limit or a gRPC field inside the decoding ceiling",
+      "enforced_at_decoder": true,
+      "fuzz": "oidc_assertion"
+    },
+    {
+      "crate": "permguard-authority-plane",
+      "source": "crates/permguard-authority-plane/src/identity_sources/oidc.rs",
+      "item": "counted_keys",
+      "entry": "permguard_authority_plane::identity_sources::oidc::counted_keys",
+      "max_input_bytes": 1048576,
+      "limit": "the trust fetcher's `MAX_ANSWER_BYTES`, the answer of a JWKS URL read under the egress rules; at most `oidc::MAX_KEYS` keys, checked by the decoder",
+      "enforced_at_decoder": false,
+      "fuzz": "oidc_assertion"
+    },
+    {
+      "crate": "permguard-authority-plane",
+      "source": "crates/permguard-authority-plane/src/identity_sources/oidc.rs",
+      "item": "jwks_uri",
+      "entry": "permguard_authority_plane::identity_sources::oidc::jwks_uri",
+      "max_input_bytes": 1048576,
+      "limit": "the trust fetcher's `MAX_ANSWER_BYTES`, the answer of an issuer's discovery document read under the egress rules",
+      "enforced_at_decoder": false,
+      "fuzz": "oidc_assertion"
+    },
+    {
       "crate": "permguard-host",
       "source": "crates/permguard-host/src/authz/dpop.rs",
       "item": "Replica::check",
@@ -1399,16 +1429,6 @@
       "limit": "`exports::MAX_MANIFEST_BYTES` and 64 KiB of envelope for the manifest, and the keys bundle's own bounds, checked before anything is parsed: an archive and a bundle an import is handed (WP-7.10)",
       "enforced_at_decoder": true,
       "fuzz": "export_manifest"
-    },
-    {
-      "crate": "permguard-authority-plane",
-      "source": "crates/permguard-authority-plane/src/identities/credentials.rs",
-      "item": "verify",
-      "entry": "permguard_authority_plane::identities::credentials::verify",
-      "max_input_bytes": 16384,
-      "limit": "`credentials::is_secret_key`, checked before any hashing: only `pgsk_` and 43 base64url characters reach Argon2id; the form arrives within the token endpoint's 16 KiB",
-      "enforced_at_decoder": true,
-      "fuzz": "access_key_verify"
     },
     {
       "crate": "permguard-authority-plane",

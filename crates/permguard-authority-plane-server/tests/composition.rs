@@ -10,7 +10,8 @@
 //! | ------------------ | ----------------------------------------------------------------------- |
 //! | [`Memory`]         | the identities and the sources, in memory, at one revision each         |
 //! | [`Catalogue`]      | Permguard's permission catalogue, as the contract's document holds it   |
-//! | [`Example`]        | a kind of source of this crate: `example`, its settings an `issuer`     |
+//! | [`Example`]        | a kind of source of this crate: `example`, its settings an `issuer`, its |
+//! |                    | certificates the issuer's CA signs                                      |
 //!
 //! The composition serves, declares its kind in discovery with the schema of its settings, and
 //! issues at `/token` a token to an identity of its own directory proved by a source of its own
@@ -33,7 +34,7 @@ use permguard_authority_plane::ports::{
     BackendError, Backends, IdentitiesChange, IdentityDirectory, IdentitySourceRegistry,
     PermissionCatalog, SourcesChange,
 };
-use permguard_core::extension::{Presented, Unproved};
+use permguard_core::extension::{CertificateProof, Presented, Unproved};
 use permguard_core::identifier::{Identifier, Tenant};
 use permguard_core::{ProductIdentity, brand, build};
 use permguard_host::operations::journal::OperationId;
@@ -163,20 +164,6 @@ impl IdentityDirectory for Memory {
             .collect())
     }
 
-    fn holding(&self, access_key: &str) -> Result<Option<Identity>, BackendError> {
-        Ok(self
-            .identities()
-            .items
-            .values()
-            .find(|identity| {
-                identity
-                    .credentials
-                    .iter()
-                    .any(|credential| credential.access_key == access_key)
-            })
-            .cloned())
-    }
-
     fn change(
         &self,
         applying: Option<&Applying<'_>>,
@@ -294,18 +281,18 @@ impl PermissionCatalog for Catalogue {
 }
 
 /// A kind of Identity Source of this crate: its sources name the `issuer` they trust, and map the
-/// subjects it proves by their rules. It reads a client `example:<name>` with the issuer's one
-/// secret, [`SECRET`], and proves the subject `example://idp/<name>`.
+/// subjects it proves by their rules. It reads a client `example:<name>` presenting a certificate
+/// its issuer's CA, [`Example::anchor`], signed for `example://idp/<name>`, the subject it proves;
+/// the token is bound to that certificate, which the handshake proved the key of.
 struct Example {
     name: &'static str,
     schema: serde_json::Value,
+    /// The issuer's CA certificate, DER.
+    anchor: Vec<u8>,
 }
 
-/// The one secret the `example` issuer gives its clients.
-const SECRET: &str = "the issuer's secret";
-
 impl Example {
-    fn named(name: &'static str) -> Self {
+    fn named(name: &'static str, anchor: Vec<u8>) -> Self {
         Self {
             name,
             schema: serde_json::json!({
@@ -318,6 +305,7 @@ impl Example {
                 "required": ["issuer"],
                 "additionalProperties": false
             }),
+            anchor,
         }
     }
 }
@@ -332,7 +320,7 @@ impl IdentitySourceKind for Example {
     }
 
     fn methods(&self) -> &'static [&'static str] {
-        &["private_key_jwt"]
+        &["tls_client_auth"]
     }
 
     fn check(&self, settings: &Settings) -> Result<(), String> {
@@ -343,36 +331,51 @@ impl IdentitySourceKind for Example {
     }
 
     fn reads(&self, credential: &Presented<'_>) -> bool {
-        credential.client_id.starts_with("example:") && !credential.secret.is_empty()
+        credential.client_id.starts_with("example:") && !credential.chain.is_empty()
     }
 
-    fn precheck(&self, credential: &Presented<'_>, _now: u64) -> Result<(), Unproved> {
-        (credential.secret == SECRET)
-            .then_some(())
-            .ok_or(Unproved::InvalidClient)
+    fn precheck(&self, _credential: &Presented<'_>, _now: u64) -> Result<(), Unproved> {
+        Ok(())
     }
 
     fn verify(
         &self,
         source: &IdentitySource,
         credential: &Presented<'_>,
-        _now: u64,
+        now: u64,
     ) -> Result<Verified, Unproved> {
-        if source.state != SourceState::Active || credential.secret != SECRET {
+        if source.state != SourceState::Active {
             return Err(Unproved::InvalidClient);
         }
         let name = credential
             .client_id
             .strip_prefix("example:")
             .ok_or(Unproved::InvalidClient)?;
+        let subject = format!("example://idp/{name}");
+        let named = permguard_host::x509::verify_named(
+            credential.chain,
+            std::slice::from_ref(&self.anchor),
+            None,
+            now,
+        )
+        .map_err(|_| Unproved::InvalidClient)?;
+        if !named.uris.contains(&subject) {
+            return Err(Unproved::InvalidClient);
+        }
+        let proof = named.proof();
         Ok(Verified {
-            method: "private_key_jwt",
+            method: "tls_client_auth",
             subjects: vec![Subject {
                 form: SubjectForm::Uri,
-                value: format!("example://idp/{name}"),
+                value: subject,
             }],
-            certificate: None,
-            not_after: None,
+            certificate: Some(CertificateProof {
+                thumbprint: proof.certificate,
+                key: proof.key,
+                anchor: proof.anchor,
+                serial: proof.serial,
+            }),
+            not_after: Some(proof.not_after),
         })
     }
 }
@@ -418,7 +421,6 @@ fn person(name: &str, source: &str) -> Identity {
         }],
         state: IdentityState::Active,
         description: String::new(),
-        credentials: Vec::new(),
         assignments: Vec::new(),
         created_at: 1,
         updated_at: 1,
@@ -426,13 +428,29 @@ fn person(name: &str, source: &str) -> Identity {
 }
 
 /// The backends of this crate, with `kinds` beside Community's: the source of this crate's kind,
-/// lucia admitting it, and mario admitting another.
-fn backends(kinds: Vec<Arc<dyn IdentitySourceKind>>) -> Backends {
+/// lucia admitting it, and mario admitting another; and an `x509` source of the issuer's CA
+/// `anchor`, so the Authority Plane's listener takes the certificates it signs.
+fn backends(kinds: Vec<Arc<dyn IdentitySourceKind>>, anchor: &str) -> Backends {
     let memory = Arc::new(Memory::default());
     let source = example_source();
+    let serde_json::Value::Object(settings) = serde_json::json!({ "anchor": { "pem": anchor } })
+    else {
+        unreachable!("an object")
+    };
+    let certificates = IdentitySource {
+        tenant: Tenant::Administration,
+        name: "example-ca".to_owned(),
+        kind: "x509".to_owned(),
+        state: SourceState::Active,
+        settings,
+        material: None,
+    };
     memory.sources().change(
         None,
-        vec![((source.tenant, source.name.clone()), source)],
+        [source, certificates]
+            .into_iter()
+            .map(|source| ((source.tenant, source.name.clone()), source))
+            .collect(),
         Vec::new(),
     );
     memory.identities().change(
@@ -562,17 +580,40 @@ async fn discovery(dir: &std::path::Path, port: u16) -> Option<serde_json::Value
     None
 }
 
-/// What `/token` on `port` answers the client `example:<name>` with `secret`: its status and body.
+/// The issuer's certificate for `example://idp/<name>` and its key, written as PEM files in `dir`.
+fn issued(issuer: &permguard_host::x509::testing::Ca, dir: &std::path::Path, name: &str) {
+    use base64::Engine as _;
+    let (der, key) = issuer.attest(&format!("example://idp/{name}"));
+    let body = base64::engine::general_purpose::STANDARD.encode(der);
+    let lines: Vec<&str> = body
+        .as_bytes()
+        .chunks(64)
+        .map(|line| std::str::from_utf8(line).expect("base64"))
+        .collect();
+    std::fs::write(
+        dir.join(format!("{name}.pem")),
+        format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+            lines.join("\n")
+        ),
+    )
+    .expect("the certificate writes");
+    std::fs::write(dir.join(format!("{name}.key")), key.serialize_pem()).expect("the key writes");
+}
+
+/// What `/token` on `port` answers the client `example:<name>` presenting the certificate `shown`
+/// wrote in `dir`: its status and body.
 async fn token(
     dir: &std::path::Path,
     port: u16,
     name: &str,
-    secret: &str,
+    shown: &str,
 ) -> (u16, serde_json::Value) {
     let ca = dir.join("tls").join("ca.pem");
-    let (client, secret) = (
-        format!("client_id=example:{name}"),
-        format!("client_secret={secret}"),
+    let client = format!("client_id=example:{name}");
+    let (certificate, key) = (
+        dir.join(format!("{shown}.pem")),
+        dir.join(format!("{shown}.key")),
     );
     let answered = tokio::task::spawn_blocking(move || {
         std::process::Command::new("curl")
@@ -584,6 +625,10 @@ async fn token(
                 "--cacert",
             ])
             .arg(ca)
+            .arg("--cert")
+            .arg(certificate)
+            .arg("--key")
+            .arg(key)
             .args([
                 "-w",
                 "\n%{http_code}",
@@ -592,8 +637,6 @@ async fn token(
                 "-d",
             ])
             .arg(client)
-            .arg("--data-urlencode")
-            .arg(secret)
             .arg(format!("https://localhost:{port}/authority/v1/token"))
             .output()
             .expect("curl runs")
@@ -623,9 +666,9 @@ fn claims(jwt: &str) -> serde_json::Value {
 /// ARCH-012: an Authority Plane composed with `module_with(Backends)`, backends of this crate for
 /// the three ports and a kind of source of this crate, serves; its discovery document declares
 /// Community's kinds and this crate's, with the schema of its settings; `/token` issues a token to
-/// lucia, an identity of this crate's directory proved by a source of this crate's kind, and refuses
-/// mario, whose identity does not admit that source (SEC-053), and a wrong secret, both
-/// `invalid_client`.
+/// lucia, an identity of this crate's directory proved by a source of this crate's kind, bound to
+/// the certificate she showed, and refuses mario, whose identity does not admit that source
+/// (SEC-053), and lucia's name on mario's certificate, both `invalid_client`.
 #[tokio::test(flavor = "multi_thread")]
 async fn arch_012_a_composition_of_backends_and_a_kind_of_its_own_serves() {
     let dir = std::env::temp_dir().join(format!(
@@ -634,18 +677,25 @@ async fn arch_012_a_composition_of_backends_and_a_kind_of_its_own_serves() {
     ));
     let port = free_port();
     let path = configure(&dir, port);
+    let issuer = permguard_host::x509::testing::Ca::new("example issuer", None);
+    for name in ["lucia", "mario"] {
+        issued(&issuer, &dir, name);
+    }
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let (ended, (document, lucia, mario, wrong)) = tokio::join!(
         serve(
             &path,
-            backends(vec![Arc::new(Example::named("example"))]),
+            backends(
+                vec![Arc::new(Example::named("example", issuer.der()))],
+                &issuer.pem(),
+            ),
             stopped,
         ),
         async {
             let document = discovery(&dir, port).await;
-            let lucia = token(&dir, port, "lucia", SECRET).await;
-            let mario = token(&dir, port, "mario", SECRET).await;
-            let wrong = token(&dir, port, "lucia", "another").await;
+            let lucia = token(&dir, port, "lucia", "lucia").await;
+            let mario = token(&dir, port, "mario", "mario").await;
+            let wrong = token(&dir, port, "lucia", "mario").await;
             let _ = stop.send(());
             (document, lucia, mario, wrong)
         }
@@ -666,9 +716,13 @@ async fn arch_012_a_composition_of_backends_and_a_kind_of_its_own_serves() {
         serde_json::json!({
             "name": "example-idp",
             "tenant": "administration",
-            "method": "private_key_jwt",
+            "method": "tls_client_auth",
             "subject": "example://idp/lucia",
         })
+    );
+    assert!(
+        issued["cnf"]["x5t#S256"].is_string(),
+        "bound to the certificate shown: {issued}"
     );
     assert_eq!(
         issued["permguard_tenant"],
@@ -684,7 +738,7 @@ async fn arch_012_a_composition_of_backends_and_a_kind_of_its_own_serves() {
         .iter()
         .map(|kind| kind["kind"].as_str().expect("a name"))
         .collect();
-    assert_eq!(kinds, ["permguard", "x509", "spiffe", "example"]);
+    assert_eq!(kinds, ["x509", "spiffe", "oidc", "example"]);
     assert_eq!(
         document["identity_source_kinds"][3]["settings_schema"]["required"],
         serde_json::json!(["issuer"])
@@ -706,7 +760,7 @@ async fn a_kind_served_twice_refuses_the_start() {
         std::time::Duration::from_secs(60),
         serve(
             &path,
-            backends(vec![Arc::new(Example::named("x509"))]),
+            backends(vec![Arc::new(Example::named("x509", Vec::new()))], ""),
             stopped,
         ),
     )
@@ -719,4 +773,209 @@ async fn a_kind_served_twice_refuses_the_start() {
         said.contains("the Identity Source kind `x509` is served twice"),
         "{said}"
     );
+}
+
+/// A local issuer of JWTs: one ES256 key, its JWK, and the JWTs it signs.
+struct Issuer(ring::signature::EcdsaKeyPair);
+
+impl Issuer {
+    fn new() -> Self {
+        use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
+        let random = ring::rand::SystemRandom::new();
+        let pkcs8 =
+            EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random).expect("a key");
+        Self(
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &random)
+                .expect("a key"),
+        )
+    }
+
+    fn jwk(&self) -> serde_json::Value {
+        use base64::Engine as _;
+        use ring::signature::KeyPair as _;
+        let point = self.0.public_key().as_ref();
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        serde_json::json!({
+            "kty": "EC", "crv": "P-256", "use": "sig", "kid": "k-1",
+            "x": encode(&point[1..33]), "y": encode(&point[33..]),
+        })
+    }
+
+    /// A JWT of `subject` with `jti`, for five minutes.
+    fn jwt(&self, subject: &str, jti: &str) -> String {
+        use base64::Engine as _;
+        let encode = |text: String| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text);
+        let now = permguard_core::time::unix_now();
+        let signing = format!(
+            "{}.{}",
+            encode(serde_json::json!({ "alg": "ES256", "kid": "k-1" }).to_string()),
+            encode(
+                serde_json::json!({
+                    "iss": "https://idp.acme.com", "aud": "permguard-token-endpoint",
+                    "sub": subject, "jti": jti, "iat": now, "exp": now + 300,
+                })
+                .to_string()
+            )
+        );
+        let signature = self
+            .0
+            .sign(&ring::rand::SystemRandom::new(), signing.as_bytes())
+            .expect("signed");
+        format!(
+            "{signing}.{}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(signature.as_ref())
+        )
+    }
+}
+
+/// `req1-iam-community.md` Present the JWT at `/token`, CLI (`credential.jwt.file`): a client
+/// whose credential is a JWT of an `oidc` source in a file, read again for every token, gets over
+/// HTTPS a token bound by DPoP to the key it holds, the JWT a client assertion; the same JWT again
+/// is refused as spent, which the client reports as a JWT to replace; a new JWT in the file gets
+/// the next token.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_jwt_in_a_file_gets_a_dpop_bound_token_end_to_end() {
+    use permguard_client::credentials::Listener;
+    use permguard_client::dpop::ProofKey;
+    use permguard_client::tls::TlsOptions;
+    use permguard_client::token_source::{
+        AuthorityPlane, Credentials, Jwt, Profile, Renewal, TokenSource,
+    };
+
+    let dir = std::env::temp_dir().join(format!(
+        "permguard-authority-composition-jwt-{}",
+        std::process::id()
+    ));
+    let port = free_port();
+    let path = configure(&dir, port);
+    let issuer = Issuer::new();
+    let backends = backends(Vec::new(), "");
+    let serde_json::Value::Object(settings) = serde_json::json!({
+        "issuer": "https://idp.acme.com",
+        "audience": "permguard-token-endpoint",
+        "algorithms": ["ES256"],
+        "map": [{
+            "subject": "pipeline/{name}",
+            "permguard": format!("{AUTHORITY_PLANE}/tenants/application/workload/{{name}}"),
+        }],
+    }) else {
+        unreachable!("an object")
+    };
+    let corp_idp = IdentitySource {
+        tenant: Tenant::Administration,
+        name: "corp-idp".to_owned(),
+        kind: "oidc".to_owned(),
+        state: SourceState::Active,
+        settings,
+        material: Some(serde_json::json!({
+            "jwks_at": permguard_core::time::unix_now(),
+            "keys": [issuer.jwk()],
+        })),
+    };
+    backends
+        .identity_sources
+        .change(
+            None,
+            SourcesChange {
+                written: vec![corp_idp],
+                removed: Vec::new(),
+            },
+            "test",
+            1,
+        )
+        .expect("corp-idp");
+    // billing, a pipeline of the tenant `application`: a workload, its credential the JWT its
+    // issuer's agent writes (`req1-iam-community.md` A tenant's workloads).
+    let billing = Identity {
+        name: "billing".to_owned(),
+        identifier: Key::parse(&format!(
+            "{AUTHORITY_PLANE}/tenants/application/workload/billing"
+        ))
+        .expect("a key"),
+        subject: Some("pipeline/billing".to_owned()),
+        ..person("billing", "corp-idp")
+    };
+    backends
+        .identities
+        .change(
+            None,
+            IdentitiesChange {
+                written: vec![billing],
+                removed: Vec::new(),
+            },
+            "test",
+            1,
+        )
+        .expect("billing");
+    let jwt_file = dir.join("billing.jwt");
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let tls = TlsOptions {
+        ca_file: Some(dir.join("tls").join("ca.pem")),
+        ..TlsOptions::default()
+    };
+    let key = ProofKey::new_p256().expect("a key");
+    let (ended, outcome) = tokio::join!(serve(&path, backends, stopped), async {
+        discovery(&dir, port)
+            .await
+            .expect("the Authority Plane serves");
+        std::fs::write(&jwt_file, issuer.jwt("pipeline/billing", "jti-1")).expect("the JWT file");
+        let read_from = jwt_file.clone();
+        let source = TokenSource::new(
+            AuthorityPlane::at(&format!("https://localhost:{port}")),
+            Credentials::Jwt(Jwt::provider(move || {
+                std::fs::read_to_string(&read_from)
+                    .map(zeroize::Zeroizing::new)
+                    .map_err(|error| error.to_string())
+            })),
+            None,
+            Renewal::Cli,
+            tls,
+        )
+        .expect("a source")
+        .bound_to(ProofKey::p256(&key).expect("the key"))
+        .expect("bound");
+        let jkt = ProofKey::p256(&key).expect("the key").jkt().to_owned();
+        let outcome = tokio::task::spawn_blocking(move || {
+            let first = source.issue(None, Listener::Tls, None);
+            let replayed = source.issue(None, Listener::Tls, None);
+            std::fs::write(&jwt_file, issuer.jwt("pipeline/billing", "jti-2")).expect("a new JWT");
+            let renewed = source.issue(None, Listener::Tls, None);
+            let mtls = source.profile(Listener::Mtls).map(drop);
+            (first, replayed, renewed, mtls, jkt)
+        })
+        .await
+        .expect("the client's task");
+        let _ = stop.send(());
+        outcome
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    ended.expect("the composition stops cleanly");
+    let (first, replayed, renewed, mtls, jkt) = outcome;
+    let first = first.expect("a token for the JWT");
+    assert_eq!(first.profile, Profile::Dpop);
+    let token = claims(std::str::from_utf8(first.token.expose()).expect("text"));
+    assert_eq!(
+        token["sub"],
+        format!("{AUTHORITY_PLANE}/tenants/application/workload/billing")
+    );
+    assert_eq!(token["cnf"], serde_json::json!({ "jkt": jkt }));
+    assert_eq!(
+        token["permguard_identity_source"]["method"],
+        "private_key_jwt"
+    );
+    // A workload's token carries its tenant and lives ten minutes (SEC-066).
+    assert_eq!(token["permguard_tenant"]["id"], "application", "{token}");
+    assert!(
+        token["exp"].as_u64().expect("exp") - token["iat"].as_u64().expect("iat") <= 600,
+        "{token}"
+    );
+    let replayed = replayed.expect_err("a JWT is spent at /token");
+    assert_eq!(replayed.reason, "invalid_client");
+    assert!(
+        replayed.detail.contains("replace it with a new one"),
+        "{}",
+        replayed.detail
+    );
+    renewed.expect("a new JWT in the file gets the next token");
+    assert!(mtls.is_err(), "a JWT reaches TLS listeners only");
 }

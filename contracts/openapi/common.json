@@ -275,7 +275,7 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "JWT",
-        "description": "`Authorization: Bearer <JWT>`: on an mTLS listener, a token bound by `cnf.x5t#S256` to the certificate the connection shows (RFC 8705); on a TLS listener, only an access key's token with no `cnf`. Over gRPC the same, as the `authorization` metadata.",
+        "description": "`Authorization: Bearer <JWT>`: on an mTLS listener, a token bound by `cnf.x5t#S256` to the certificate the connection shows (RFC 8705); never a token without `cnf`, which no Authority Plane issues. Over gRPC the same, as the `authorization` metadata.",
         "x-grpc-note": "gRPC carries the scheme as the `authorization` metadata."
       }
     },

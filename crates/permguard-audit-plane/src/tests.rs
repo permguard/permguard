@@ -173,7 +173,7 @@ fn actor_at(
             }],
             tenant,
             audience: AUDIT.to_owned(),
-            confirmation: Confirmation::Bearer,
+            confirmation: Confirmation::Key("jkt".to_owned()),
             expires_at,
             degraded: false,
             jti: "j".to_owned(),

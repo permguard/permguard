@@ -16,7 +16,11 @@ use super::*;
 
 /// A network that answers each URL as the test says: the endpoints of a test, in process.
 #[derive(Default)]
-pub(crate) struct Answers(pub BTreeMap<String, Result<Vec<u8>, Refused>>);
+pub(crate) struct Answers(
+    pub BTreeMap<String, Result<Vec<u8>, Refused>>,
+    /// The `max-age` every answer's `Cache-Control` gives.
+    pub Option<u64>,
+);
 
 impl Fetch for Answers {
     fn get<'a>(
@@ -24,12 +28,16 @@ impl Fetch for Answers {
         url: &'a str,
         _accept: &'a str,
         _endpoint: &'a Endpoint,
-    ) -> permguard_core::BoxFuture<'a, Result<Vec<u8>, Refused>> {
+    ) -> permguard_core::BoxFuture<'a, Result<Fetched, Refused>> {
         Box::pin(async move {
             self.0
                 .get(url)
                 .cloned()
                 .unwrap_or_else(|| Err(Refused::Failed(format!("{url}: no endpoint"))))
+                .map(|body| Fetched {
+                    body,
+                    max_age: self.1,
+                })
         })
     }
 }
@@ -163,7 +171,7 @@ async fn sec_034_a_failing_endpoint_waits_on_its_own_source_only() {
                 assert_eq!(bundle.sequence, 3);
                 schedule.read(&due.key(), now);
             }
-            Ok(Read::Crl(_)) => panic!("a bundle was asked"),
+            Ok(Read::Crl(_) | Read::Jwks { .. }) => panic!("a bundle was asked"),
             Err(_) => schedule.failed(&due.key(), now),
         }
     }

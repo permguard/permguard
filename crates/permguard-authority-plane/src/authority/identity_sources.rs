@@ -13,7 +13,6 @@
 //! | Rules                         | [`check::check`]: each of its kind's forms, every Permguard ID in the namespace |
 //! | What a tenant's source proves | [`check::check`]: `identity_source_forbidden`                                |
 //! | One CA, one source            | [`check::one_per_tenant`]: `conflict`                                        |
-//! | Built in                      | `permguard`: listed and read; `create`, `update`, `retire` and `apply` refuse it; `disable` and `enable` act on it |
 //! | States                        | `active`, `disabled`, `retired` for good; `DELETE` empties a retired source no identity admits, its name kept |
 //! | Never locked out              | [`administrators`] before and after: `admin_lockout`                         |
 //! | Revision                      | the tenant's, against `expected_revision`; the sources' rises too            |
@@ -44,8 +43,7 @@ use crate::identities::check::administrators;
 use crate::identity_sources::check::{self, Invalid};
 use crate::identity_sources::settings::{self, Material, Profile, SpiffeSettings, pem_of};
 use crate::identity_sources::{
-    BUILT_IN, DOMAIN, IdentitySource, PERMGUARD, SPIFFE, Settings, SourceRef, SourceState, actions,
-    built_in,
+    DOMAIN, IdentitySource, SPIFFE, Settings, SourceRef, SourceState, actions,
 };
 use crate::ports::SourcesChange;
 use crate::revocations::{Revocation, Revoked, Standing};
@@ -102,7 +100,7 @@ impl SourceBody {
                 roots: read.roots.iter().map(|der| pem_of(der)).collect(),
                 sequence: Some(read.sequence),
                 refresh_hint: read.refresh_hint,
-                crls: BTreeMap::new(),
+                ..Material::default()
             }
             .kept()
             .map_err(unavailable)?;
@@ -141,6 +139,81 @@ pub struct SourceGot {
     pub identity_source: SourceBody,
     /// The revision of its tenant.
     pub revision: u64,
+    /// An `oidc` source's JWKS in force; none for any other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jwks: Option<JwksView>,
+}
+
+/// An `oidc` source's JWKS as `get` shows it (`req1-iam-community.md` Register an `oidc` issuer as
+/// an Identity Source): where it is read, each key in force, when it was read and until when it
+/// serves. Nothing of a JWT is ever shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JwksView {
+    /// The JWKS URL: the source's, or the one its issuer's discovery document gave.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Whether the URL came from the issuer's discovery document.
+    pub from_discovery: bool,
+    pub keys: Vec<JwksKeyView>,
+    /// When the JWKS in force was read, seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at: Option<u64>,
+    /// Until when it serves without a fresh one, `jwks.max_age` after it was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serves_until: Option<u64>,
+    /// Whether it serves now: `fresh`, else `stale`, and no token is issued under the source.
+    pub fresh: bool,
+}
+
+/// One key of a JWKS in force: its `kid`, its type, and its RFC 7638 thumbprint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JwksKeyView {
+    pub kid: String,
+    pub kty: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crv: Option<String>,
+    pub thumbprint: String,
+}
+
+impl JwksView {
+    /// `source`'s JWKS in force at `now`, when it is an `oidc` source.
+    pub fn of(source: &IdentitySource, now: u64) -> Option<Self> {
+        if source.kind != crate::identity_sources::OIDC {
+            return None;
+        }
+        let settings: crate::identity_sources::settings::OidcSettings =
+            crate::identity_sources::settings::read(&source.settings).ok()?;
+        let material = Material::of(source).ok().unwrap_or_default();
+        let text = |key: &serde_json::Value, name: &str| {
+            key.get(name)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        };
+        let serves_until = material
+            .jwks_at
+            .zip(settings.max_age().ok())
+            .map(|(at, max_age)| at.saturating_add(max_age));
+        Some(Self {
+            url: settings
+                .jwks_url()
+                .map(str::to_owned)
+                .or_else(|| material.jwks_uri.clone()),
+            from_discovery: settings.jwks_url().is_none(),
+            keys: material
+                .keys
+                .iter()
+                .map(|key| JwksKeyView {
+                    kid: text(key, "kid").unwrap_or_default(),
+                    kty: text(key, "kty").unwrap_or_default(),
+                    crv: text(key, "crv"),
+                    thumbprint: permguard_host::authz::dpop::thumbprint(key).unwrap_or_default(),
+                })
+                .collect(),
+            fetched_at: material.jwks_at,
+            serves_until,
+            fresh: serves_until.is_some_and(|until| now < until),
+        })
+    }
 }
 
 /// `POST …/identity-sources` and `PATCH …/identity-sources/{name}`.
@@ -250,14 +323,6 @@ fn invalid_source(invalid: Invalid) -> ChangeError {
     }
 }
 
-/// `sources` of `tenant`, the built-in `permguard` among them whether the state holds it or not.
-fn with_built_in(tenant: Tenant, mut sources: Vec<IdentitySource>) -> Vec<IdentitySource> {
-    if !sources.iter().any(|source| source.name == BUILT_IN) {
-        sources.push(built_in(tenant));
-    }
-    sources
-}
-
 /// What judging a change found.
 pub(super) struct Judged {
     /// Every source once it applies.
@@ -291,39 +356,18 @@ impl Authority {
         self.identity_sources.all().map_err(unavailable)
     }
 
-    /// Every source the state holds, and the built-in `permguard` source of each of `tenants` it
-    /// does not hold, `active` until the state holds it otherwise: what the identities of those
-    /// tenants are judged against.
-    pub(super) fn sources_with_built_ins(
-        &self,
-        tenants: impl IntoIterator<Item = Tenant>,
-    ) -> Result<Vec<IdentitySource>, crate::ports::BackendError> {
-        let mut sources = self.identity_sources.all()?;
-        for tenant in tenants {
-            if !sources
-                .iter()
-                .any(|source| source.tenant == tenant && source.name == BUILT_IN)
-            {
-                sources.push(built_in(tenant));
-            }
-        }
-        Ok(sources)
-    }
-
-    /// The source `name` of `tenant`, the built-in `permguard` whether the state holds it or not.
+    /// The source `name` of `tenant`, when the state holds it.
     pub(super) fn source_of(
         &self,
         tenant: Tenant,
         name: &str,
     ) -> Result<Option<IdentitySource>, Refusal> {
-        let held = self
-            .identity_sources
+        self.identity_sources
             .get(&SourceRef {
                 tenant,
                 name: name.to_owned(),
             })
-            .map_err(unavailable)?;
-        Ok(held.or_else(|| (name == BUILT_IN).then(|| built_in(tenant))))
+            .map_err(unavailable)
     }
 
     /// `GET …/identity-sources[?tenant=…]`: one tenant's, or, for a caller that manages the
@@ -352,7 +396,7 @@ impl Authority {
                     .of_tenant(tenant)
                     .map_err(unavailable)?;
                 (
-                    with_built_in(tenant, sources),
+                    sources,
                     self.identity_sources
                         .tenant_revision(tenant)
                         .map_err(unavailable)?,
@@ -360,21 +404,11 @@ impl Authority {
             }
             None => {
                 self.admit_on(actor, operations::IDENTITY_SOURCES_READ, &resource())?;
-                let held = self.held_sources()?;
-                let mut tenants: Vec<Tenant> = held.iter().map(|source| source.tenant).collect();
-                tenants.extend([Tenant::Administration, Tenant::Application]);
-                tenants.sort_by_key(Tenant::to_string);
-                tenants.dedup();
-                let mut all = Vec::new();
-                for tenant in tenants {
-                    let of_tenant = held
-                        .iter()
-                        .filter(|source| source.tenant == tenant)
-                        .cloned()
-                        .collect();
-                    all.extend(with_built_in(tenant, of_tenant));
-                }
-                (all, self.identity_sources.revision().map_err(unavailable)?)
+                let mut held = self.held_sources()?;
+                held.sort_by(|a, b| {
+                    (a.tenant.to_string(), &a.name).cmp(&(b.tenant.to_string(), &b.name))
+                });
+                (held, self.identity_sources.revision().map_err(unavailable)?)
             }
         };
         let (listed, next_page_token) = page(
@@ -418,11 +452,12 @@ impl Authority {
                 .identity_sources
                 .tenant_revision(tenant)
                 .map_err(unavailable)?,
+            jwks: JwksView::of(&source, self.now()),
         })
     }
 
-    /// `GET …/identity-sources:export`: one tenant's sources but the built-in `permguard`, in the
-    /// format `apply` reads, with the tenant's revision.
+    /// `GET …/identity-sources:export`: one tenant's sources, in the format `apply` reads, with the
+    /// tenant's revision.
     pub fn export_identity_sources(
         &self,
         actor: &Actor,
@@ -438,7 +473,6 @@ impl Authority {
             .identity_sources
             .of_tenant(tenant)
             .map_err(unavailable)?;
-        sources.retain(|source| source.name != BUILT_IN);
         sources.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(SourcesDocument {
             version: 1,
@@ -465,11 +499,6 @@ impl Authority {
             .identity_source
             .read(tenant, SourceState::Active, self.now())?;
         let name = proposed.name.clone();
-        if name == BUILT_IN || proposed.kind == PERMGUARD {
-            return Err(conflict(format!(
-                "`{BUILT_IN}` is every tenant's built-in source: no source is created as it"
-            )));
-        }
         self.change_source(
             actor,
             tenant,
@@ -493,7 +522,7 @@ impl Authority {
     }
 
     /// `PATCH …/identity-sources/{name}`: the source replaced by what the body states, its kind
-    /// and its state kept; never a retired one, never the built-in `permguard`.
+    /// and its state kept; never a retired one.
     pub fn update_identity_source(
         &self,
         actor: &Actor,
@@ -506,11 +535,6 @@ impl Authority {
             return Err(invalid(format!(
                 "the body names the source `{}`, the path `{name}`",
                 write.identity_source.name
-            )));
-        }
-        if name == BUILT_IN {
-            return Err(conflict(format!(
-                "`{BUILT_IN}` is built in: only `disable` and `enable` act on it"
             )));
         }
         let proposed = write
@@ -553,7 +577,7 @@ impl Authority {
         )
     }
 
-    /// `POST …/identity-sources/{name}:disable` or `:enable`, the built-in `permguard` included.
+    /// `POST …/identity-sources/{name}:disable` or `:enable`.
     pub fn set_identity_source_state(
         &self,
         actor: &Actor,
@@ -579,12 +603,9 @@ impl Authority {
             change.expected_revision,
             change.plan.as_deref(),
             &|held: Option<&IdentitySource>| {
-                let held = held
-                    .cloned()
-                    .or_else(|| (name == BUILT_IN).then(|| built_in(tenant)))
-                    .ok_or_else(|| {
-                        ChangeError::NotFound(format!("no Identity Source `{name}` of `{tenant}`"))
-                    })?;
+                let held = held.cloned().ok_or_else(|| {
+                    ChangeError::NotFound(format!("no Identity Source `{name}` of `{tenant}`"))
+                })?;
                 if held.state == SourceState::Retired {
                     return Err(coded(
                         ErrorClass::Conflict,
@@ -605,7 +626,7 @@ impl Authority {
     }
 
     /// `POST …/identity-sources/{name}:retire`: disabled for good, its name never used again by
-    /// its tenant; never the built-in `permguard`.
+    /// its tenant.
     pub fn retire_identity_source(
         &self,
         actor: &Actor,
@@ -614,11 +635,6 @@ impl Authority {
         retire: SourceAction,
     ) -> Result<SourceAnswer, Refusal> {
         let tenant = self.sources_tenant(tenant)?;
-        if name == BUILT_IN {
-            return Err(conflict(format!(
-                "`{BUILT_IN}` is built in: disable it to stop the tenant's secrets"
-            )));
-        }
         self.change_source(
             actor,
             tenant,
@@ -832,11 +848,6 @@ impl Authority {
                     .ok_or_else(|| invalid(format!("`{state}` is not a source's state")))?,
             };
             let source = body.read(tenant, state, now)?;
-            if source.name == BUILT_IN || source.kind == PERMGUARD {
-                return Err(conflict(format!(
-                    "`{BUILT_IN}` is built in: a file never changes it"
-                )));
-            }
             proposed.push(source);
         }
         let plan = |held: &[IdentitySource]| -> Result<(Vec<IdentitySource>, Vec<SourceChange>), ChangeError> {
@@ -889,7 +900,6 @@ impl Authority {
             if apply.prune {
                 for held in held.iter().filter(|held| {
                     held.tenant == tenant
-                        && held.name != BUILT_IN
                         && held.state != SourceState::Retired
                         && !proposed.iter().any(|kept| kept.name == held.name)
                 }) {
@@ -1014,9 +1024,8 @@ impl Authority {
 
     /// The Identity Sources of the bootstrap bundle, written inside the bootstrap's change
     /// `applying` (Manage identities and permissions, `bootstrap`): each `administration`'s and
-    /// `active`, new or replaced whole, never the built-in `permguard` or a retired one, judged as
-    /// `apply` judges them but for `admin_lockout`, since bootstrap is the way back. Answers each by
-    /// its tenant and name.
+    /// `active`, new or replaced whole, never a retired one, judged as `apply` judges them but for
+    /// `admin_lockout`, since bootstrap is the way back. Answers each by its tenant and name.
     pub(super) fn bootstrap_sources(
         &self,
         applying: &Applying<'_>,
@@ -1037,11 +1046,6 @@ impl Authority {
             let source = body
                 .read(tenant, SourceState::Active, now)
                 .map_err(refused)?;
-            if source.name == BUILT_IN || source.kind == PERMGUARD {
-                return Err(refused(conflict(format!(
-                    "`{BUILT_IN}` is built in: a bundle never changes it"
-                ))));
-            }
             let before = held
                 .iter()
                 .find(|before| before.reference() == source.reference());

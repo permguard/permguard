@@ -214,7 +214,7 @@ pub mod operations {
     }
 
     /// How far an operation reaches (Partitions and tenants): what a tenant's type and a Host's or
-    /// a Plane's entry allow. Never the [`Class`] of an access key or a public grant.
+    /// a Plane's entry allow. Never the [`Class`] of a credential or a public grant.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Reach {
         /// The infrastructure and the tenants' lifecycle: `administration`'s alone in Community.
@@ -287,8 +287,8 @@ pub mod operations {
         Write,
         /// Administers who may call and the Host's custody: identities, Identity Sources and
         /// permissions, tokens, the Host's identity, the key rings, the memberships, the backups,
-        /// the collection of garbage and the tenants' fences (Configure): what no access key holds
-        /// in `production`.
+        /// the collection of garbage and the tenants' fences (Configure): held in `production`
+        /// through a certificate or an SVID only.
         Administrative,
     }
 
@@ -1222,7 +1222,7 @@ impl Principal {
     }
 
     /// The principal a token of `issuer` names by its `sub`: an identifier in its canonical form;
-    /// any other subject, today's `sa:<name>` included, is refused.
+    /// any other subject is refused.
     pub fn of_subject(issuer: impl Into<String>, subject: &str) -> Result<Self, ParseError> {
         Identifier::parse(subject)
             .map(|identifier| Self::identified(issuer, identifier))
@@ -1282,11 +1282,10 @@ pub enum Credential {
     AccessToken,
 }
 
-/// How a token is bound to its holder's key, its `cnf`: one confirmation at most.
+/// How a token is bound to its holder's key, its `cnf`: exactly one confirmation, since no token
+/// is issued without one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Confirmation {
-    /// No `cnf`: a bearer, an access key's token on a TLS listener.
-    Bearer,
     /// `cnf.x5t#S256`: the certificate's thumbprint, proved by that certificate on mTLS.
     Certificate(String),
     /// `cnf.jkt`: the key's thumbprint (RFC 7638), proved by a DPoP proof on TLS.
@@ -1313,11 +1312,10 @@ impl AuthorizationDetail {
         self.actions.contains(operation) && self.selector.contains(resource)
     }
 
-    /// The one element of the token `/token` gives a person, a service account or an
-    /// application whose assignments give it nothing toward the Authority Plane
-    /// (`req1-iam-community.md` Identities and permissions, Its own identity): [`WHOAMI`] on
-    /// `plane/authority`, on `plane/authority/tenant/<tenant>` for a tenant's principal or
-    /// application.
+    /// The one element of the token `/token` gives a person or a workload whose assignments give
+    /// it nothing toward the Authority Plane (`req1-iam-community.md` Identities and permissions,
+    /// Its own identity): [`WHOAMI`] on `plane/authority`, on `plane/authority/tenant/<tenant>`
+    /// for a tenant's principal or application.
     pub fn own_identity(tenant: Option<Tenant>) -> Self {
         let plane = "authority";
         let resource = match tenant {
@@ -1420,7 +1418,7 @@ pub struct TokenGrant {
     pub list_index: u64,
 }
 
-/// The most scopes a service account holds, and the most elements a token carries.
+/// The most scopes an identity holds, and the most elements a token carries.
 pub const MAX_TOKEN_SCOPES: usize = 64;
 
 /// The status list version an access token was found `VALID` in, as a decision or event record
@@ -2030,8 +2028,8 @@ pub struct ListenerAuthenticates(pub bool);
 /// reads it; a request that carries none is on a TLS listener, the default `client_auth: none`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ListenerProfile {
-    /// `client_auth: none`: TLS, a key proved by a DPoP proof (`cnf.jkt`); a token without `cnf`
-    /// only for a service account.
+    /// `client_auth: none`: TLS, a key proved by a DPoP proof (`cnf.jkt`); never a token without
+    /// `cnf`.
     #[default]
     Tls,
     /// `client_auth: credential`: mTLS, a key proved by the certificate on the connection
@@ -2367,12 +2365,12 @@ mod tests {
     /// The issuer of the tokens these tests' principals bear.
     const ISSUER: &str = "https://authority:8443";
 
-    /// The service account `name` of the tenant `administration`.
+    /// The workload `name` of the tenant `administration`.
     fn principal(name: &str) -> Principal {
         Principal::of_subject(
             ISSUER,
             &format!(
-                "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/{name}"
+                "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/workload/{name}"
             ),
         )
         .expect("a principal")
@@ -2776,12 +2774,12 @@ mod tests {
     fn a_principal_is_typed_and_its_subject_is_exact_and_bounded() {
         assert_eq!(
             principal("billing").to_string(),
-            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/billing"
+            "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/workload/billing"
         );
         assert_eq!(principal("billing").issuer(), Some(ISSUER));
-        // Every caller has an identifier: today's `sa:` subject, and anything else, is refused.
+        // Every caller has an identifier: any other subject is refused.
         for refused in [
-            "sa:billing",
+            "urn:billing",
             "",
             "billing",
             "permguard://ACME.com/global/eu-west-1/host/x",
@@ -3043,7 +3041,7 @@ mod tests {
             expires_at: u64::MAX,
             degraded: false,
             audience: "permguard".to_owned(),
-            confirmation: Confirmation::Bearer,
+            confirmation: Confirmation::Key("jkt".to_owned()),
             details: vec![
                 scope(
                     &[operations::DECISION_EVALUATE, operations::EVENT_SUBMIT],
@@ -3104,7 +3102,7 @@ mod tests {
             expires_at: u64::MAX,
             degraded: false,
             audience: "permguard".to_owned(),
-            confirmation: Confirmation::Bearer,
+            confirmation: Confirmation::Key("jkt".to_owned()),
             details,
             jti: "j".to_owned(),
             list_uri: "u".to_owned(),
