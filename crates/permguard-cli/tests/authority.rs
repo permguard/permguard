@@ -672,7 +672,7 @@ fn a_verifier_elsewhere_holds_the_key_set_of_the_listener_that_asks_a_certificat
 /// certificate without requiring one, so an access key reaches its API with no certificate, its
 /// token a bearer, as a service account of the CLI does.
 #[test]
-#[ignore = "WP-04 and WP-07: the CLI reads the caller's own entry from `/authority/v1/rights/explain`, which WP-03 removed with the rights table; the identities' routes are WP-04's, the CLI's reading of them WP-07's"]
+#[ignore = "WP-07: it reaches the Authority Plane with an access key, which WP-21 removed (D33), and read the caller's own entry from `/authority/v1/rights/explain`, removed with the rights table; `whoami` reads `…/identities:whoami`, and the test's move onto a certificate is WP-07's"]
 fn an_access_key_reaches_the_authority_plane_whose_listener_asks_a_certificate() {
     let dir = scratch("asking-key");
     let (ca, certificate, key) = pki(&dir);
@@ -708,7 +708,7 @@ fn an_access_key_reaches_the_authority_plane_whose_listener_asks_a_certificate()
 /// against `--authority-tls-server-name`, its own, over both transports, for the token and the
 /// `authority` commands alike; the planes' `--tls-server-name` is never applied to it.
 #[test]
-#[ignore = "WP-04 and WP-07: it reaches the Authority Plane with `authority service-accounts list`, whose route WP-03 removed with the accounts; the identities' routes are WP-04's, their commands WP-07's"]
+#[ignore = "WP-07: it reaches the Authority Plane with `authority service-accounts list`, whose route WP-03 removed with the accounts; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn the_authority_plane_is_checked_against_its_own_server_name() {
     let dir = scratch("server-name");
     let (ca, certificate, key) = pki(&dir);
@@ -768,7 +768,7 @@ fn the_authority_plane_is_checked_against_its_own_server_name() {
 /// the same anchor and with the same DNS name, is refused at the handshake, the access key never
 /// sent; a Platform Plane that proves another identifier is refused the same way.
 #[test]
-#[ignore = "WP-04 and WP-07: it reaches the Authority Plane with `authority service-accounts list`, whose route WP-03 removed with the accounts; the identities' routes are WP-04's, their commands WP-07's"]
+#[ignore = "WP-07: it reaches the Authority Plane with `authority service-accounts list`, whose route WP-03 removed with the accounts; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn sec_021_under_the_anchor_the_authority_plane_is_proved_before_any_credential() {
     let dir = scratch("anchored");
     let ca = permguard_host::x509::testing::Ca::new("the test's platform anchor", None);
@@ -918,7 +918,7 @@ fn platform_show_prints_the_document_the_platform_plane_publishes() {
 }
 
 #[test]
-#[ignore = "WP-04 and WP-07: it manages a service account with `authority service-accounts` and gives it assignments with `authority rights set`, whose routes WP-03 removed with the accounts and the rights table; the identities' routes are WP-04's, their commands WP-07's"]
+#[ignore = "WP-07: it manages a service account with `authority service-accounts` and gives it assignments with `authority rights set`, whose routes WP-03 removed with the accounts and the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_revoked() {
     let dir = scratch("commands");
     let (ca, certificate, key) = pki(&dir);
@@ -1518,7 +1518,7 @@ fn admin_of(dir: &Path) -> (String, PathBuf) {
 /// `--dry-run` applying nothing, `--prune` removing what the file lacks, and an export moved on
 /// refused.
 #[test]
-#[ignore = "WP-04 and WP-07: it drives `authority rights`, whose routes WP-03 removed with the rights table; the assignments' routes are WP-04's, their commands WP-07's"]
+#[ignore = "WP-07: it drives `authority rights`, whose routes WP-03 removed with the rights table; the assignments' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn the_rights_commands_widen_cross_a_barrier_export_and_apply_over_both_transports() {
     let dir = scratch("rights");
     let (ca, certificate, key) = pki(&dir);
@@ -1998,7 +1998,7 @@ fn acme_ca(dir: &Path) -> (PathBuf, PathBuf, PathBuf, Vec<u8>) {
 /// it succeeds: `authority whoami` prints the operator, attested by `acme-ca` with
 /// `tls_client_auth`, and his roles, at the Authority Plane the Platform Plane names.
 #[test]
-#[ignore = "WP-07: the CLI's and the client's source commands speak the Identity Sources' routes and bodies of WP-03"]
+#[ignore = "WP-07: it reaches the Authority Plane as an administrator whose key file the first start no longer writes (D33); the test's move onto a certificate and the CLI's `identity-sources` commands is WP-07's"]
 fn example_3_a_certificate_obtains_a_token_bound_to_it_and_the_call_succeeds() {
     use base64::Engine as _;
     let dir = scratch("certificate");
@@ -2237,7 +2237,7 @@ fn authority_yaml(dir: &Path, name: &str, anchor: &Path) -> PathBuf {
 /// `--prune` retiring what the file lacks; `trust_widening`, `identity_source_forbidden` and
 /// `revision_conflict` answered by their codes.
 #[test]
-#[ignore = "WP-07: the CLI's and the client's source commands speak the Identity Sources' routes and bodies of WP-03"]
+#[ignore = "WP-07: it reaches the Authority Plane as an administrator whose key file the first start no longer writes (D33); the test's move onto a certificate and the CLI's `identity-sources` commands is WP-07's"]
 fn the_attestations_commands_set_disable_retire_export_and_apply_over_both_transports() {
     use permguard_client::authority::{ApplyTerms, IdentitySource, SourceTerms};
     use permguard_host::x509::testing::Ca;
@@ -2558,7 +2558,7 @@ fn the_attestations_commands_set_disable_retire_export_and_apply_over_both_trans
 /// may not approve it, another principal holding the change's operation does with `authority
 /// plans approve`, and the planner runs the same change with `--plan`, once.
 #[test]
-#[ignore = "WP-07: the CLI's and the client's source commands speak the Identity Sources' routes and bodies of WP-03"]
+#[ignore = "WP-07: it reaches the Authority Plane as an administrator whose key file the first start no longer writes (D33); the test's move onto a certificate and the CLI's `identity-sources` commands is WP-07's"]
 fn d_875_a_dual_controlled_change_runs_once_another_principal_approved_its_plan() {
     let dir = scratch("plans");
     let (ca, certificate, key) = pki(&dir);
@@ -2741,7 +2741,7 @@ fn d_875_a_dual_controlled_change_runs_once_another_principal_approved_its_plan(
 /// that one alone; asked an operation its rights do not give, no token, `invalid_scope`; with the
 /// setting reset, both.
 #[test]
-#[ignore = "WP-04 and WP-07: it makes its service account with `authority service-accounts create`, whose route WP-03 removed with the accounts; the identities' routes are WP-04's, their commands WP-07's"]
+#[ignore = "WP-07: it makes its service account with `authority service-accounts create`, whose route WP-03 removed with the accounts; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn the_client_scope_narrows_the_token_and_never_widens_it() {
     let dir = scratch("scope");
     let (ca, certificate, key) = pki(&dir);
@@ -2898,7 +2898,7 @@ fn the_client_scope_narrows_the_token_and_never_widens_it() {
 /// toward the Authority Plane reads that entry over REST and over gRPC and is refused on every
 /// other route, its own revocation included; an account with no entry still gets `invalid_target`.
 #[test]
-#[ignore = "WP-04 and WP-07: it makes its service account with `authority service-accounts create`, whose route WP-03 removed with the accounts; the identities' routes are WP-04's, their commands WP-07's"]
+#[ignore = "WP-07: it makes its service account with `authority service-accounts create`, whose route WP-03 removed with the accounts; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn whoami_of_an_account_with_no_destination_at_the_authority_plane_reads_only_its_own_entry() {
     use permguard_client::authority::TokenAsk;
     use permguard_client::narrate::Silent;

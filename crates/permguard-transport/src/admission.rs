@@ -75,9 +75,10 @@ pub struct AdmittedRoute {
     pub requires: Requirement,
     pub scopes: Vec<Resource>,
     /// Whether the bearer of an access token may ask this route whatever it holds, because the
-    /// route may name the bearer's own token (`own_token` in the contract): revoking one's own
-    /// token widens nothing. The handler decides which token is named; any other stays under
-    /// [`requires`](Self::requires) there (BUG-0333).
+    /// route may name the bearer's own token or its own identity (`own_token` in the contract):
+    /// revoking one's own token or reading one's own identity widens nothing. The handler decides
+    /// which token or identity is named; any other stays under [`requires`](Self::requires)
+    /// there (BUG-0333).
     pub own_token: bool,
 }
 

@@ -555,7 +555,7 @@ fn two_control_planes(dir: &Path, storage: &str) -> Served {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-04 and WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are WP-04's, their commands WP-07's"]
+#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state() {
     let dir = std::env::temp_dir().join(format!(
         "permguard-several-control-planes-{}",
@@ -710,7 +710,7 @@ fn shared_storage(
 /// catalog and audit trails under its own plane id, never the other's.
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-04 and WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are WP-04's, their commands WP-07's"]
+#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn sec_018_two_control_planes_of_one_host_each_serve_their_own_state_on_postgresql_and_s3() {
     let test =
         "sec_018_two_control_planes_of_one_host_each_serve_their_own_state_on_postgresql_and_s3";
@@ -997,7 +997,7 @@ fn decided(
 /// refuses before deciding anything.
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-04 and WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are WP-04's, their commands WP-07's"]
+#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn sec_018_two_data_planes_of_one_host_each_decide_in_their_own_space() {
     let dir = std::env::temp_dir().join(format!(
         "permguard-two-data-planes-serving-{}",

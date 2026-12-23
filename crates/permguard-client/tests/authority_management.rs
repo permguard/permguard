@@ -154,6 +154,7 @@ fn routes() -> HashMap<(&'static str, String), String> {
         ("POST", format!("{mario}:suspend"), identity.clone()),
         ("POST", format!("{mario}:resume"), identity),
         ("GET", format!("{mario}:explain"), format!(r#"{{"identity":"mario","identifier":"{MARIO_ID}","destination":"{AP}","permissions":["authority-admin@plane/authority"],"authorization_details":[]}}"#)),
+        ("GET", format!("{identities}:whoami"), format!(r#"{{"identity":"mario","identifier":"{MARIO_ID}","destination":"{AP}","permissions":["authority-admin@plane/authority"],"authorization_details":[]}}"#)),
         ("GET", format!("{mario}/permissions"), format!(r#"{{"identity":"mario","identifier":"{MARIO_ID}","permissions":[],"revision":7}}"#)),
         ("POST", format!("{mario}/permissions"), format!(r#"{{"answer":{ANSWER},"identity":"mario","identifier":"{MARIO_ID}","resource":"{AP}","assignments":[],"operations":[]}}"#)),
         ("DELETE", format!("{mario}/permissions"), changes.clone()),
@@ -382,6 +383,14 @@ fn every_management_call_reaches_the_route_the_api_names() {
             .plan_id,
         "p1"
     );
+    let own = management.whoami(tenant, None).expect("its own identity");
+    assert_eq!(
+        (own.identity.as_str(), own.destination.as_str()),
+        ("mario", AP)
+    );
+    management
+        .whoami(tenant, Some(AP))
+        .expect("its own identity toward a destination");
 
     let seen = seen.lock().unwrap().clone();
     let asked: Vec<(String, String)> = seen
@@ -451,6 +460,11 @@ fn every_management_call_reaches_the_route_the_api_names() {
         ),
         ("GET", "/authority/v1/plans/p1".to_owned()),
         ("POST", "/authority/v1/plans/p1:approve".to_owned()),
+        ("GET", format!("{TENANT}/identities:whoami")),
+        (
+            "GET",
+            format!("{TENANT}/identities:whoami?resource={}", encoded(AP)),
+        ),
     ]
     .into_iter()
     .map(|(method, path)| (method.to_owned(), path))

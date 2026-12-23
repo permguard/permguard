@@ -253,7 +253,7 @@
       "get": {
         "operationId": "getPublishedIdentitySources",
         "summary": "The published Identity Sources",
-        "description": "Open to every caller: the Identity Sources a Host verifies a peer under, each by tenant and name with its kind, state, the CA certificates in force, its CRLs, a `spiffe` source's trust domain and bundle, its rules and the identifiers and prefixes of the identities of Hosts and Planes that admit it, one `identity-sources+jwt` signed with its `trust` key set, never with `tokens`. Its claims are `authority_plane`, `revision`, `issued_at`, `expires_at` one hour later, `identity_sources` and `digest`, the SHA-256 of the canonical sources; it is signed again on a change of the sources and at least every 15 minutes.",
+        "description": "Open to every caller: the Identity Sources a Host verifies a peer under, each by tenant and name with its kind, state, the CA certificates in force, its CRLs, a `spiffe` source's trust domain and bundle, its rules and the identifiers and prefixes of the identities of Hosts and Planes that admit it, one `identity-sources+jwt` signed with its `trust` key set, never with `tokens`. Its claims are `authority_plane`, `revision`, the revision of what it publishes, `issued_at`, `expires_at` one hour later, `identity_sources` and `digest`, the SHA-256 of the canonical sources; it is signed again, under a later revision, on a change of the sources or of the identities that admit them, and at least every 15 minutes.",
         "responses": {
           "200": {
             "description": "The compact `identity-sources+jwt`.",
@@ -3654,6 +3654,93 @@
           "credential": "access token",
           "operation": "identities.write",
           "target": "plane/authority | plane/authority/tenant/<tenant>"
+        }
+      }
+    },
+    "/authority/v1/tenants/{tenant}/identities:whoami": {
+      "get": {
+        "operationId": "whoami",
+        "summary": "The caller's own identity",
+        "description": "Any bearer of a token, the token that reads only its own identity among them, without `identities.read`: the identity that applies to the caller, the longest match for its `sub`, and which of its destinations applies toward `resource`, the Authority Plane when left out, the longest, its assignments and the elements a token for it would carry, as `:explain` answers; never another identity; changes nothing.",
+        "parameters": [
+          {
+            "name": "tenant",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The tenant of the caller's identity: `administration`, the platform's, or a tenant of type `application`.",
+            "x-grpc-field": "tenant"
+          },
+          {
+            "name": "resource",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The destination's identifier; the Authority Plane when left out.",
+            "x-grpc-field": "resource"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The caller's own identity, explained.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Explained"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A value is invalid (`invalid_argument`), or the tenant is none the directory holds (`tenant_unknown`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No usable credential: nobody, or a token refused. Carries `WWW-Authenticate`, `Bearer realm=\"permguard\", error=\"invalid_token\"` when a bearer token was refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireDenial"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No identity of that tenant covers the caller (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "common.json#/components/schemas/WireError"
+                }
+              }
+            }
+          }
+        },
+        "x-grpc-rpc": "permguard.authority.v1.IdentityService/Whoami",
+        "x-permguard-endpoint": {
+          "plane": "authority",
+          "category": "identities",
+          "credential": "access token",
+          "operation": "identities.read",
+          "target": "plane/authority | plane/authority/tenant/<tenant>",
+          "own_token": true
         }
       }
     },

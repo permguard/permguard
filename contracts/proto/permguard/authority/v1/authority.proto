@@ -128,6 +128,10 @@ service IdentityService {
   // `GET /authority/v1/tenants/{tenant}/identities/{name}:explain?resource=…`: which destination
   // applies, and what a token would carry; changes nothing.
   rpc ExplainIdentity(ExplainIdentityRequest) returns (ExplainIdentityResponse);
+  // `GET /authority/v1/tenants/{tenant}/identities:whoami[?resource=…]`: the caller's own
+  // identity, explained toward `resource`, the Authority Plane when left out; any bearer reads its
+  // own without `identities.read`, and never another's.
+  rpc Whoami(WhoamiRequest) returns (ExplainIdentityResponse);
   // `GET /authority/v1/tenants/{tenant}/identities/{name}/permissions`: the identity's
   // assignments, by destination, whole, as `GetIdentity` answers them.
   rpc ListAssignments(ListAssignmentsRequest) returns (ListAssignmentsResponse);
@@ -770,6 +774,13 @@ message ExplainIdentityRequest {
   string name = 2;
   // The destination's identifier.
   string resource = 3;
+}
+
+message WhoamiRequest {
+  // The tenant of the caller's identity.
+  string tenant = 1;
+  // The destination's identifier; empty for the Authority Plane.
+  string resource = 2;
 }
 
 // An operation standing for itself, and the permissions of the catalogue that give exactly it.

@@ -52,6 +52,7 @@ authority,identities,POST,/authority/v1/tenants/{tenant}/identities/{name}:resum
 authority,identities,POST,/authority/v1/tenants/{tenant}/identities/{name}:suspend,access token,identities.write,plane/authority | plane/authority/tenant/<tenant>
 authority,identities,POST,/authority/v1/tenants/{tenant}/identities:apply,access token,identities.write,plane/authority | plane/authority/tenant/<tenant>
 authority,identities,GET,/authority/v1/tenants/{tenant}/identities:export,access token,identities.read,plane/authority | plane/authority/tenant/<tenant>
+authority,identities,GET,/authority/v1/tenants/{tenant}/identities:whoami,access token,identities.read,plane/authority | plane/authority/tenant/<tenant>
 authority,identity sources,GET,/authority/v1/identity-sources,no,,
 authority,identity sources,GET,/authority/v1/tenants/{tenant}/identity-sources,access token,identity-sources.read,plane/authority | plane/authority/tenant/<tenant>
 authority,identity sources,POST,/authority/v1/tenants/{tenant}/identity-sources,access token,identity-sources.write,plane/authority | plane/authority/tenant/<tenant>

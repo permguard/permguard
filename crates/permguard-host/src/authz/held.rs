@@ -9,8 +9,8 @@
 //! [`AuthorityTrust`](super::authority::AuthorityTrust), verified again from this store at start:
 //! nothing read here is trusted before it verifies. Beside the key sets the store keeps the
 //! Authority Plane's Host identity this Host trusts and what the sets were verified to be, each
-//! set's epoch and digest and the Identity Sources' revision, so no keep puts back what one before it
-//! moved past, nor another identity than the one trusted, whichever instance keeps.
+//! set's epoch and digest and the published Identity Sources' revision, so no keep puts back what
+//! one before it moved past, nor another identity than the one trusted, whichever instance keeps.
 //!
 //! | Backend            | Keeps them in     |
 //! | ------------------ | ----------------- |

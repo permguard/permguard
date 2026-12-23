@@ -679,6 +679,9 @@ pub trait Management {
         name: &str,
         resource: &str,
     ) -> Result<Explained, Failure>;
+    /// The caller's own identity, of `tenant`, explained toward `resource`, the Authority Plane
+    /// when `None`: what any bearer reads of itself without `identities.read`.
+    fn whoami(&self, tenant: &str, resource: Option<&str>) -> Result<Explained, Failure>;
     fn assignments(&self, tenant: &str, name: &str) -> Result<AssignmentList, Failure>;
     fn attach_permission(
         &self,
@@ -1302,6 +1305,14 @@ impl Management for RestAuthority {
         self.call("GET", &path, None)
     }
 
+    fn whoami(&self, tenant: &str, resource: Option<&str>) -> Result<Explained, Failure> {
+        let path = queried(
+            tenant_path(tenant, "identities:whoami")?,
+            &[("resource", resource.map(str::to_owned))],
+        );
+        self.call("GET", &path, None)
+    }
+
     fn assignments(&self, tenant: &str, name: &str) -> Result<AssignmentList, Failure> {
         self.call(
             "GET",
@@ -1483,6 +1494,30 @@ fn token_refused(status: &tonic::Status, ask: &TokenAsk) -> Failure {
         reason: printable(error),
         detail: refused_token(&printable(error), printable(description).trim(), ask),
         usage: false,
+    }
+}
+
+/// An explanation as `ExplainIdentity` and `Whoami` answer it.
+#[cfg(feature = "grpc")]
+fn explained_in(answer: proto::ExplainIdentityResponse) -> Explained {
+    Explained {
+        identity: answer.identity,
+        identifier: answer.identifier,
+        destination: answer.destination,
+        permissions: answer.permissions,
+        authorization_details: answer
+            .authorization_details
+            .into_iter()
+            .map(detail_in)
+            .collect(),
+        equivalents: answer
+            .equivalents
+            .into_iter()
+            .map(|equivalent| Equivalent {
+                operation: equivalent.operation,
+                permissions: equivalent.permissions,
+            })
+            .collect(),
     }
 }
 
@@ -2314,25 +2349,19 @@ impl Management for GrpcAuthority {
                 resource: resource.to_owned(),
             }),
         )?;
-        Ok(Explained {
-            identity: answer.identity,
-            identifier: answer.identifier,
-            destination: answer.destination,
-            permissions: answer.permissions,
-            authorization_details: answer
-                .authorization_details
-                .into_iter()
-                .map(detail_in)
-                .collect(),
-            equivalents: answer
-                .equivalents
-                .into_iter()
-                .map(|equivalent| Equivalent {
-                    operation: equivalent.operation,
-                    permissions: equivalent.permissions,
-                })
-                .collect(),
-        })
+        Ok(explained_in(answer))
+    }
+
+    fn whoami(&self, tenant: &str, resource: Option<&str>) -> Result<Explained, Failure> {
+        let mut client = self.identities_client();
+        let answer = self.run(
+            "Whoami",
+            client.whoami(proto::WhoamiRequest {
+                tenant: tenant.to_owned(),
+                resource: resource.unwrap_or_default().to_owned(),
+            }),
+        )?;
+        Ok(explained_in(answer))
     }
 
     fn assignments(&self, tenant: &str, name: &str) -> Result<AssignmentList, Failure> {

@@ -107,6 +107,7 @@ pub(crate) fn routes(served: Served) -> Router {
             &format!("{tenant}/identities:apply"),
             post(apply_identities),
         )
+        .route(&format!("{tenant}/identities:whoami"), get(whoami))
         .route(
             &format!("{tenant}/identities/{{name}}"),
             get(get_identity)
@@ -923,6 +924,21 @@ async fn get_identity(
             served.disclosure,
         ),
     }
+}
+
+/// `GET …/tenants/{tenant}/identities:whoami[?resource=…]`: the caller's own identity.
+async fn whoami(
+    State(served): State<Served>,
+    ActorOf(actor): ActorOf,
+    Path(tenant): Path<String>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let resource = query_members(query.as_deref(), &["resource"])[0].clone();
+    let result = served
+        .authority
+        .tenant(&tenant)
+        .and_then(|tenant| served.authority.whoami(&actor, tenant, resource.as_deref()));
+    answer(&served, StatusCode::OK, result)
 }
 
 /// `POST …/tenants/{tenant}/identities`.

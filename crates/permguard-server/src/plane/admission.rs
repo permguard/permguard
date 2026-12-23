@@ -124,7 +124,8 @@ fn rows_of(document: &serde_json::Value) -> Vec<Row> {
             );
             let plane = text("plane");
             let requires = Requirement::of(&text("operation"));
-            // The route may name the bearer's own token, which any bearer may ask about.
+            // The route may name the bearer's own token or identity, which any bearer may ask
+            // about.
             let own_token = endpoint["own_token"].as_bool().unwrap_or(false);
             rows.push(Row {
                 plane: plane.clone(),
@@ -286,8 +287,8 @@ mod tests {
         let authority = routes_of("authority");
         assert_eq!(
             authority.len(),
-            35 + 35,
-            "35 routes, each with its gRPC twin: the two ways to detach share `DetachPermission`"
+            36 + 36,
+            "36 routes, each with its gRPC twin: the two ways to detach share `DetachPermission`"
         );
         // Every management method is served over gRPC, so each is admitted there too: a method the
         // table does not name passes the layer untouched.
@@ -298,6 +299,7 @@ mod tests {
             "IdentitySourceService/ApplyIdentitySources",
             "IdentityService/CreateIdentity",
             "IdentityService/ExplainIdentity",
+            "IdentityService/Whoami",
             "IdentityService/AttachPermission",
             "IdentityService/DetachPermission",
             "IdentityService/ListIdentityTokens",
@@ -311,6 +313,22 @@ mod tests {
                 "{path} is served, so it is admitted"
             );
         }
+        // The caller's own identity and its own token: any bearer reaches the handler, which
+        // serves its own and nothing else.
+        let own: Vec<&str> = authority
+            .iter()
+            .filter(|route| route.own_token)
+            .map(|route| route.path.as_str())
+            .collect();
+        assert_eq!(
+            own,
+            [
+                "/authority/v1/tokens/{jti}:revoke",
+                "/permguard.authority.v1.TokenService/RevokeToken",
+                "/authority/v1/tenants/{tenant}/identities:whoami",
+                "/permguard.authority.v1.IdentityService/Whoami",
+            ]
+        );
         let create = authority
             .iter()
             .find(|route| {

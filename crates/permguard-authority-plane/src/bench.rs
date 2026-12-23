@@ -2818,7 +2818,8 @@ fn the_key_sets_are_published_bound_to_the_host_identity_with_purpose_and_epoch(
 
 /// SEC-013, `req1-iam-community.md` Register the CA as an Identity Source (`GetPublished`): the
 /// sources are published as one `identity-sources+jwt` signed with `trust`, never `tokens`: the
-/// Authority Plane's identifier, the sources' revision, `issued_at` and `expires_at` an hour later,
+/// Authority Plane's identifier, the revision of the sources and the identities together,
+/// `issued_at` and `expires_at` an hour later,
 /// every source a peer shows by tenant and name with the identities of Hosts and Planes that admit
 /// it, and the digest of the canonical sources; the same while nothing moves, a later revision on
 /// a change, and a refresh of the same revision once 15 minutes have passed.
@@ -2884,6 +2885,7 @@ fn sec_013_the_identity_sources_are_published_signed_with_trust_and_never_go_bac
             .identity_sources()
             .revision()
             .expect("a revision")
+            + bench.authority.identities().revision().expect("a revision")
     );
     assert_eq!(claims.issued_at, start);
     assert_eq!(claims.expires_at, start + published::LIFETIME);
@@ -2957,6 +2959,109 @@ fn sec_013_the_identity_sources_are_published_signed_with_trust_and_never_go_bac
         published::order(Some(&changed.claims), claims),
         Err(DocumentRefusal::Rollback { .. })
     ));
+}
+
+/// D-208, `req1-iam-community.md` Who the server is: the published document names, beside each
+/// source, the identities of Hosts and Planes that admit it, so an identity created, changed or
+/// deleted after its source is in the next document at once, under a later revision, never at the
+/// next refresh: a Host maps an SVID and proves a peer by it as soon as the identity exists.
+#[test]
+fn an_identity_that_admits_a_published_source_is_named_in_the_next_document_at_once() {
+    use crate::authority::{CreateIdentity, UpdateIdentity};
+    use permguard_core::idempotency::Idempotency;
+    use permguard_host::authz::published::{self, Order};
+
+    let bench = bench("published-identities");
+    let administrator = bench.administrator();
+    let sets = published::verify_key_sets(
+        &bench.authority.keys_document().expect("the key sets"),
+        now(),
+    )
+    .expect("bound");
+    let read = || {
+        let document = bench
+            .authority
+            .identity_sources_document()
+            .expect("the sources");
+        published::verify_document(&document, &sets.trust.keys, now())
+            .expect("signed")
+            .claims
+    };
+    let admitting = |claims: &permguard_authority_contract::published::IdentitySources| {
+        claims
+            .identity_sources
+            .iter()
+            .find(|source| source.name == "acme-ca")
+            .expect("acme-ca is published")
+            .identities
+            .clone()
+    };
+    let before = read();
+    assert!(admitting(&before).is_empty(), "no identity admits it yet");
+
+    // Created: named at once, under a later revision.
+    let control_planes = "permguard://acme.com/global/eu-west-1/control-plane/";
+    bench
+        .authority
+        .create_identity(
+            &administrator,
+            Tenant::Administration,
+            CreateIdentity {
+                idempotency: Idempotency::keyed("published-1"),
+                name: "control-planes".to_owned(),
+                description: String::new(),
+                sources: vec!["acme-ca".to_owned()],
+                subject: None,
+                identifier: Some(control_planes.to_owned()),
+            },
+        )
+        .expect("created");
+    let created = read();
+    assert_eq!(admitting(&created), [control_planes]);
+    assert!(created.revision > before.revision);
+    assert_eq!(
+        published::order(Some(&before), &created),
+        Ok(Order::Newer),
+        "a Host takes it in place of the one it holds"
+    );
+
+    // Changed: a change that leaves what is published as it was is still a later revision, never
+    // the same revision with another digest.
+    bench
+        .authority
+        .update_identity(
+            &administrator,
+            Tenant::Administration,
+            "control-planes",
+            UpdateIdentity {
+                idempotency: Idempotency::keyed("published-2"),
+                description: Some("every Control Plane".to_owned()),
+                sources: None,
+                expected_revision: None,
+            },
+        )
+        .expect("updated");
+    let changed = read();
+    assert_eq!(admitting(&changed), [control_planes]);
+    assert_eq!(published::order(Some(&created), &changed), Ok(Order::Newer));
+
+    // Deleted: gone from the next document at once.
+    bench
+        .authority
+        .delete_identity(
+            &administrator,
+            Tenant::Administration,
+            "control-planes",
+            IdentityChange {
+                idempotency: Idempotency::keyed("published-3"),
+                expected_revision: None,
+                allow_widen: true,
+            },
+        )
+        .expect("deleted");
+    let deleted = read();
+    assert!(admitting(&deleted).is_empty());
+    assert_eq!(published::order(Some(&changed), &deleted), Ok(Order::Newer));
 }
 
 /// SEC-039, D-885, D-089: a deleted tenant's credentials never outlive it. While an assignment

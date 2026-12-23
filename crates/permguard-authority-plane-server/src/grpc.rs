@@ -21,7 +21,7 @@ use permguard_core::Disclosure;
 
 use crate::authority::{
     ApplyIdentities, ApplySources, ApprovePlan, AssignmentView, AttachPermission, Authority,
-    ChangeView, CreateIdentity, DestinationDocument, DestinationView, DetachPermission,
+    ChangeView, CreateIdentity, DestinationDocument, DestinationView, DetachPermission, Explained,
     IdentitiesAnswer, IdentitiesDocument, IdentityAnswer, IdentityChange, IdentityDocument,
     IdentityView, JwksView, PermissionView, Refusal, ReportKeys, RevokeHost, RevokeToken,
     SourceAction, SourceAnswer, SourceBody, SourcesDocument, TokenRefusal, TokenView,
@@ -121,6 +121,29 @@ fn change_of<T>(
         permguard_transport::actor_of(request.extensions()),
         permguard_transport::idempotency_in(request.extensions(), key),
     )
+}
+
+/// An explanation as `ExplainIdentity` and `Whoami` answer it.
+fn explained_out(explained: Explained) -> v1::ExplainIdentityResponse {
+    v1::ExplainIdentityResponse {
+        identity: explained.identity,
+        identifier: explained.identifier,
+        destination: explained.destination,
+        permissions: explained.permissions,
+        authorization_details: explained
+            .authorization_details
+            .into_iter()
+            .map(detail_out)
+            .collect(),
+        equivalents: explained
+            .equivalents
+            .into_iter()
+            .map(|equivalent| v1::Equivalent {
+                operation: equivalent.operation,
+                permissions: equivalent.permissions,
+            })
+            .collect(),
+    }
 }
 
 fn detail_out(detail: AuthorizationDetail) -> v1::AuthorizationDetail {
@@ -1127,25 +1150,21 @@ impl v1::identity_service_server::IdentityService for Served {
         self.read(
             self.authority
                 .explain_identity(&actor, tenant, &asked.name, &asked.resource),
-            |explained| v1::ExplainIdentityResponse {
-                identity: explained.identity,
-                identifier: explained.identifier,
-                destination: explained.destination,
-                permissions: explained.permissions,
-                authorization_details: explained
-                    .authorization_details
-                    .into_iter()
-                    .map(detail_out)
-                    .collect(),
-                equivalents: explained
-                    .equivalents
-                    .into_iter()
-                    .map(|equivalent| v1::Equivalent {
-                        operation: equivalent.operation,
-                        permissions: equivalent.permissions,
-                    })
-                    .collect(),
-            },
+            explained_out,
+        )
+    }
+
+    async fn whoami(
+        &self,
+        request: Request<v1::WhoamiRequest>,
+    ) -> Answer<v1::ExplainIdentityResponse> {
+        let actor = permguard_transport::actor_of(request.extensions());
+        let asked = request.into_inner();
+        let tenant = self.tenant(&asked.tenant)?;
+        self.read(
+            self.authority
+                .whoami(&actor, tenant, Some(asked.resource.as_str())),
+            explained_out,
         )
     }
 

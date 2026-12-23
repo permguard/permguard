@@ -293,7 +293,7 @@ fn routes_of(document: &Value, seed: &mut usize) -> Vec<Route> {
 }
 
 #[test]
-#[ignore = "WP-04 and WP-07: it admits the built-in `admin` on every route with its access key's bearer token and `platform-admin`, which WP-21 removed (D33); the development administrator holds `authority-admin` alone until the identities' routes of WP-04 attach the platform's permissions, and every token is bound to its key (D-271), so each route is sent the token with the administrator's certificate on mTLS or a DPoP proof on TLS"]
+#[ignore = "WP-07: it admits the built-in `admin` on every route with its access key's bearer token and `platform-admin`, which WP-21 removed (D33); the development administrator holds `authority-admin` alone until the test attaches the platform's permissions through the identities' routes, and every token is bound to its key (D-271), so each route is sent the token with the administrator's certificate on mTLS or a DPoP proof on TLS"]
 // The Data Plane listens beyond loopback in the clear, its own block declaring the TLS terminator
 // in front of it: the administrator's token is admitted there as on the others (BUG-0322).
 fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() {

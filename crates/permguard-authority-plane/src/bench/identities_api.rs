@@ -1302,20 +1302,41 @@ fn the_bootstrap_bundle_gives_the_first_administrator_and_its_source_on_postgres
     );
 }
 
-/// Its own identity: any principal reads the identity that applies to it, without
-/// `identities.read`.
+/// Its own identity (`GET …/identities:whoami`): any principal reads the identity that applies to
+/// it, explained toward a destination, the Authority Plane when left out, without
+/// `identities.read`; never under another tenant, and the identity's own routes stay refused.
 #[test]
 fn a_principal_reads_its_own_identity() {
     let bench = bench("identities-own");
-    bench.seed(entry(
-        LUCIA,
-        &[(
-            CP,
-            &["ledger-reader@plane/control/tenant/application/profile/native/*"],
-        )],
-    ));
+    let reader = "ledger-reader@plane/control/tenant/application/profile/native/*";
+    bench.seed(entry(LUCIA, &[(CP, &[reader])]));
     let lucia = bearer(LUCIA, &[]);
-    let own = bench.authority.own_identity(&lucia).expect("her own");
+    let own = bench
+        .authority
+        .whoami(&lucia, Tenant::Application, Some(CP))
+        .expect("her own");
     assert_eq!(own.identifier, LUCIA);
-    assert_eq!(own.permissions[0].assignments.len(), 1);
+    assert_eq!(own.destination, CP);
+    assert_eq!(own.permissions, [reader]);
+    assert_eq!(own.authorization_details.len(), 1);
+    let here = bench
+        .authority
+        .whoami(&lucia, Tenant::Application, None)
+        .expect("toward the Authority Plane");
+    assert_eq!(here.identity, own.identity);
+    assert!(here.destination.is_empty() && here.permissions.is_empty());
+    assert_eq!(
+        code(bench.authority.whoami(&lucia, Tenant::Administration, None)),
+        codes::common::NOT_FOUND,
+        "her identity is the tenant application's"
+    );
+    assert_eq!(
+        code(
+            bench
+                .authority
+                .get_identity(&lucia, Tenant::Application, &own.identity)
+        ),
+        codes::common::FORBIDDEN,
+        "reading it by its name asks `identities.read`"
+    );
 }

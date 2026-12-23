@@ -127,7 +127,8 @@ impl MapRule {
 pub struct IdentitySources {
     /// The Authority Plane's identifier.
     pub authority_plane: String,
-    /// The Identity Sources' revision.
+    /// The revision of what it publishes, which rises with every change of it; one revision never
+    /// holds two digests.
     pub revision: u64,
     pub issued_at: u64,
     /// One hour after `issued_at`.

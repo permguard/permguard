@@ -50,6 +50,7 @@ is cut.
   A certificate is checked against the CRL of every CA of its chain, a delta or an indirect CRL refused, and a chain through a CA whose CRL the source does not hold refused; of its SAN URIs and DNS names exactly one is mapped, by exactly one rule.
   `/authority/v1/tenants/{tenant}/identity-sources` takes `POST` to create, `PATCH` on `{name}` to update, `DELETE` for a retired source, `{name}:disable`, `:enable`, `:retire`, `:export` and `:apply`; `PUT` is gone, and a prefix is refused.
   The published document is `GET /authority/v1/identity-sources`, `typ` `identity-sources+jwt`, each source by tenant and name with its rules and the identities of Hosts and Planes that admit it.
+  It is signed again at once, under a later `revision`, when a source or an identity changes, so an identity created after its source is named beside it in the next document; its `revision` is the sources' and the identities' revisions together.
   The audit actions are `authority.identity_sources.created`, `updated`, `disabled`, `enabled`, `retired`, `deleted`, `applied`, `fetched` and `recorded`, in place of `authority.attestation.*`.
 - The Authority Plane's operations follow the concepts they govern: `identities.read` and `identities.write`, attaching and detaching permissions included, `identity-sources.read` and `identity-sources.write`, and `permissions.read`, which reads the permission catalogue; all `Administrative`.
   They replace `accounts.read`, `accounts.write`, `rights.read`, `rights.write`, `attestations.read` and `attestations.write`, and `authority-admin` and `platform-admin` hold the new ones, `permissions.read` among them.
@@ -80,6 +81,7 @@ is cut.
   `/authority/v1/tenants/{tenant}/identities`, `GET` and `POST`; `…/identities/{name}`, `GET`, `PATCH` and `DELETE`; `…/{name}:suspend` and `:resume`; `…/{name}:explain?resource=…`; `…/{name}/permissions`, `GET`, `POST` to attach and `DELETE ?resource=…` to detach a destination, and `…/permissions/{id}`, `DELETE`; `…/{name}/tokens`; `…/identities:export` and `:apply`.
   `/authority/v1/tenants/{tenant}/identity-sources` and its actions as above; `/authority/v1/permissions`, `…/{name}` and `…/{name}/holders`; a token is revoked at `POST /authority/v1/tokens/{jti}:revoke`; the tenant `-` lists every tenant the caller manages.
   A creation answers `201`, with the identity or the source, never a credential.
+  `GET …/identities:whoami[?resource=…]` and `IdentityService.Whoami` answer the caller's own identity, explained toward a destination, the Authority Plane when left out: any bearer reads its own without `identities.read`, the token that reads only its own identity included, and never another's.
   Over gRPC, `TokenService`, `IdentitySourceService` (its `GetPublished` the signed document, open as the keys are), `IdentityService` (`AttachPermission`, `DetachPermission`, `ListAssignments`, `ListIdentityTokens` among its methods), `PermissionService`, `PlanService`, now served, and `RevocationService`, each answering what its route answers; an Identity Source's settings travel as one JSON object, `settings_json`.
   `TokenSummary` and the token's view name the source that proved it `identity_source`, field 7, and a key denied names its source `identity_source` too, `Revocation` field 4; `ListTokensRequest` reserves fields 1 and 3, an identity's tokens being `ListIdentityTokens`.
   `/authority/v1/attestations`, `/authority/v1/service-accounts`, `…/tenants/{tenant}/service-accounts…`, `/authority/v1/rights…`, `/authority/v1/roles…` and `/authority/v1/tokens/{jti}/revoke` answer `404`, and `AttestationService`, `ServiceAccountService`, `RightsService`, `RolesService` and `TokenService.GetAuthorities` are gone.
@@ -102,7 +104,7 @@ is cut.
   Both levels answer the same over REST and over gRPC, the management level through `IdentitySourceService`, `IdentityService`, `PermissionService`, `TokenService` and `PlanService`.
 - The command line's `permguard authority` groups follow the client: `identity-sources list · get · create · update · disable · enable · retire · export · apply`, `identities list · get · create · update · suspend · resume · delete · explain · export · apply` with `identities permissions list · attach · detach`, `permissions list · get · holders`, and `tokens list --tenant <t> --identity <name>`.
   Without `--tenant`, `list` lists every tenant the caller manages.
-  A source file is the source's `name`, `kind` and settings, each `{ file }` it names read and sent; `whoami` prints `source:` and `permissions:`, read from the caller's own identity.
+  A source file is the source's `name`, `kind` and settings, each `{ file }` it names read and sent; `whoami` prints `source:` and `permissions:`, read from the caller's own identity at `…/identities:whoami`.
 
 ### Removed
 

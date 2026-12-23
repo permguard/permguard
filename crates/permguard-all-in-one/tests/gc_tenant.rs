@@ -262,7 +262,7 @@ fn an_offline_command_line_in_a_process_of_its_own() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-04 and WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are WP-04's, their commands WP-07's"]
+#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn sec_039_a_tenant_is_deleted_through_the_operations_api_over_both_transports() {
     let dir = std::env::temp_dir().join(format!("permguard-gc-tenant-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -518,7 +518,7 @@ fn offline_answer(dir: &Path, line: &serde_json::Value) -> std::process::Output 
 /// brings the tenant back: its zone is not served, and no zone is created under it.
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-04 and WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are WP-04's, their commands WP-07's"]
+#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn sec_039_a_restore_older_than_a_tenants_tombstone_never_brings_it_back() {
     use permguard_host::restore::RestoreStore as _;
 

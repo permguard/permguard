@@ -124,9 +124,10 @@ const ALWAYS_REVISED: [&str; 9] = [
 /// answered whole as `GetIdentity` answers them, never paged apart from it.
 const WHOLE: [&str; 1] = ["permguard.authority.v1.IdentityService/ListAssignments"];
 
-/// The reads: a list, a get, an explanation and an export change nothing.
+/// The reads: a list, a get, an explanation, an export and the caller's own identity change
+/// nothing.
 fn is_read(method: &str) -> bool {
-    ["List", "Get", "Explain", "Export"]
+    ["List", "Get", "Explain", "Export", "Whoami"]
         .iter()
         .any(|verb| method.starts_with(verb))
 }
@@ -944,6 +945,7 @@ fn the_platform_document_is_open_read_only_and_holds_no_secret() {
         "authority": { "identifier": "permguard://acme.com/global/eu-west-1/authority-plane", "url": "https://ap.acme.com:8443", "issuer": "https://ap.acme.com:8443" },
         "audit": { "identifier": "permguard://acme.com/global/eu-west-1/audit-plane", "peer": "https://audit.acme.internal:5445", "url": "https://audit.acme.com:9443", "history": [] },
         "inventory": { "identifier": "permguard://acme.com/global/eu-west-1/inventory-plane", "peer": "https://inventory.acme.internal:5445", "url": "https://inventory.acme.com:10443", "history": [] },
+        "infrastructure": { "sources": [{ "name": "acme-ca", "kind": "x509" }, { "name": "acme-spire", "kind": "spiffe" }] },
         "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
     });
     doc.check_json("PlatformDocument", &document);

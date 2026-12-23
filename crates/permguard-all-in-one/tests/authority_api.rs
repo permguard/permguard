@@ -13,9 +13,13 @@
 //! | `permissions_and_tokens_answer_the_same_over_both`   | the catalogue, its holders, an identity's tokens, `:revoke` |
 //! | `a_tenant_s_identity_source_changes_the_same_over_both` | create, disable, enable, retire, delete           |
 //! | `every_route_of_before_is_gone`                      | `404` over REST, `UNIMPLEMENTED` over gRPC              |
+//! | `a_caller_reads_its_own_identity_the_same_over_both` | `:whoami` without `identities.read`, the identity's own routes refused |
+//! | `the_client_s_calls_are_the_served_routes_over_both` | every read and change of `permguard-client`'s management level, its answers read |
 //!
 //! The caller is the development administrator, `administrator` of `administration`, proved by
-//! the certificate the local CA issued it, as `autogenerate` provisions it.
+//! the certificate the local CA issued it, as `autogenerate` provisions it; reading its own
+//! identity, the development `developer` of `application` too, whose permissions give it nothing
+//! toward the Authority Plane.
 
 #![allow(clippy::expect_used)]
 
@@ -136,10 +140,17 @@ struct Api {
     rest: RestClient,
     endpoint: Endpoint,
     grpc: GrpcChannel,
+    tls: TlsOptions,
 }
 
 impl Api {
     fn of(running: &Running) -> Self {
+        Self::as_identity(running, "administrator")
+    }
+
+    /// The API as the development identity `name` asks it, proved by its certificate, with the
+    /// token it gets toward the Authority Plane.
+    fn as_identity(running: &Running, name: &str) -> Self {
         let tls_dir = running.dir.join("tls");
         let verified = TlsOptions {
             ca_file: Some(tls_dir.join("ca.pem")),
@@ -150,8 +161,8 @@ impl Api {
             TokenSource::new(
                 AuthorityPlane::at(&url),
                 Credentials::Certificate(CredentialFiles::new(
-                    tls_dir.join("administrator.pem"),
-                    tls_dir.join("administrator.key"),
+                    tls_dir.join(format!("{name}.pem")),
+                    tls_dir.join(format!("{name}.key")),
                 )),
                 None,
                 Renewal::Cli,
@@ -164,6 +175,7 @@ impl Api {
             ..verified
         };
         Self {
+            tls: tls.clone(),
             rest: RestClient::new(Duration::from_secs(20), tls.clone(), true)
                 .expect("the REST client"),
             endpoint: Endpoint::parse(&url).expect("the endpoint"),
@@ -952,4 +964,290 @@ fn a_tenant_s_identity_source_changes_the_same_over_both() {
     let deleted = api.ok(200, "DELETE", &format!("{base}/app-ca"), None);
     assert_eq!(deleted["name"], "app-ca", "{deleted}");
     assert_eq!(deleted["answer"]["state"], "committed");
+}
+
+/// Its own identity (Identities and permissions; CLI `whoami`): `GET …/identities:whoami` and
+/// `IdentityService/Whoami` answer the same, the identity that applies to the caller explained
+/// toward a destination, the Authority Plane when left out; a caller whose permissions give it
+/// nothing toward the Authority Plane reads its own with the token that reads only it, and nothing
+/// else, not even the same identity by its name.
+#[test]
+fn a_caller_reads_its_own_identity_the_same_over_both() {
+    let running = start("whoami");
+    let api = Api::of(&running);
+    let own = api.ok(
+        200,
+        "GET",
+        "/authority/v1/tenants/administration/identities:whoami",
+        None,
+    );
+    assert_eq!(own["identity"], "administrator", "{own}");
+    assert_eq!(own["destination"], AUTHORITY_PLANE, "{own}");
+    let over_grpc = api
+        .grpc
+        .run(
+            "Whoami",
+            api.identities().whoami(proto::WhoamiRequest {
+                tenant: "administration".to_owned(),
+                resource: String::new(),
+            }),
+        )
+        .expect("its own identity over gRPC");
+    assert_eq!(own["identifier"], over_grpc.identifier.as_str());
+    assert_eq!(own["permissions"], json!(over_grpc.permissions));
+
+    // The developer's permissions give it nothing toward the Authority Plane: its token there
+    // reads only itself.
+    let developer = Api::as_identity(&running, "developer");
+    let path = "/authority/v1/tenants/application/identities:whoami";
+    let here = developer.ok(200, "GET", path, None);
+    assert_eq!(here["identity"], "developer", "{here}");
+    assert_eq!(here["authorization_details"], json!([]), "{here}");
+    let toward = format!("{path}?resource={}", CONTROL_PLANE.replace(':', "%3A"));
+    let there = developer.ok(200, "GET", &toward, None);
+    assert_eq!(
+        there["destination"], "permguard://localhost/global/",
+        "{there}"
+    );
+    assert!(
+        there["authorization_details"][0]["actions"]
+            .as_array()
+            .expect("a list")
+            .contains(&json!("catalog.read")),
+        "{there}"
+    );
+    let over_grpc = developer
+        .grpc
+        .run(
+            "Whoami",
+            developer.identities().whoami(proto::WhoamiRequest {
+                tenant: "application".to_owned(),
+                resource: CONTROL_PLANE.to_owned(),
+            }),
+        )
+        .expect("its own identity over gRPC");
+    assert_eq!(there["destination"], over_grpc.destination.as_str());
+    assert_eq!(there["permissions"], json!(over_grpc.permissions));
+    // Under another tenant no identity covers it; by its name it is read under
+    // `identities.read` alone, which it does not hold.
+    let (status, refused) = developer.rest(
+        "GET",
+        "/authority/v1/tenants/administration/identities:whoami",
+        None,
+    );
+    assert_eq!(
+        (status, refused["code"].as_str()),
+        (404, Some("not_found")),
+        "{refused}"
+    );
+    let (status, refused) = developer.rest(
+        "GET",
+        "/authority/v1/tenants/application/identities/developer",
+        None,
+    );
+    assert_eq!(status, 403, "{refused}");
+    let denied = developer
+        .grpc
+        .run(
+            "GetIdentity",
+            developer
+                .identities()
+                .get_identity(proto::GetIdentityRequest {
+                    tenant: "application".to_owned(),
+                    name: "developer".to_owned(),
+                }),
+        )
+        .expect_err("refused over gRPC");
+    assert_eq!(denied.code(), tonic::Code::PermissionDenied, "{denied:?}");
+}
+
+/// The client's management level against the routes and services served (D10, ARCH-004): each
+/// of its calls reaches what the Authority Plane serves, over REST and over gRPC, and its views
+/// read every answer.
+#[test]
+fn the_client_s_calls_are_the_served_routes_over_both() {
+    use permguard_client::authority::{
+        ApplyTerms, Attach, Detached, IdentityFilter, IdentityUpdate, NewIdentity, Removal,
+    };
+
+    let running = start("client");
+    let api = Api::of(&running);
+    for (transport, scheme) in [("rest", "https"), ("grpc", "grpcs")] {
+        let management = permguard_client::authority::management(
+            &format!("{scheme}://localhost:{}", running.port),
+            &api.tls,
+            Box::new(Silent),
+        )
+        .expect("the management client");
+        let key = |step: &str| format!("client-{transport}-{step}");
+
+        // Identity Sources: listed for every tenant, read, exported and applied as exported.
+        let listed = management
+            .identity_sources("-", None)
+            .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
+        assert!(
+            listed
+                .identity_sources
+                .iter()
+                .any(|source| source.tenant == "administration"),
+            "{transport}: {listed:?}"
+        );
+        let local = management
+            .identity_source("administration", "local")
+            .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
+        assert_eq!(local.identity_source.kind, "x509", "{transport}");
+        let sources = management
+            .export_identity_sources("administration")
+            .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
+        management
+            .apply_identity_sources(
+                &key("sources"),
+                &sources,
+                &ApplyTerms {
+                    dry_run: true,
+                    ..ApplyTerms::default()
+                },
+            )
+            .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
+
+        // An identity: created, read, updated, suspended and resumed, explained, given an
+        // assignment and losing it, exported and applied, deleted.
+        let name = format!("billing-{transport}");
+        let subject = format!("{BILLING}-{transport}");
+        let created = management
+            .create_identity(
+                &key("create"),
+                "application",
+                &NewIdentity {
+                    name: name.clone(),
+                    description: "the billing pipeline".to_owned(),
+                    sources: vec!["administration/local".to_owned()],
+                    subject: Some(subject.clone()),
+                    identifier: None,
+                },
+            )
+            .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
+        assert_eq!(created.identity.identifier, subject, "{transport}");
+        let found = management
+            .identities(
+                "-",
+                &IdentityFilter {
+                    identifier: Some(subject.clone()),
+                    source: None,
+                },
+                None,
+            )
+            .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
+        assert!(
+            found
+                .tenants
+                .iter()
+                .flat_map(|tenant| &tenant.identities)
+                .any(|identity| identity.name == name && identity.longest_match),
+            "{transport}: {found:?}"
+        );
+        management
+            .identity("application", &name)
+            .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
+        management
+            .update_identity(
+                &key("update"),
+                "application",
+                &name,
+                &IdentityUpdate {
+                    description: Some("the nightly billing pipeline".to_owned()),
+                    ..IdentityUpdate::default()
+                },
+            )
+            .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
+        for (step, suspended) in [("suspend", true), ("resume", false)] {
+            let changed = management
+                .set_identity_suspended(&key(step), "application", &name, suspended, None)
+                .unwrap_or_else(|failure| panic!("{transport} {step}: {failure:?}"));
+            assert_eq!(
+                changed.identity.state,
+                if suspended { "suspended" } else { "active" },
+                "{transport}"
+            );
+        }
+        let attached = management
+            .attach_permission(
+                &key("attach"),
+                "application",
+                &name,
+                &Attach {
+                    resource: CONTROL_PLANE.to_owned(),
+                    assignments: vec![
+                        "ledger-reader@plane/control/tenant/application/profile/native/*"
+                            .to_owned(),
+                    ],
+                    ..Attach::default()
+                },
+            )
+            .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
+        assert_eq!(attached.assignments.len(), 1, "{transport}: {attached:?}");
+        let explained = management
+            .explain_identity("application", &name, CONTROL_PLANE)
+            .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
+        assert_eq!(explained.destination, CONTROL_PLANE, "{transport}");
+        let held = management
+            .assignments("application", &name)
+            .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
+        assert_eq!(held.permissions.len(), 1, "{transport}: {held:?}");
+        management
+            .detach_permission(
+                &key("detach"),
+                "application",
+                &name,
+                &Detached::Destination(CONTROL_PLANE.to_owned()),
+                Removal::default(),
+            )
+            .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
+        let identities = management
+            .export_identities("application")
+            .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
+        management
+            .apply_identities(
+                &key("identities"),
+                &identities,
+                &ApplyTerms {
+                    dry_run: true,
+                    ..ApplyTerms::default()
+                },
+            )
+            .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
+        management
+            .delete_identity(&key("delete"), "application", &name, Removal::default())
+            .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
+
+        // The catalogue, its holders, the tokens, and the caller's own identity.
+        let catalogue = management
+            .permissions(None)
+            .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
+        assert!(!catalogue.permissions.is_empty(), "{transport}");
+        management
+            .permission("ledger-reader")
+            .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
+        let holders = management
+            .holders("authority-admin", Some("administration"), None)
+            .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
+        assert!(
+            holders
+                .holders
+                .iter()
+                .any(|holder| holder.name == "administrator"),
+            "{transport}: {holders:?}"
+        );
+        let mine = management
+            .identity_tokens("administration", "administrator", Some("valid"), None)
+            .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
+        assert!(!mine.tokens.is_empty(), "{transport}");
+        management
+            .tokens(Some("valid"), None)
+            .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
+        let own = management
+            .whoami("administration", None)
+            .unwrap_or_else(|failure| panic!("{transport}: {failure:?}"));
+        assert_eq!(own.identity, "administrator", "{transport}");
+    }
 }

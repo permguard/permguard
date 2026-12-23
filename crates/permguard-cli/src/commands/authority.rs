@@ -114,8 +114,8 @@ fn destination(resource: Option<String>) -> Result<Option<String>, Failure> {
 /// `authority whoami [--resource <identifier>]` (`req1-iam-community.md` CLI, Permissions: Who
 /// reads the permission): the token toward the destination, `--token-file`'s or the client's, kept
 /// or obtained now; its `sub`, `permguard_tenant`, the Identity Source that proved it, destination
-/// and elements, and, from the caller's own identity, the identity that applies to its `sub` in
-/// its tenant, the permissions that give them.
+/// and elements, and, from the caller's own identity (`…/identities:whoami`), the identity that
+/// applies to its `sub` in its tenant, the permissions that give them.
 fn whoami(globals: &Globals, resource: Option<String>, trace: &Trace) -> Result<ExitCode, Failure> {
     let store = crate::session::open_store(globals, trace)?;
     let resource = destination(resource)?;
@@ -155,18 +155,20 @@ fn whoami(globals: &Globals, resource: Option<String>, trace: &Trace) -> Result<
     let tenant = claims[permguard_authority_contract::claims::TENANT]["id"]
         .as_str()
         .unwrap_or("administration");
-    let own = own_identity(explaining.as_ref(), tenant, subject, audience).map_err(|failure| {
-        let read = Failure::from_client(&failure);
-        Failure {
-            message: format!(
-                "the permissions of {subject} toward {audience} could not be read from its own \
+    let own = explaining
+        .whoami(tenant, Some(audience))
+        .map_err(|failure| {
+            let read = Failure::from_client(&failure);
+            Failure {
+                message: format!(
+                    "the permissions of {subject} toward {audience} could not be read from its own \
                  identity: {}",
-                read.message
-            ),
-            ..read
-        }
-    })?;
-    // The token in use once the entry is read: a kept token refused there was dropped and
+                    read.message
+                ),
+                ..read
+            }
+        })?;
+    // The token in use once its own identity is read: a kept token refused there was dropped and
     // another asked (D-WP41-3), and that one is what this command names.
     let (claims, kept_in) = match &client {
         Some(client) => {
@@ -218,47 +220,6 @@ fn whoami(globals: &Globals, resource: Option<String>, trace: &Trace) -> Result<
         trace,
     )?;
     Ok(ExitCode::from(EXIT_READY))
-}
-
-/// What the caller's own identity gives toward a destination: the identity that applies to its
-/// `sub` in `tenant`, the longest that covers it, and the permissions its destination for
-/// `audience` holds.
-struct OwnIdentity {
-    identifier: String,
-    permissions: Vec<String>,
-}
-
-/// The caller's own identity, read as `identities list --identifier <sub>` and `identities explain`
-/// read it (`req1-iam-community.md` Identities and permissions, Its own identity).
-fn own_identity(
-    authority: &(dyn Management + Send + Sync),
-    tenant: &str,
-    subject: &str,
-    audience: &str,
-) -> Result<OwnIdentity, permguard_client::failure::Failure> {
-    let filter = IdentityFilter {
-        identifier: Some(subject.to_owned()),
-        source: None,
-    };
-    let listed = authority.identities(tenant, &filter, None)?;
-    let applying = listed
-        .tenants
-        .iter()
-        .flat_map(|held| &held.identities)
-        .find(|identity| identity.longest_match);
-    let Some(applying) = applying else {
-        return Err(permguard_client::failure::Failure {
-            class: "not_found".to_owned(),
-            reason: permguard_core::codes::common::NOT_FOUND.to_owned(),
-            detail: format!("no identity of {tenant} covers {subject}"),
-            usage: true,
-        });
-    };
-    let explained = authority.explain_identity(tenant, &applying.name, audience)?;
-    Ok(OwnIdentity {
-        identifier: applying.identifier.clone(),
-        permissions: explained.permissions,
-    })
 }
 
 /// What `whoami` answers.

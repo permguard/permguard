@@ -9,7 +9,12 @@
 //! | Published        | Here                                                                  |
 //! | ---------------- | --------------------------------------------------------------------- |
 //! | key sets         | [`Authority::keys_document`]: the Host's presentation and each set's statement, as the Host presents them |
-//! | identity sources | [`Authority::identity_sources_document`]: `authority_plane`, `revision`, `issued_at`, `expires_at` an hour later, every source a peer shows by tenant and name with its rules and the identities of Hosts and Planes that admit it, and `digest`; signed again on a change of the sources and at least every 15 minutes |
+//! | identity sources | [`Authority::identity_sources_document`]: `authority_plane`, `revision`, `issued_at`, `expires_at` an hour later, every source a peer shows by tenant and name with its rules and the identities of Hosts and Planes that admit it, and `digest`; signed again on a change of the sources or of the identities, and at least every 15 minutes |
+//!
+//! The document's `revision` is the revision of what it publishes: the Identity Sources'
+//! revision and the identities' revision together, their sum. Each only rises, so the sum rises
+//! with every change of a source or of an identity that admits one, and a Plane never meets one
+//! revision with two digests.
 //!
 //! The document is one for every replica: it is kept in the Authority Plane's shared state, the
 //! table [`STORE`], signed by one replica at a time once per revision or refresh, and served by
@@ -34,8 +39,8 @@ pub const DIRECTORY: &str = "trust/published";
 /// The key of the one document it holds.
 const DOCUMENT: &str = "identity-sources";
 
-/// How often the sources and their revision are read again when a change lands between the two
-/// reads.
+/// How often the sources, the identities and their revisions are read again when a change lands
+/// between the two reads.
 const READS: usize = 4;
 
 /// What the Authority Plane publishes with: the `trust` key set that signs the sources, the
@@ -94,17 +99,17 @@ impl Authority {
     }
 
     /// The sources' document `GET /authority/v1/identity-sources` answers, a compact
-    /// `identity-sources+jwt` signed with `trust`: the one the shared state holds while the
-    /// sources' revision has not moved and for [`REPUBLISH_EVERY`], a new one otherwise, signed
-    /// by one replica at a time and kept for every other, a refresh of the same revision issued
-    /// later than the one before it.
+    /// `identity-sources+jwt` signed with `trust`: the one the shared state holds while neither
+    /// the sources nor the identities moved and for [`REPUBLISH_EVERY`], a new one otherwise,
+    /// signed by one replica at a time and kept for every other, a refresh of the same revision
+    /// issued later than the one before it.
     pub fn identity_sources_document(&self) -> Result<String, Refusal> {
         let publishing = self.publishing()?;
         let now = self.now();
         let fresh = |held: &Published, revision: u64| {
             held.revision == revision && now < held.issued_at.saturating_add(REPUBLISH_EVERY)
         };
-        let revision = self.identity_sources.revision().map_err(unavailable)?;
+        let revision = self.published_revision()?;
         if let Some(held) = publishing
             .published
             .get(DOCUMENT)
@@ -175,15 +180,23 @@ impl Authority {
         Ok(compact)
     }
 
+    /// The revision of what the document publishes: the Identity Sources' revision and the
+    /// identities' revision together, which rises with every change of either.
+    fn published_revision(&self) -> Result<u64, Refusal> {
+        let sources = self.identity_sources.revision().map_err(unavailable)?;
+        let identities = self.identities.revision().map_err(unavailable)?;
+        Ok(sources.saturating_add(identities))
+    }
+
     /// Every source a peer shows, published with the revision it stands at: the revision read on
-    /// both sides of the sources, so the document never names a revision with what another one
-    /// holds; each with the identities of Hosts and Planes that admit it.
+    /// both sides of the sources and the identities, so the document never names a revision with
+    /// what another one holds; each with the identities of Hosts and Planes that admit it.
     fn sources_as_of(&self) -> Result<(u64, Vec<PublishedIdentitySource>), Refusal> {
         for _ in 0..READS {
-            let revision = self.identity_sources.revision().map_err(unavailable)?;
+            let revision = self.published_revision()?;
             let sources = self.identity_sources.all().map_err(unavailable)?;
             let identities = self.identities.all().map_err(unavailable)?;
-            if self.identity_sources.revision().map_err(unavailable)? == revision {
+            if self.published_revision()? == revision {
                 let mut published = Vec::new();
                 for source in &sources {
                     if let Some(source) =
@@ -197,13 +210,14 @@ impl Authority {
             }
         }
         Err(unavailable(
-            "the Identity Sources kept changing while they were read for their document",
+            "the Identity Sources and the identities kept changing while they were read for their \
+             document",
         ))
     }
 
-    /// Signs the sources again when their revision moved or the document is due, and hands it to
-    /// this Host in-process: what each change of this replica, and the plane's pass that follows
-    /// another replica's, call.
+    /// Signs the sources again when the sources or the identities moved or the document is due,
+    /// and hands it to this Host in-process: what each change of this replica, and the plane's
+    /// pass that follows another replica's, call.
     pub(super) fn publish_identity_sources(&self) {
         let document = match self.identity_sources_document() {
             Ok(document) => document,

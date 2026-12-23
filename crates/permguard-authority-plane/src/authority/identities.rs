@@ -949,10 +949,17 @@ impl Authority {
         Ok(self.view(&identity, self.tenant_revision(tenant)?))
     }
 
-    /// The caller's own identity, the longest match for its identifier, which any principal reads
-    /// without `identities.read`: what `whoami` reads (Identities and permissions, Its own
-    /// identity).
-    pub fn own_identity(&self, actor: &Actor) -> Result<IdentityView, Refusal> {
+    /// `GET …/identities:whoami[?resource=…]`: the caller's own identity, the longest match for
+    /// its identifier, explained toward `resource`, the Authority Plane when left out, as
+    /// `:explain` answers it: what `whoami` reads (Identities and permissions, Its own identity).
+    /// Any principal reads its own without `identities.read`, with the token that reads only it
+    /// too, and never another's; `tenant` is its identity's.
+    pub fn whoami(
+        &self,
+        actor: &Actor,
+        tenant: Tenant,
+        resource: Option<&str>,
+    ) -> Result<Explained, Refusal> {
         let Caller::Identifier { identifier, .. } = actor.principal()? else {
             return Err(Refusal::Denied(AccessDenial::Forbidden {
                 code: codes::iam::OWNER_FORBIDDEN,
@@ -961,8 +968,17 @@ impl Authority {
         };
         let covering = self.identities.covering(&identifier).map_err(unavailable)?;
         let identity = identities::applying_among(&covering, &identifier)
-            .ok_or_else(|| not_found(format!("no identity covers {identifier}")))?;
-        Ok(self.view(identity, self.tenant_revision(identity.tenant)?))
+            .filter(|identity| identity.tenant == tenant)
+            .ok_or_else(|| {
+                not_found(format!(
+                    "no identity of the tenant `{tenant}` covers {identifier}"
+                ))
+            })?;
+        let toward = resource
+            .map(str::trim)
+            .filter(|resource| !resource.is_empty())
+            .map_or_else(|| self.own.to_string(), str::to_owned);
+        self.explained(identity, &toward)
     }
 
     /// `GET …/identities/{name}:explain?resource=…`: which destination of the identity covers
@@ -976,7 +992,13 @@ impl Authority {
         resource: &str,
     ) -> Result<Explained, Refusal> {
         self.admit_identities(actor, op::READ, tenant)?;
-        let identity = self.held_identity(tenant, name)?;
+        self.explained(&self.held_identity(tenant, name)?, resource)
+    }
+
+    /// Which destination of `identity` covers `resource`, the longest, the permissions a token
+    /// would carry and their operations, and for an operation standing alone the permissions that
+    /// give the same.
+    fn explained(&self, identity: &Identity, resource: &str) -> Result<Explained, Refusal> {
         let toward = Identifier::parse(resource.trim())
             .map_err(|why| invalid(format!("`{resource}` is not an identifier: {why}")))?;
         let Some((destination, assignments)) = identity.destination(&toward) else {

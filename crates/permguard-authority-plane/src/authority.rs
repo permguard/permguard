@@ -1596,6 +1596,11 @@ impl Authority {
         };
         // Whatever changed, this Host's Planes verify with it now.
         self.feed_trust();
+        // The published sources name the identities that admit them: a change of the identities
+        // is published at once, as one of the sources is.
+        if domain == crate::identities::DOMAIN {
+            self.publish_identity_sources();
+        }
         // Under `regulated`, witnessed once the Audit Plane, on another Host, acknowledged it;
         // asked after the commit, a retry included, never inside the transaction.
         if let (Some(answer), Some(witness)) = (answered.answer(), &self.witness) {

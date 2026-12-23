@@ -1088,7 +1088,7 @@ fn restored_through(name: &str, handover: bool) -> Restored {
 /// state after them: the zone taken away is not brought back.
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-04 and WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are WP-04's, their commands WP-07's"]
+#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn sec_027_sec_010_a_space_restored_dr_is_reconciled_from_the_audit_plane_end_to_end() {
     let world = restored("reconcile-end-to-end");
 
@@ -1171,7 +1171,7 @@ fn sec_027_sec_010_a_space_restored_dr_is_reconciled_from_the_audit_plane_end_to
 /// state past the snapshot. Runs past the barrier, T + 10 minutes + 60 s + `time.max_clock_skew`.
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-04 and WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are WP-04's, their commands WP-07's"]
+#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn sec_027_sec_047_a_space_restored_dr_is_reconciled_through_a_handover_end_to_end() {
     let world = restored_through("reconcile-through-handover", true);
     let successor_dir = world.successor_dir.clone().expect("the successor");
@@ -1258,7 +1258,7 @@ fn sec_027_sec_047_a_space_restored_dr_is_reconciled_through_a_handover_end_to_e
 /// by name, settles it as `risk_accepted`, recorded and never shown as reconciled.
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-04 and WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are WP-04's, their commands WP-07's"]
+#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn sec_010_a_restore_against_a_lost_audit_plane_is_recovery_uncertain_and_never_reconciled() {
     let mut world = restored("reconcile-lost-audit-plane");
 
@@ -1434,7 +1434,7 @@ fn kept_starts(dir: &Path, host_id: &[u8; 16]) -> Option<Vec<TrailStart>> {
 /// other read.
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-04 and WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are WP-04's, their commands WP-07's"]
+#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space() {
     let root = std::env::temp_dir().join(format!("permguard-whole-host-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);

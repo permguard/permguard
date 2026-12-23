@@ -368,7 +368,7 @@ fn wait_for<T>(dirs: &[&Path], what: &str, mut done: impl FnMut() -> Option<T>) 
 
 #[cfg(unix)]
 #[test]
-#[ignore = "WP-04 and WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are WP-04's, their commands WP-07's"]
+#[ignore = "WP-07: it gives identities their assignments with `authority rights set` or `delete`, whose route WP-03 removed with the rights table; the identities' routes are served, the test's move onto their commands and a certificate is WP-07's"]
 fn arch_009_sec_047_a_host_ships_and_reports_to_its_shared_planes_elsewhere_with_the_platform_plane_stopped()
  {
     let root = std::env::temp_dir().join(format!(

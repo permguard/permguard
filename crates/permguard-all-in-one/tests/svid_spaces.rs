@@ -4,8 +4,9 @@
 //! A space attested by an X.509-SVID, and the trust root that maps it (`req1-iam-community.md`
 //! Authority Plane and SPIFFE: One SVID per space, Trust root, Example step 2; SEC-050).
 //!
-//! The first Host runs the Platform and Authority Planes; the Authority Plane maps the SVIDs of a
-//! SPIFFE trust domain, a fixed root, onto `…/control-plane/{name}`. Then:
+//! The first Host runs the Platform and Authority Planes; the Platform Plane names the development
+//! CA and the SPIFFE trust domain as the infrastructure's sources, and the Authority Plane maps the
+//! trust domain's SVIDs, a fixed root, onto `…/control-plane/{name}`. Then:
 //!
 //! 1. given an SVID for its own space, the first Host stops at start before anything is read: its
 //!    Workload API is never asked, and the error names the rule and the certificate to give; with
@@ -39,18 +40,23 @@ struct Ports {
     operations: u16,
 }
 
-/// The first Host: the Platform and Authority Planes, `credential` its own space's, if any.
+/// The first Host: the Platform and Authority Planes, `credential` its own space's, if any; the
+/// infrastructure is proved by the development CA, `local`, and by the trust domain, `spire`.
 fn first_config(ports: Ports, credential: &str) -> String {
+    let platform = support::platform(
+        ports.platform,
+        &format!("https://localhost:{}", ports.authority),
+        &support::SHARED,
+    );
     format!(
         "{host}authorityPlane:\n  public:\n    {authority}\n{credential}",
         host = hosts::host_config(
             ports.operations,
             None,
             "[platform, authority]",
-            &support::platform(
-                ports.platform,
-                &format!("https://localhost:{}", ports.authority),
-                &support::SHARED,
+            &format!(
+                "{platform}  infrastructure:\n    sources:\n      - {{ name: local, kind: x509 }}\n      \
+                 - {{ name: spire, kind: spiffe }}\n"
             ),
         ),
         authority = hosts::public(ports.authority, "authority-plane", "none", "    "),
@@ -101,7 +107,6 @@ fn refused(dir: &Path) -> String {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "the Authority Plane: its published document is signed again only when the Identity Sources' revision moves, so the identity of `payments`, created after its source, is named beside it only at the next signing, 15 minutes later (D-208); the Host maps the SVID once it is"]
 fn sec_050_the_trust_root_starts_on_certificates_and_a_host_elsewhere_on_its_svid() {
     let scratch = Scratch::new("svid-spaces");
     let (first, second) = (scratch.volume("first"), scratch.volume("second"));
