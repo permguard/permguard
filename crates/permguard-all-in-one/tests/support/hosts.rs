@@ -292,6 +292,15 @@ pub struct Answered {
     pub report: serde_json::Value,
     pub code: String,
     pub said: String,
+    /// What it printed on stdout, as the terminal shows it.
+    pub printed: String,
+}
+
+/// A certificate, its key and the file of its intermediates, as the CLI is given them.
+pub struct Credential {
+    pub certificate: PathBuf,
+    pub key: PathBuf,
+    pub chain: Option<PathBuf>,
 }
 
 /// The CLI as the development administrator of the first Host `first`, finding the Authority
@@ -321,37 +330,53 @@ impl Cli {
     /// volume as the credential, its tokens kept beside the administrator's.
     pub fn as_identity(&self, stem: &str, args: &[&str]) -> Answered {
         let tls = self.first.join("tls");
+        let credential = Credential {
+            certificate: tls.join(format!("{stem}.pem")),
+            key: tls.join(format!("{stem}.key")),
+            chain: None,
+        };
+        self.with(&credential, true, args)
+    }
+
+    /// Runs `args` with `credential`, under `-o json` when `json`, else as the terminal prints
+    /// it, its tokens kept beside the administrator's.
+    pub fn with(&self, credential: &Credential, json: bool, args: &[&str]) -> Answered {
+        let tls = self.first.join("tls");
         let path = |name: &str| tls.join(name).display().to_string();
         let platform = format!("https://localhost:{}", self.platform);
         let config = self.first.join("cli/config.yml").display().to_string();
-        let mut line: Vec<String> = [
-            "permguard",
-            "--config",
-            &config,
-            "-o",
-            "json",
-            "--tls-ca-file",
-            &path("ca.pem"),
-            "--credential-cert",
-            &path(&format!("{stem}.pem")),
-            "--credential-key",
-            &path(&format!("{stem}.key")),
-            "--platform-endpoint",
-            &platform,
-            "--platform-anchor",
-            &path("ca.pem"),
-            "--platform",
-            super::PLATFORM_PLANE,
-        ]
-        .iter()
-        .map(|arg| (*arg).to_owned())
-        .collect();
+        let mut line: Vec<String> = vec!["permguard".to_owned(), "--config".to_owned(), config];
+        if json {
+            line.extend(["-o".to_owned(), "json".to_owned()]);
+        }
+        line.extend(
+            [
+                "--tls-ca-file",
+                &path("ca.pem"),
+                "--credential-cert",
+                &credential.certificate.display().to_string(),
+                "--credential-key",
+                &credential.key.display().to_string(),
+                "--platform-endpoint",
+                &platform,
+                "--platform-anchor",
+                &path("ca.pem"),
+                "--platform",
+                super::PLATFORM_PLANE,
+            ]
+            .iter()
+            .map(|arg| (*arg).to_owned()),
+        );
+        if let Some(chain) = &credential.chain {
+            line.extend(["--credential-chain".to_owned(), chain.display().to_string()]);
+        }
         line.extend(args.iter().map(|arg| (*arg).to_owned()));
         let captured = permguard_cli::shell::run_captured(line, false);
         let said = String::from_utf8_lossy(&captured.stderr).into_owned();
         Answered {
             status: captured.status,
             report: serde_json::from_slice(&captured.stdout).unwrap_or(serde_json::Value::Null),
+            printed: String::from_utf8_lossy(&captured.stdout).into_owned(),
             code: serde_json::from_str::<serde_json::Value>(&said)
                 .ok()
                 .and_then(|refusal| refusal["code"].as_str().map(str::to_owned))
@@ -437,6 +462,9 @@ pub fn wait_until(dirs: &[&Path], what: &str, mut done: impl FnMut() -> bool) {
 /// The test an offline command line runs in, when the test binary is started for it.
 pub const OFFLINE_LINE: &str = "PERMGUARD_HOSTS_OFFLINE_LINE";
 
+/// Where the offline command line writes what it printed, when its caller reads it.
+pub const OFFLINE_OUT: &str = "PERMGUARD_HOSTS_OFFLINE_OUT";
+
 /// Runs the command line [`OFFLINE_LINE`] names, and exits with its status; nothing when it names
 /// none. Called from a test of its own in each binary.
 pub fn offline_entry() {
@@ -445,6 +473,9 @@ pub fn offline_entry() {
     };
     let line: Vec<String> = serde_json::from_str(&line).expect("a JSON array");
     let captured = permguard_cli::shell::run_captured(line, false);
+    if let Ok(out) = std::env::var(OFFLINE_OUT) {
+        std::fs::write(out, &captured.stdout).expect("what it printed is written");
+    }
     eprint!("{}", String::from_utf8_lossy(&captured.stderr));
     std::process::exit(i32::from(captured.status));
 }
@@ -465,6 +496,45 @@ pub fn offline(test: &str, dir: &Path, line: &serde_json::Value) {
         "{line}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// The `host_id` of the Host identity provisioned offline on the volume `dir`, before its first
+/// start ([`offline`]), as an operator reads it to issue the Host's credential.
+pub fn provisioned_host_id(test: &str, dir: &Path) -> String {
+    let out = dir.join("provisioned.json");
+    let output = Command::new(std::env::current_exe().expect("this test binary"))
+        .args([test, "--exact", "--nocapture"])
+        .env(
+            OFFLINE_LINE,
+            serde_json::json!([
+                "permguard",
+                "-o",
+                "json",
+                "host",
+                "identity",
+                "provision",
+                "--if-missing",
+                "--volume",
+                dir.display().to_string()
+            ])
+            .to_string(),
+        )
+        .env(OFFLINE_OUT, &out)
+        .env("PERMGUARD_WORKING_DIR", dir)
+        .output()
+        .expect("the offline command runs");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let provisioned: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out).expect("what it printed"))
+            .expect("a JSON report");
+    provisioned["host_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a host_id: {provisioned}"))
+        .to_owned()
 }
 
 /// Commits the recovery principal of the stopped Host on `dir`, the administrator's certificate,
