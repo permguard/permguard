@@ -40,9 +40,7 @@ use permguard_client::credentials::{Attested, Authorizer, CredentialFiles, Liste
 use permguard_client::failure::Failure;
 use permguard_client::narrate::Silent;
 use permguard_client::tls::{Credential, TlsOptions};
-use permguard_client::token_source::{
-    AuthorityPlane, Credentials, Jwt, Profile, Renewal, TokenSource,
-};
+use permguard_client::token_source::{self, AuthorityPlane, Jwt, Profile, Renewal, TokenSource};
 
 /// The development Authority Plane's identifier, as its credential names it.
 const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
@@ -512,7 +510,7 @@ fn sec_017_a_dpop_bound_token_from_token_end_to_end_on_both_protocols() {
         let source = Arc::new(
             TokenSource::new(
                 AuthorityPlane::at(&format!("{scheme}://localhost:{}", ports.authority)),
-                Credentials::Certificate(CredentialFiles::new(
+                token_source::Credential::Certificate(CredentialFiles::new(
                     pki.workload.0.clone(),
                     pki.workload.1.clone(),
                 )),
@@ -885,7 +883,7 @@ fn sec_017_a_jwt_s_token_is_bound_to_its_own_key_end_to_end_on_both_protocols() 
         let source = Arc::new(
             TokenSource::new(
                 AuthorityPlane::at(&format!("{scheme}://localhost:{}", ports.authority)),
-                Credentials::Jwt(Jwt::provider(move || {
+                token_source::Credential::Jwt(Jwt::provider(move || {
                     Ok(zeroize::Zeroizing::new(signer.jwt("pipeline/pipeline")))
                 })),
                 None,

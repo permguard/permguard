@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use permguard_client::credentials::{CredentialFiles, Listener};
 use permguard_client::tls::{ServerTrusted, TlsOptions};
-use permguard_client::token_source::{AuthorityPlane, Credentials, Renewal, TokenSource};
+use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 use permguard_core::identifier::{Identifier, Kind};
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
 use permguard_host::membership::registration::host::RegisteredStore as _;
@@ -235,7 +235,7 @@ fn source(dir: &Path, ports: Ports, stem: &str) -> Arc<TokenSource> {
     Arc::new(
         TokenSource::new(
             AuthorityPlane::at(&format!("https://localhost:{}", ports.authority)),
-            Credentials::Certificate(credential(dir, stem)),
+            Credential::Certificate(credential(dir, stem)),
             None,
             Renewal::Cli,
             anchored(dir),

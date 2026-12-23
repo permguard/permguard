@@ -35,7 +35,7 @@ use crate::credentials::{Attested, Authorizer, CredentialFiles, Listener};
 use crate::dpop::ProofKey;
 use crate::endpoint::Endpoint;
 use crate::failure::Failure;
-use crate::tls::{Credential, TlsOptions};
+use crate::tls::{self, TlsOptions};
 use zeroize::Zeroizing;
 
 /// Why a JWT reaches no listener that asks for a client certificate, after the address the
@@ -113,7 +113,7 @@ impl AuthorityPlane {
 /// What a client proves who it is with at the token endpoint: one, never two. Permguard keeps no
 /// secret of any identity, so a credential is never one.
 #[derive(Debug)]
-pub enum Credentials {
+pub enum Credential {
     /// A certificate and its key, attesting the client's identifier, read again on change.
     Certificate(CredentialFiles),
     /// A JWT of an `oidc` source, asked of its provider at each token: TLS listeners only.
@@ -148,7 +148,7 @@ impl std::fmt::Debug for Jwt {
 /// A token, its profile, and when it stops serving (seconds since the epoch).
 #[derive(Clone)]
 pub struct Issued {
-    pub token: Credential,
+    pub token: tls::Credential,
     pub profile: Profile,
     pub expires_at: u64,
     /// How long before `expires_at` it is obtained again.
@@ -170,7 +170,7 @@ impl Issued {
 impl std::fmt::Debug for Issued {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Issued")
-            .field("token", &Credential::MASK)
+            .field("token", &tls::Credential::MASK)
             .field("profile", &self.profile)
             .field("expires_at", &self.expires_at)
             .field("ahead", &self.ahead)
@@ -193,7 +193,7 @@ struct Held {
 /// A client's tokens from one Authority Plane.
 pub struct TokenSource {
     authority: AuthorityPlane,
-    credentials: Credentials,
+    credential: Credential,
     scope: Option<String>,
     renewal: Renewal,
     /// How the Authority Plane's own certificate is checked; never a client identity or a token
@@ -218,7 +218,7 @@ impl std::fmt::Debug for TokenSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TokenSource")
             .field("authority", &self.authority)
-            .field("credentials", &self.credentials)
+            .field("credential", &self.credential)
             .field("scope", &self.scope)
             .field("renewal", &self.renewal)
             .finish_non_exhaustive()
@@ -244,13 +244,13 @@ fn refused(detail: impl Into<String>) -> Failure {
 }
 
 impl TokenSource {
-    /// A source of `credentials`' tokens at `authority` (`https://` or `grpcs://`), asking
+    /// A source of `credential`'s tokens at `authority` (`https://` or `grpcs://`), asking
     /// `scope`, the rights' whole when `None`, renewed as `renewal` says. The TLS options name
     /// the authority the Authority Plane's certificate is checked against; their client identity
     /// and bearer are never used there: the credential is.
     pub fn new(
         authority: AuthorityPlane,
-        credentials: Credentials,
+        credential: Credential,
         scope: Option<String>,
         renewal: Renewal,
         mut tls: TlsOptions,
@@ -275,7 +275,7 @@ impl TokenSource {
         tls.key_pem = None;
         Ok(Self {
             authority,
-            credentials,
+            credential,
             scope: scope.filter(|scope| !scope.trim().is_empty()),
             renewal,
             tls,
@@ -295,7 +295,7 @@ impl TokenSource {
     /// The same source of a JWT, binding its tokens to `key`, one its holder keeps between runs
     /// rather than one generated for this source's life alone.
     pub fn bound_to(self, key: ProofKey) -> Result<Self, Failure> {
-        if !matches!(self.credentials, Credentials::Jwt(_)) {
+        if !matches!(self.credential, Credential::Jwt(_)) {
             return Err(usage(
                 "a key kept between runs binds the tokens of a JWT; a certificate's are bound to \
                  its own key",
@@ -339,20 +339,20 @@ impl TokenSource {
     /// The credential as its files hold it now, re-read: the one a connection shows and a token
     /// is bound to.
     pub fn attested(&self) -> Result<Option<Arc<Attested>>, Failure> {
-        match &self.credentials {
-            Credentials::Jwt(_) => Ok(None),
-            Credentials::Certificate(files) => files.current().map(Some).map_err(usage),
+        match &self.credential {
+            Credential::Jwt(_) => Ok(None),
+            Credential::Certificate(files) => files.current().map(Some).map_err(usage),
         }
     }
 
     /// The profile a token toward `listener` takes with this source's credential.
     pub fn profile(&self, listener: Listener) -> Result<Profile, Failure> {
-        match (&self.credentials, listener) {
-            (Credentials::Certificate(_), Listener::Tls) => Ok(Profile::Dpop),
-            (Credentials::Certificate(_), Listener::Mtls) => Ok(Profile::Certificate),
-            (Credentials::Jwt(_), Listener::Tls) => Ok(Profile::Dpop),
+        match (&self.credential, listener) {
+            (Credential::Certificate(_), Listener::Tls) => Ok(Profile::Dpop),
+            (Credential::Certificate(_), Listener::Mtls) => Ok(Profile::Certificate),
+            (Credential::Jwt(_), Listener::Tls) => Ok(Profile::Dpop),
             // `req1-iam-community.md` CLI: with a JWT it reaches TLS listeners only.
-            (Credentials::Jwt(_), Listener::Mtls) => Err(Failure {
+            (Credential::Jwt(_), Listener::Mtls) => Err(Failure {
                 reason: permguard_core::codes::client::TLS_CLIENT_CERTIFICATE_REQUIRED.to_owned(),
                 ..usage(JWT_CERTIFICATE_ASKED)
             }),
@@ -371,14 +371,14 @@ impl TokenSource {
     ) -> Result<Issued, Failure> {
         let profile = self.profile(listener)?;
         let current;
-        let attested = match (&self.credentials, attested) {
+        let attested = match (&self.credential, attested) {
             // A JWT's tokens are held under the key they are bound to, bound before the first.
-            (Credentials::Jwt(_), _) => {
+            (Credential::Jwt(_), _) => {
                 self.bind()?;
                 None
             }
-            (Credentials::Certificate(_), Some(attested)) => Some(attested),
-            (Credentials::Certificate(_), None) => {
+            (Credential::Certificate(_), Some(attested)) => Some(attested),
+            (Credential::Certificate(_), None) => {
                 current = self.attested()?;
                 current.as_ref()
             }
@@ -486,24 +486,24 @@ impl TokenSource {
         profile: Profile,
         attested: Option<&Arc<Attested>>,
     ) -> Held {
-        let (subject, confirmation) = match (&self.credentials, attested, profile) {
+        let (subject, confirmation) = match (&self.credential, attested, profile) {
             // Its subject is what the JWT the provider gives maps to, unknown before a token: the
             // key it is bound to names it.
-            (Credentials::Jwt(_), _, _) => (
+            (Credential::Jwt(_), _, _) => (
                 String::new(),
                 self.bound
                     .get()
                     .map(|key| key.jkt().to_owned())
                     .unwrap_or_default(),
             ),
-            (Credentials::Certificate(_), Some(attested), Profile::Dpop) => (
+            (Credential::Certificate(_), Some(attested), Profile::Dpop) => (
                 attested.identifier.clone(),
                 attested.proof_key.jkt().to_owned(),
             ),
-            (Credentials::Certificate(_), Some(attested), _) => {
+            (Credential::Certificate(_), Some(attested), _) => {
                 (attested.identifier.clone(), attested.x5t.clone())
             }
-            (Credentials::Certificate(_), None, _) => (String::new(), String::new()),
+            (Credential::Certificate(_), None, _) => (String::new(), String::new()),
         };
         Held {
             issuer: self
@@ -531,8 +531,8 @@ impl TokenSource {
     ) -> Result<Issued, Failure> {
         let mut tls = self.tls.clone();
         let mut client_assertion = Zeroizing::new(String::new());
-        let client_id = match (&self.credentials, attested) {
-            (Credentials::Jwt(jwt), _) => {
+        let client_id = match (&self.credential, attested) {
+            (Credential::Jwt(jwt), _) => {
                 let key = self.bind()?;
                 tls.authorizer = Some(Arc::new(AtTokenEndpoint {
                     attested: None,
@@ -541,14 +541,14 @@ impl TokenSource {
                 client_assertion = jwt.current().map_err(usage)?;
                 String::new()
             }
-            (Credentials::Certificate(_), Some(attested)) => {
+            (Credential::Certificate(_), Some(attested)) => {
                 tls.authorizer = Some(Arc::new(AtTokenEndpoint {
                     attested: Some(Arc::clone(attested)),
                     proof: (profile == Profile::Dpop).then_some(Proving::Credential),
                 }));
                 attested.identifier.clone()
             }
-            (Credentials::Certificate(_), None) => {
+            (Credential::Certificate(_), None) => {
                 return Err(usage("no credential is read: nothing to ask a token with"));
             }
         };
@@ -608,7 +608,7 @@ impl TokenSource {
         }
         let ends = attested.map_or(u64::MAX, |attested| attested.not_after);
         Ok(Issued {
-            token: Credential::new(answer.access_token.into_bytes()),
+            token: tls::Credential::new(answer.access_token.into_bytes()),
             profile,
             expires_at: now.saturating_add(answer.expires_in).min(ends),
             ahead: self.renewal.ahead(answer.expires_in),
@@ -681,13 +681,13 @@ impl Authorizer for Toward {
 /// key. A token bound to a certificate is given with that certificate instead, shown on mTLS
 /// beside [`TlsOptions::token`].
 pub struct Given {
-    token: Credential,
+    token: tls::Credential,
     key: ProofKey,
 }
 
 impl Given {
     /// `token`, bound to `key`.
-    pub fn new(token: Credential, key: ProofKey) -> Self {
+    pub fn new(token: tls::Credential, key: ProofKey) -> Self {
         Self { token, key }
     }
 }
@@ -695,7 +695,7 @@ impl Given {
 impl std::fmt::Debug for Given {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Given")
-            .field("token", &Credential::MASK)
+            .field("token", &tls::Credential::MASK)
             .field("key", &self.key)
             .finish()
     }
@@ -814,7 +814,7 @@ mod tests {
         assert_eq!(Renewal::Cli.ahead(60), 30);
         assert_eq!(Renewal::Cli.ahead(1), 0);
         let issued = Issued {
-            token: Credential::new(b"t".to_vec()),
+            token: tls::Credential::new(b"t".to_vec()),
             profile: Profile::Dpop,
             expires_at: 1_600,
             ahead: Renewal::Workload.ahead(600),
@@ -822,11 +822,11 @@ mod tests {
         assert!(issued.serves(1_399));
         assert!(!issued.serves(1_400));
         assert!(issued.valid(1_599));
-        assert!(format!("{issued:?}").contains(Credential::MASK));
+        assert!(format!("{issued:?}").contains(tls::Credential::MASK));
     }
 
-    fn certificate() -> Credentials {
-        Credentials::Certificate(CredentialFiles::new("cert.pem".into(), "key.pem".into()))
+    fn certificate() -> Credential {
+        Credential::Certificate(CredentialFiles::new("cert.pem".into(), "key.pem".into()))
     }
 
     /// A credential is presented over verified TLS only; its token is bound to its key, by DPoP

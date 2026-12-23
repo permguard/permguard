@@ -132,28 +132,45 @@ permguard authority identity-sources export --tenant administration --out admini
 permguard authority identity-sources retire legacy-ca --tenant administration
 ```
 
-Every `authority` command but `whoami` prints its answer as JSON, in the terminal as with `-o json`, or as YAML with `-o yaml`.
+In the terminal each command prints the form shown on this page; `-o json` prints the Authority Plane's answer itself, and `-o yaml` the same as YAML.
+A change prints one line, with the revision it left and the tokens it revoked; an `export` prints nothing, its file being the answer.
 
 ```text
-$ permguard authority identity-sources list --tenant administration
-[
-  {
-    "tenant": "administration",
-    "name": "acme-ca",
-    "kind": "x509",
-    "state": "active",
-    "anchor": { "pem": "-----BEGIN CERTIFICATE-----\nMIIB8DCC…" },
-    "crl": [ { "url": "https://pki.acme.com/acme-ca.crl" } ]
-  },
-  {
-    "tenant": "administration",
-    "name": "corp-idp",
-    "kind": "oidc",
-    "state": "active",
-    …
-  }
-]
+$ permguard authority identity-sources update --file acme-ca.yml --tenant administration --expected-revision 6
+identity source acme-ca updated; revision 7; tokens revoked: 0
+$ permguard authority identity-sources list
+TENANT administration  REVISION 7
+NAME        KIND    STATE    TRUST                        RULES  IDENTITIES
+corp-idp    oidc    active   https://idp.acme.com         2      1
+acme-ca     x509    active   sha256:4f1c…                 -      3
+acme-spire  spiffe  active   https://spire.acme.com:8443  3      2
+legacy-ca   x509    retired  sha256:9b02…                 -      0
 ```
+
+`list` prints a table for each tenant, under the tenant's revision.
+TRUST is an `oidc` source's issuer, a `spiffe` source's bundle endpoint, or the SHA-256 of the CA certificate an `x509` source anchors on; RULES counts its `map`, and IDENTITIES the identities, of every tenant, that admit it.
+`get` prints every setting of the source, and for an `oidc` source the JWKS in force:
+
+```text
+$ permguard authority identity-sources get corp-idp --tenant administration
+name:          corp-idp
+kind:          oidc
+state:         active
+issuer:        https://idp.acme.com
+audience:      https://ap.acme.com:8443/authority/v1/token
+jwks:          https://idp.acme.com/keys
+algorithms:    ES256, RS256
+claim:         sub
+max_lifetime:  10m
+max_age:       24h
+rules:         2
+keys:          k-2026-12  EC P-256  sha256:0f3a…  fresh
+               k-2026-11  RSA       sha256:7c21…  fresh
+fetched:       2026-12-23T10:00:00Z, serves until 2026-12-24T10:00:00Z
+identities:    1
+```
+
+`apply` prints a line for each source it adds (`+`), changes (`~`) or retires (`-`), then what it applied, or `nothing applied (--dry-run)`.
 
 A source belongs to the tenant of its route, fixed when it is created, and two tenants may each have one of the same name.
 A tenant's source maps only identifiers inside its tenant, refused `identity_source_forbidden` otherwise, and only that tenant's identities admit it.
@@ -219,48 +236,30 @@ permguard authority identities apply --tenant administration --file administrati
 ```
 
 ```text
-$ permguard authority identities explain billing --tenant application \
+$ permguard authority identities explain orders --tenant administration \
     --resource permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01
-{
-  "identity": "billing",
-  "identifier": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing",
-  "destination": "permguard://acme.com/global/eu-west-1/data-plane/",
-  "permissions": [
-    "evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*"
-  ],
-  "authorization_details": [
-    {
-      "type": "https://permguard.com/authorization-details/scope",
-      "selector": "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*",
-      "actions": [ "decision.evaluate" ]
-    }
-  ]
-}
+identity:     orders  permguard://acme.com/global/eu-west-1/application/orders
+destination:  permguard://acme.com/global/eu-west-1/data-plane/  longest destination
+permissions:  evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*
+operations:   decision.evaluate
 
 $ permguard authority identities list --tenant administration --identifier permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01
-[
-  {
-    "tenant": "administration",
-    "revision": 44,
-    "identities": [
-      {
-        "name": "billing-dp-01",
-        "identifier": "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
-        "sources": [ "acme-ca" ],
-        "state": "active",
-        "assignments": 3,
-        "longest_match": true
-      },
-      {
-        "name": "data-planes",
-        "identifier": "permguard://acme.com/global/eu-west-1/data-plane/",
-        "sources": [ "acme-ca" ],
-        "state": "active",
-        "assignments": 1
-      }
-    ]
-  }
-]
+TENANT administration  REVISION 44
+NAME           IDENTIFIER                                                      SOURCES  STATE   ASSIGNMENTS
+billing-dp-01  permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01  acme-ca  active  3            longest match
+data-planes    permguard://acme.com/global/eu-west-1/data-plane/               acme-ca  active  1
+```
+
+`list` prints a table for each tenant, under the tenant's revision, and with `--identifier` marks the identity that applies, the longest match.
+`get` prints the identity's identifier, subject, sources and state, then its assignments by destination, each with its id.
+`create`, `update`, `suspend`, `resume` and `delete` print one line, such as `identity orders created; revision 45; tokens revoked: 0`.
+`delete` and `apply` print first a line for each destination of an identity they add (`+`), change (`~`) or remove (`-`), with the assignments before and after when a shorter identity applies in its place; `apply --dry-run` ends with `nothing applied (--dry-run)`:
+
+```text
+$ permguard authority identities apply --tenant administration --file administration-identities.yaml --prune --dry-run
++ billing-dp-03  permguard://acme.com/global/eu-west-1/data-plane/billing-dp-03  →  permguard://acme.com/global/eu-west-1/control-plane/billing  data-plane-member@…
+- legacy         permguard://acme.com/global/eu-west-1/application/legacy        →  permguard://acme.com/global/eu-west-1/data-plane/            evaluator@…
+nothing applied (--dry-run)
 ```
 
 A tenant's automation, run by no person, is a workload of the tenant, `…/authority-plane/tenants/<tenant>/workload/<name>`, beside its people, `…/authority-plane/tenants/<tenant>/identity/<name>`: its token carries its tenant, so the tenant's fences and suspension hold for it.
@@ -316,29 +315,19 @@ permguard authority identities permissions detach billing-dp-01 --tenant adminis
   --resource permguard://acme.com/global/eu-west-1/control-plane/billing
 ```
 
-The first `attach` answers the assignments it made, each with its id, the operations they give toward the destination, and how far the change went:
+The first `attach` prints the assignments the identity holds toward the destination, each with its id, the operations they give there, the revision and the tokens revoked:
 
-```json
-{
-  "answer": {
-    "operation_id": "61b963a2dfaf2076941b96ca3bd4d53a",
-    "state": "committed",
-    "revision": 44,
-    "tokens_revoked": 2,
-    "propagation": "bounded",
-    "bounded_at": "2026-12-23T20:19:39Z",
-    "witnessed": false
-  },
-  "identity": "lucia",
-  "identifier": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia",
-  "resource": "permguard://acme.com/global/eu-west-1/control-plane/billing",
-  "assignments": [
-    { "id": "0198f2b1-0000-7000-8000-000000000021", "assignment": "ledger-manager@plane/control/tenant/application/profile/native/*" },
-    { "id": "0198f2b1-0000-7000-8000-000000000022", "assignment": "ledger-pusher@plane/control/tenant/application/profile/native/*" }
-  ],
-  "operations": [ "catalog.read", "catalog.write", "policy.push" ]
-}
+```text
+identity:     lucia  permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia
+resource:     permguard://acme.com/global/eu-west-1/control-plane/billing
+assignments:  0198f2b1-0000-7000-8000-000000000021  ledger-manager@plane/control/tenant/application/profile/native/*
+              0198f2b1-0000-7000-8000-000000000022  ledger-pusher@plane/control/tenant/application/profile/native/*
+operations:   catalog.read, catalog.write, policy.push
+revision:     44
+revoked:      2 tokens
 ```
+
+`list` prints the same lines for every destination of the identity, and `detach` a line for each destination it removes, then `assignments of lucia detached; revision 45; tokens revoked: 2`.
 
 | Rule             | What the Authority Plane does                                                                                                                                                                        |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -374,6 +363,7 @@ permguard authority permissions holders [OPTIONS] [--tenant <TENANT>] <PERMISSIO
 ```
 
 All three ask `permissions.read`; `holders` lists the identities whose assignments name the permission, only of the tenants the caller manages.
+`list` prints the catalogue's version, `VERSION 1.0`, then a permission a line with its class and operations; `get` one permission with what it is for; `holders` a line for each assignment that names it, with its tenant, identity, identifier and destination.
 
 | Permission           | Operations                                                                                                                                                                                                      | Class    |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
@@ -455,7 +445,7 @@ permguard authority plans get [OPTIONS] <PLAN>
 permguard authority plans approve [OPTIONS] <PLAN>
 ```
 
-`get` prints the change the plan holds, its planner and its approvals; `approve` asks the operation of the change on its tenant, `identities.write` or `identity-sources.write`, and is refused to the planner.
+`get` prints the change the plan holds, its planner, when it expires and its approvals, each with its principal and time; `approve` prints the same, with its approval among them, and asks the operation of the change on its tenant, `identities.write` or `identity-sources.write`, and is refused to the planner.
 
 ## Tokens
 
@@ -510,6 +500,8 @@ operations:  authority.whoami
 
 A workload that is no principal of a tenant, a Host or a Plane has no tenant: `tenant` then reads `none: a workload`.
 `tokens list` asks `tokens.read`, `tokens revoke` `tokens.revoke`; a caller may always revoke its own token with `token revoke`.
+`tokens list` prints a token a line, never the token itself: its `jti`, subject, destination, the Identity Source that proved it, its status and when it expires.
+`tokens revoke` and `token revoke` print `token <jti> revoked; revision …; tokens revoked: 1`, and `token --out` where it wrote the token and when it expires.
 
 <nav class="pgx-pager" aria-label="Documentation pages">
   <a class="pgx-pager__previous" href="./decisions"><span>Previous</span><strong><b aria-hidden="true">←</b> Decisions &amp; Evidence</strong></a>

@@ -33,7 +33,7 @@ use permguard_client::credentials::CredentialFiles;
 use permguard_client::host_v1 as proto;
 use permguard_client::narrate::Silent;
 use permguard_client::tls::{ServerTrusted, TlsOptions};
-use permguard_client::token_source::{AuthorityPlane, Credentials, Renewal, TokenSource};
+use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 use permguard_core::identifier::{Identifier, Kind};
 use permguard_host::audit::ship::{Heartbeat, HeartbeatAck};
 use permguard_host::authz::server::{PlatformAnchor, UnderAnchor};
@@ -198,7 +198,7 @@ fn source(dir: &Path, ports: Ports, stem: &str) -> Arc<TokenSource> {
     Arc::new(
         TokenSource::new(
             AuthorityPlane::at(&format!("https://localhost:{}", ports.authority)),
-            Credentials::Certificate(CredentialFiles::new(
+            Credential::Certificate(CredentialFiles::new(
                 dir.join(format!("tls/{stem}.pem")),
                 dir.join(format!("tls/{stem}.key")),
             )),

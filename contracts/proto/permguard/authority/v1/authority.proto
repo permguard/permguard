@@ -473,6 +473,8 @@ message TenantIdentitySource {
   string kind = 3;
   string state = 4;
   string settings_json = 5;
+  // The identities that admit it, of every tenant.
+  uint64 identities = 6;
 }
 
 message ListIdentitySourcesRequest {
@@ -502,6 +504,8 @@ message GetIdentitySourceResponse {
   uint64 revision = 2;
   // An `oidc` source's JWKS in force; none for any other kind.
   Jwks jwks = 3;
+  // The identities that admit it, of every tenant.
+  uint64 identities = 4;
 }
 
 // An `oidc` source's JWKS as `get` shows it: where it is read, each key in force, when it was

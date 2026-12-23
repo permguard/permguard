@@ -15,6 +15,7 @@
 pub const VERSION: &str = permguard_core::build::VERSION;
 
 mod args;
+mod authority_out;
 mod banner;
 mod client_token;
 mod commands;

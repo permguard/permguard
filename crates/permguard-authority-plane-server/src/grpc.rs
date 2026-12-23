@@ -784,6 +784,7 @@ impl v1::identity_source_service_server::IdentitySourceService for Served {
                         let source = source_out(listed.identity_source);
                         v1::TenantIdentitySource {
                             tenant: listed.tenant,
+                            identities: listed.identities,
                             name: source.name,
                             kind: source.kind,
                             state: source.state,
@@ -810,6 +811,7 @@ impl v1::identity_source_service_server::IdentitySourceService for Served {
                 identity_source: Some(source_out(got.identity_source)),
                 revision: got.revision,
                 jwks: got.jwks.map(jwks_out),
+                identities: got.identities,
             },
         )
     }

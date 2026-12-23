@@ -34,7 +34,7 @@ use permguard_client::authority::{Attach, NewIdentity};
 use permguard_client::credentials::{CredentialFiles, Listener};
 use permguard_client::narrate::Silent;
 use permguard_client::tls::{Credential, TlsOptions};
-use permguard_client::token_source::{AuthorityPlane, Credentials, Renewal, TokenSource};
+use permguard_client::token_source::{self, AuthorityPlane, Renewal, TokenSource};
 
 /// The development Authority Plane's identifier, as the volume's credential names it.
 const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
@@ -329,7 +329,7 @@ fn sec_020_a_certificate_its_token_and_its_connection_rotate_together() {
         let source = Arc::new(
             TokenSource::new(
                 AuthorityPlane::at(&format!("{scheme}://localhost:{}", ports.authority)),
-                Credentials::Certificate(CredentialFiles::new(
+                token_source::Credential::Certificate(CredentialFiles::new(
                     pki.one.0.clone(),
                     pki.one.1.clone(),
                 )),

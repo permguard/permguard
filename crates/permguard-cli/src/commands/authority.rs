@@ -15,13 +15,30 @@ use permguard_client::authority::{
 };
 use permguard_client::tls::Credential;
 
-use super::host::{Reserved, idempotency_key, render_json, rooted_file, volume_of};
+use super::host::{Reserved, idempotency_key, rooted_file, volume_of};
 use crate::args::{
     AuthorityAction, AuthorityPlansAction, Globals, IdentitiesAction, IdentityPermissionsAction,
     IdentitySourcesAction, PermissionsAction, PlanArgs, TokenAction, TokensAction,
 };
+use crate::authority_out::{
+    AssignmentsView, AttachedView, BootstrappedView, Catalogue, ExplainedView, Exported, Holders,
+    IdentitiesChanged, IdentityChanged, IdentityTable, IdentityView, PermissionView, PlanView,
+    RevokedView, Said, Shown, SourceChanged, SourceTable, SourceView, SourcesApplied,
+    TenantSources, Terminal, TokenTable,
+};
 use crate::failure::{EXIT_READY, Failure};
 use crate::trace::Trace;
+
+/// Prints `answer` as `-o json` and `-o yaml` print the Authority Plane's answers, and `view` in
+/// the terminal.
+fn shown(
+    answer: &impl serde::Serialize,
+    view: impl Terminal,
+    globals: &Globals,
+    trace: &Trace,
+) -> Result<(), Failure> {
+    crate::session::render(&Shown::new(answer, view)?, globals.output, trace)
+}
 
 /// The largest source file, anchor, CRL or bundle the CLI reads.
 const MOST_READ: usize = 1024 * 1024;
@@ -343,11 +360,20 @@ fn forget(globals: &Globals, trace: &Trace) -> Result<ExitCode, Failure> {
             return Err(Failure::internal(format!("{}: {error}", path.display())));
         }
     };
-    render_json(
+    let said = if forgotten {
+        format!(
+            "the token kept in {} is forgotten: it stays valid until it expires",
+            path.display()
+        )
+    } else {
+        format!("no token is kept in {}: nothing to forget", path.display())
+    };
+    shown(
         &serde_json::json!({
             "forgotten": forgotten,
             "kept_in": path.display().to_string(),
         }),
+        Said(said),
         globals,
         trace,
     )?;
@@ -381,11 +407,10 @@ fn revoke_in_use(globals: &Globals, trace: &Trace) -> Result<ExitCode, Failure> 
                     (jti, Some(path), authority(globals, trace)?)
                 }
                 None => {
-                    render_json(
-                        &serde_json::json!({
-                            "revoked": null,
-                            "reason": "no token is kept for this client: nothing to revoke",
-                        }),
+                    let reason = "no token is kept for this client: nothing to revoke";
+                    shown(
+                        &serde_json::json!({ "revoked": null, "reason": reason }),
+                        Said(reason.to_owned()),
                         globals,
                         trace,
                     )?;
@@ -405,7 +430,8 @@ fn revoke_in_use(globals: &Globals, trace: &Trace) -> Result<ExitCode, Failure> 
     {
         let _ = std::fs::remove_file(path);
     }
-    render_json(&revoked.map_err(failed)?, globals, trace)?;
+    let revoked = revoked.map_err(failed)?;
+    shown(&revoked, RevokedView(revoked.clone()), globals, trace)?;
     Ok(ExitCode::from(EXIT_READY))
 }
 
@@ -466,6 +492,48 @@ fn every_page<T>(
     }
 }
 
+/// The Identity Sources `identity-sources list` reads, by tenant, each with its tenant's revision:
+/// `tenant`'s, or, when none is named, those of every tenant the caller manages, each tenant read
+/// by its own listing so its sources and its revision come from one answer.
+fn sources_by_tenant(
+    authority: &(dyn Management + Send + Sync),
+    tenant: Option<String>,
+) -> Result<Vec<TenantSources>, Failure> {
+    let tenants = match tenant {
+        Some(tenant) => vec![tenant],
+        None => {
+            let mut tenants: Vec<String> = Vec::new();
+            for listed in every_page(|page| {
+                let listed = authority.identity_sources(EVERY_TENANT, page)?;
+                Ok((listed.identity_sources, listed.next_page_token))
+            })? {
+                if !tenants.contains(&listed.tenant) {
+                    tenants.push(listed.tenant);
+                }
+            }
+            tenants
+        }
+    };
+    tenants
+        .into_iter()
+        .map(|tenant| {
+            let mut revision = 0;
+            let sources = every_page(|page| {
+                let listed = authority.identity_sources(&tenant, page)?;
+                if page.is_none() {
+                    revision = listed.revision;
+                }
+                Ok((listed.identity_sources, listed.next_page_token))
+            })?;
+            Ok(TenantSources {
+                tenant,
+                revision,
+                sources,
+            })
+        })
+        .collect()
+}
+
 /// `authority plans …`: a change under `operations.dual_control`, read and approved by another
 /// principal than its planner.
 fn plans(
@@ -479,7 +547,7 @@ fn plans(
         AuthorityPlansAction::Approve { plan } => authority.approve_plan(&idempotency_key(), &plan),
     }
     .map_err(failed)?;
-    render_json(&plan, globals, trace)?;
+    shown(&plan, PlanView(plan.clone()), globals, trace)?;
     Ok(ExitCode::from(EXIT_READY))
 }
 
@@ -500,13 +568,13 @@ fn tokens(globals: &Globals, action: TokensAction, trace: &Trace) -> Result<Exit
                 };
                 Ok((listed.tokens, listed.next_page_token))
             })?;
-            render_json(&tokens, globals, trace)?;
+            shown(&tokens, TokenTable(tokens.clone()), globals, trace)?;
         }
         TokensAction::Revoke { jti } => {
             let revoked = authority
                 .revoke_token(&idempotency_key(), &jti)
                 .map_err(failed)?;
-            render_json(&revoked, globals, trace)?;
+            shown(&revoked, RevokedView(revoked.clone()), globals, trace)?;
         }
     }
     Ok(ExitCode::from(EXIT_READY))
@@ -552,13 +620,18 @@ fn token(
         }
     };
     reserved.fill(answer["token"].as_str().unwrap_or_default().as_bytes())?;
-    render_json(
+    shown(
         &serde_json::json!({
             "token_file": out.display().to_string(),
             "expires_in": answer["expires_in"],
             "scope": answer["scope"],
             "authorization_details": answer["authorization_details"],
         }),
+        Said(format!(
+            "token written to {}; expires in {}s",
+            out.display(),
+            answer["expires_in"]
+        )),
         globals,
         trace,
     )?;
@@ -729,7 +802,8 @@ fn document_file<T: serde::de::DeserializeOwned>(
 }
 
 /// Writes what `export` answered to a new file, the file claimed first so the answer has
-/// somewhere to go, and says what it wrote.
+/// somewhere to go; `-o json` says what it wrote, and the terminal nothing, the file being the
+/// answer.
 fn exported<T: serde::Serialize>(
     globals: &Globals,
     out: &Path,
@@ -743,7 +817,7 @@ fn exported<T: serde::Serialize>(
     reserved.fill(text.as_bytes())?;
     let mut summary = said(&document);
     summary["file"] = serde_json::Value::String(out.display().to_string());
-    render_json(&summary, globals, trace)
+    shown(&summary, Exported, globals, trace)
 }
 
 /// `authority identity-sources …`.
@@ -759,16 +833,16 @@ fn identity_sources(
     };
     match action {
         IdentitySourcesAction::List { tenant } => {
-            let tenant = tenant.as_deref().unwrap_or(EVERY_TENANT);
-            let sources = every_page(|page| {
-                let listed = authority.identity_sources(tenant, page)?;
-                Ok((listed.identity_sources, listed.next_page_token))
-            })?;
-            render_json(&sources, globals, trace)?;
+            let tenants = sources_by_tenant(authority.as_ref(), tenant)?;
+            let sources: Vec<_> = tenants
+                .iter()
+                .flat_map(|tenant| tenant.sources.iter().cloned())
+                .collect();
+            shown(&sources, SourceTable(tenants), globals, trace)?;
         }
         IdentitySourcesAction::Get { name, tenant } => {
             let got = authority.identity_source(&tenant, &name).map_err(failed)?;
-            render_json(&got, globals, trace)?;
+            shown(&got, SourceView(got.clone()), globals, trace)?;
         }
         IdentitySourcesAction::Create {
             file,
@@ -785,7 +859,15 @@ fn identity_sources(
                     &terms(expected_revision, plan),
                 )
                 .map_err(failed)?;
-            render_json(&created, globals, trace)?;
+            shown(
+                &created,
+                SourceChanged {
+                    verb: "created",
+                    answer: created.clone(),
+                },
+                globals,
+                trace,
+            )?;
         }
         IdentitySourcesAction::Update {
             file,
@@ -802,7 +884,15 @@ fn identity_sources(
                     &terms(expected_revision, plan),
                 )
                 .map_err(failed)?;
-            render_json(&updated, globals, trace)?;
+            shown(
+                &updated,
+                SourceChanged {
+                    verb: "updated",
+                    answer: updated.clone(),
+                },
+                globals,
+                trace,
+            )?;
         }
         IdentitySourcesAction::Disable {
             name,
@@ -819,7 +909,15 @@ fn identity_sources(
                     &terms(expected_revision, plan),
                 )
                 .map_err(failed)?;
-            render_json(&disabled, globals, trace)?;
+            shown(
+                &disabled,
+                SourceChanged {
+                    verb: "disabled",
+                    answer: disabled.clone(),
+                },
+                globals,
+                trace,
+            )?;
         }
         IdentitySourcesAction::Enable {
             name,
@@ -836,7 +934,15 @@ fn identity_sources(
                     &terms(expected_revision, plan),
                 )
                 .map_err(failed)?;
-            render_json(&enabled, globals, trace)?;
+            shown(
+                &enabled,
+                SourceChanged {
+                    verb: "enabled",
+                    answer: enabled.clone(),
+                },
+                globals,
+                trace,
+            )?;
         }
         IdentitySourcesAction::Retire {
             name,
@@ -852,7 +958,15 @@ fn identity_sources(
                     &terms(expected_revision, plan),
                 )
                 .map_err(failed)?;
-            render_json(&retired, globals, trace)?;
+            shown(
+                &retired,
+                SourceChanged {
+                    verb: "retired",
+                    answer: retired.clone(),
+                },
+                globals,
+                trace,
+            )?;
         }
         IdentitySourcesAction::Export { out, tenant } => {
             exported(
@@ -895,7 +1009,15 @@ fn identity_sources(
                     },
                 )
                 .map_err(failed)?;
-            render_json(&applied, globals, trace)?;
+            shown(
+                &applied,
+                SourcesApplied {
+                    tenant,
+                    applied: applied.clone(),
+                },
+                globals,
+                trace,
+            )?;
         }
     }
     Ok(ExitCode::from(EXIT_READY))
@@ -920,14 +1042,11 @@ fn identities(
                 let listed = authority.identities(tenant, &filter, page)?;
                 Ok((listed.tenants, listed.next_page_token))
             })?;
-            render_json(&tenants, globals, trace)?;
+            shown(&tenants, IdentityTable::of(&tenants), globals, trace)?;
         }
         IdentitiesAction::Get { name, tenant } => {
-            render_json(
-                &authority.identity(&tenant, &name).map_err(failed)?,
-                globals,
-                trace,
-            )?;
+            let got = authority.identity(&tenant, &name).map_err(failed)?;
+            shown(&got, IdentityView(got.clone()), globals, trace)?;
         }
         IdentitiesAction::Create {
             name,
@@ -950,7 +1069,15 @@ fn identities(
                     },
                 )
                 .map_err(failed)?;
-            render_json(&created, globals, trace)?;
+            shown(
+                &created,
+                IdentityChanged {
+                    verb: "created",
+                    answer: created.clone(),
+                },
+                globals,
+                trace,
+            )?;
         }
         IdentitiesAction::Update {
             name,
@@ -971,7 +1098,15 @@ fn identities(
                     },
                 )
                 .map_err(failed)?;
-            render_json(&updated, globals, trace)?;
+            shown(
+                &updated,
+                IdentityChanged {
+                    verb: "updated",
+                    answer: updated.clone(),
+                },
+                globals,
+                trace,
+            )?;
         }
         IdentitiesAction::Suspend {
             name,
@@ -981,7 +1116,15 @@ fn identities(
             let suspended = authority
                 .set_identity_suspended(&idempotency_key(), &tenant, &name, true, expected_revision)
                 .map_err(failed)?;
-            render_json(&suspended, globals, trace)?;
+            shown(
+                &suspended,
+                IdentityChanged {
+                    verb: "suspended",
+                    answer: suspended.clone(),
+                },
+                globals,
+                trace,
+            )?;
         }
         IdentitiesAction::Resume {
             name,
@@ -997,7 +1140,15 @@ fn identities(
                     expected_revision,
                 )
                 .map_err(failed)?;
-            render_json(&resumed, globals, trace)?;
+            shown(
+                &resumed,
+                IdentityChanged {
+                    verb: "resumed",
+                    answer: resumed.clone(),
+                },
+                globals,
+                trace,
+            )?;
         }
         IdentitiesAction::Delete {
             name,
@@ -1016,7 +1167,15 @@ fn identities(
                     },
                 )
                 .map_err(failed)?;
-            render_json(&deleted, globals, trace)?;
+            shown(
+                &deleted,
+                IdentitiesChanged {
+                    what: format!("identity {name} deleted"),
+                    answer: deleted.clone(),
+                },
+                globals,
+                trace,
+            )?;
         }
         IdentitiesAction::Explain {
             name,
@@ -1026,7 +1185,7 @@ fn identities(
             let explained = authority
                 .explain_identity(&tenant, &name, &resource)
                 .map_err(failed)?;
-            render_json(&explained, globals, trace)?;
+            shown(&explained, ExplainedView(explained.clone()), globals, trace)?;
         }
         IdentitiesAction::Permissions { action } => {
             identity_permissions(authority.as_ref(), globals, action, trace)?;
@@ -1072,7 +1231,15 @@ fn identities(
                     },
                 )
                 .map_err(failed)?;
-            render_json(&applied, globals, trace)?;
+            shown(
+                &applied,
+                IdentitiesChanged {
+                    what: format!("identities of {tenant} applied"),
+                    answer: applied.clone(),
+                },
+                globals,
+                trace,
+            )?;
         }
     }
     Ok(ExitCode::from(EXIT_READY))
@@ -1088,7 +1255,7 @@ fn identity_permissions(
     match action {
         IdentityPermissionsAction::List { name, tenant } => {
             let listed = authority.assignments(&tenant, &name).map_err(failed)?;
-            render_json(&listed, globals, trace)
+            shown(&listed, AssignmentsView(listed.clone()), globals, trace)
         }
         IdentityPermissionsAction::Attach {
             name,
@@ -1117,7 +1284,7 @@ fn identity_permissions(
                     },
                 )
                 .map_err(failed)?;
-            render_json(&attached, globals, trace)
+            shown(&attached, AttachedView(attached.clone()), globals, trace)
         }
         IdentityPermissionsAction::Detach {
             name,
@@ -1149,7 +1316,15 @@ fn identity_permissions(
                     },
                 )
                 .map_err(failed)?;
-            render_json(&answered, globals, trace)
+            shown(
+                &answered,
+                IdentitiesChanged {
+                    what: format!("assignments of {name} detached"),
+                    answer: answered.clone(),
+                },
+                globals,
+                trace,
+            )
         }
     }
 }
@@ -1163,22 +1338,40 @@ fn permissions(
     let authority = authority(globals, trace)?;
     match action {
         PermissionsAction::List => {
+            let mut version = String::new();
             let listed = every_page(|page| {
                 let listed = authority.permissions(page)?;
+                version = listed.version;
                 Ok((listed.permissions, listed.next_page_token))
             })?;
-            render_json(&listed, globals, trace)?;
+            shown(
+                &listed,
+                Catalogue {
+                    version,
+                    permissions: listed.clone(),
+                },
+                globals,
+                trace,
+            )?;
         }
         PermissionsAction::Get { permission } => {
             let got = authority.permission(&permission).map_err(failed)?;
-            render_json(&got, globals, trace)?;
+            shown(&got, PermissionView(got.clone()), globals, trace)?;
         }
         PermissionsAction::Holders { permission, tenant } => {
             let holders = every_page(|page| {
                 let listed = authority.holders(&permission, tenant.as_deref(), page)?;
                 Ok((listed.holders, listed.next_page_token))
             })?;
-            render_json(&holders, globals, trace)?;
+            shown(
+                &holders,
+                Holders {
+                    permission,
+                    holders: holders.clone(),
+                },
+                globals,
+                trace,
+            )?;
         }
     }
     Ok(ExitCode::from(EXIT_READY))
@@ -1384,7 +1577,12 @@ fn bootstrap(
         result
     }
     .map_err(|refusal| Failure::usage(refused_text(&refusal)))?;
-    render_json(&bootstrapped, globals, trace)?;
+    shown(
+        &bootstrapped,
+        BootstrappedView(bootstrapped.clone()),
+        globals,
+        trace,
+    )?;
     Ok(ExitCode::from(EXIT_READY))
 }
 

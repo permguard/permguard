@@ -32,7 +32,7 @@ use permguard_client::credentials::CredentialFiles;
 use permguard_client::grpc::GrpcChannel;
 use permguard_client::narrate::Silent;
 use permguard_client::tls::{ServerTrusted, TlsOptions};
-use permguard_client::token_source::{AuthorityPlane, Credentials, Renewal, TokenSource};
+use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 use permguard_contracts::audit::v1 as audit_pb;
 use permguard_contracts::inventory::v1 as inventory_pb;
 use permguard_core::identifier::Identifier;
@@ -165,7 +165,7 @@ fn source(first: &Path, ports: Ports, stem: &str) -> Arc<TokenSource> {
     Arc::new(
         TokenSource::new(
             AuthorityPlane::at(&format!("https://localhost:{}", ports.authority)),
-            Credentials::Certificate(CredentialFiles::new(
+            Credential::Certificate(CredentialFiles::new(
                 first.join(format!("tls/{stem}.pem")),
                 first.join(format!("tls/{stem}.key")),
             )),

@@ -30,7 +30,7 @@ use permguard_client::authority_v1 as proto;
 use permguard_client::credentials::{CredentialFiles, Listener};
 use permguard_client::narrate::Silent;
 use permguard_client::tls::TlsOptions;
-use permguard_client::token_source::{AuthorityPlane, Credentials, Jwt, Renewal, TokenSource};
+use permguard_client::token_source::{AuthorityPlane, Credential, Jwt, Renewal, TokenSource};
 use permguard_core::authz::{Actor, Authenticator, Presented};
 use permguard_core::{ClientAuth, TlsSettings};
 use permguard_host::authz::dpop::{Expected, Refusal, Replica};
@@ -480,7 +480,7 @@ async fn a_workload_calls_a_tls_listener_with_dpop_and_one_nonce_retry() {
                         url: format!("{scheme}://{token_address}"),
                         issuer: Some(ISSUER.to_owned()),
                     },
-                    Credentials::Certificate(CredentialFiles::new(
+                    Credential::Certificate(CredentialFiles::new(
                         workload_cert.clone(),
                         workload_key.clone(),
                     )),
@@ -701,7 +701,7 @@ async fn sec_004_a_jwt_binds_a_key_of_its_own_and_sends_its_proofs() {
                         url: format!("{scheme}://{token_address}"),
                         issuer: Some(ISSUER.to_owned()),
                     },
-                    Credentials::Jwt(Jwt::provider(|| {
+                    Credential::Jwt(Jwt::provider(|| {
                         Ok(zeroize::Zeroizing::new("h.p.s".to_owned()))
                     })),
                     None,
@@ -1057,7 +1057,7 @@ async fn a_second_use_dpop_nonce_refusal_is_returned_never_retried_again() {
                         url: format!("{scheme}://{token_address}"),
                         issuer: Some(ISSUER.to_owned()),
                     },
-                    Credentials::Certificate(CredentialFiles::new(
+                    Credential::Certificate(CredentialFiles::new(
                         workload_cert.clone(),
                         workload_key.clone(),
                     )),

@@ -5723,12 +5723,19 @@
               "retired"
             ],
             "x-grpc-field": "state"
+          },
+          "identities": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The identities that admit it, of every tenant.",
+            "x-grpc-field": "identities"
           }
         },
         "required": [
           "tenant",
           "name",
-          "kind"
+          "kind",
+          "identities"
         ],
         "additionalProperties": true,
         "x-grpc-message": "permguard.authority.v1.TenantIdentitySource",
@@ -5769,7 +5776,7 @@
       },
       "IdentitySourceGot": {
         "type": "object",
-        "description": "One source, with its tenant's revision.",
+        "description": "One source, with its tenant's revision and the identities that admit it.",
         "properties": {
           "identity_source": {
             "$ref": "#/components/schemas/IdentitySource",
@@ -5785,11 +5792,18 @@
             "$ref": "#/components/schemas/Jwks",
             "description": "An `oidc` source's JWKS in force; absent for any other kind.",
             "x-grpc-field": "jwks"
+          },
+          "identities": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The identities that admit it, of every tenant.",
+            "x-grpc-field": "identities"
           }
         },
         "required": [
           "identity_source",
-          "revision"
+          "revision",
+          "identities"
         ],
         "additionalProperties": false,
         "x-grpc-message": "permguard.authority.v1.GetIdentitySourceResponse"

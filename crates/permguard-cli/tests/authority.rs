@@ -707,9 +707,14 @@ fn printed_a_secret(output: &Output) -> bool {
 /// The CLI under `-o json` with `issued` as its credential, finding the Authority Plane through
 /// the Platform Plane at `endpoint`, the planes' authority `ca`.
 fn as_holder(dir: &Path, endpoint: &str, ca: &str, issued: &Issued, args: &[&str]) -> Output {
+    let mut full = vec!["-o", "json"];
+    full.extend_from_slice(args);
+    in_terminal(dir, endpoint, ca, issued, &full)
+}
+
+/// [`as_holder`], printing for a person: the terminal's output.
+fn in_terminal(dir: &Path, endpoint: &str, ca: &str, issued: &Issued, args: &[&str]) -> Output {
     let mut full = vec![
-        "-o",
-        "json",
         "--platform-endpoint",
         endpoint,
         "--tls-ca-file",
@@ -2074,6 +2079,29 @@ fn bootstrap_applies_the_bundle_offline_inside_its_namespace() {
         "{given}"
     );
     assert_eq!(given["identities"], serde_json::json!(["mario"]), "{given}");
+    // Run again, for a person: what it applied and the revision it left, one line each.
+    let again = cli(
+        &dir,
+        &[
+            "authority",
+            "bootstrap",
+            "--file",
+            mario_bundle.to_str().expect("a UTF-8 path"),
+            "--volume",
+            root.to_str().expect("a UTF-8 path"),
+        ],
+    );
+    assert!(again.status.success(), "{again:?}");
+    let again = String::from_utf8_lossy(&again.stdout).into_owned();
+    let revision = again
+        .strip_prefix("sources:     administration/localhost-ca\nidentities:  mario\nrevision:    ")
+        .and_then(|rest| rest.strip_suffix('\n'))
+        .and_then(|revision| revision.parse::<u64>().ok())
+        .unwrap_or_else(|| panic!("the bootstrap's lines: {again}"));
+    assert!(
+        revision >= given["revision"].as_u64().expect("a revision"),
+        "{again}"
+    );
     // Its security records are the Host's, stamped with its `host_id`, so the Audit Plane takes
     // them in the trails the Host ships, never the volume's id in its place.
     let mut trails = Vec::new();
@@ -2420,6 +2448,577 @@ fn authority_yaml(dir: &Path, name: &str, anchor: &Path) -> PathBuf {
     file
 }
 
+/// `req1-iam-community.md` Manage identities and permissions, Register the CA as an Identity
+/// Source, CLI: every `authority` command prints, for a person, the form the specification writes
+/// (the `TENANT … REVISION` tables, the `identity: … revoked:` lines, `identity source … updated;
+/// revision …`), and under `-o json` the Authority Plane's answer, read back here to check what the
+/// terminal said; an export prints nothing but its file, and a refusal reads as every refusal of
+/// the CLI does.
+#[test]
+fn every_authority_command_prints_its_terminal_form_and_its_answer_as_json() {
+    let dir = scratch("terminal");
+    let (ca, certificate, key) = pki(&dir);
+    let served = serve(&dir, &certificate, &key, true);
+    let ca = ca.to_str().expect("a UTF-8 path").to_owned();
+    let (acme, _) = acme_ca(&dir);
+    let endpoint = format!("https://localhost:{}", served.address.port());
+    let json = |args: &[&str]| answered(&as_holder(&dir, &endpoint, &ca, &served.admin, args));
+    let terminal = |args: &[&str]| {
+        let output = in_terminal(&dir, &endpoint, &ca, &served.admin, args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).expect("text")
+    };
+    let path = |file: &Path| file.to_str().expect("a UTF-8 path").to_owned();
+    fn with<'a>(args: &[&'a str]) -> Vec<&'a str> {
+        [args, &["--tenant", "administration"][..]].concat()
+    }
+    let source_revision = || {
+        json(&with(&["authority", "identity-sources", "get", "acme-ca"]))["revision"]
+            .as_u64()
+            .expect("a revision")
+    };
+    let identities_revision = || {
+        json(&with(&["authority", "identities", "get", "orders"]))["revision"]
+            .as_u64()
+            .expect("a revision")
+    };
+    // The words of a table's line, as a person reads its columns.
+    let row = |printed: &str, first: &str| -> Vec<String> {
+        printed
+            .lines()
+            .find(|line| line.split_whitespace().next() == Some(first))
+            .unwrap_or_else(|| panic!("no line of {first}: {printed}"))
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect()
+    };
+
+    // identity-sources create: the specification's one line.
+    let acme_file = path(&authority_yaml(&dir, "acme-ca", &acme));
+    let created = terminal(&with(&[
+        "authority",
+        "identity-sources",
+        "create",
+        "--file",
+        &acme_file,
+    ]));
+    assert_eq!(
+        created,
+        format!(
+            "identity source acme-ca created; revision {}; tokens revoked: 0\n",
+            source_revision()
+        )
+    );
+    // A refusal, as every refusal of the CLI: its message, its code in parentheses.
+    let elsewhere = dir.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).expect("a folder");
+    let refused = in_terminal(
+        &dir,
+        &endpoint,
+        &ca,
+        &served.admin,
+        &with(&[
+            "authority",
+            "identity-sources",
+            "create",
+            "--file",
+            &path(&authority_yaml(
+                &elsewhere,
+                "acme-ca",
+                &served.operators.write(&dir, "other"),
+            )),
+        ]),
+    );
+    assert_eq!(refused.status.code(), Some(64), "{refused:?}");
+    let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(
+        said.starts_with("error: ") && said.ends_with(" (conflict)\n"),
+        "{said}"
+    );
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+
+    // identity-sources list: the tenant and its revision, then the table; the operators' source
+    // admitted by the administrator, acme-ca by no identity yet.
+    let anchor = {
+        let pem = std::fs::read_to_string(&acme).expect("the anchor");
+        let der = permguard_host::x509::pem_certificates(&pem).expect("a certificate");
+        permguard_host::x509::sha256_hex(&der[0])
+    };
+    let listed_json = json(&with(&["authority", "identity-sources", "list"]));
+    let listed = terminal(&with(&["authority", "identity-sources", "list"]));
+    let revision = source_revision();
+    assert!(
+        listed.starts_with(&format!("TENANT administration  REVISION {revision}\n")),
+        "{listed}"
+    );
+    assert_eq!(
+        row(&listed, "NAME"),
+        ["NAME", "KIND", "STATE", "TRUST", "RULES", "IDENTITIES"],
+        "{listed}"
+    );
+    assert_eq!(
+        row(&listed, "acme-ca"),
+        [
+            "acme-ca".to_owned(),
+            "x509".to_owned(),
+            "active".to_owned(),
+            format!("sha256:{}…", &anchor[..4]),
+            "-".to_owned(),
+            "0".to_owned()
+        ],
+        "{listed}"
+    );
+    assert_eq!(row(&listed, OPERATORS)[5], "1", "{listed}");
+    let operators = listed_json
+        .as_array()
+        .expect("the sources")
+        .iter()
+        .find(|source| source["name"] == OPERATORS)
+        .expect("the operators' source");
+    assert_eq!(operators["identities"], 1, "{listed_json}");
+    // Without --tenant, every tenant the caller manages, each under its own revision.
+    let every = terminal(&["authority", "identity-sources", "list"]);
+    assert!(
+        every.contains(&format!("TENANT administration  REVISION {revision}\n")),
+        "{every}"
+    );
+    assert_eq!(
+        json(&["authority", "identity-sources", "list"]),
+        listed_json,
+        "-o json prints the sources the Authority Plane listed"
+    );
+
+    // identity-sources get: every setting, the rules counted, the identities that admit it.
+    let got_json = json(&with(&["authority", "identity-sources", "get", "acme-ca"]));
+    assert_eq!(got_json["identities"], 0, "{got_json}");
+    assert_eq!(got_json["identity_source"]["kind"], "x509", "{got_json}");
+    assert_eq!(
+        terminal(&with(&["authority", "identity-sources", "get", "acme-ca"])),
+        format!(
+            "name:          acme-ca\n\
+             kind:          x509\n\
+             state:         active\n\
+             anchor:        sha256:{anchor}\n\
+             rules:         -\n\
+             identities:    0\n"
+        )
+    );
+
+    // disable, enable: one line each, the revision each raised.
+    for (verb, done) in [("disable", "disabled"), ("enable", "enabled")] {
+        let said = terminal(&with(&["authority", "identity-sources", verb, "acme-ca"]));
+        assert_eq!(
+            said,
+            format!(
+                "identity source acme-ca {done}; revision {}; tokens revoked: 0\n",
+                source_revision()
+            )
+        );
+    }
+    // update: the specification's line.
+    let updated = terminal(&with(&[
+        "authority",
+        "identity-sources",
+        "update",
+        "--file",
+        &acme_file,
+    ]));
+    assert_eq!(
+        updated,
+        format!(
+            "identity source acme-ca updated; revision {}; tokens revoked: 0\n",
+            source_revision()
+        )
+    );
+
+    // export prints nothing, its file the answer; -o json says what it wrote.
+    let sources_file = dir.join("administration-sources.yaml");
+    let exported = terminal(&with(&[
+        "authority",
+        "identity-sources",
+        "export",
+        "--out",
+        &path(&sources_file),
+    ]));
+    assert_eq!(exported, "", "an export prints nothing");
+    assert!(
+        std::fs::read_to_string(&sources_file)
+            .expect("the file")
+            .contains("acme-ca")
+    );
+    let again = dir.join("administration-sources-again.yaml");
+    let summary = json(&with(&[
+        "authority",
+        "identity-sources",
+        "export",
+        "--out",
+        &path(&again),
+    ]));
+    assert_eq!(summary["tenant"], "administration", "{summary}");
+    assert_eq!(summary["revision"], source_revision(), "{summary}");
+    // apply --dry-run of what it exported: no change, nothing applied.
+    let applied = terminal(&with(&[
+        "authority",
+        "identity-sources",
+        "apply",
+        "--file",
+        &path(&sources_file),
+        "--dry-run",
+    ]));
+    assert_eq!(applied, "no change\nnothing applied (--dry-run)\n");
+    let applied = json(&with(&[
+        "authority",
+        "identity-sources",
+        "apply",
+        "--file",
+        &path(&sources_file),
+        "--dry-run",
+    ]));
+    assert_eq!(applied["answer"]["state"], "dry_run", "{applied}");
+
+    // identities create: one line, the identities' revision it raised.
+    let orders = format!("{AUTHORITY_PLANE_ROOT}/application/orders");
+    let dataplanes = format!("{AUTHORITY_PLANE_ROOT}/data-plane/");
+    let zone = "evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
+    let created = terminal(&with(&[
+        "authority",
+        "identities",
+        "create",
+        "orders",
+        "--source",
+        "acme-ca",
+        "--subject",
+        &orders,
+    ]));
+    assert_eq!(
+        created,
+        format!(
+            "identity orders created; revision {}; tokens revoked: 0\n",
+            identities_revision()
+        )
+    );
+
+    // permissions attach: the specification's lines, each assignment with its id.
+    let attached = terminal(&with(&[
+        "authority",
+        "identities",
+        "permissions",
+        "attach",
+        "orders",
+        "--resource",
+        &dataplanes,
+        "--permission",
+        zone,
+    ]));
+    let assignments = json(&with(&[
+        "authority",
+        "identities",
+        "permissions",
+        "list",
+        "orders",
+    ]));
+    let id = assignments["permissions"][0]["assignments"][0]["id"]
+        .as_str()
+        .expect("an id")
+        .to_owned();
+    let revision = identities_revision();
+    assert_eq!(
+        attached,
+        format!(
+            "identity:     orders  {orders}\n\
+             resource:     {dataplanes}\n\
+             assignments:  {id}  {zone}\n\
+             operations:   decision.evaluate\n\
+             revision:     {revision}\n\
+             revoked:      0 tokens\n"
+        )
+    );
+    // permissions list, get: the assignments by destination, each with its id.
+    let by_destination = format!(
+        "resource:     {dataplanes}\n\
+         assignments:  {id}  {zone}\n\
+         revision:     {revision}\n"
+    );
+    assert_eq!(
+        terminal(&with(&[
+            "authority",
+            "identities",
+            "permissions",
+            "list",
+            "orders"
+        ])),
+        format!("identity:     orders  {orders}\n{by_destination}")
+    );
+    let got = json(&with(&["authority", "identities", "get", "orders"]));
+    assert_eq!(got["sources"], serde_json::json!(["acme-ca"]), "{got}");
+    assert_eq!(
+        terminal(&with(&["authority", "identities", "get", "orders"])),
+        format!(
+            "identity:     orders  {orders}\n\
+             subject:      {orders}\n\
+             sources:      acme-ca\n\
+             state:        active\n\
+             {by_destination}"
+        )
+    );
+
+    // list --identifier: the tenant, its revision, the longest match marked.
+    let data_plane = format!("{AUTHORITY_PLANE_ROOT}/data-plane/billing-dp-01");
+    let listed = terminal(&with(&[
+        "authority",
+        "identities",
+        "list",
+        "--identifier",
+        &orders,
+    ]));
+    assert!(
+        listed.starts_with(&format!("TENANT administration  REVISION {revision}\n")),
+        "{listed}"
+    );
+    assert_eq!(
+        row(&listed, "NAME"),
+        ["NAME", "IDENTIFIER", "SOURCES", "STATE", "ASSIGNMENTS"],
+        "{listed}"
+    );
+    assert_eq!(
+        row(&listed, "orders"),
+        [
+            "orders", &orders, "acme-ca", "active", "1", "longest", "match"
+        ],
+        "{listed}"
+    );
+    let listed = json(&with(&[
+        "authority",
+        "identities",
+        "list",
+        "--identifier",
+        &orders,
+    ]));
+    assert_eq!(
+        listed[0]["identities"][0]["longest_match"], true,
+        "{listed}"
+    );
+
+    // explain: the longest destination, the permissions, their operations.
+    assert_eq!(
+        terminal(&with(&[
+            "authority",
+            "identities",
+            "explain",
+            "orders",
+            "--resource",
+            &data_plane,
+        ])),
+        format!(
+            "identity:     orders  {orders}\n\
+             destination:  {dataplanes}  longest destination\n\
+             permissions:  {zone}\n\
+             operations:   decision.evaluate\n"
+        )
+    );
+    let explained = json(&with(&[
+        "authority",
+        "identities",
+        "explain",
+        "orders",
+        "--resource",
+        &data_plane,
+    ]));
+    assert_eq!(explained["destination"], dataplanes.as_str(), "{explained}");
+
+    // update, suspend, resume: one line each.
+    for (args, done) in [
+        (
+            &["update", "orders", "--description", "the orders service"][..],
+            "updated",
+        ),
+        (&["suspend", "orders"][..], "suspended"),
+        (&["resume", "orders"][..], "resumed"),
+    ] {
+        let said = terminal(&with(&[&["authority", "identities"][..], args].concat()));
+        assert_eq!(
+            said,
+            format!(
+                "identity orders {done}; revision {}; tokens revoked: 0\n",
+                identities_revision()
+            )
+        );
+    }
+
+    // export prints nothing; apply --dry-run of it: no change, nothing applied.
+    let identities_file = dir.join("administration-identities.yaml");
+    assert_eq!(
+        terminal(&with(&[
+            "authority",
+            "identities",
+            "export",
+            "--out",
+            &path(&identities_file),
+        ])),
+        ""
+    );
+    assert_eq!(
+        terminal(&with(&[
+            "authority",
+            "identities",
+            "apply",
+            "--file",
+            &path(&identities_file),
+            "--dry-run",
+        ])),
+        "no change\nnothing applied (--dry-run)\n"
+    );
+
+    // permissions detach: a line the destination it removes, then the outcome.
+    let detached = terminal(&with(&[
+        "authority",
+        "identities",
+        "permissions",
+        "detach",
+        "orders",
+        "--resource",
+        &dataplanes,
+    ]));
+    assert_eq!(
+        detached,
+        format!(
+            "- orders  {orders}  →  {dataplanes}  evaluator@…\n\
+             assignments of orders detached; revision {}; tokens revoked: 0\n",
+            identities_revision()
+        )
+    );
+
+    // The catalogue: its version, a permission a line; one permission; its holders.
+    let catalogue = json(&["authority", "permissions", "list"]);
+    let listed = terminal(&["authority", "permissions", "list"]);
+    assert!(listed.starts_with("VERSION 1.0\n"), "{listed}");
+    assert_eq!(
+        row(&listed, "NAME"),
+        ["NAME", "CLASS", "OPERATIONS"],
+        "{listed}"
+    );
+    assert_eq!(
+        row(&listed, "evaluator"),
+        ["evaluator", "zone", "decision.evaluate"]
+    );
+    assert_eq!(
+        listed.lines().count(),
+        catalogue.as_array().expect("the catalogue").len() + 2,
+        "{listed}"
+    );
+    let evaluator = json(&["authority", "permissions", "get", "evaluator"]);
+    assert_eq!(
+        terminal(&["authority", "permissions", "get", "evaluator"]),
+        format!(
+            "name:        evaluator\n\
+             class:       zone\n\
+             operations:  decision.evaluate\n\
+             description: {}\n",
+            evaluator["description"].as_str().expect("what it is for")
+        )
+    );
+    let holders = terminal(&["authority", "permissions", "holders", "authority-admin"]);
+    assert!(
+        holders.starts_with("PERMISSION authority-admin\n"),
+        "{holders}"
+    );
+    assert_eq!(
+        row(&holders, "administration"),
+        [
+            "administration",
+            "admin",
+            ADMIN,
+            AUTHORITY_PLANE,
+            "authority-admin@plane/authority"
+        ],
+        "{holders}"
+    );
+    let holders = json(&["authority", "permissions", "holders", "authority-admin"]);
+    assert_eq!(holders[0]["identifier"], ADMIN, "{holders}");
+
+    // delete: the outcome.
+    assert_eq!(
+        terminal(&with(&["authority", "identities", "delete", "orders"])),
+        format!(
+            "identity orders deleted; revision {}; tokens revoked: 0\n",
+            json(&[
+                "authority",
+                "identities",
+                "list",
+                "--tenant",
+                "administration"
+            ])[0]["revision"]
+        )
+    );
+
+    // tokens list: a token a line, never the token; tokens revoke: one line.
+    let tokens = json(&["authority", "tokens", "list"]);
+    let token = tokens
+        .as_array()
+        .expect("the tokens")
+        .iter()
+        .find(|token| token["subject"] == ADMIN && token["status"] == "valid")
+        .expect("the administrator's token");
+    let jti = token["jti"].as_str().expect("a jti").to_owned();
+    let listed = terminal(&["authority", "tokens", "list"]);
+    assert_eq!(
+        row(&listed, "JTI"),
+        ["JTI", "SUBJECT", "AUDIENCE", "SOURCE", "STATUS", "EXPIRES"],
+        "{listed}"
+    );
+    assert_eq!(
+        row(&listed, &jti),
+        [
+            jti.as_str(),
+            ADMIN,
+            AUTHORITY_PLANE,
+            token["identity_source"].as_str().expect("its source"),
+            "valid",
+            token["expires_at"].as_str().expect("its expiry")
+        ],
+        "{listed}"
+    );
+    let revoked = terminal(&["authority", "tokens", "revoke", &jti]);
+    assert!(
+        revoked.starts_with(&format!("token {jti} revoked; revision "))
+            && revoked.ends_with("; tokens revoked: 1\n"),
+        "{revoked}"
+    );
+    // The kept token revoked, the next command asks another, which -o json revokes.
+    let tokens = json(&["authority", "tokens", "list", "--status", "valid"]);
+    let next = tokens
+        .as_array()
+        .expect("the tokens")
+        .iter()
+        .find(|token| token["subject"] == ADMIN)
+        .expect("the administrator's next token")["jti"]
+        .as_str()
+        .expect("a jti")
+        .to_owned();
+    assert_ne!(next, jti);
+    let revoked = json(&["authority", "tokens", "revoke", &next]);
+    assert_eq!(revoked["token"]["jti"], next.as_str(), "{revoked}");
+    assert_eq!(revoked["token"]["status"], "invalid", "{revoked}");
+
+    // token forget: what it did to the kept token, in one line.
+    terminal(&["authority", "whoami"]);
+    let forgotten = terminal(&["authority", "token", "forget"]);
+    assert!(
+        forgotten.starts_with("the token kept in ")
+            && forgotten.ends_with(" is forgotten: it stays valid until it expires\n"),
+        "{forgotten}"
+    );
+    let again = terminal(&["authority", "token", "forget"]);
+    assert!(
+        again.starts_with("no token is kept in ") && again.ends_with(": nothing to forget\n"),
+        "{again}"
+    );
+    let again = json(&["authority", "token", "forget"]);
+    assert_eq!(again["forgotten"], false, "{again}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `req1-iam-community.md` Register the CA as an Identity Source (states, a tenant's source,
 /// export and `--prune`), CL CLI (`authority identity-sources …`), the Identity Sources' API: the
 /// family through the CLI over REST, and the same routes over gRPC through the client library,
@@ -2683,6 +3282,23 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
         states.contains(&("acme-root", Some("active"))),
         "{states:?}"
     );
+    // The identities that admit each source, as REST counts them: the administrator, the
+    // operators' source.
+    let admitting = |name: &str| {
+        listed
+            .identity_sources
+            .iter()
+            .find(|source| source.identity_source.name == name)
+            .map(|source| source.identities)
+    };
+    assert_eq!(admitting(OPERATORS), Some(1), "{listed:?}");
+    assert_eq!(admitting("acme-root"), Some(0), "{listed:?}");
+    assert_eq!(
+        grpc.identity_source("administration", OPERATORS)
+            .expect("got over gRPC")
+            .identities,
+        1
+    );
     let mut settings = serde_json::Map::new();
     settings.insert(
         "anchor".to_owned(),
@@ -2867,10 +3483,39 @@ fn d_875_a_dual_controlled_change_runs_once_another_principal_approved_its_plan(
         "nothing applied: {listed}"
     );
     let got = answered(&as_admin(&["authority", "plans", "get", &plan]));
+    assert_eq!(got["plan_id"], plan.as_str(), "{got}");
+    // In the terminal: the change the plan holds, its planner and its approvals.
+    let text = |value: &Value| value.as_str().expect("a text").to_owned();
+    let shown = in_terminal(
+        &dir,
+        &endpoint,
+        &ca,
+        &served.admin,
+        &["authority", "plans", "get", &plan],
+    );
+    assert!(shown.status.success(), "{shown:?}");
     assert_eq!(
-        got["plan"]["plan_id"].as_str().or(got["plan_id"].as_str()),
-        Some(plan.as_str()),
-        "{got}"
+        String::from_utf8_lossy(&shown.stdout),
+        format!(
+            "plan:        {plan}\n\
+             status:      {}\n\
+             operation:   {}, approved with {}\n\
+             resource:    {}\n\
+             target:      {}\n\
+             change:      {}\n\
+             planner:     {}\n\
+             expires:     {}\n\
+             approvals:   0 of {}\n",
+            text(&got["status"]),
+            text(&got["operation"]),
+            text(&got["approved_with"]),
+            text(&got["resource"]),
+            text(&got["target"]),
+            got["request"],
+            text(&got["principal"]),
+            text(&got["expires"]),
+            got["approvals_required"],
+        )
     );
 
     // Its planner may not approve it; another principal does, once; then it runs, once.
@@ -2880,13 +3525,25 @@ fn d_875_a_dual_controlled_change_runs_once_another_principal_approved_its_plan(
     planned.extend(["--plan", &plan]);
     let early = as_admin(&planned);
     assert!(!early.status.success(), "no approval yet: {early:?}");
-    answered(&as_holder(
+    let approved = in_terminal(
         &dir,
         &endpoint,
         &ca,
         &approver,
         &["authority", "plans", "approve", &plan],
-    ));
+    );
+    assert!(approved.status.success(), "{approved:?}");
+    let got = answered(&as_admin(&["authority", "plans", "get", &plan]));
+    let approval = &got["approvals"][0];
+    assert!(
+        String::from_utf8_lossy(&approved.stdout).contains(&format!(
+            "approvals:   1 of {}\n             {} at {}\n",
+            got["approvals_required"],
+            text(&approval["principal"]),
+            text(&approval["approved_at"])
+        )),
+        "{approved:?}"
+    );
     let ran = answered(&as_admin(&planned));
     assert_eq!(ran["answer"]["state"], "committed", "{ran}");
     assert_eq!(ran["identity_source"]["name"], "acme-ca", "{ran}");

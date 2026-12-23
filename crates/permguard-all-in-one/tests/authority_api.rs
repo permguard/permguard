@@ -37,7 +37,7 @@ use permguard_client::grpc::GrpcChannel;
 use permguard_client::http::Client as RestClient;
 use permguard_client::narrate::Silent;
 use permguard_client::tls::TlsOptions;
-use permguard_client::token_source::{AuthorityPlane, Credentials, Renewal, TokenSource};
+use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 use permguard_contracts::authority::v1 as proto;
 use serde_json::{Value, json};
 
@@ -160,7 +160,7 @@ impl Api {
         let source = Arc::new(
             TokenSource::new(
                 AuthorityPlane::at(&url),
-                Credentials::Certificate(CredentialFiles::new(
+                Credential::Certificate(CredentialFiles::new(
                     tls_dir.join(format!("{name}.pem")),
                     tls_dir.join(format!("{name}.key")),
                 )),

@@ -129,6 +129,8 @@ pub struct SourceList {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TenantSource {
     pub tenant: String,
+    /// The identities that admit it, of every tenant.
+    pub identities: u64,
     #[serde(flatten)]
     pub identity_source: SourceBody,
 }
@@ -139,6 +141,8 @@ pub struct SourceGot {
     pub identity_source: SourceBody,
     /// The revision of its tenant.
     pub revision: u64,
+    /// The identities that admit it, of every tenant.
+    pub identities: u64,
     /// An `oidc` source's JWKS in force; none for any other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jwks: Option<JwksView>,
@@ -356,6 +360,18 @@ impl Authority {
         self.identity_sources.all().map_err(unavailable)
     }
 
+    /// How many identities, of every tenant, admit each source an identity admits: what `list`
+    /// and `get` show of a source beside its settings.
+    fn admissions(&self) -> Result<BTreeMap<SourceRef, u64>, Refusal> {
+        let mut admitting = BTreeMap::new();
+        for identity in self.identities.all().map_err(unavailable)? {
+            for source in identity.sources {
+                *admitting.entry(source).or_insert(0) += 1;
+            }
+        }
+        Ok(admitting)
+    }
+
     /// The source `name` of `tenant`, when the state holds it.
     pub(super) fn source_of(
         &self,
@@ -417,11 +433,16 @@ impl Authority {
             page_size,
             page_token,
         )?;
+        let admissions = self.admissions()?;
         Ok(SourceList {
             identity_sources: listed
                 .iter()
                 .map(|source| TenantSource {
                     tenant: source.tenant.to_string(),
+                    identities: admissions
+                        .get(&source.reference())
+                        .copied()
+                        .unwrap_or_default(),
                     identity_source: SourceBody::of(source),
                 })
                 .collect(),
@@ -447,6 +468,11 @@ impl Authority {
             .source_of(tenant, name)?
             .ok_or_else(|| not_found(format!("no Identity Source `{name}` of `{tenant}`")))?;
         Ok(SourceGot {
+            identities: self
+                .admissions()?
+                .get(&source.reference())
+                .copied()
+                .unwrap_or_default(),
             identity_source: SourceBody::of(&source),
             revision: self
                 .identity_sources

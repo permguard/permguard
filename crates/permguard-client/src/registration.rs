@@ -44,7 +44,7 @@ use crate::endpoint::Endpoint;
 use crate::failure::Failure;
 use crate::http::Client;
 use crate::tls::{ServerTrusted, TlsOptions};
-use crate::token_source::{AuthorityPlane, Credentials, Renewal, TokenSource};
+use crate::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 
 /// How long one call may take.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
@@ -166,7 +166,7 @@ impl SpaceSources {
         let source = Arc::new(
             TokenSource::new(
                 AuthorityPlane::of_record(&record),
-                Credentials::Certificate(files),
+                Credential::Certificate(files),
                 None,
                 Renewal::Workload,
                 tls,

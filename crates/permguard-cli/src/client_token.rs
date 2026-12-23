@@ -32,7 +32,7 @@ use permguard_client::dpop::ProofKey;
 use permguard_client::failure::Failure as ClientFailure;
 use permguard_client::tls::{Credential, TlsOptions};
 use permguard_client::token_source::{
-    AuthorityPlane, Credentials, Issued, Jwt, Profile, REFRESH_AHEAD, Renewal, TokenSource,
+    self, AuthorityPlane, Issued, Jwt, Profile, REFRESH_AHEAD, Renewal, TokenSource,
 };
 use zeroize::Zeroizing;
 
@@ -329,7 +329,7 @@ impl std::fmt::Debug for Client {
 /// The configured client: its credential's token source at the Authority Plane, `None` without a
 /// credential that obtains tokens.
 pub fn client(globals: &Globals, store: &Store, trace: &Trace) -> Result<Option<Client>, Failure> {
-    let credentials = match configured(globals, store, trace)? {
+    let credential = match configured(globals, store, trace)? {
         None | Some(Configured::TokenFile(_)) => return Ok(None),
         Some(Configured::Certificate(CertificateFiles {
             certificate,
@@ -361,13 +361,13 @@ pub fn client(globals: &Globals, store: &Store, trace: &Trace) -> Result<Option<
                     )
                 )));
             }
-            Credentials::Certificate(files)
+            token_source::Credential::Certificate(files)
         }
         Some(Configured::Svid { socket, id }) => {
             trace.say(format!(
                 "credential: the SVID of the Workload API at {socket}"
             ));
-            Credentials::Certificate(
+            token_source::Credential::Certificate(
                 CredentialFiles::svid(&socket, id.as_deref()).map_err(Failure::usage)?,
             )
         }
@@ -377,10 +377,10 @@ pub fn client(globals: &Globals, store: &Store, trace: &Trace) -> Result<Option<
             // anything is asked; read again for every token.
             read_jwt_file(&path)?;
             let read_from = path.clone();
-            let credentials = Credentials::Jwt(Jwt::provider(move || {
+            let credential = token_source::Credential::Jwt(Jwt::provider(move || {
                 read_jwt_file(&read_from).map_err(|failure| failure.message)
             }));
-            let mut client = build(credentials, globals, store, trace)?;
+            let mut client = build(credential, globals, store, trace)?;
             let key = jwt_key(client.folder.as_deref())?;
             let source = Arc::try_unwrap(client.source)
                 .map_err(|_| Failure::internal("the token source is shared before it is bound"))?;
@@ -393,7 +393,7 @@ pub fn client(globals: &Globals, store: &Store, trace: &Trace) -> Result<Option<
             return Ok(Some(client));
         }
     };
-    build(credentials, globals, store, trace).map(Some)
+    build(credential, globals, store, trace).map(Some)
 }
 
 /// The JWT a `credential.jwt.file` holds, read as a secret key file is (D-334): the reader's own
@@ -466,9 +466,9 @@ fn pem_of(der: &[u8]) -> String {
     pem
 }
 
-/// The client of `credentials` at the configured Authority Plane.
+/// The client of `credential` at the configured Authority Plane.
 fn build(
-    credentials: Credentials,
+    credential: token_source::Credential,
     globals: &Globals,
     store: &Store,
     trace: &Trace,
@@ -478,7 +478,7 @@ fn build(
     let scope = scope(store);
     let source = TokenSource::new(
         AuthorityPlane::of_record(&record),
-        credentials,
+        credential,
         scope.clone(),
         Renewal::Cli,
         tls,

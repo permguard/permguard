@@ -136,9 +136,9 @@ fn routes() -> HashMap<(&'static str, String), String> {
     let identities = format!("{TENANT}/identities");
     let mario = format!("{identities}/mario");
     [
-        ("GET", sources.clone(), format!(r#"{{"identity_sources":[{{"tenant":"administration",{}}}],"revision":7,"next_page_token":""}}"#, &ACME_CA[1..ACME_CA.len() - 1])),
+        ("GET", sources.clone(), format!(r#"{{"identity_sources":[{{"tenant":"administration","identities":1,{}}}],"revision":7,"next_page_token":""}}"#, &ACME_CA[1..ACME_CA.len() - 1])),
         ("POST", sources.clone(), source.clone()),
-        ("GET", acme.clone(), format!(r#"{{"identity_source":{ACME_CA},"revision":7}}"#)),
+        ("GET", acme.clone(), format!(r#"{{"identity_source":{ACME_CA},"revision":7,"identities":1}}"#)),
         ("PATCH", acme.clone(), source.clone()),
         ("DELETE", acme.clone(), format!(r#"{{"answer":{ANSWER},"name":"acme-ca"}}"#)),
         ("POST", format!("{acme}:disable"), source.clone()),
@@ -192,6 +192,7 @@ fn every_management_call_reaches_the_route_the_api_names() {
     let listed = management.identity_sources(tenant, None).expect("listed");
     assert_eq!(listed.identity_sources[0].tenant, tenant);
     assert_eq!(listed.identity_sources[0].identity_source, acme);
+    assert_eq!(listed.identity_sources[0].identities, 1);
     assert_eq!(
         management
             .identity_source(tenant, "acme-ca")

@@ -23,7 +23,7 @@ use permguard_client::credentials::CredentialFiles;
 use permguard_client::documents::{self, Interface, Plane};
 use permguard_client::narrate::Silent;
 use permguard_client::tls::TlsOptions;
-use permguard_client::token_source::{AuthorityPlane, Credentials, Renewal, TokenSource};
+use permguard_client::token_source::{AuthorityPlane, Credential, Renewal, TokenSource};
 use serde_json::Value;
 
 fn binary() -> Command {
@@ -455,7 +455,7 @@ fn with_http_off_every_plane_is_found_and_read_over_grpc() {
     let source = std::sync::Arc::new(
         TokenSource::new(
             AuthorityPlane::at(&endpoints["authority-plane"]),
-            Credentials::Certificate(CredentialFiles::new(
+            Credential::Certificate(CredentialFiles::new(
                 tls_dir.join("developer.pem"),
                 tls_dir.join("developer.key"),
             )),

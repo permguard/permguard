@@ -3064,6 +3064,84 @@ fn an_identity_that_admits_a_published_source_is_named_in_the_next_document_at_o
     assert_eq!(published::order(Some(&changed), &deleted), Ok(Order::Newer));
 }
 
+/// `req1-iam-community.md` Register the CA as an Identity Source (`identity-sources list` and
+/// `get`, IDENTITIES): a source listed or read carries the number of identities, of every tenant,
+/// that admit it, counted as they stand: one more once an identity admits it, one fewer once that
+/// identity is deleted.
+#[test]
+fn a_source_listed_or_read_counts_the_identities_that_admit_it() {
+    use crate::authority::CreateIdentity;
+    use permguard_core::idempotency::Idempotency;
+
+    let bench = bench("sources-admitted");
+    let administrator = bench.administrator();
+    let reader = operator();
+    let counted = || {
+        let listed = bench
+            .authority
+            .list_identity_sources(&reader, Some("administration"), None, None)
+            .expect("listed");
+        let listed = listed
+            .identity_sources
+            .iter()
+            .find(|source| source.identity_source.name == "acme-ca")
+            .expect("acme-ca is listed")
+            .identities;
+        let got = bench
+            .authority
+            .get_identity_source(&reader, "administration", "acme-ca")
+            .expect("read")
+            .identities;
+        assert_eq!(listed, got, "the list and the read count alike");
+        got
+    };
+    // The administrator, proved by it.
+    let before = counted();
+    assert_eq!(before, 1, "the administrator admits it");
+    bench
+        .authority
+        .create_identity(
+            &administrator,
+            Tenant::Administration,
+            CreateIdentity {
+                idempotency: Idempotency::keyed("admitted-1"),
+                name: "control-planes".to_owned(),
+                description: String::new(),
+                sources: vec!["acme-ca".to_owned()],
+                subject: None,
+                identifier: Some("permguard://acme.com/global/eu-west-1/control-plane/".to_owned()),
+            },
+        )
+        .expect("created");
+    assert_eq!(counted(), before + 1);
+    let every = bench
+        .authority
+        .list_identity_sources(&reader, None, None, None)
+        .expect("every tenant's");
+    assert!(
+        every
+            .identity_sources
+            .iter()
+            .any(|source| source.identity_source.name == "acme-ca"
+                && source.identities == before + 1),
+        "every tenant's listing counts the same"
+    );
+    bench
+        .authority
+        .delete_identity(
+            &administrator,
+            Tenant::Administration,
+            "control-planes",
+            IdentityChange {
+                idempotency: Idempotency::keyed("admitted-2"),
+                expected_revision: None,
+                allow_widen: true,
+            },
+        )
+        .expect("deleted");
+    assert_eq!(counted(), before);
+}
+
 /// SEC-039, D-885, D-089: a deleted tenant's credentials never outlive it. While an assignment
 /// names the tenant, or a source of it is not retired, its deletion is blocked; once neither holds,
 /// every identity's deletion is recorded, a security mutation with its `security_seq`, every token

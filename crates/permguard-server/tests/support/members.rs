@@ -21,9 +21,7 @@ use std::time::Duration;
 
 use permguard_client::credentials::{Attested, CredentialFiles};
 use permguard_client::tls::{Credential, TlsOptions};
-use permguard_client::token_source::{
-    AuthorityPlane, Credentials, Issued, Profile, Renewal, TokenSource,
-};
+use permguard_client::token_source::{self, AuthorityPlane, Issued, Profile, Renewal, TokenSource};
 use permguard_core::Disclosure;
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::operations;
@@ -224,7 +222,7 @@ impl Trusted {
     pub fn source(&self, credential: &WorkloadCredential) -> Arc<TokenSource> {
         let source = TokenSource::new(
             AuthorityPlane::at(permguard_host::authz::testing::ISSUER),
-            Credentials::Certificate(CredentialFiles::new(
+            token_source::Credential::Certificate(CredentialFiles::new(
                 credential.certificate.clone(),
                 credential.key.clone(),
             )),

@@ -104,10 +104,12 @@ pub struct IdentitySource {
     pub settings: serde_json::Map<String, serde_json::Value>,
 }
 
-/// One Identity Source listed, with its tenant.
+/// One Identity Source listed, with its tenant and the identities that admit it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TenantIdentitySource {
     pub tenant: String,
+    /// The identities that admit it, of every tenant.
+    pub identities: u64,
     #[serde(flatten)]
     pub identity_source: IdentitySource,
 }
@@ -122,11 +124,14 @@ pub struct IdentitySourceList {
     pub next_page_token: String,
 }
 
-/// One Identity Source, with its tenant's revision, and an `oidc` source's JWKS in force.
+/// One Identity Source, with its tenant's revision, the identities that admit it, and an `oidc`
+/// source's JWKS in force.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentitySourceGot {
     pub identity_source: IdentitySource,
     pub revision: u64,
+    /// The identities that admit it, of every tenant.
+    pub identities: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jwks: Option<Jwks>,
 }
@@ -2014,6 +2019,7 @@ impl Management for GrpcAuthority {
                             state: given(listed.state),
                         },
                         tenant: listed.tenant,
+                        identities: listed.identities,
                     })
                 })
                 .collect::<Result<_, Failure>>()?,
@@ -2034,6 +2040,7 @@ impl Management for GrpcAuthority {
         Ok(IdentitySourceGot {
             identity_source: source_in(answer.identity_source)?,
             revision: answer.revision,
+            identities: answer.identities,
             jwks: answer.jwks.map(|jwks| Jwks {
                 url: jwks.url,
                 from_discovery: jwks.from_discovery,

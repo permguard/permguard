@@ -839,7 +839,7 @@ async fn a_jwt_in_a_file_gets_a_dpop_bound_token_end_to_end() {
     use permguard_client::dpop::ProofKey;
     use permguard_client::tls::TlsOptions;
     use permguard_client::token_source::{
-        AuthorityPlane, Credentials, Jwt, Profile, Renewal, TokenSource,
+        AuthorityPlane, Credential, Jwt, Profile, Renewal, TokenSource,
     };
 
     let dir = std::env::temp_dir().join(format!(
@@ -922,7 +922,7 @@ async fn a_jwt_in_a_file_gets_a_dpop_bound_token_end_to_end() {
         let read_from = jwt_file.clone();
         let source = TokenSource::new(
             AuthorityPlane::at(&format!("https://localhost:{port}")),
-            Credentials::Jwt(Jwt::provider(move || {
+            Credential::Jwt(Jwt::provider(move || {
                 std::fs::read_to_string(&read_from)
                     .map(zeroize::Zeroizing::new)
                     .map_err(|error| error.to_string())
