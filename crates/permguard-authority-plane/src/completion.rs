@@ -15,7 +15,7 @@
 //! | its account is suspended, and the token is `VALID`       | `SUSPENDED` |
 //! | its account is active, and the token is `SUSPENDED`      | `INVALID`   |
 //!
-//! A token an attestation obtained rests on no account: the authorities' changes and the
+//! A token a credential obtained rests on no account: the authorities' changes and the
 //! revocations end it in their own change, and a start completes what a crash between the change
 //! and its tokens left, from the state alone ([`complete_revocations`]): every token whose Host is
 //! revoked, whose key is denied, whose certificate its authority's CRL revokes, or whose authority
@@ -335,7 +335,7 @@ mod tests {
         assert_eq!(status_of(&tokens, &second), status::VALID);
     }
 
-    /// A token an attestation obtained rests on no account: a start leaves it.
+    /// A token a credential obtained rests on no account: a start leaves it.
     #[test]
     fn an_attested_token_rests_on_no_account() {
         let (accounts, tokens) = stores("attested");

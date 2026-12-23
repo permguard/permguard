@@ -152,7 +152,7 @@ const PARTITION: &str = "permguard://localhost/global/local";
 
 /// The configuration the run writes: the development profile on loopback, every Plane in one
 /// process, the Platform Plane first; the Platform, Authority, Audit, Inventory and Control Planes
-/// each served over TLS with its development attestation, the Data Plane in the clear with
+/// each served over TLS with its development credential, the Data Plane in the clear with
 /// decisions open to the run, and the evidence mode the run asks for. The capacity settings travel
 /// as environment, by the names the report records.
 pub fn configuration(ports: Ports, evidence: &str) -> String {
@@ -175,8 +175,8 @@ pub fn configuration(ports: Ports, evidence: &str) -> String {
         .to_owned(),
         _ => "    log: { enabled: \"false\" }\n".to_owned(),
     };
-    // A shared Plane's section: its listener over TLS with its attestation, `tls/<file>.pem`,
-    // reached by the name that attestation carries.
+    // A shared Plane's section: its listener over TLS with its credential, `tls/<file>.pem`,
+    // reached by the name that credential carries.
     let attested = |section: &str, file: &str, name: &str, port: u16| {
         format!(
             "{section}:\n  public:\n    http: {{ addr: 127.0.0.1:{port}, public_url: \"https://{name}:{port}\", tls: {{ cert: tls/{file}.pem, key: tls/{file}.key }} }}\n"
@@ -461,7 +461,7 @@ impl Person {
 }
 
 /// The CLI's configuration for the run, in the run's own file, as an operator writes it once: the
-/// Platform Plane and the anchor that proves it, the volume's authority every Plane's attestation
+/// Platform Plane and the anchor that proves it, the volume's authority every Plane's credential
 /// is checked under, and the Control Plane by its identifier and address.
 fn configure(binaries: &Binaries, server: &Server) -> Result<(), String> {
     let ca = server
@@ -503,9 +503,9 @@ fn as_person(server: &Server, person: Person) -> Vec<String> {
             .into_owned()
     };
     vec![
-        "--tls-cert-file".to_owned(),
+        "--credential-cert".to_owned(),
         file("pem"),
-        "--tls-key-file".to_owned(),
+        "--credential-key".to_owned(),
         file("key"),
     ]
 }

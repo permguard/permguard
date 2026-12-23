@@ -25,7 +25,7 @@
     "proved": {
       "keys": "int",
       "fields": [
-        { "label": 1, "name": "proof", "type": "text", "occurs": "required", "note": "the compact JWS of type permguard-first-contact+jwt the coordinating Control Plane's attestation key signs, its chain in x5c: claims challenge (the open's), identifier (the Control Plane), host_identity (the first fingerprint of the coordinator Host identity), key_ring (sha256: and the hex of the statement's bytes)" },
+        { "label": 1, "name": "proof", "type": "text", "occurs": "required", "note": "the compact JWS of type permguard-first-contact+jwt the coordinating Control Plane's credential key signs, its chain in x5c: claims challenge (the open's), identifier (the Control Plane), host_identity (the first fingerprint of the coordinator Host identity), key_ring (sha256: and the hex of the statement's bytes)" },
         { "label": 2, "name": "presentation", "type": "bytes", "occurs": "required", "note": "the coordinator Host identity's presentation" },
         { "label": 3, "name": "statement", "type": "bytes", "occurs": "required", "note": "the deterministic CBOR of the coordinator's host.operations ring statement (membership.json ring_statement): what signs manifests and leases" },
         { "label": 4, "name": "attest", "type": "bytes", "occurs": "required", "note": "the deterministic CBOR of the coordinating Control Plane space's control.attest ring statement (membership.json ring_statement), bound to the Host identity the presentation proves: what signs head statements and import checkpoints" }

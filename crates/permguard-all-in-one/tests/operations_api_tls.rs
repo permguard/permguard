@@ -130,8 +130,8 @@ fn configure(dir: &Path) -> Ports {
                 &format!("https://localhost:{}", ports.authority), &support::SHARED
             ),
             authority = public(ports.authority, "authority-plane", "none"),
-            control = public(free_port(), "server", "attestation"),
-            data = public(free_port(), "server", "attestation"),
+            control = public(free_port(), "server", "credential"),
+            data = public(free_port(), "server", "credential"),
         ),
     )
     .expect("the config writes");
@@ -282,9 +282,9 @@ fn cli(dir: &Path, ports: Ports, caller: &Caller, args: &[&str]) -> Answered {
     .collect();
     match caller {
         Caller::Certificate(stem) => line.extend([
-            "--tls-cert-file".to_owned(),
+            "--credential-cert".to_owned(),
             path(&format!("{stem}.pem")),
-            "--tls-key-file".to_owned(),
+            "--credential-key".to_owned(),
             path(&format!("{stem}.key")),
         ]),
         Caller::AccessKey => line.extend([

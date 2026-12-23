@@ -6,17 +6,17 @@
 //!
 //! | Verifier                   | Asks                | Checks                                                              |
 //! | -------------------------- | ------------------- | ------------------------------------------------------------------- |
-//! | [`AttestationClients`]     | required            | the handshake signature, the dates, `clientAuth` when an EKU is stated; no authority |
+//! | [`CredentialClients`]     | required            | the handshake signature, the dates, `clientAuth` when an EKU is stated; no authority |
 //! | [`TrustedClients`]         | asked, not required | the same, and a chain to an authority the [`ClientTrust`] holds now |
-//! | [`AttestationServer`]      | the server's        | the handshake signature, the dates, `serverAuth` when an EKU is stated; no authority |
-//! | [`AttestedServer`]         | the server's        | the same, and the identifier expected, chained to what the [`ServerTrust`] holds now |
+//! | [`CredentialServer`]      | the server's        | the handshake signature, the dates, `serverAuth` when an EKU is stated; no authority |
+//! | [`TrustedServer`]         | the server's        | the same, and the identifier expected, chained to what the [`ServerTrust`] holds now |
 //!
-//! An `attestation` listener names no authority: the Authority Plane checked the chain at `/token`
+//! A `credential` listener names no authority: the Authority Plane checked the chain at `/token`
 //! and wrote the certificate's thumbprint into the token, so the listener proves only the key and
 //! that the certificate is current. The Authority Plane's own listener asks for a certificate
 //! without requiring one, verified against every authority it registered: [`TrustedClients`], whose
 //! trust the Authority Plane rebuilds and swaps on each change, so a connection is never dropped
-//! for it. A Host reaching a Plane checks who answers by its attestation ([`AttestedServer`]),
+//! for it. A Host reaching a Plane checks who answers by its credential ([`TrustedServer`]),
 //! never by the name it dialled (`req1-iam-community.md` Who the server is).
 
 use std::sync::Arc;
@@ -68,15 +68,15 @@ fn current(certificate: &CertificateDer<'_>, end: End, now: UnixTime) -> Result<
     Ok(())
 }
 
-/// A `client_auth: attestation` listener's verifier: a client certificate is required, and the
+/// A `client_auth: credential` listener's verifier: a client certificate is required, and the
 /// client proves its key in the handshake; the certificate is within its dates and allows client
 /// authentication when it states an extended key usage. No authority is consulted.
 #[derive(Debug)]
-pub struct AttestationClients {
+pub struct CredentialClients {
     algorithms: WebPkiSupportedAlgorithms,
 }
 
-impl AttestationClients {
+impl CredentialClients {
     /// The verifier over the signature algorithms of [`crate::provider`].
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
@@ -85,7 +85,7 @@ impl AttestationClients {
     }
 }
 
-impl ClientCertVerifier for AttestationClients {
+impl ClientCertVerifier for CredentialClients {
     fn offer_client_auth(&self) -> bool {
         true
     }
@@ -219,11 +219,11 @@ impl ClientCertVerifier for TrustedClients {
 /// the caller runs on the connection, as a pinned peer Host session signs the connection's
 /// exporter (RFC 9266).
 #[derive(Debug)]
-pub struct AttestationServer {
+pub struct CredentialServer {
     algorithms: WebPkiSupportedAlgorithms,
 }
 
-impl AttestationServer {
+impl CredentialServer {
     /// The verifier over the signature algorithms of [`crate::provider`].
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
@@ -232,7 +232,7 @@ impl AttestationServer {
     }
 }
 
-impl ServerCertVerifier for AttestationServer {
+impl ServerCertVerifier for CredentialServer {
     fn verify_server_cert(
         &self,
         end_entity: &CertificateDer<'_>,
@@ -273,20 +273,20 @@ impl ServerCertVerifier for AttestationServer {
 /// verified by `trust` at the moment of the handshake, which checks its one URI SAN against the
 /// identifier expected under the authority it roots that trust in. The name the caller dialled is
 /// not checked: it says where, never who.
-pub struct AttestedServer {
+pub struct TrustedServer {
     trust: Arc<dyn ServerTrust>,
     algorithms: WebPkiSupportedAlgorithms,
 }
 
-impl std::fmt::Debug for AttestedServer {
+impl std::fmt::Debug for TrustedServer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("AttestedServer")
+            .debug_struct("TrustedServer")
             .finish_non_exhaustive()
     }
 }
 
-impl AttestedServer {
+impl TrustedServer {
     /// The verifier of the servers `trust` proves.
     pub fn new(trust: Arc<dyn ServerTrust>) -> Arc<Self> {
         Arc::new(Self {
@@ -296,7 +296,7 @@ impl AttestedServer {
     }
 }
 
-impl ServerCertVerifier for AttestedServer {
+impl ServerCertVerifier for TrustedServer {
     fn verify_server_cert(
         &self,
         end_entity: &CertificateDer<'_>,
@@ -341,7 +341,7 @@ impl ServerCertVerifier for AttestedServer {
     }
 }
 
-/// Why a server's attestation was refused, carried by the handshake's error to the caller's log,
+/// Why a server's credential was refused, carried by the handshake's error to the caller's log,
 /// which rustls writes with `Debug`: both read as the reason.
 struct Unattested(String);
 
@@ -353,7 +353,7 @@ impl std::fmt::Debug for Unattested {
 
 impl std::fmt::Display for Unattested {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "the server's attestation: {}", self.0)
+        write!(formatter, "the server's credential: {}", self.0)
     }
 }
 
@@ -385,12 +385,12 @@ mod tests {
         ))
     }
 
-    /// `req1-iam-community.md` Where the checks run: on `attestation` listeners a certificate is
+    /// `req1-iam-community.md` Where the checks run: on `credential` listeners a certificate is
     /// required and checked for its dates, with no authority: a self-signed one within its dates
     /// passes, one expired or not yet valid is refused.
     #[test]
-    fn an_attestation_listener_checks_the_dates_and_no_authority() {
-        let clients = AttestationClients::new();
+    fn a_credential_listener_checks_the_dates_and_no_authority() {
+        let clients = CredentialClients::new();
         assert!(clients.client_auth_mandatory(), "required");
         let current = certificate((2020, 1, 1), (2040, 1, 1), Vec::new());
         clients
@@ -406,7 +406,7 @@ mod tests {
         ));
     }
 
-    /// An attestation used for mTLS allows client authentication when it states an extended key
+    /// A credential used for mTLS allows client authentication when it states an extended key
     /// usage, and a server's allows server authentication (`req1-iam-community.md` Configure a
     /// listener).
     #[test]
@@ -417,7 +417,7 @@ mod tests {
             vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth],
         );
         assert!(matches!(
-            AttestationClients::new().verify_client_cert(&server_only, &[], at(2030)),
+            CredentialClients::new().verify_client_cert(&server_only, &[], at(2030)),
             Err(Error::InvalidCertificate(CertificateError::InvalidPurpose))
         ));
         let both = certificate(
@@ -428,11 +428,11 @@ mod tests {
                 rcgen::ExtendedKeyUsagePurpose::ServerAuth,
             ],
         );
-        AttestationClients::new()
+        CredentialClients::new()
             .verify_client_cert(&both, &[], at(2030))
             .expect("client authentication allowed");
         let name = ServerName::try_from("localhost").expect("a name");
-        AttestationServer::new()
+        CredentialServer::new()
             .verify_server_cert(&both, &[], &name, &[], at(2030))
             .expect("server authentication allowed");
         let client_only = certificate(
@@ -441,7 +441,7 @@ mod tests {
             vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth],
         );
         assert!(matches!(
-            AttestationServer::new().verify_server_cert(&client_only, &[], &name, &[], at(2030)),
+            CredentialServer::new().verify_server_cert(&client_only, &[], &name, &[], at(2030)),
             Err(Error::InvalidCertificate(CertificateError::InvalidPurpose))
         ));
     }
@@ -466,7 +466,7 @@ mod tests {
             vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth],
         );
         let other = certificate((2020, 1, 1), (2040, 1, 1), Vec::new());
-        let verifier = AttestedServer::new(Arc::new(Expected(server.as_ref().to_vec())));
+        let verifier = TrustedServer::new(Arc::new(Expected(server.as_ref().to_vec())));
         let name = ServerName::try_from("anywhere.example").expect("a name");
         verifier
             .verify_server_cert(&server, &[], &name, &[], at(2030))

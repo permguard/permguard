@@ -33,7 +33,7 @@ event-evidence = ["permguard-data-plane/event-evidence"]
 authority-refresh = ["dep:permguard-client", "permguard-client/authority-refresh"]
 # The membership side: the Data Plane joins the Control Plane it follows, `dataPlane.control`, from
 # an invitation, and this Host reaches it over sessions it opens itself, each with the Data Plane's
-# attestation and token, to mirror its policies and ship its decisions and events. It binds no
+# credential and token, to mirror its policies and ship its decisions and events. It binds no
 # listener.
 membership = ["dep:permguard-client", "permguard-client/peer"]
 # The partition's Audit and Inventory Plane when the platform record names them in another
@@ -45,7 +45,7 @@ shared-planes = ["dep:permguard-client", "permguard-client/shared-planes"]
 kms = ["permguard-offline/kms"]
 pkcs11 = ["permguard-offline/pkcs11"]
 # The partition's shared Planes beside the Data Plane, as the all-in-one composes them: each in a
-# space of its own when its section names its attestation, dormant otherwise, with no listener,
+# space of its own when its section names its credential, dormant otherwise, with no listener,
 # the application reaching it through its facade.
 audit-plane = ["dep:permguard-audit-plane"]
 inventory-plane = ["dep:permguard-inventory-plane"]
@@ -74,7 +74,7 @@ tokio = { workspace = true, features = ["sync"] }
 # The client every Host reads its Platform Plane with, as an application composes it, and the
 # shared Planes an application may compose beside its Data Plane.
 permguard-embedded = { path = ".", features = ["authority-refresh", "audit-plane", "inventory-plane"] }
-# A test's own attestations, the Host's and the Data Plane's, which every start needs.
+# A test's own credentials, the Host's and the Data Plane's, which every start needs.
 permguard-host = { workspace = true, features = ["test-support"] }
 permguard-data-plane = { workspace = true, features = ["cedar", "dogwood", "rego", "sync", "decision-evidence", "event-evidence"] }
 permguard-events = { workspace = true, features = ["stream"] }

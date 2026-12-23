@@ -5,7 +5,7 @@
 //! Plane (`keys.report`; `req1-iam-community.md` Revocation, Host compromised).
 //!
 //! ```text
-//! coordinator ── { host, enrollment, registrations: [{ registration, attestation }] } ──▶ Authority Plane
+//! coordinator ── { host, enrollment, registrations: [{ registration, credential }] } ──▶ Authority Plane
 //!              ◀── acknowledged: the keys denied ── retried until it is; pending meanwhile
 //! ```
 //!
@@ -13,10 +13,10 @@
 //! | ------------------------------------------------------------------------------- | ------------------ |
 //! | for a Host it revoked itself                                                    | its caller's check |
 //! | when the registration verifies under that Host's identity key, its enrollment proving the key bound to the Host | [`verify`] |
-//! | and under the key itself: the attestation key the registration names signed it | [`verify`]          |
+//! | and under the key itself: the credential key the registration names signed it | [`verify`]          |
 //!
 //! So neither a Plane nor the revoked Host can deny another workload's key: neither holds it. The
-//! keys denied are the attestation keys, the credentials `/token` takes.
+//! keys denied are the credential keys, the credentials `/token` takes.
 
 use std::collections::BTreeSet;
 
@@ -27,7 +27,7 @@ use permguard_core::authz::Principal;
 use permguard_core::identifier::{Identifier, Kind};
 use serde::{Deserialize, Serialize};
 
-use super::keys::AttestationKey;
+use super::keys::CredentialKey;
 use super::record::{Enrollment, Registration};
 use super::registrar::Registrar;
 use crate::identity::record::uuid_text;
@@ -36,15 +36,15 @@ use crate::session::Refusal;
 /// The most registrations one report carries.
 pub const MAX_REGISTRATIONS: usize = 1024;
 
-/// One registration a coordinator accepted, and the attestation key the call that carried it
+/// One registration a coordinator accepted, and the credential key the call that carried it
 /// proved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReportedRegistration {
     /// The registration as it travelled, base64url.
     pub registration: String,
-    /// The attestation key, a JWK of its RFC 7638 members.
-    pub attestation: serde_json::Value,
+    /// The credential key, a JWK of its RFC 7638 members.
+    pub credential: serde_json::Value,
 }
 
 /// A report: the revoked Host, its enrollment, and each registration accepted from it.
@@ -59,9 +59,9 @@ pub struct KeyReport {
     pub registrations: Vec<ReportedRegistration>,
 }
 
-/// The attestation keys `report` proves were the revoked Host's, by thumbprint: every registration
+/// The credential keys `report` proves were the revoked Host's, by thumbprint: every registration
 /// it carries names that Host, verifies under the identity key its enrollment binds to it, and
-/// under the attestation key it names. Refused whole when one does not.
+/// under the credential key it names. Refused whole when one does not.
 pub fn verify(report: &KeyReport) -> Result<(Identifier, BTreeSet<String>), String> {
     let host = Identifier::parse(&report.host)
         .map_err(|why| format!("`{}` is not an identifier: {why}", report.host))?;
@@ -93,10 +93,10 @@ pub fn verify(report: &KeyReport) -> Result<(Identifier, BTreeSet<String>), Stri
         if body.host_id != enrollment.body().host_id || body.host_key != enrollment.host_key() {
             return Err("a reported registration names another Host".to_owned());
         }
-        let key = AttestationKey::of_jwk(&reported.attestation)?;
-        if key.thumbprint() != body.attestation {
+        let key = CredentialKey::of_jwk(&reported.credential)?;
+        if key.thumbprint() != body.credential {
             return Err(
-                "a reported registration names another attestation key than the one reported"
+                "a reported registration names another credential key than the one reported"
                     .to_owned(),
             );
         }
@@ -109,11 +109,11 @@ pub fn verify(report: &KeyReport) -> Result<(Identifier, BTreeSet<String>), Stri
         if !signed {
             return Err(
                 "a reported registration does not verify under the Host's identity key and its \
-                 own attestation key"
+                 own credential key"
                     .to_owned(),
             );
         }
-        denied.insert(body.attestation.clone());
+        denied.insert(body.credential.clone());
     }
     Ok((host, denied))
 }

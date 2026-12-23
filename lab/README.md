@@ -37,7 +37,7 @@ The all-in-one profile runs every Plane in one Host instead, the Platform Plane 
 Each Host makes its identity with `permguard host identity provision`, then a key for itself and for each Plane it runs, on its own volume.
 It sends each request to `lab-ca`, which signs a certificate whose one URI SAN is the identifier, `…/host/<host_id>` for the Host and the Plane's for each Plane, beside the DNS name its listeners answer to.
 No key leaves the Host that made it.
-A Host names only the Platform Plane, its `url`, `identifier` and `anchor` (the lab's CA): it reads the Authority, Audit and Inventory Plane from its document and proves each by its attestation.
+A Host names only the Platform Plane, its `url`, `identifier` and `anchor` (the lab's CA): it reads the Authority, Audit and Inventory Plane from its document and proves each by its credential.
 
 The Authority Plane gets the lab's CA once, offline, before its first start, with the first administrator:
 

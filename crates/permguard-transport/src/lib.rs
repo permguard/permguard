@@ -17,7 +17,7 @@
 //! # What TLS means here (`req1-iam-community.md` Transport)
 //!
 //! * a certificate and key make the listener authenticate **itself**;
-//! * `client_auth: attestation` makes it demand a certificate **back** and the proof of its key in
+//! * `client_auth: credential` makes it demand a certificate **back** and the proof of its key in
 //!   a full handshake, its dates checked and no authority: a client that presents none never
 //!   reaches the application at all, and no session is resumed;
 //! * the Authority Plane's own listener asks for a certificate without requiring one, verified
@@ -38,8 +38,8 @@
 
 mod actor;
 mod admission;
-mod attestations;
 mod client;
+mod credentials;
 mod digest;
 mod drain;
 mod gate;
@@ -55,7 +55,7 @@ mod surface;
 
 pub use actor::{ActorLayer, ActorOf, actor_of};
 pub use admission::{AdmissionLayer, AdmittedRoute, Requirement};
-pub use attestations::{Attestations, Served, ServedAttestation, ServedKey, ShownSpace, SvidRead};
+pub use credentials::{Credentials, Served, ServedCredential, ServedKey, ShownSpace, SvidRead};
 pub use digest::digest;
 pub use guard::LimitedAcceptor;
 pub use idempotency::{Idempotent, idempotency_in, idempotency_of};

@@ -10,12 +10,12 @@
 //! platform:
 //!   url: "https://platform.acme.com:11443"
 //!   identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
-//!   anchor: /etc/permguard/attestation/chain.pem   # what attests the Platform and Authority Plane
+//!   anchor: /etc/permguard/credentials/chain.pem   # what attests the Platform and Authority Plane
 //!   refresh: 5m
 //!
 //! # the Platform Plane
 //! platformPlane:
-//!   attestation: { cert: …, key: …, chain: … }
+//!   credential: { cert: …, key: …, chain: … }
 //!   public:
 //!     http: { addr: 0.0.0.0:11443, public_url: "https://platform.acme.com:11443" }
 //!   authority: { identifier: "permguard://acme.com/global/eu-west-1/authority-plane", url: … }
@@ -24,10 +24,10 @@
 //! ```
 //!
 //! Every identifier is read as an [`Identifier`] and checked for its kind; the org and partition
-//! they must share come from an attestation, the Host's or the Platform Plane's own, never from a
+//! they must share come from a credential, the Host's or the Platform Plane's own, never from a
 //! setting, so the checks against it take that identifier ([`Platform::check_host`],
 //! [`PlatformPlaneConfig::check_own`]). Every address is `https`: whoever answers there is checked
-//! by its attestation, which only TLS carries.
+//! by its credential, which only TLS carries.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -35,8 +35,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-use crate::attestation::{Attestation, AttestationSection};
 use crate::config::{SETTING_PLATFORM_IDENTIFIER, SETTING_PLATFORM_URL, check_listen_address};
+use crate::credential::{Credential, CredentialSection};
 use crate::identifier::{Identifier, Kind};
 
 mod record;
@@ -88,7 +88,7 @@ impl Platform {
     }
 
     /// Refuses a Platform Plane of another org or partition than `host`'s, the Host's own
-    /// identifier as its attestation states it.
+    /// identifier as its credential states it.
     pub fn check_host(&self, host: &Identifier) -> Result<()> {
         if !same_partition(&self.identifier, host) {
             bail!(
@@ -105,7 +105,7 @@ impl Platform {
 /// it publishes is this, and a change is a deployment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlatformPlaneConfig {
-    attestation: Option<Attestation>,
+    credential: Option<Credential>,
     addr: String,
     public_url: Option<String>,
     authority: PublishedPlane,
@@ -160,7 +160,7 @@ impl SuccessivePlane {
 }
 
 impl PlatformPlaneConfig {
-    /// Reads and checks the `platformPlane` section: its attestation, its one public listener,
+    /// Reads and checks the `platformPlane` section: its credential, its one public listener,
     /// and the Authority, Audit and Inventory Plane it names, each of its kind, all of one org and
     /// partition; anything else is refused.
     pub fn parse(section: &crate::Value) -> Result<Self> {
@@ -169,9 +169,7 @@ impl PlatformPlaneConfig {
 
         // Required, as every space's: the Platform Plane's start refuses it absent, unless
         // `autogenerate` writes the development one.
-        let attestation = section
-            .attestation
-            .attestation("platformPlane.attestation")?;
+        let credential = section.credential.credential("platformPlane.credential")?;
 
         let http = section.public.http.unwrap_or_default();
         let addr = match http.addr {
@@ -196,7 +194,7 @@ impl PlatformPlaneConfig {
             .successive(Kind::InventoryPlane, "platformPlane.inventory")?;
 
         let config = Self {
-            attestation,
+            credential,
             addr,
             public_url: http.public_url,
             authority,
@@ -216,11 +214,11 @@ impl PlatformPlaneConfig {
     }
 
     /// Refuses Planes of another org or partition than `own`, the Platform Plane's own identifier
-    /// as its attestation states it, and an attestation of another kind.
+    /// as its credential states it, and a credential of another kind.
     pub fn check_own(&self, own: &Identifier) -> Result<()> {
         if own.kind() != Kind::PlatformPlane {
             bail!(
-                "platformPlane.attestation names `{own}`, a `{}`: the Platform Plane is attested \
+                "platformPlane.credential names `{own}`, a `{}`: the Platform Plane is attested \
                  as a `platform-plane`",
                 own.kind()
             );
@@ -228,16 +226,16 @@ impl PlatformPlaneConfig {
         if !same_partition(own, &self.authority.identifier) {
             bail!(
                 "platformPlane names the Planes of another org or partition than its own \
-                 attestation, `{own}`: the Platform Plane names its own partition's Planes"
+                 credential, `{own}`: the Platform Plane names its own partition's Planes"
             );
         }
         Ok(())
     }
 
     /// Who the Platform Plane is, and how it proves it: `None` when the section states none, which
-    /// only `autogenerate` makes good with the development attestation.
-    pub fn attestation(&self) -> Option<&Attestation> {
-        self.attestation.as_ref()
+    /// only `autogenerate` makes good with the development credential.
+    pub fn credential(&self) -> Option<&Credential> {
+        self.credential.as_ref()
     }
 
     /// Where its one public listener binds: port `11443` unless stated.
@@ -327,7 +325,7 @@ fn default_addr() -> String {
 #[serde(deny_unknown_fields)]
 struct PlatformPlaneSection {
     #[serde(default)]
-    attestation: AttestationSection,
+    credential: CredentialSection,
     #[serde(default)]
     public: PublicSection,
     authority: PublishedSection,
@@ -459,7 +457,7 @@ fn same_partition(one: &Identifier, other: &Identifier) -> bool {
 /// Refuses a URL that is not `https`, with a host and no credentials or fragment.
 fn check_https(url: &str) -> Result<()> {
     crate::authz::check_service_url(url, false).map_err(|why| {
-        anyhow::anyhow!("{why}: the Plane there is checked by its attestation, so it is https")
+        anyhow::anyhow!("{why}: the Plane there is checked by its credential, so it is https")
     })
 }
 

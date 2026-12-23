@@ -6,7 +6,7 @@
 //!
 //! | From                                 | Here                                                      |
 //! | ------------------------------------ | --------------------------------------------------------- |
-//! | its attestation                      | its identifier, `…/inventory-plane[/<name>]`              |
+//! | its credential                      | its identifier, `…/inventory-plane[/<name>]`              |
 //! | the Host's registration              | its space, `spaces/<plane_id>/data/hosts/` on a volume, the authorization |
 //! | the shared backend, when one is named | its Hosts' rows, by its plane id ([`InventoryStores`])   |
 //! | the Host's platform record           | whether it is the one named, one in `history`, or neither: not ready |
@@ -18,8 +18,8 @@ use std::sync::{Arc, OnceLock};
 use permguard_core::PlaneContext;
 use permguard_core::identifier::Identifier;
 use permguard_core::planes::settings::PlaneSettingKeys;
-use permguard_host::attestation::{self, INVENTORY_PLANE};
 use permguard_host::composition::{Declaration, Registration};
+use permguard_host::credential::{self, INVENTORY_PLANE};
 use permguard_host::platform::HeldPlatform;
 use permguard_host::spaces::PlaneId;
 
@@ -56,10 +56,10 @@ impl Composition {
     }
 }
 
-/// The Inventory Plane's own identifier: the one URI SAN of its attestation's certificate, of the
+/// The Inventory Plane's own identifier: the one URI SAN of its credential's certificate, of the
 /// kind `inventory-plane`.
 pub fn own_identifier(config: &permguard_core::Config) -> Result<Identifier, String> {
-    attestation::own_identifier(config, &INVENTORY_PLANE)
+    credential::own_identifier(config, &INVENTORY_PLANE)
 }
 
 /// Whether it has a listener of its own: without one it is dormant, as every Plane is that is
@@ -86,7 +86,7 @@ pub fn declaration(_config: &permguard_core::Config) -> Declaration {
     Declaration::new(crate::PLANE).mutates(registrar::INVENTORY_DOMAIN)
 }
 
-/// What the Inventory Plane requires before the process starts: its own attestation, unless
+/// What the Inventory Plane requires before the process starts: its own credential, unless
 /// `autogenerate` writes the development one.
 pub fn startup_check(config: &permguard_core::Config) -> Result<(), String> {
     if dormant(config) || config.autogenerate() {

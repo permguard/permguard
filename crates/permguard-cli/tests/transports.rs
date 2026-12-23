@@ -92,7 +92,7 @@ fn pki(dir: &Path) -> Pki {
         rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let authority = params.self_signed(&authority_key).expect("self-signed");
     let issuer = rcgen::Issuer::from_params(&params, &authority_key);
-    // Each Plane's server certificate is its attestation: its one URI SAN is the identifier the
+    // Each Plane's server certificate is its credential: its one URI SAN is the identifier the
     // CLI expects, beside the DNS name it dials (`req1-iam-community.md` Who the server is).
     let plane = |identifier: &str| {
         let mut params =
@@ -115,8 +115,8 @@ fn pki(dir: &Path) -> Pki {
         std::fs::write(&path, text).expect("written");
         path
     };
-    // The operator's attestation: its one URI SAN is its identifier (`req1-iam-community.md`
-    // Attestation).
+    // The operator's credential: its one URI SAN is its identifier (`req1-iam-community.md`
+    // Credential).
     let operator = |params: &mut rcgen::CertificateParams| {
         params.subject_alt_names = vec![rcgen::SanType::URI(
             "permguard://localhost/global/local/authority-plane/tenants/administration/identity/operator"
@@ -128,7 +128,7 @@ fn pki(dir: &Path) -> Pki {
     operator(&mut client);
     let client_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let client_signed = client.signed_by(&client_key, &issuer).expect("signed");
-    // The same operator's certificate, past its dates: what an `attestation` listener refuses at
+    // The same operator's certificate, past its dates: what a `credential` listener refuses at
     // the handshake (BUG-0050).
     let mut expired = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
     operator(&mut expired);
@@ -2499,7 +2499,7 @@ fn the_configuration_names_the_token_and_the_key_by_reference() {
     }
     std::fs::write(
         conf.join("cli-config.yml"),
-        "auth:\n  tokenFile: token\ntls:\n  keyRef: env:PG_TEST_OPERATOR_KEY\n",
+        "auth:\n  tokenFile: token\ncredential:\n  keyRef: env:PG_TEST_OPERATOR_KEY\n",
     )
     .unwrap();
     let before = seen.lock().unwrap().len();
@@ -2515,7 +2515,7 @@ fn the_configuration_names_the_token_and_the_key_by_reference() {
         &[
             "--tls-ca-file",
             pki.authority.to_str().unwrap(),
-            "--tls-cert-file",
+            "--credential-cert",
             pki.client_certificate.to_str().unwrap(),
             "zones",
             "list",
@@ -2746,11 +2746,11 @@ fn a_ledger_its_rehome_did_not_fill_is_marked_on_both_transports() {
 /// transport, a certificate refused at the handshake or a scheme that does not match the
 /// listener, exits `64` with the code that names it, over REST and gRPC alike and from every
 /// command; a listener that does not answer still exits `69`.
-/// `inspect` shows the configured attestation on the handshake, as every command does: a listener
-/// that asks a client certificate (`client_auth: attestation`) answers its probe, which fails the
+/// `inspect` shows the configured credential on the handshake, as every command does: a listener
+/// that asks a client certificate (`client_auth: credential`) answers its probe, which fails the
 /// handshake without one (`req1-iam-community.md` CL CLI: `inspect` probes each configured Plane).
 #[test]
-fn inspect_shows_the_configured_attestation_to_a_listener_that_asks_one() {
+fn inspect_shows_the_configured_credential_to_a_listener_that_asks_one() {
     let dir = scratch("inspect-mutual");
     let pki = pki(&dir);
     let key = dir.join("client.key");
@@ -2762,7 +2762,7 @@ fn inspect_shows_the_configured_attestation_to_a_listener_that_asks_one() {
     }
     let mutual = serve_with(
         rest().merge(grpc()),
-        TlsSettings::new(&pki.certificate, &pki.key).with_client_auth(ClientAuth::Attestation),
+        TlsSettings::new(&pki.certificate, &pki.key).with_client_auth(ClientAuth::Credential),
         Seen::default(),
         Arc::new(Bearers),
     );
@@ -2785,9 +2785,9 @@ fn inspect_shows_the_configured_attestation_to_a_listener_that_asks_one() {
         "{without}"
     );
     let with = probe(&[
-        "--tls-cert-file",
+        "--credential-cert",
         pki.client_certificate.to_str().unwrap(),
-        "--tls-key-file",
+        "--credential-key",
         key.to_str().unwrap(),
     ]);
     assert_eq!(with["planes"][0]["plane"], "control", "{with}");
@@ -2807,7 +2807,7 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
     .unwrap();
     let mutual = serve_with(
         rest().merge(grpc()),
-        TlsSettings::new(&pki.certificate, &pki.key).with_client_auth(ClientAuth::Attestation),
+        TlsSettings::new(&pki.certificate, &pki.key).with_client_auth(ClientAuth::Credential),
         Seen::default(),
         Arc::new(Bearers),
     );
@@ -2836,9 +2836,9 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
     let identity = [
         "--tls-ca-file",
         ca,
-        "--tls-cert-file",
+        "--credential-cert",
         cert,
-        "--tls-key-file",
+        "--credential-key",
         key,
     ];
     let expired = pki.expired_client.to_str().unwrap();
@@ -2848,9 +2848,9 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
     let expired = [
         "--tls-ca-file",
         ca,
-        "--tls-cert-file",
+        "--credential-cert",
         expired,
-        "--tls-key-file",
+        "--credential-key",
         key,
         "--platform-endpoint",
         &authority,
@@ -3132,7 +3132,7 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
                 message.starts_with(&format!(
                     "{listener} asks for a client certificate, and this client signs in with an \
                      access key"
-                )) && message.contains("tls.cert_file, tls.key_file"),
+                )) && message.contains("credential.cert, credential.key"),
                 "{command:?}: {message}"
             );
             continue;
@@ -3149,7 +3149,7 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
         assert!(message.contains(platform), "{command:?}: {message}");
     }
 
-    // An attestation that cannot be used is named on both transports, with one code, never a
+    // A credential that cannot be used is named on both transports, with one code, never a
     // bare `transport error` (BUG-0450): a certificate and a key that do not belong together, and
     // a certificate file that holds no certificate.
     let server_key = pki.key.to_str().unwrap();
@@ -3168,9 +3168,9 @@ fn a_refused_certificate_or_a_wrong_scheme_is_the_operators_to_fix_on_every_tran
                     ca,
                     "--platform-endpoint",
                     &authority,
-                    "--tls-cert-file",
+                    "--credential-cert",
                     certificate,
-                    "--tls-key-file",
+                    "--credential-key",
                     key,
                     "zones",
                     "list",

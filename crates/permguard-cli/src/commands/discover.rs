@@ -24,17 +24,11 @@ pub fn discover_command(
     crate::discover::start_address(url).map_err(Failure::usage)?;
     let store = open_store(globals, trace)?;
     // The TLS flags as `inspect` reads them, no token: discovery is unauthenticated, and a link
-    // may name another host. The address typed is reached showing the attestation, when one is
+    // may name another host. The address typed is reached showing the credential, when one is
     // configured, so a listener that asks for a certificate answers.
     let mut home = crate::target::base_tls(globals, &store, trace)?;
-    if let Some((certificate, key)) = crate::target::attestation_files(globals, &store, trace)? {
-        home.cert_file = Some(certificate);
-        match key {
-            crate::client_token::KeyOf::File(key) => home.key_file = Some(key),
-            crate::client_token::KeyOf::Pem(pem) => {
-                home.key_pem = Some(permguard_client::tls::Credential::new(pem.to_vec()));
-            }
-        }
+    if let Some(files) = crate::target::credential_files(globals, &store, trace)? {
+        files.shown_on(&mut home);
     }
     if home.skip_verify {
         trace::warn("TLS certificate verification is disabled: the endpoint is not authenticated");
@@ -42,6 +36,7 @@ pub fn discover_command(
     // Every other host a document names is reached presenting no client certificate.
     let mut away = home.clone();
     away.cert_file = None;
+    away.chain_file = None;
     away.key_file = None;
     away.key_pem = None;
     let within = Duration::from_secs(timeout.max(1));

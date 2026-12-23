@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! A certificate, its token and the connection that shows them rotate together
-//! (`req1-iam-community.md` Run a Plane with its attestation, SEC-020), on a running all-in-one.
+//! (`req1-iam-community.md` Run a Plane with its credential, SEC-020), on a running all-in-one.
 //!
-//! A workload attested by its certificate reaches the Control Plane's `attestation` listener
+//! A workload attested by its certificate reaches the Control Plane's `credential` listener
 //! through the client, its token source asking the Authority Plane for a token bound to the
 //! certificate (`cnf.x5t#S256`). When the certificate and its key are replaced on disk, the same
 //! client's next call shows the new certificate on a new connection and carries a new token bound
@@ -25,13 +25,13 @@ use base64::Engine as _;
 use permguard_authority_plane::rights::{self, Entry, Rights};
 use permguard_authority_plane::state::files::FileTable;
 use permguard_client::authority::{Anchor, AuthorityTerms, TrustedAuthority};
-use permguard_client::credentials::{AttestationFiles, Listener};
+use permguard_client::credentials::{CredentialFiles, Listener};
 use permguard_client::narrate::Silent;
 use permguard_client::tls::{Credential, TlsOptions};
 use permguard_client::token_source::{AuthorityPlane, Credentials, Renewal, TokenSource};
 use permguard_core::identifier::Identifier;
 
-/// The development Authority Plane's identifier, as the volume's attestation names it.
+/// The development Authority Plane's identifier, as the volume's credential names it.
 const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
 /// The Control Plane the tokens are asked for.
 const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/local";
@@ -96,8 +96,8 @@ fn pki(dir: &Path) -> Pki {
     let authority = params.self_signed(&authority_key).expect("self-signed");
     let issuer = rcgen::Issuer::from_params(&params, &authority_key);
     let ca = write("ca.pem", &authority.pem());
-    // Its key too: provisioning signs the Host's own attestation with it once the Host's
-    // identity is open, every space starting with its attestation.
+    // Its key too: provisioning signs the Host's own credential with it once the Host's
+    // identity is open, every space starting with its credential.
     write("ca.key", &authority_key.serialize_pem());
     let issue = |stem: &str, names: Vec<String>, uri: Option<String>| {
         let mut asked = rcgen::CertificateParams::new(names).expect("parameters");
@@ -122,7 +122,7 @@ fn pki(dir: &Path) -> Pki {
         )
     };
     let _ = issue("server", vec!["localhost".to_owned()], None);
-    // The Authority Plane's own attestation, under the test's authority: provisioning makes none
+    // The Authority Plane's own credential, under the test's authority: provisioning makes none
     // beside a PKI it did not make.
     let _ = issue(
         "authority-plane",
@@ -210,20 +210,20 @@ fn configure(dir: &Path) -> Ports {
              runtime:\n  planes: [platform, authority, control, data]\n\
              {}\
              authorityPlane:\n  public:\n    {}\n\
-             \x20 attestation: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }}\n\
+             \x20 credential: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }}\n\
              operations:\n\
              \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
              \x20 secrets: {{ provider: directory }}\n\
              \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
              controlPlane:\n  public:\n    {}\n\
-             \x20 attestation: {{ cert: tls/control-plane.pem, key: tls/control-plane.key }}\n\
+             \x20 credential: {{ cert: tls/control-plane.pem, key: tls/control-plane.key }}\n\
              dataPlane:\n  public:\n    {}\n\
-             \x20 attestation: {{ cert: tls/data-plane.pem, key: tls/data-plane.key }}\n",
+             \x20 credential: {{ cert: tls/data-plane.pem, key: tls/data-plane.key }}\n",
             ports.host,
             support::platform(free_port(), &format!("https://localhost:{}", ports.authority), &support::SHARED),
             public(ports.authority, "none"),
-            public(ports.control, "attestation"),
-            public(ports.data, "attestation"),
+            public(ports.control, "credential"),
+            public(ports.data, "credential"),
         ),
     )
     .expect("the config writes");
@@ -330,7 +330,7 @@ fn bound_to(source: &TokenSource) -> String {
         .to_owned()
 }
 
-/// Writes `certificate` and `key` in place of the workload's attestation, as a renewal does.
+/// Writes `certificate` and `key` in place of the workload's credential, as a renewal does.
 fn replace(pki: &Pki, (certificate, key, _): &(PathBuf, PathBuf, Vec<u8>)) {
     std::fs::copy(certificate, &pki.one.0).expect("the certificate replaced");
     std::fs::copy(key, &pki.one.1).expect("the key replaced");
@@ -355,7 +355,7 @@ fn sec_020_a_certificate_its_token_and_its_connection_rotate_together() {
         let source = Arc::new(
             TokenSource::new(
                 AuthorityPlane::at(&format!("{scheme}://localhost:{}", ports.authority)),
-                Credentials::Attestation(AttestationFiles::new(
+                Credentials::Certificate(CredentialFiles::new(
                     pki.one.0.clone(),
                     pki.one.1.clone(),
                 )),
@@ -404,7 +404,7 @@ fn sec_020_a_certificate_its_token_and_its_connection_rotate_together() {
     }
 }
 
-/// A copy of `attestation`'s files under `stem`: what is put back in place later.
+/// A copy of `credential`'s files under `stem`: what is put back in place later.
 fn keep(
     (certificate, key, der): &(PathBuf, PathBuf, Vec<u8>),
     dir: &Path,

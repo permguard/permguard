@@ -4,7 +4,7 @@
 # The Platform Plane on its own: the partition's entry point, the first Plane a partition starts,
 # which every Host and client reads the partition's Authority, Audit and Inventory Plane from. It
 # needs no other Plane, no token and no storage of its own; its one listener is HTTPS, served with
-# its own attestation, the development one `autogenerate` writes.
+# its own credential, the development one `autogenerate` writes.
 development_mode: true
 autogenerate: true
 
@@ -31,7 +31,7 @@ runtime:
   planes:
     - platform
 
-# This Host reads its own Platform Plane, as every Host does: its attestation proved under the
+# This Host reads its own Platform Plane, as every Host does: its credential proved under the
 # volume's local authority.
 platform:
   url: "https://localhost:11443"

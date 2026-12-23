@@ -11,14 +11,14 @@
 //! | ---------------------------------------------------------------------- | -------------------------------- |
 //! | the enrollment by the Host itself, its token's `sub` its `…/host/<host_id>` | `forbidden`                 |
 //! | a space of a Host enrolled, not revoked, the `host_key` it enrolled with | `forbidden`                     |
-//! | `identifier` = the token's `sub`; `attestation` = the key the call proves | `forbidden`                     |
-//! | the signatures of the identity, the attestation and every key registered | `forbidden`                     |
+//! | `identifier` = the token's `sub`; `credential` = the key the call proves | `forbidden`                     |
+//! | the signatures of the identity, the credential and every key registered | `forbidden`                     |
 //! | a `plane_id` bound to one `host_id`; a key to one Host and one purpose  | `forbidden`                      |
 //! | `previous` = the registration held; the challenge issued and unused     | `registration_stale`             |
 //! | another `boot_id` beside a live session of the one held                 | `registration_clone`             |
 //! | the same boot: the same generation or higher; another, its session ended: on a volume the claim held or higher, on a shared Host a higher lease, of the same kind | `registration_stale` |
 //! | a new `host_key` for a known `host_id`                                  | `forbidden`                      |
-//! | an attestation key the Authority Plane revoked                          | `forbidden`                      |
+//! | a credential key the Authority Plane revoked                          | `forbidden`                      |
 //!
 //! Every accepted enrollment, registration and revocation of a Host or of a key is one operation of the
 //! mutation transaction, a security mutation of the coordinator's space: it takes the next number
@@ -38,7 +38,7 @@ use permguard_objects::crypto::suite::Suite;
 use permguard_objects::digest::Digest;
 use serde::{Deserialize, Serialize};
 
-use super::keys::AttestationKey;
+use super::keys::CredentialKey;
 use super::record::{Enrollment, Generation, Registration};
 use super::report::{KeyReport, ReportedRegistration};
 use crate::composition::MutationHandle;
@@ -117,10 +117,10 @@ pub struct HeldRegistration {
     pub generation_kind: String,
     pub generation: u64,
     pub digest: String,
-    /// The registration, base64url, and the attestation key the call proved, as a JWK: what a key
+    /// The registration, base64url, and the credential key the call proved, as a JWK: what a key
     /// report carries.
     pub registration: String,
-    pub attestation: serde_json::Value,
+    pub credential: serde_json::Value,
     pub at: u64,
 }
 
@@ -141,7 +141,7 @@ impl HeldRegistration {
     }
 }
 
-/// A key registered here: by which Host and space, for what, and under which attestation key the
+/// A key registered here: by which Host and space, for what, and under which credential key the
 /// last registration naming it was made.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -151,9 +151,9 @@ pub struct KeyHolder {
     pub purpose: String,
     /// The suite's raw public key, base64url.
     pub public: String,
-    /// The RFC 7638 thumbprint of the attestation key that registration proved: revoking it
+    /// The RFC 7638 thumbprint of the credential key that registration proved: revoking it
     /// revokes the key with it.
-    pub attestation: String,
+    pub credential: String,
 }
 
 /// What a coordinator keeps of its registrations: one document, its revision raised by every
@@ -180,12 +180,12 @@ pub struct Registry {
     /// Who asked each challenge outstanding, and when: what bounds one caller's share.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub challengers: BTreeMap<String, Asked>,
-    /// Every attestation key a registration proved here, by its thumbprint, with the last
+    /// Every credential key a registration proved here, by its thumbprint, with the last
     /// registration that named it: what a key report carries once its Host is revoked, a key a
     /// renewed certificate replaced included.
     #[serde(default)]
-    pub attestations: BTreeMap<String, Attested>,
-    /// The attestation keys the Authority Plane revoked, by their thumbprint, with when this
+    pub credentials: BTreeMap<String, Attested>,
+    /// The credential keys the Authority Plane revoked, by their thumbprint, with when this
     /// coordinator learnt it: a registration that names one is revoked, and none is accepted
     /// under it again (`req1-iam-community.md` Revocation, Key of a replica revoked).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -194,7 +194,7 @@ pub struct Registry {
 
 impl Registry {
     /// Whether the registration of the space `plane_id` of the Host `host_id` held here is
-    /// revoked: its Host revoked, or the attestation key it names. A space holding none answers
+    /// revoked: its Host revoked, or the credential key it names. A space holding none answers
     /// `false`. The Host is named because every Host registers its own space under the nil plane
     /// id, held under [`space_key`].
     pub fn revoked(&self, host_id: &[u8; 16], plane_id: &[u8; 16]) -> Result<bool, String> {
@@ -205,7 +205,7 @@ impl Registry {
         }
     }
 
-    /// Whether `held`, a registration of this registry, is revoked: its Host, or its attestation
+    /// Whether `held`, a registration of this registry, is revoked: its Host, or its credential
     /// key.
     fn held_revoked(&self, held: &HeldRegistration) -> Result<bool, String> {
         if self
@@ -219,7 +219,7 @@ impl Registry {
             Registration::decode(&held.bytes()?).map_err(|error| error.to_string())?;
         Ok(self
             .revoked_keys
-            .contains_key(&registration.body().attestation))
+            .contains_key(&registration.body().credential))
     }
 }
 
@@ -232,13 +232,13 @@ pub struct Asked {
     pub revision: u64,
 }
 
-/// An attestation key a registration proved, and that registration.
+/// A credential key a registration proved, and that registration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Attested {
     pub host_id: String,
     pub registration: String,
-    pub attestation: serde_json::Value,
+    pub credential: serde_json::Value,
 }
 
 /// Where a coordinator keeps its [`Registry`]: on a volume [`super::store::VolumeRegistrations`].
@@ -266,8 +266,8 @@ pub type Stands<'a> = &'a (dyn Fn() -> Result<(), Refusal> + Sync);
 pub struct Caller<'a> {
     /// The token's principal: its `sub`.
     pub principal: &'a Principal,
-    /// The attestation key the call proved; none for an enrollment, which needs none.
-    pub attestation: Option<&'a AttestationKey>,
+    /// The credential key the call proved; none for an enrollment, which needs none.
+    pub credential: Option<&'a CredentialKey>,
     /// Whether the call's token still stands, asked with every check: none where the caller's
     /// Plane bounds its writes otherwise.
     pub stands: Option<Stands<'a>>,
@@ -277,7 +277,7 @@ impl std::fmt::Debug for Caller<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Caller")
             .field("principal", self.principal)
-            .field("attestation", &self.attestation)
+            .field("credential", &self.credential)
             .finish_non_exhaustive()
     }
 }
@@ -370,16 +370,16 @@ impl Change {
                             plane_id: plane_id.clone(),
                             purpose: key.purpose.clone(),
                             public: URL_SAFE_NO_PAD.encode(&key.public),
-                            attestation: registration.body().attestation.clone(),
+                            credential: registration.body().credential.clone(),
                         },
                     );
                 }
-                registry.attestations.insert(
-                    registration.body().attestation.clone(),
+                registry.credentials.insert(
+                    registration.body().credential.clone(),
                     Attested {
                         host_id: held.host_id.clone(),
                         registration: held.registration.clone(),
-                        attestation: held.attestation.clone(),
+                        credential: held.credential.clone(),
                     },
                 );
                 registry
@@ -453,7 +453,7 @@ fn unavailable(reason: impl Into<String>) -> Refusal {
 }
 
 /// The registration the space `plane_id` holds in `registry`, of a Host enrolled and not revoked,
-/// under an attestation key not revoked: what a key of the space is checked under. A Host's own
+/// under a credential key not revoked: what a key of the space is checked under. A Host's own
 /// space is held by its Host ([`space_key`]), never found by its nil plane id alone.
 fn registered_space<'r>(
     registry: &'r Registry,
@@ -470,7 +470,7 @@ fn registered_space<'r>(
         .ok_or_else(|| forbidden("the space holds no registration here"))?;
     if registry.held_revoked(held).map_err(unavailable)? {
         return Err(forbidden(
-            "the space's registration is revoked here: its Host or its attestation key",
+            "the space's registration is revoked here: its Host or its credential key",
         ));
     }
     Ok(held)
@@ -758,9 +758,9 @@ impl Registrar {
         now: u64,
     ) -> Result<Registered, Refusal> {
         let subject = caller.subject()?.clone();
-        let attestation = caller
-            .attestation
-            .ok_or_else(|| forbidden("a registration's call proves an attestation key"))?;
+        let credential = caller
+            .credential
+            .ok_or_else(|| forbidden("a registration's call proves a credential key"))?;
         let registration = Registration::decode(registration).map_err(|error| invalid(error.0))?;
         let body = registration.body().clone();
         let plane_id = uuid_text(&body.plane_id);
@@ -772,9 +772,9 @@ impl Registrar {
                 "the registration is for another workload than the token's `sub`",
             ));
         }
-        if body.attestation != attestation.thumbprint() {
+        if body.credential != credential.thumbprint() {
             return Err(forbidden(
-                "the registration names another attestation key than the one the call proves",
+                "the registration names another credential key than the one the call proves",
             ));
         }
         // The same registration again, by the same workload and key: answered as held, so a Host
@@ -785,7 +785,7 @@ impl Registrar {
                 .hosts
                 .get(&host_id)
                 .is_none_or(|host| host.revoked_at.is_some())
-                || registry.revoked_keys.contains_key(&body.attestation);
+                || registry.revoked_keys.contains_key(&body.credential);
             if let Some(held) = registry.spaces.get(&key)
                 && held.digest == digest
                 && !revoked
@@ -809,7 +809,7 @@ impl Registrar {
             generation: body.generation.value(),
             digest: digest.clone(),
             registration: URL_SAFE_NO_PAD.encode(registration.bytes()),
-            attestation: attestation.jwk().clone(),
+            credential: credential.jwk().clone(),
             at: now,
         };
         let check = |registry: &Registry| -> Result<(), Refusal> {
@@ -824,9 +824,9 @@ impl Registrar {
             if host.revoked_at.is_some() {
                 return Err(forbidden("the space's Host is revoked"));
             }
-            if registry.revoked_keys.contains_key(&body.attestation) {
+            if registry.revoked_keys.contains_key(&body.credential) {
                 return Err(forbidden(
-                    "the attestation key the call proves is revoked: a registration is made only \
+                    "the credential key the call proves is revoked: a registration is made only \
                      under a key not revoked",
                 ));
             }
@@ -841,7 +841,7 @@ impl Registrar {
                 .decode(&host.public_key)
                 .map_err(|_| unavailable("an enrolled Host's key does not read"))?;
             registration
-                .verify((suite, &public), attestation)
+                .verify((suite, &public), credential)
                 .map_err(forbidden)?;
             // An earlier `host.operations` epoch is proved by the identity's binding of it, under
             // the identity the Host enrolled with, never by a key's own signature (D-942).
@@ -942,7 +942,7 @@ impl Registrar {
         .map(|_| ())
     }
 
-    /// An attestation key the Authority Plane revoked, `thumbprint` (RFC 7638), that a registration
+    /// A credential key the Authority Plane revoked, `thumbprint` (RFC 7638), that a registration
     /// held here proved: every registration naming it is revoked from now on, a call proving it
     /// refused, and none is accepted under it again (`req1-iam-community.md` Revocation, Key of a
     /// replica revoked). A key no registration here proved is `not_found`.
@@ -953,7 +953,7 @@ impl Registrar {
         now: u64,
     ) -> Result<(), Refusal> {
         let check = |registry: &Registry| -> Result<(), Refusal> {
-            if !registry.attestations.contains_key(thumbprint) {
+            if !registry.credentials.contains_key(thumbprint) {
                 return Err(refusal(
                     codes::common::NOT_FOUND,
                     "no registration here proved that key",
@@ -997,12 +997,12 @@ impl Registrar {
             .filter(|(_, host)| host.revoked_at.is_some() && !host.reported)
             .map(|(host_id, host)| {
                 let registrations = registry
-                    .attestations
+                    .credentials
                     .values()
                     .filter(|held| &held.host_id == host_id)
                     .map(|held| ReportedRegistration {
                         registration: held.registration.clone(),
-                        attestation: held.attestation.clone(),
+                        credential: held.credential.clone(),
                     })
                     .collect();
                 Ok((
@@ -1047,7 +1047,7 @@ impl Registrar {
     /// its registration held now registers, or one a registration it replaced did, by a rotation
     /// (`req1-iam-community.md` Key registration, "Key rotation: the next in the chain"), so a
     /// batch sealed under the key before the rotation still verifies. Refused when the space holds
-    /// no registration, its Host is revoked, the attestation key of its registration or of the one
+    /// no registration, its Host is revoked, the credential key of its registration or of the one
     /// that registered the key is revoked, or no registration of the space registered that key for
     /// that purpose: a batch, a checkpoint or a seal signed by any other key is refused (Key
     /// registration, step 3; Revocation, Key of a replica revoked).
@@ -1073,9 +1073,9 @@ impl Registrar {
                      purpose",
                 )
             })?;
-        if registry.revoked_keys.contains_key(&holder.attestation) {
+        if registry.revoked_keys.contains_key(&holder.credential) {
             return Err(forbidden(
-                "the key was registered under an attestation key since revoked",
+                "the key was registered under a credential key since revoked",
             ));
         }
         Ok(())
@@ -1123,7 +1123,7 @@ impl Registrar {
                 holder.plane_id == space
                     && holder.host_id == held.host_id
                     && holder.purpose == purpose
-                    && !registry.revoked_keys.contains_key(&holder.attestation)
+                    && !registry.revoked_keys.contains_key(&holder.credential)
             })
             .map(|holder| {
                 URL_SAFE_NO_PAD

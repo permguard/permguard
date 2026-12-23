@@ -444,7 +444,7 @@
       "post": {
         "operationId": "verifyHostIdentity",
         "summary": "Prove a peer Host identity on a live channel",
-        "description": "Under `identity.read` on the local Host. The local Host opens a `prove` session on the Peer API at `address`, checks the server's attestation and the first-contact proof for its own challenge as the Control Plane `identifier`, and answers the Host identity the proof bound to it; it sends no membership or task request.",
+        "description": "Under `identity.read` on the local Host. The local Host opens a `prove` session on the Peer API at `address`, checks the server's credential and the first-contact proof for its own challenge as the Control Plane `identifier`, and answers the Host identity the proof bound to it; it sends no membership or task request.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1325,18 +1325,18 @@
         }
       }
     },
-    "/host/v1/attestations": {
+    "/host/v1/credentials": {
       "get": {
-        "operationId": "listAttestations",
-        "summary": "Each space's attestation",
-        "description": "Under `identity.read` on the Host (`permguard host attestation show`): each space's attestation, the Host's first, its identifier, its source, files or SVID, and what its certificate says now.",
+        "operationId": "listCredentials",
+        "summary": "Each space's credential",
+        "description": "Under `identity.read` on the Host (`permguard host credential show`): each space's credential, the Host's first, its identifier, its source, files or SVID, and what its certificate says now.",
         "responses": {
           "200": {
-            "description": "Every space's attestation, the Host's first.",
+            "description": "Every space's credential, the Host's first.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Attestations"
+                  "$ref": "#/components/schemas/Credentials"
                 }
               }
             }
@@ -1369,7 +1369,7 @@
             }
           },
           "503": {
-            "description": "An attestation certificate could not be read (`unavailable`), or the principal is over its bound (`principal_bound_exceeded`).",
+            "description": "A credential certificate could not be read (`unavailable`), or the principal is over its bound (`principal_bound_exceeded`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1379,7 +1379,7 @@
             }
           }
         },
-        "x-grpc-rpc": "permguard.host.v1.IdentityService/ListAttestations",
+        "x-grpc-rpc": "permguard.host.v1.IdentityService/ListCredentials",
         "x-permguard-endpoint": {
           "plane": "host",
           "category": "identity",
@@ -6378,7 +6378,7 @@
       "post": {
         "operationId": "registerKeys",
         "summary": "A space's key registration at a Control, Audit or Inventory Plane of this Host",
-        "description": "On the Peer API alone (`req1-iam-community.md` Key registration, step 2). Under `members.join` toward the Control, Audit or Inventory Plane of this Host the token's `aud` names, with the space's own token, on a connection showing the attestation whose key the registration names: the space's keys bound to its enrolled Host, its plane id, its boot and its generation, the body signed by the Host's identity key, the attestation key and every key registered, checked against the token at acceptance and again in the commit. The same registration sent again is answered as held.",
+        "description": "On the Peer API alone (`req1-iam-community.md` Key registration, step 2). Under `members.join` toward the Control, Audit or Inventory Plane of this Host the token's `aud` names, with the space's own token, on a connection showing the credential whose key the registration names: the space's keys bound to its enrolled Host, its plane id, its boot and its generation, the body signed by the Host's identity key, the credential key and every key registered, checked against the token at acceptance and again in the commit. The same registration sent again is answered as held.",
         "requestBody": {
           "required": true,
           "content": {
@@ -6421,7 +6421,7 @@
             }
           },
           "403": {
-            "description": "The token holds no `members.join` toward that Plane, the registration is for another workload or names another attestation key, its Host is not enrolled or revoked, a signature does not verify, its plane id or a key is another Host's, or its attestation key is revoked (`forbidden`).",
+            "description": "The token holds no `members.join` toward that Plane, the registration is for another workload or names another credential key, its Host is not enrolled or revoked, a signature does not verify, its plane id or a key is another Host's, or its credential key is revoked (`forbidden`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -7174,7 +7174,7 @@
       "post": {
         "operationId": "shipAudit",
         "summary": "One `audit.ship` batch to the Audit Plane of this Host",
-        "description": "On the Peer API alone (`req1-iam-community.md` Audit Plane, `audit.ship`). Under `audit.ship` on `plane/audit/*` toward the Audit Plane of this Host the token's `aud` names, the active one: one trail's records and seals, with the token of the space that wrote it, or the Host's for its own trail, on a connection showing the attestation whose key that registration proved. The batch is checked against the token of its own call, at acceptance and again in the commit that keeps it, kept before it is acknowledged; the same batch again is acknowledged again.",
+        "description": "On the Peer API alone (`req1-iam-community.md` Audit Plane, `audit.ship`). Under `audit.ship` on `plane/audit/*` toward the Audit Plane of this Host the token's `aud` names, the active one: one trail's records and seals, with the token of the space that wrote it, or the Host's for its own trail, on a connection showing the credential whose key that registration proved. The batch is checked against the token of its own call, at acceptance and again in the commit that keeps it, kept before it is acknowledged; the same batch again is acknowledged again.",
         "requestBody": {
           "required": true,
           "content": {
@@ -7217,7 +7217,7 @@
             }
           },
           "403": {
-            "description": "The token is for no Audit Plane of this Host, holds no `audit.ship` toward it, or is not of the Host or the space registered here for the trail; the call proves another attestation key than its registration; the Host is revoked (`forbidden`).",
+            "description": "The token is for no Audit Plane of this Host, holds no `audit.ship` toward it, or is not of the Host or the space registered here for the trail; the call proves another credential key than its registration; the Host is revoked (`forbidden`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -7262,7 +7262,7 @@
       "post": {
         "operationId": "shipAuditHeartbeat",
         "summary": "`audit.ship` with no batch, to the Audit Plane of this Host",
-        "description": "On the Peer API alone (`req1-iam-community.md` Audit Plane, Heartbeat and Liveness). Under `audit.ship` on `plane/audit/*` toward the Audit Plane of this Host the token's `aud` names, the active one, with the Host's own token, on a connection showing the attestation its registration proved: its `host_id`, boot, generation and each trail's last sequence and checkpoint. It keeps the Host live, its own space's session open, and shows a trail that stopped.",
+        "description": "On the Peer API alone (`req1-iam-community.md` Audit Plane, Heartbeat and Liveness). Under `audit.ship` on `plane/audit/*` toward the Audit Plane of this Host the token's `aud` names, the active one, with the Host's own token, on a connection showing the credential its registration proved: its `host_id`, boot, generation and each trail's last sequence and checkpoint. It keeps the Host live, its own space's session open, and shows a trail that stopped.",
         "requestBody": {
           "required": true,
           "content": {
@@ -7305,7 +7305,7 @@
             }
           },
           "403": {
-            "description": "The token is for no Audit Plane of this Host, holds no `audit.ship` toward it, or is not the Host's own; the Host has not registered here or is revoked; the call proves another attestation key than its registration (`forbidden`).",
+            "description": "The token is for no Audit Plane of this Host, holds no `audit.ship` toward it, or is not the Host's own; the Host has not registered here or is revoked; the call proves another credential key than its registration (`forbidden`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -8412,7 +8412,7 @@
           "reason"
         ],
         "additionalProperties": false,
-        "description": "Whether the Host serves peer Host sessions: on the Peer API's own listener, `peer.addr`, mutual TLS 1.3 with the caller's attestation, never decided by the Operations API's listener.",
+        "description": "Whether the Host serves peer Host sessions: on the Peer API's own listener, `peer.addr`, mutual TLS 1.3 with the caller's credential, never decided by the Operations API's listener.",
         "x-grpc-message": "permguard.host.v1.PeerSessions"
       },
       "HostStatus": {
@@ -8560,7 +8560,7 @@
               "mutual_tls_optional",
               "upstream_tls"
             ],
-            "description": "What the listener demands of a client before a route: `none` (the clear), `tls` (TLS the process serves), `mutual_tls` (a client certificate demanded and its key proved, with no authority: `tls.client_auth: attestation`), `mutual_tls_optional` (a client certificate asked without being required, verified against every authority the Authority Plane registered: the Authority Plane's own listener) or `upstream_tls` (the clear behind an ingress or a sidecar the deployment declares terminates TLS: the relaxation `tls.terminated_upstream`).",
+            "description": "What the listener demands of a client before a route: `none` (the clear), `tls` (TLS the process serves), `mutual_tls` (a client certificate demanded and its key proved, with no authority: `tls.client_auth: credential`), `mutual_tls_optional` (a client certificate asked without being required, verified against every authority the Authority Plane registered: the Authority Plane's own listener) or `upstream_tls` (the clear behind an ingress or a sidecar the deployment declares terminates TLS: the relaxation `tls.terminated_upstream`).",
             "x-grpc-field": "authentication"
           },
           "tls_min_version": {
@@ -8790,7 +8790,7 @@
           },
           "identifier": {
             "type": "string",
-            "description": "The Control Plane whose attestation and first-contact proof must answer there.",
+            "description": "The Control Plane whose credential and first-contact proof must answer there.",
             "x-grpc-field": "identifier"
           }
         },
@@ -8938,7 +8938,7 @@
         "description": "What `GET /host/v1/ring-bindings` answers.",
         "x-grpc-message": "permguard.host.v1.ListRingBindingsResponse"
       },
-      "Attestation": {
+      "Credential": {
         "type": "object",
         "properties": {
           "space": {
@@ -8951,14 +8951,14 @@
             "description": "The identifier its one URI SAN names.",
             "x-grpc-field": "identifier"
           },
-          "source": {
+          "credential": {
             "type": "string",
             "enum": [
               "files",
               "svid"
             ],
             "description": "`files`, a certificate and its key, or `svid`, from the SPIFFE Workload API.",
-            "x-grpc-field": "source"
+            "x-grpc-field": "credential"
           },
           "key": {
             "type": [
@@ -8968,13 +8968,13 @@
             "description": "For `files`, where its key is: `file`, or the custody that holds it, `pkcs11` or `kms`; `null` for `svid`.",
             "x-grpc-field": "key"
           },
-          "authority": {
+          "source": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The authority that issued its certificate, its issuer's common name; `null` for `svid`.",
-            "x-grpc-field": "authority"
+            "description": "The source that issued its certificate, its issuer's common name; `null` for `svid`.",
+            "x-grpc-field": "source"
           },
           "expires": {
             "type": [
@@ -9005,35 +9005,35 @@
         "required": [
           "space",
           "identifier",
-          "source",
+          "credential",
           "key",
-          "authority",
+          "source",
           "expires",
           "x5t_s256",
           "spiffe_id"
         ],
         "additionalProperties": false,
-        "description": "One space's attestation.",
-        "x-grpc-message": "permguard.host.v1.SpaceAttestation"
+        "description": "One space's credential.",
+        "x-grpc-message": "permguard.host.v1.SpaceCredential"
       },
-      "Attestations": {
+      "Credentials": {
         "type": "object",
         "properties": {
-          "attestations": {
+          "credentials": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/Attestation"
+              "$ref": "#/components/schemas/Credential"
             },
-            "description": "Each space's attestation, the Host's first.",
-            "x-grpc-field": "attestations"
+            "description": "Each space's credential, the Host's first.",
+            "x-grpc-field": "credentials"
           }
         },
         "required": [
-          "attestations"
+          "credentials"
         ],
         "additionalProperties": false,
-        "description": "What `GET /host/v1/attestations` answers.",
-        "x-grpc-message": "permguard.host.v1.ListAttestationsResponse"
+        "description": "What `GET /host/v1/credentials` answers.",
+        "x-grpc-message": "permguard.host.v1.ListCredentialsResponse"
       },
       "RotateRingBody": {
         "type": "object",
@@ -12678,7 +12678,7 @@
           },
           "approval": {
             "type": "string",
-            "description": "The Host's attestation, COSE_Sign1 `permguard.operation.approval.v1` under `host.operations` over the plan digest, the principal, the time and the Host, base64url without padding.",
+            "description": "The Host's credential, COSE_Sign1 `permguard.operation.approval.v1` under `host.operations` over the plan digest, the principal, the time and the Host, base64url without padding.",
             "x-grpc-field": "approval"
           },
           "lapsed": {
@@ -14033,7 +14033,7 @@
       "fields": []
     },
     {
-      "message": "permguard.host.v1.ListAttestationsRequest",
+      "message": "permguard.host.v1.ListCredentialsRequest",
       "note": "an empty request: every space is listed",
       "fields": []
     },

@@ -179,7 +179,7 @@ import { withBase } from 'vitepress'
   <section class="pgx-section pgx-section--tint" id="control-plane">
     <div class="pgx-section-head"><div><div class="pgx-kicker">Its Control Plane</div><h2>One cluster, joined at start.</h2></div><p>A Data Plane follows one Control Plane, the one its configuration names, of its own org and partition, in any region. That is its cluster.</p></div>
     <div class="vp-doc pgx-anatomy">
-      <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>Name it twice</b><span>The URL says where to connect; the identifier says who must answer there, proved by its attestation.</span></div>
+      <div class="pgx-anatomy__row"><div class="pgx-anatomy__label"><b>Name it twice</b><span>The URL says where to connect; the identifier says who must answer there, proved by its credential.</span></div>
 
 ```yaml
 dataPlane:

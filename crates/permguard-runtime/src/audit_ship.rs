@@ -542,7 +542,7 @@ mod tests {
     /// acknowledged under `BOOT` and the claim generation 1.
     fn registered() -> Registered {
         let made = Made {
-            attestation: "a".to_owned(),
+            credential: "a".to_owned(),
             keys: Vec::new(),
             earlier: Vec::new(),
             boot_id: uuid_text(&BOOT),

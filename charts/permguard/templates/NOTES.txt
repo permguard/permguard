@@ -65,7 +65,7 @@ that volume as that user, keep it where only you read it, then delete the file:
   (umask 077; kubectl --namespace {{ .Release.Namespace }} exec "$POD" -c admin-key -- sh -c 'cat /v/volume/spaces/*/data/admin.key' > admin.key)
   kubectl --namespace {{ .Release.Namespace }} exec "$POD" -c admin-key -- sh -c 'rm /v/volume/spaces/*/data/admin.key'
 
-Then act as `admin` through the Authority Plane the Platform Plane names, its attestation proved under
+Then act as `admin` through the Authority Plane the Platform Plane names, its credential proved under
 the platform's anchor ({{ if include "permguard.developmentLocal" . }}the volume's local authority, `volume/tls/ca.pem`{{ else }}the `{{ .Values.platform.anchor.key }}` of Secret `{{ .Values.platform.anchor.secretName }}`{{ end }}):
 
   permguard --platform-endpoint {{ include "permguard.platformUrl" . }} --platform {{ .Values.platform.identifier }} --platform-anchor {{ .Values.platform.anchor.key }} --access-key "$(sed -n 's/^access_key: //p' admin.key)" --secret-key-file admin.key authority service-accounts list
@@ -83,7 +83,7 @@ toward the Control Plane it follows) are the `permguard authority rights set` co
 ConfigMap `{{ include "permguard.fullname" . }}-member-rights`. Run them once, as an administrator:
 
   kubectl --namespace {{ .Release.Namespace }} get configmap {{ include "permguard.fullname" . }}-member-rights -o jsonpath='{.data.rights\.sh}' > rights.sh
-  sh rights.sh --platform-endpoint {{ include "permguard.platformUrl" . }} --platform {{ .Values.platform.identifier }} --platform-anchor <anchor> --tls-cert-file <administrator.pem> --tls-key-file <administrator.key>
+  sh rights.sh --platform-endpoint {{ include "permguard.platformUrl" . }} --platform {{ .Values.platform.identifier }} --platform-anchor <anchor> --credential-cert <administrator.pem> --credential-key <administrator.key>
 
 
 The Server Host operations surface has a service of its own and is never part of the public plane

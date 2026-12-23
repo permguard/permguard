@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Peer API on a running all-in-one (`req1-iam-community.md` APIs): `peer.addr` binds one
-//! listener apart from the Operations API, and the TLS handshake shows the attestation of the
+//! listener apart from the Operations API, and the TLS handshake shows the credential of the
 //! space the caller's server name names, the Control Plane's, issued in development with its DNS
 //! name beside its URI SAN; a name no space holds shows nothing.
 
@@ -161,7 +161,7 @@ impl rustls::client::danger::ServerCertVerifier for Shown {
     }
 }
 
-/// The URI SAN of the attestation the Peer API at `port` shows a caller asking `name`, the caller
+/// The URI SAN of the credential the Peer API at `port` shows a caller asking `name`, the caller
 /// showing the development administrator's certificate; `None` when the handshake fails.
 fn shown(dir: &Path, port: u16, name: &str) -> Option<String> {
     use rustls::pki_types::pem::PemObject as _;
@@ -208,7 +208,7 @@ fn shown(dir: &Path, port: u16, name: &str) -> Option<String> {
 }
 
 #[test]
-fn the_peer_api_shows_the_control_planes_attestation_by_its_server_name() {
+fn the_peer_api_shows_the_control_planes_credential_by_its_server_name() {
     let dir = std::env::temp_dir().join(format!("permguard-peer-api-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch");
@@ -219,7 +219,7 @@ fn the_peer_api_shows_the_control_planes_attestation_by_its_server_name() {
     assert_eq!(
         shown(&dir, peer, "localhost").as_deref(),
         Some(CONTROL_PLANE),
-        "the Control Plane's attestation, by its DNS name"
+        "the Control Plane's credential, by its DNS name"
     );
     assert_eq!(
         shown(&dir, peer, "cp.elsewhere.example"),

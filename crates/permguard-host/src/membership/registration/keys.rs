@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The keys that sign a key registration, and how each signature is checked: the Host's identity
-//! key and the keys it registers are of a suite; the attestation key is whatever key the
+//! key and the keys it registers are of a suite; the credential key is whatever key the
 //! workload's certificate holds, proved by the call that carries the registration.
 //!
 //! | Key                | Algorithms                                      | Public form, as checked        |
 //! | ------------------ | ----------------------------------------------- | ------------------------------ |
 //! | identity, a ring's | `EdDSA` (Ed25519), `ES256` (P-256)              | the suite's raw bytes          |
-//! | attestation        | `EdDSA`, `ES256`, `ES384` (P-384), `PS256` (RSA) | from its JWK (RFC 7638 members) |
+//! | credential        | `EdDSA`, `ES256`, `ES384` (P-384), `PS256` (RSA) | from its JWK (RFC 7638 members) |
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -75,7 +75,7 @@ impl Alg {
     }
 
     /// Whether `signature` over `message` holds under `public`, a key of this algorithm in the
-    /// form [`AttestationKey`] keeps.
+    /// form [`CredentialKey`] keeps.
     pub fn verify(self, public: &[u8], message: &[u8], signature: &[u8]) -> bool {
         UnparsedPublicKey::new(self.verification(), public)
             .verify(message, signature)
@@ -83,17 +83,17 @@ impl Alg {
     }
 }
 
-/// The attestation key a call proved, by the certificate on its connection or the key of its DPoP
-/// proof: what the registration's `attestation` must name, and what signs it beside the Host.
+/// The credential key a call proved, by the certificate on its connection or the key of its DPoP
+/// proof: what the registration's `credential` must name, and what signs it beside the Host.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttestationKey {
+pub struct CredentialKey {
     alg: Alg,
     public: Vec<u8>,
     thumbprint: String,
     jwk: serde_json::Value,
 }
 
-impl AttestationKey {
+impl CredentialKey {
     /// The key of the certificate `der`, as the TLS handshake verified it.
     pub fn of_certificate(der: &[u8]) -> Result<Self, String> {
         let jwk = crate::x509::key_jwk(der)
@@ -156,7 +156,7 @@ impl AttestationKey {
         })
     }
 
-    /// Its RFC 7638 thumbprint: what a registration's `attestation`, and a token's `cnf.jkt`,
+    /// Its RFC 7638 thumbprint: what a registration's `credential`, and a token's `cnf.jkt`,
     /// name.
     pub fn thumbprint(&self) -> &str {
         &self.thumbprint
@@ -251,12 +251,12 @@ mod tests {
                 .expect("params")
                 .self_signed(&key)
                 .expect("a certificate");
-            let read = AttestationKey::of_certificate(certificate.der()).expect("read");
+            let read = CredentialKey::of_certificate(certificate.der()).expect("read");
             assert_eq!(
                 Some(read.thumbprint().to_owned()),
                 crate::x509::key_of(certificate.der())
             );
-            assert_eq!(AttestationKey::of_jwk(read.jwk()).expect("again"), read);
+            assert_eq!(CredentialKey::of_jwk(read.jwk()).expect("again"), read);
         }
     }
 
@@ -273,12 +273,10 @@ mod tests {
 
     #[test]
     fn a_key_of_another_type_is_refused() {
-        assert!(AttestationKey::of_jwk(&serde_json::json!({"kty": "oct", "k": "AAAA"})).is_err());
+        assert!(CredentialKey::of_jwk(&serde_json::json!({"kty": "oct", "k": "AAAA"})).is_err());
         assert!(
-            AttestationKey::of_jwk(
-                &serde_json::json!({"kty": "OKP", "crv": "X25519", "x": "AAAA"})
-            )
-            .is_err()
+            CredentialKey::of_jwk(&serde_json::json!({"kty": "OKP", "crv": "X25519", "x": "AAAA"}))
+                .is_err()
         );
     }
 }

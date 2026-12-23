@@ -8,12 +8,12 @@
 //! | Step                   | Who                          | With                                                     | Registers |
 //! | ---------------------- | ---------------------------- | -------------------------------------------------------- | --------- |
 //! | 1. Host enrollment     | the Host, once a coordinator | its own token (`…/host/<host_id>`, `hosts.enroll`), a challenge its identity key signed | its identity key, bound to its `host_id` |
-//! | 2. Space registration  | each space                   | the space's token, one body signed by the identity key, the attestation key and every key registered | the space's keys, bound to the Host, its plane id and its boot |
+//! | 2. Space registration  | each space                   | the space's token, one body signed by the identity key, the credential key and every key registered | the space's keys, bound to the Host, its plane id and its boot |
 //!
 //! | Module          | What                                                                     |
 //! | --------------- | ------------------------------------------------------------------------ |
 //! | [`record`]      | the two messages, deterministic CBOR, their envelopes                    |
-//! | [`keys`]        | the algorithms, and the attestation key a call proves                    |
+//! | [`keys`]        | the algorithms, and the credential key a call proves                    |
 //! | [`registrar`]   | the coordinator's side: every check, the registry, the reports pending   |
 //! | [`control`]     | a Control Plane's registrations, as its Host's Peer API serves them      |
 //! | [`host`]        | the Host's side: enroll, register at every rotation, toward the Planes the platform record names and the Control Plane each space follows |

@@ -245,7 +245,7 @@ pub struct ServerContext<'a> {
     /// The Host's credential mapper, which every Plane surface decides its actor with (WP-2.4).
     /// The composition sets it; a Plane never reaches it, its context having no accessor.
     authenticator: Option<Arc<dyn crate::authz::Authenticator>>,
-    /// The identifiers this Host answers as, each read from its attestation: the Host's own, under
+    /// The identifiers this Host answers as, each read from its credential: the Host's own, under
     /// [`HOST_IDENTIFIER`], and each Plane's, under its Plane id. A listener admits only tokens
     /// whose `aud` is the identifier of what it serves (`req1-iam-community.md` One audience a
     /// Plane).
@@ -422,7 +422,7 @@ impl<'a> ServerContext<'a> {
     }
 
     /// What `plane`, a Plane id or [`HOST_IDENTIFIER`], answers as: the audience its listener
-    /// admits; `None` when the composition read no attestation for it.
+    /// admits; `None` when the composition read no credential for it.
     pub fn identifier(&self, plane: &str) -> Option<&crate::identifier::Identifier> {
         self.identifiers.get(plane)
     }

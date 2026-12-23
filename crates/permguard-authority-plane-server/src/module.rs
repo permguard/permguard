@@ -132,7 +132,7 @@ impl PlaneModule for AuthorityPlaneModule {
     }
 
     /// The token endpoint on both transports: the caller authenticates in the request itself, or
-    /// with the attestation its connection presents, so the listener, which refuses anonymous
+    /// with the credential its connection presents, so the listener, which refuses anonymous
     /// callers elsewhere, still lets it ask.
     fn client_authentication_paths(&self) -> Vec<String> {
         vec![

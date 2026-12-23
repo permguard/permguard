@@ -11,8 +11,8 @@
 //! developer every zone role of `application`. Each person exchanges the certificate for a token at
 //! `/token`, on the Authority Plane's own listener, which asks for a certificate without requiring
 //! one and verifies it against the authorities it holds; the developer's token, bound to the
-//! certificate, then reaches a Control Plane whose listener is `client_auth: attestation`. A
-//! certificate that is no attestation never completes the Authority Plane's handshake, and the
+//! certificate, then reaches a Control Plane whose listener is `client_auth: credential`. A
+//! certificate that is no credential never completes the Authority Plane's handshake, and the
 //! token says who the person is, never the certificate on the connection.
 
 #![allow(clippy::expect_used)]
@@ -95,8 +95,8 @@ fn configure(dir: &Path) -> (u16, u16) {
              dataPlane:\n  public:\n    {}\n",
             support::platform(free_port(), &format!("https://localhost:{authority}"), &support::SHARED),
             public(authority, "none"),
-            public(control, "attestation"),
-            public(data, "attestation"),
+            public(control, "credential"),
+            public(data, "credential"),
         ),
     )
     .expect("the config writes");
@@ -237,7 +237,7 @@ fn the_development_people_are_attested_by_the_local_authority() {
             }),
             "{scheme}: {details:?}"
         );
-        // On the `attestation` listener, with the same certificate: served.
+        // On the `credential` listener, with the same certificate: served.
         permguard_client::catalog::client(
             &control,
             &TlsOptions {
@@ -297,7 +297,7 @@ fn the_development_people_are_attested_by_the_local_authority() {
         );
         assert!(listed.authority.crl.is_some(), "its CRL is kept beside it");
 
-        // A certificate of the local CA that is no attestation, one URI SAN short: the Authority
+        // A certificate of the local CA that is no credential, one URI SAN short: the Authority
         // Plane's listener verifies against its authorities, and ends the handshake.
         let refused = token(
             &authority,
@@ -305,7 +305,7 @@ fn the_development_people_are_attested_by_the_local_authority() {
             &developer,
             Some(CONTROL_PLANE),
         )
-        .expect_err("no attestation, no token");
+        .expect_err("no credential, no token");
         assert!(
             refused.contains("tls"),
             "{scheme}: refused at the handshake: {refused}"

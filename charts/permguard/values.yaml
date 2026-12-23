@@ -69,17 +69,17 @@ cli:
 # partition uses, never from this file. Required: a Host without it does not start.
 #   url: where the Platform Plane answers, `https://…:11443`; empty, this release's own Platform
 #     Plane (`platformPlane`, or the all-in-one's), at its Service.
-#   identifier: what it proves by its attestation, `permguard://<org>/<partition>/<region>/platform-plane`.
+#   identifier: what it proves by its credential, `permguard://<org>/<partition>/<region>/platform-plane`.
 #     Its org, partition and region also name the partition's other shared Planes where this
 #     release runs them (`…/authority-plane`, `…/audit-plane`, `…/inventory-plane`), and the
 #     member rows of `<release>-member-rights`.
 #   anchor.secretName: a Secret whose `anchor.key` (`ca.crt` unless stated) is the CA the Platform
-#     Plane's attestation and the Authority Plane's chain to, mounted read-only at
+#     Plane's credential and the Authority Plane's chain to, mounted read-only at
 #     /etc/permguard-platform.
 #
-# Every Host, and every Plane it runs, proves who it is by its own attestation (`req1-iam-community.md`
-# Run a Plane with its attestation): a certificate whose one URI SAN is its identifier, signed by an
-# authority the Authority Plane trusts. Each workload states them under `attestations`, one Secret
+# Every Host, and every Plane it runs, proves who it is by its own credential (`req1-iam-community.md`
+# Run a Plane with its credential): a certificate whose one URI SAN is its identifier, signed by an
+# authority the Authority Plane trusts. Each workload states them under `credentials`, one Secret
 # each, `kubernetes.io/tls` as cert-manager writes it: `tls.crt` and `ca.crt`, the chain sent with
 # it, mounted read-only and re-read when it changes, and the private key, `tls.key` beside them under
 # `development` only: a Secret's file is readable by the Pod's group, and from `production` a key
@@ -89,13 +89,13 @@ cli:
 #     `identity` container prints it from `production`; `host identity show` below it).
 #   control, authority, data, platform, audit, inventory: each Plane the workload runs, URI SAN its
 #     identifier, with `serverAuth` and `clientAuth`, and beside it the DNS name of the Service a
-#     caller reaches it by: the Peer API (`5445`) picks the attestation it shows by that name.
+#     caller reaches it by: the Peer API (`5445`) picks the credential it shows by that name.
 # A data plane group that keeps a volume runs each replica as a Host of its own: its Secrets hold
 # one certificate per replica, by ordinal, `<ordinal>.crt` (and `<ordinal>.key` under
 # `development`), beside `ca.crt`, and a custody `key` names each replica's with `{ordinal}`, as
-# `pkcs11:billing-host-{ordinal}`. Under `autogenerate` an attestation left out is written by the Host, signed by its
+# `pkcs11:billing-host-{ordinal}`. Under `autogenerate` a credential left out is written by the Host, signed by its
 # volume's local authority, for development only. One stated in `extraConfig` (an SVID from the
-# SPIFFE Workload API, `attestation.spiffe` or `<plane>.attestation.spiffe`, its socket mounted
+# SPIFFE Workload API, `credential.spiffe` or `<plane>.credential.spiffe`, its socket mounted
 # through `extraVolumes`) replaces the Secret, on a workload that runs neither the Platform Plane
 # nor the Authority Plane: those prove every space by a certificate under `platform.anchor`, and an
 # SVID there is refused (`req1-iam-community.md` Authority Plane and SPIFFE, Trust root).
@@ -112,11 +112,11 @@ controlPlane:
   # The image's digest, `sha256:<hex>`: what `imageVerification` verifies and the Pod runs.
   digest: ""
   # The Control Plane's identifier, `permguard://<org>/<partition>/<region>/control-plane/<name>`,
-  # the URI SAN of its attestation: what the data plane groups of this release follow
+  # the URI SAN of its credential: what the data plane groups of this release follow
   # (`dataPlane.control.identifier`) and the destination of their member rows.
   identifier: ""
   # Its Host's, its own and the Authority Plane's, when `authority.enabled` (see `platform` above).
-  attestations:
+  credentials:
     host: { secretName: "", key: "" }
     control: { secretName: "", key: "" }
     authority: { secretName: "", key: "" }
@@ -181,7 +181,7 @@ controlPlane:
     authority: 8443
     # The Host's Peer API (`req1-iam-community.md` APIs): where the data planes that follow this
     # Control Plane join it, register their keys and run their task sessions, each connection
-    # showing the Control Plane's attestation.
+    # showing the Control Plane's credential.
     peer: 5445
   # The Authority Plane beside the control plane (`2-security/8`): the cluster's service accounts
   # and the token endpoint, whose keys and status lists every data plane fetches. Its first start
@@ -209,7 +209,7 @@ controlPlane:
   # The Server Host listener (WP-2.5): what operators, peer Hosts and memberships reach, over TLS.
   # Off by default; a Host without it holds no membership, ships no evidence and issues no drain
   # receipt. `tls.secretName` is a `kubernetes.io/tls` Secret whose `tls.crt` and `tls.key` the
-  # listener presents. Every caller proves its certificate's key (`client_auth: attestation`), with
+  # listener presents. Every caller proves its certificate's key (`client_auth: credential`), with
   # no authority named: operators and the drain controller act by the Authority Plane's tokens, peer
   # Hosts by their membership's session.
   hostListener:
@@ -305,11 +305,11 @@ dataPlane:
   #       selector: plane/data/tenant/application/profile/native/zone/billing/*  # the membership selector its replicas enroll under
   #       replicas: 3
   #       # The group's Data Plane, every replica the same identifier, the URI SAN of its
-  #       # attestation; `<org>/<partition>/<region>` of `platform.identifier` and the group's
+  #       # credential; `<org>/<partition>/<region>` of `platform.identifier` and the group's
   #       # name, `…/data-plane/billing`, unless stated.
   #       identifier: permguard://acme.com/global/eu-west-1/data-plane/billing
   #       # Its Host's and its Data Plane's, one per replica by ordinal (see `platform` above).
-  #       attestations:
+  #       credentials:
   #         host: { secretName: billing-hosts }
   #         data: { secretName: billing-data-plane }
   #     - name: people
@@ -338,17 +338,17 @@ dataPlane:
   # `podDisruptionBudget` and `service` — still describe that one group; beside a non-empty `groups` they would be
   # a second source of truth, and `templates/checks.yaml` refuses them.
   groups: []
-  # The Control Plane every group follows (`req1-iam-community.md` Run a Plane with its attestation):
+  # The Control Plane every group follows (`req1-iam-community.md` Run a Plane with its credential):
   # `url` its Peer API, where each replica joins and registers its keys at start with its Data
-  # Plane's token, and `identifier` who must answer there, proved by its attestation. Empty, this
+  # Plane's token, and `identifier` who must answer there, proved by its credential. Empty, this
   # release's Control Plane: its Service's Peer API and `controlPlane.identifier`. A group states its
   # own `control` to follow another. None, with no Control Plane here: the group follows none.
   control:
     url: ""
     identifier: ""
-  # Every group's attestations unless it states its own (see `platform` above): its Host's and its
+  # Every group's credentials unless it states its own (see `platform` above): its Host's and its
   # Data Plane's, one per replica by ordinal in a group that keeps a volume.
-  attestations:
+  credentials:
     host: { secretName: "", key: "" }
     data: { secretName: "", key: "" }
   groupDefaults:
@@ -460,7 +460,7 @@ dataPlane:
   # Off by default, and shared by every group; a Host without it holds no membership, ships no
   # evidence and issues no drain receipt. `tls.secretName` is a `kubernetes.io/tls` Secret whose
   # `tls.crt` and `tls.key` the listener presents. Every caller proves its certificate's key
-  # (`client_auth: attestation`), with no authority named: operators and the drain controller act
+  # (`client_auth: credential`), with no authority named: operators and the drain controller act
   # by the Authority Plane's tokens, peer Hosts by their membership's session.
   hostListener:
     enabled: false
@@ -577,8 +577,8 @@ allInOne:
   # and Inventory Plane, and a Control Plane with its Data Plane. Its Platform Plane names the
   # Authority, Audit and Inventory Plane it runs, by `<org>/<partition>/<region>` of
   # `platform.identifier` and at this release's Services, and `platform.url` is its own when empty.
-  # Each space's attestation, and the Host's (see `platform` above):
-  attestations:
+  # Each space's credential, and the Host's (see `platform` above):
+  credentials:
     host: { secretName: "", key: "" }
     platform: { secretName: "", key: "" }
     authority: { secretName: "", key: "" }
@@ -625,7 +625,7 @@ allInOne:
   # The Server Host listener (WP-2.5): what operators, peer Hosts and memberships reach, over TLS.
   # Off by default; a Host without it holds no membership, ships no evidence and issues no drain
   # receipt. `tls.secretName` is a `kubernetes.io/tls` Secret whose `tls.crt` and `tls.key` the
-  # listener presents. Every caller proves its certificate's key (`client_auth: attestation`), with
+  # listener presents. Every caller proves its certificate's key (`client_auth: credential`), with
   # no authority named: operators and the drain controller act by the Authority Plane's tokens, peer
   # Hosts by their membership's session.
   hostListener:
@@ -662,12 +662,12 @@ allInOne:
 # Audit Plane, Inventory Plane): one of each per partition, used by every cluster and Host of it,
 # whatever release runs them. Run them in one release of the partition, and point every other
 # release's `platform` at its Platform Plane. Each runs on the standard Host, with its Host's
-# attestation and its own (see `platform` above), its identity made offline from `production`, its
+# credential and its own (see `platform` above), its identity made offline from `production`, its
 # telemetry on `5443`.
 
 # The Platform Plane: it names, from its configuration, the partition's Authority, Audit and
 # Inventory Plane and publishes them read only, `GET /.well-known/permguard-platform` and
-# `GET /platform/v1`, without a token, on one listener that serves its attestation. It needs no
+# `GET /platform/v1`, without a token, on one listener that serves its credential. It needs no
 # other Plane to start and keeps no state of its own beyond its Host's. A change of what it names
 # is a deployment: an upgrade restarts it with the new configuration.
 platformPlane:
@@ -682,7 +682,7 @@ platformPlane:
     custody: {}
   identity:
     witness: ""
-  attestations:
+  credentials:
     host: { secretName: "", key: "" }
     platform: { secretName: "", key: "" }
   ports:
@@ -745,7 +745,7 @@ auditPlane:
     custody: {}
   identity:
     witness: ""
-  attestations:
+  credentials:
     host: { secretName: "", key: "" }
     audit: { secretName: "", key: "" }
   # `files` (its volume, `persistence`) or `postgresql-s3`, as for the control plane.
@@ -804,7 +804,7 @@ inventoryPlane:
     custody: {}
   identity:
     witness: ""
-  attestations:
+  credentials:
     host: { secretName: "", key: "" }
     inventory: { secretName: "", key: "" }
   storage:
@@ -942,9 +942,9 @@ metrics:
       freshnessFor: 10m
     tls:
       certificateExpiryDays: 30
-    # An attestation within this many days of its end: the Host warns with a third of its
+    # A credential within this many days of its end: the Host warns with a third of its
     # validity left, so a renewal that keeps to that schedule never meets this.
-    attestation:
+    credential:
       expiryDays: 10
     # How long the Platform Plane may not answer before it is worth a page: the Hosts keep
     # working on the record they hold meanwhile.

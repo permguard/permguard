@@ -152,7 +152,7 @@ impl HttpFetch {
                 .with_no_client_auth(),
             Endpoint::Spiffe { id, roots } => builder
                 .dangerous()
-                .with_custom_certificate_verifier(permguard_tls::AttestedServer::new(Arc::new(
+                .with_custom_certificate_verifier(permguard_tls::TrustedServer::new(Arc::new(
                     SvidEndpoint {
                         id: id.clone(),
                         roots: roots.clone(),

@@ -45,8 +45,8 @@ service IdentityService {
   rpc RunAuthorityTrust(RunAuthorityTrustRequest) returns (RunAuthorityTrustResponse);
   // `GET /host/v1/ring-bindings`.
   rpc ListRingBindings(ListRingBindingsRequest) returns (ListRingBindingsResponse);
-  // `GET /host/v1/attestations`.
-  rpc ListAttestations(ListAttestationsRequest) returns (ListAttestationsResponse);
+  // `GET /host/v1/credentials`.
+  rpc ListCredentials(ListCredentialsRequest) returns (ListCredentialsResponse);
 }
 
 // REST group: memberships and tasks.
@@ -127,7 +127,7 @@ service GrantService {
 // Memberships, step 3; Key registration; Audit Plane, 2. keys), served on the Peer API alone,
 // `peer.addr`: the Host enrolls with its own token, then each of its spaces registers its keys
 // there with its own, every call under a token whose `aud` is that Plane, on a connection showing
-// the caller's attestation. The refusals are those of every coordinator of Key registration:
+// the caller's credential. The refusals are those of every coordinator of Key registration:
 // `forbidden`, `registration_stale`, `registration_clone`, `invalid_argument`, `unavailable`.
 service RegistrationService {
   // `POST /host/v1/registrations/challenge`, under `hosts.enroll` or `members.join`.
@@ -141,7 +141,7 @@ service RegistrationService {
 // The Audit and Inventory Plane of this Host as every Host ships and reports to them
 // (`req1-iam-community.md` Audit Plane, `audit.ship`; Inventory Plane, `inventory.report`), served
 // on the Peer API alone, `peer.addr`: each call under the token of its own caller, whose `aud` is
-// that Plane, on a connection showing its attestation, the bytes of the contract's CBOR.
+// that Plane, on a connection showing its credential, the bytes of the contract's CBOR.
 service SharedPlaneService {
   // `POST /host/v1/audit-ship`, under `audit.ship`, with the token of the space or of the Host.
   rpc Ship(ShipRequest) returns (DeliveryAck);
@@ -311,7 +311,7 @@ message VerifyIdentityRequest {
   reserved "host_id", "fingerprint";
   // The Peer API's address, `https://<host>:<port>`.
   string address = 1;
-  // The Control Plane whose attestation and first-contact proof must answer there.
+  // The Control Plane whose credential and first-contact proof must answer there.
   string identifier = 4;
 }
 message VerifyIdentityResponse {
@@ -444,25 +444,25 @@ message RingBinding {
   // COSE_Sign1 `permguard.host.ring-binding.v1`.
   bytes binding = 3;
 }
-// `GET /host/v1/attestations` (`permguard host attestation show`), under `identity.read`.
-message ListAttestationsRequest {}
-message ListAttestationsResponse {
-  // Each space's attestation, the Host's first.
-  repeated SpaceAttestation attestations = 1;
+// `GET /host/v1/credentials` (`permguard host credential show`), under `identity.read`.
+message ListCredentialsRequest {}
+message ListCredentialsResponse {
+  // Each space's credential, the Host's first.
+  repeated SpaceCredential credentials = 1;
 }
 
-// One space's attestation.
-message SpaceAttestation {
+// One space's credential.
+message SpaceCredential {
   // `host`, or the space's plane id.
   string space = 1;
   // The identifier its one URI SAN names.
   string identifier = 2;
   // `files` or `svid`.
-  string source = 3;
+  string credential = 3;
   // For `files`: `file`, `pkcs11` or `kms`, where its key is.
   optional string key = 4;
-  // Its certificate's issuer, by common name.
-  optional string authority = 5;
+  // The source that issued its certificate, its issuer's common name.
+  optional string source = 5;
   // When its certificate stops being valid, RFC 3339.
   optional string expires = 6;
   // The SHA-256 of its certificate, base64url: `cnf.x5t#S256`.
@@ -1476,7 +1476,7 @@ message HostStorage {
 
 // One listener of the process (WP-2.11): never its address, certificate or peers. `class` is
 // `host`, `plane_public` or `telemetry`; `authentication` is `none`, `tls`, `mutual_tls`
-// (`client_auth: attestation`), `mutual_tls_optional` (the Authority Plane's own listener, which
+// (`client_auth: credential`), `mutual_tls_optional` (the Authority Plane's own listener, which
 // asks for a certificate without requiring one) or `upstream_tls`; `tls_min_version` is `1.2` or
 // `1.3`, absent when the process serves no TLS on it. A listener names no list of the
 // certificates it answers: what a caller may do is in its token.

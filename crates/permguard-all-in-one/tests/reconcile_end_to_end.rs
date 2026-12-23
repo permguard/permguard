@@ -189,7 +189,7 @@ fn configure_platform(dir: &Path, ports: Ports, succeeded: bool) {
 }
 
 /// A Host running the successor Audit Plane alone, on its own Peer API and public listener, its
-/// attestation the successor's identifier.
+/// credential the successor's identifier.
 fn configure_successor(dir: &Path, ports: Ports) {
     write(
         dir,
@@ -206,7 +206,7 @@ fn configure_successor(dir: &Path, ports: Ports) {
     );
 }
 
-/// Issues the attestation of `identifier` under the local authority the volume `dir` holds, to
+/// Issues the credential of `identifier` under the local authority the volume `dir` holds, to
 /// `tls/<stem>.pem` and `.key`, for client and server use, under the DNS name `name`: what the
 /// operator's CA gives a Plane whose development identifier is not the one it runs as.
 fn attest(dir: &Path, stem: &str, identifier: &str, name: &str) {
@@ -267,20 +267,20 @@ fn configure_shared(dir: &Path, ports: Ports) {
     );
 }
 
-/// A Host running a Control Plane, its public listener and its Operations API asking for an
-/// attestation.
+/// A Host running a Control Plane, its public listener and its Operations API asking for a
+/// credential.
 fn configure_control(dir: &Path, ports: Ports) {
     write(
         dir,
         &format!(
             "{common}host:\n  addr: 127.0.0.1:{host}\n\
              admin:\n  addr: 127.0.0.1:{admin}\n  \
-             tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: attestation }}\n\
+             tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: credential }}\n\
              peer:\n  addr: 127.0.0.1:{peer}\n\
              runtime:\n  planes: [control]\n\
              controlPlane:\n  public:\n    http: {{ enabled: true, addr: 127.0.0.1:{control}, \
              public_url: \"https://localhost:{control}\", \
-             tls: {{ cert: tls/control-plane.pem, key: tls/control-plane.key, client_auth: attestation }} }}\n",
+             tls: {{ cert: tls/control-plane.pem, key: tls/control-plane.key, client_auth: credential }} }}\n",
             common = common(ports),
             host = free_port(),
             admin = ports.control_admin,
@@ -376,9 +376,9 @@ fn credential(shared: &Path, ports: Ports) -> Vec<String> {
         shared.join("cli/config.yml").display().to_string(),
         "--tls-ca-file".to_owned(),
         path("ca.pem"),
-        "--tls-cert-file".to_owned(),
+        "--credential-cert".to_owned(),
         path("administrator.pem"),
-        "--tls-key-file".to_owned(),
+        "--credential-key".to_owned(),
         path("administrator.key"),
         "--platform-endpoint".to_owned(),
         format!("https://localhost:{}", ports.platform),
@@ -730,8 +730,8 @@ fn restored_through(name: &str, handover: bool) -> Restored {
         .map(str::to_owned),
     );
     let control_plane =
-        permguard_host::attestation::identifier_of(&control_dir.join("tls/control-plane.pem"))
-            .expect("the Control Plane's attestation")
+        permguard_host::credential::identifier_of(&control_dir.join("tls/control-plane.pem"))
+            .expect("the Control Plane's credential")
             .to_string();
 
     // The rights of the specification's table, and the administrator's: zones and fences on the
@@ -791,8 +791,8 @@ fn restored_through(name: &str, handover: bool) -> Restored {
     }
 
     let control = start(&control_dir, true);
-    let host = permguard_host::attestation::identifier_of(&control_dir.join("tls/host.pem"))
-        .expect("the Host's attestation");
+    let host = permguard_host::credential::identifier_of(&control_dir.join("tls/host.pem"))
+        .expect("the Host's credential");
     let host_id = permguard_host::secrets::parse_uuid(host.name().expect("a Host's name").as_str())
         .expect("a host_id");
     let space = permguard_host::spaces::space_at(&control_dir, Kind::ControlPlane)
@@ -1177,8 +1177,8 @@ fn sec_027_sec_047_a_space_restored_dr_is_reconciled_through_a_handover_end_to_e
     // At the successor, each trail of the space the first Audit Plane holds starts with a handover
     // naming it, so what came before is only there; a trail begun past the cutover starts with its
     // first record.
-    let host = permguard_host::attestation::identifier_of(&world.control_dir.join("tls/host.pem"))
-        .expect("the Host's attestation");
+    let host = permguard_host::credential::identifier_of(&world.control_dir.join("tls/host.pem"))
+        .expect("the Host's credential");
     let host_id = permguard_host::secrets::parse_uuid(host.name().expect("a Host's name").as_str())
         .expect("a host_id");
     let space = Some(*world.plane_id.as_bytes());
@@ -1304,7 +1304,7 @@ fn sec_010_a_restore_against_a_lost_audit_plane_is_recovery_uncertain_and_never_
 }
 
 /// One Host running the Authority, Audit, Inventory and Control Plane, its Operations API asking
-/// for an attestation, its Audit Plane admitting each certificate of `recovery` as a recovery
+/// for a credential, its Audit Plane admitting each certificate of `recovery` as a recovery
 /// principal of `host` for that Host's Authority Plane's export (D-892).
 fn configure_whole(dir: &Path, ports: Ports, host: &str, recovery: &[&str]) {
     let recovery = if recovery.is_empty() {
@@ -1323,7 +1323,7 @@ fn configure_whole(dir: &Path, ports: Ports, host: &str, recovery: &[&str]) {
         &format!(
             "{common}host:\n  addr: 127.0.0.1:{host}\n\
              admin:\n  addr: 127.0.0.1:{admin}\n  \
-             tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: attestation }}\n\
+             tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: credential }}\n\
              peer:\n  addr: 127.0.0.1:{peer}\n\
              runtime:\n  planes: [authority, audit, inventory, control]\n\
              authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{authority}, public_url: \"https://localhost:{authority}\", tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n\
@@ -1331,7 +1331,7 @@ fn configure_whole(dir: &Path, ports: Ports, host: &str, recovery: &[&str]) {
              inventoryPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{inventory}, public_url: \"https://inventory-plane.localhost:{inventory}\", tls: {{ cert: tls/inventory-plane.pem, key: tls/inventory-plane.key }} }}\n\
              controlPlane:\n  public:\n    http: {{ enabled: true, addr: 127.0.0.1:{control}, \
              public_url: \"https://localhost:{control}\", \
-             tls: {{ cert: tls/control-plane.pem, key: tls/control-plane.key, client_auth: attestation }} }}\n",
+             tls: {{ cert: tls/control-plane.pem, key: tls/control-plane.key, client_auth: credential }} }}\n",
             common = common(ports),
             host = free_port(),
             admin = ports.control_admin,
@@ -1453,13 +1453,13 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
     let _platform = start(&platform_dir, false);
     share_authority(&platform_dir, &whole_dir);
 
-    // A first start makes the Host and its attestations; stopped, its Audit Plane is told the
+    // A first start makes the Host and its credentials; stopped, its Audit Plane is told the
     // administrator recovers its Authority Plane, and the administrator is its recovery
     // principal on the Operations API, offline.
     configure_whole(&whole_dir, ports, "", &[]);
     start(&whole_dir, true).stop();
-    let host = permguard_host::attestation::identifier_of(&whole_dir.join("tls/host.pem"))
-        .expect("the Host's attestation");
+    let host = permguard_host::credential::identifier_of(&whole_dir.join("tls/host.pem"))
+        .expect("the Host's credential");
     let host_id = permguard_host::secrets::parse_uuid(host.name().expect("a Host's name").as_str())
         .expect("a host_id");
     // The administrator, also this Host's recovery principal on its Operations API, and the
@@ -1488,8 +1488,8 @@ fn a_whole_host_ships_every_trail_and_its_restored_copy_reconciles_every_space()
     );
     let whole = start(&whole_dir, true);
     let control_plane =
-        permguard_host::attestation::identifier_of(&whole_dir.join("tls/control-plane.pem"))
-            .expect("the Control Plane's attestation")
+        permguard_host::credential::identifier_of(&whole_dir.join("tls/control-plane.pem"))
+            .expect("the Control Plane's credential")
             .to_string();
     let space_of = |kind: Kind| {
         permguard_host::spaces::space_at(&whole_dir, kind)

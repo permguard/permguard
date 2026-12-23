@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # The identities every render names (`req1-iam-community.md` Platform Plane, Configure), for the
-# chart's CI shapes: the Platform Plane every Host reads, the anchor its attestation chains to, the
-# Control Plane's identifier the data plane groups follow, and each workload's attestation by
+# chart's CI shapes: the Platform Plane every Host reads, the anchor its credential chains to, the
+# Control Plane's identifier the data plane groups follow, and each workload's credential by
 # reference. All are placeholders; a deployment names its own partition, Secrets and keys.
 platform:
   url: https://platform.example:11443
@@ -11,16 +11,16 @@ platform:
   anchor: { secretName: platform-anchor }
 controlPlane:
   identifier: permguard://acme.com/global/eu-west-1/control-plane/main
-  attestations:
+  credentials:
     host: { secretName: control-plane-host, key: "pkcs11:control-plane-host" }
     control: { secretName: control-plane, key: "pkcs11:control-plane" }
     authority: { secretName: authority-plane, key: "pkcs11:authority-plane" }
 dataPlane:
-  attestations:
+  credentials:
     host: { secretName: data-plane-hosts, key: "pkcs11:data-plane-host" }
     data: { secretName: data-plane, key: "pkcs11:data-plane" }
 allInOne:
-  attestations:
+  credentials:
     host: { secretName: all-in-one-host, key: "pkcs11:host" }
     platform: { secretName: platform-plane, key: "pkcs11:platform" }
     authority: { secretName: authority-plane, key: "pkcs11:authority" }

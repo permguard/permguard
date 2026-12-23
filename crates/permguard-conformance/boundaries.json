@@ -1546,7 +1546,7 @@
       "item": "SpiffeId::parse",
       "entry": "permguard_host::spiffe::SpiffeId::parse",
       "max_input_bytes": 2048,
-      "limit": "`attestation::SPIFFE_ID_MAX_BYTES`, checked by the decoder before it splits the text: an X.509-SVID's URI SAN, or `client_id` at `/token`",
+      "limit": "`credential::SPIFFE_ID_MAX_BYTES`, checked by the decoder before it splits the text: an X.509-SVID's URI SAN, or `client_id` at `/token`",
       "enforced_at_decoder": true,
       "fuzz": "spiffe_bundle"
     },

@@ -365,7 +365,7 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
                 .ok_or(format!("no {name} in the key file"))
         };
         let (access_key, secret_key) = (field("access_key:")?, field("secret_key:")?);
-        // The Authority Plane serves its attestation, under the volume's local authority.
+        // The Authority Plane serves its credential, under the volume's local authority.
         let ca = dir
             .join("tls")
             .join("ca.pem")
@@ -424,7 +424,7 @@ fn every_route_refuses_nobody_and_a_forged_token_and_admits_the_administrator() 
             ),
             (
                 "audit",
-                // Its listener serves the Audit Plane's attestation, named by its own DNS name.
+                // Its listener serves the Audit Plane's credential, named by its own DNS name.
                 format!("https://audit-plane.localhost:{audit}"),
                 issue_once_named("permguard://localhost/global/local/audit-plane")?,
                 None,

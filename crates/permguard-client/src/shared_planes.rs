@@ -6,7 +6,7 @@
 //! (`req1-iam-community.md` Platform Plane, Start; Audit Plane; Inventory Plane; APIs).
 //!
 //! ```text
-//! Host  ── TLS 1.3, its attestation shown ── the server proved the Plane the record names,
+//! Host  ── TLS 1.3, its credential shown ── the server proved the Plane the record names,
 //!          under platform.anchor, before any byte is sent
 //!       ── POST /host/v1/registrations/challenge, enroll, register   (PeerCoordinator)
 //!       ── POST /host/v1/audit-ship, /audit-ship/heartbeat            (PeerAuditPlane)
@@ -15,8 +15,8 @@
 //!
 //! | Rule             | Here                                                                       |
 //! | ---------------- | -------------------------------------------------------------------------- |
-//! | who answers      | the server's attestation proves the identifier the record names, never the name it was dialled by |
-//! | one token a call | the caller's own, from its attestation, its `aud` the Plane: a space's trail with the space's, the Host's trail, its heartbeat and its report with the Host's |
+//! | who answers      | the server's credential proves the identifier the record names, never the name it was dialled by |
+//! | one token a call | the caller's own, from its credential, its `aud` the Plane: a space's trail with the space's, the Host's trail, its heartbeat and its report with the Host's |
 //! | a refusal        | answered with its code, so the Host tells one to send again from one for good |
 
 use std::sync::Arc;
@@ -45,7 +45,7 @@ struct Acked {
 }
 
 /// One delivery at `peer`, the server proved to be `plane`, with the token of `space`'s
-/// attestation (the Host's own under `None`): answers the acknowledgement's bytes.
+/// credential (the Host's own under `None`): answers the acknowledgement's bytes.
 fn deliver(
     sources: &Sources,
     anchor: &Arc<PlatformAnchor>,
@@ -189,7 +189,7 @@ impl inventory::InventoryPlane for PeerInventoryPlane {
 }
 
 /// The shared Planes of a platform record on their Peer API, every call with the token of the
-/// caller's own attestation from `sources`, each Plane proved under `anchor`.
+/// caller's own credential from `sources`, each Plane proved under `anchor`.
 pub struct OnPeer {
     sources: Sources,
     anchor: Arc<PlatformAnchor>,
@@ -234,7 +234,7 @@ impl SharedPeers for OnPeer {
 }
 
 /// The shared Planes of the Host composed under `context`, reached on their Peer API: each call
-/// with the token of the caller's attestation, at the Authority Plane its platform record names,
+/// with the token of the caller's credential, at the Authority Plane its platform record names,
 /// proved under `platform.anchor`. What a composition hands its drivers.
 #[cfg(feature = "shared-planes")]
 pub fn peers(

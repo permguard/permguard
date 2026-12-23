@@ -57,14 +57,14 @@ pub(crate) fn community(
     ]
 }
 
-/// Says in the log why an attestation was refused, and answers `invalid_client`, which names no
+/// Says in the log why a credential was refused, and answers `invalid_client`, which names no
 /// authority.
 fn refused(why: &str) -> Unproved {
     tracing::info!(
-        event.name = "authority.attestation_refused",
+        event.name = "authority.credential_refused",
         component = crate::COMPONENT,
         reason = why,
-        "an attestation was refused at the token endpoint"
+        "a credential was refused at the token endpoint"
     );
     Unproved::InvalidClient
 }

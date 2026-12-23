@@ -72,6 +72,8 @@ pub struct TlsOptions {
     pub ca_file: Option<PathBuf>,
     /// Our own certificate, for a server that asks for one.
     pub cert_file: Option<PathBuf>,
+    /// The intermediate certificates sent after `cert_file`'s.
+    pub chain_file: Option<PathBuf>,
     /// The key belonging to that certificate.
     pub key_file: Option<PathBuf>,
     /// The name to check the endpoint's certificate against, when it is not the endpoint's host.
@@ -85,7 +87,7 @@ pub struct TlsOptions {
     /// The client's credential, when the client gets its own tokens: what each connection shows
     /// and each request carries (`credentials.rs`). Never beside `token`.
     pub authorizer: Option<std::sync::Arc<dyn crate::credentials::Authorizer>>,
-    /// Who the server must prove to be by its attestation, in place of its DNS name: the
+    /// Who the server must prove to be by its credential, in place of its DNS name: the
     /// Platform Plane and the Authority Plane under `auth.client.platform_anchor`
     /// (`req1-iam-community.md` Who the server is). Neither `ca_file` nor `skip_verify` then
     /// changes what is checked.
@@ -96,7 +98,7 @@ pub struct TlsOptions {
     pub expect_identifier: Option<String>,
 }
 
-/// A server proved by its attestation, as [`TlsOptions::server_trust`] holds it.
+/// A server proved by its credential, as [`TlsOptions::server_trust`] holds it.
 #[derive(Clone)]
 pub struct ServerTrusted(pub Arc<dyn permguard_core::tls::ServerTrust>);
 
@@ -112,7 +114,12 @@ impl TlsOptions {
     /// A relative path in a runbook means "next to the runbook", and `--workdir` is what says where
     /// that is. An absolute path is left alone.
     pub fn rooted_at(mut self, workdir: &Path) -> Self {
-        for path in [&mut self.ca_file, &mut self.cert_file, &mut self.key_file] {
+        for path in [
+            &mut self.ca_file,
+            &mut self.cert_file,
+            &mut self.chain_file,
+            &mut self.key_file,
+        ] {
             if let Some(value) = path.as_ref().filter(|value| value.is_relative()) {
                 *path = Some(workdir.join(value));
             }
@@ -123,7 +130,7 @@ impl TlsOptions {
 
     /// These options sending no credential, what a request to a server not proved yet is sent
     /// with (`req1-iam-community.md` CL CLI, Workspace remotes): the client certificate, or the
-    /// attestation of the client's own credential, still shown to a listener that asks for one,
+    /// credential of the client's own credential, still shown to a listener that asks for one,
     /// and no token, so no `Authorization` header and no DPoP proof.
     pub fn showing_only(&self) -> Self {
         Self {
@@ -139,7 +146,10 @@ impl TlsOptions {
 
     /// Whether the operator supplied a client identity.
     pub fn is_mutual(&self) -> bool {
-        self.cert_file.is_some() || self.key_file.is_some() || self.key_pem.is_some()
+        self.cert_file.is_some()
+            || self.chain_file.is_some()
+            || self.key_file.is_some()
+            || self.key_pem.is_some()
     }
 
     /// The name an endpoint's certificate is checked against.
@@ -161,41 +171,47 @@ impl TlsOptions {
                 detail: error.to_string(),
             })?;
 
-        let builder = if let Some(trusted) = &self.server_trust {
-            builder.dangerous().with_custom_certificate_verifier(
-                permguard_tls::AttestedServer::new(Arc::clone(&trusted.0)),
-            )
-        } else {
-            let verifier: Arc<dyn ServerCertVerifier> = if self.skip_verify {
-                Arc::new(AcceptAnyServer {
-                    provider: Arc::clone(&provider),
-                })
-            } else {
-                rustls::client::WebPkiServerVerifier::builder_with_provider(
-                    Arc::new(self.roots()?),
-                    Arc::clone(&provider),
+        let builder =
+            if let Some(trusted) = &self.server_trust {
+                builder.dangerous().with_custom_certificate_verifier(
+                    permguard_tls::TrustedServer::new(Arc::clone(&trusted.0)),
                 )
-                .build()
-                .map_err(|error| Error::Config {
-                    detail: error.to_string(),
-                })?
+            } else {
+                let verifier: Arc<dyn ServerCertVerifier> = if self.skip_verify {
+                    Arc::new(AcceptAnyServer {
+                        provider: Arc::clone(&provider),
+                    })
+                } else {
+                    rustls::client::WebPkiServerVerifier::builder_with_provider(
+                        Arc::new(self.roots()?),
+                        Arc::clone(&provider),
+                    )
+                    .build()
+                    .map_err(|error| Error::Config {
+                        detail: error.to_string(),
+                    })?
+                };
+                let verifier = match &self.expect_identifier {
+                    Some(expected) => Arc::new(ExpectingIdentifier {
+                        inner: verifier,
+                        expected: expected.clone(),
+                    }),
+                    None => verifier,
+                };
+                builder
+                    .dangerous()
+                    .with_custom_certificate_verifier(verifier)
             };
-            let verifier = match &self.expect_identifier {
-                Some(expected) => Arc::new(ExpectingIdentifier {
-                    inner: verifier,
-                    expected: expected.clone(),
-                }),
-                None => verifier,
-            };
-            builder
-                .dangerous()
-                .with_custom_certificate_verifier(verifier)
-        };
 
         let key = self.key()?;
+        if self.chain_file.is_some() && self.cert_file.is_none() {
+            return Err(Error::Incomplete {
+                missing: "certificate",
+            });
+        }
         let config = match (self.cert_file.as_deref(), key) {
             (Some(certificate), Some(key)) => builder
-                .with_client_auth_cert(load_certificates(certificate)?, key)
+                .with_client_auth_cert(self.certificates(certificate)?, key)
                 .map_err(|error| Error::ClientAuth {
                     detail: error.to_string(),
                 })?,
@@ -211,6 +227,32 @@ impl TlsOptions {
         };
 
         Ok(Arc::new(config))
+    }
+
+    /// The certificate at `certificate`, then the intermediates `chain_file` holds.
+    fn certificates(&self, certificate: &Path) -> Result<Vec<CertificateDer<'static>>, Error> {
+        let mut certificates = load_certificates(certificate)?;
+        if let Some(chain) = &self.chain_file {
+            certificates.extend(load_certificates(chain)?);
+        }
+        Ok(certificates)
+    }
+
+    /// The client certificate's PEM, then the intermediates', for a transport that takes bytes.
+    pub fn certificate_pem_bytes(&self) -> Result<Option<Vec<u8>>, String> {
+        let Some(certificate) = &self.cert_file else {
+            return Ok(None);
+        };
+        let mut pem = std::fs::read(certificate)
+            .map_err(|error| format!("reading {}: {error}", certificate.display()))?;
+        if let Some(chain) = &self.chain_file {
+            pem.push(b'\n');
+            pem.extend(
+                std::fs::read(chain)
+                    .map_err(|error| format!("reading {}: {error}", chain.display()))?,
+            );
+        }
+        Ok(Some(pem))
     }
 
     /// The client key: the one a reference resolved, or the one in `key_file`.
@@ -287,8 +329,8 @@ impl TlsOptions {
 
     /// The trust anchors an endpoint's certificate is checked against. An authority that
     /// constrains URI names is refused, naming the DNS form to use: the verifier refuses every
-    /// certificate with a URI SAN under it, so no Plane serving its attestation could be reached
-    /// (`req1-iam-community.md` Attestation, 1. Create the CA).
+    /// certificate with a URI SAN under it, so no Plane serving its credential could be reached
+    /// (`req1-iam-community.md` Credentials, 1. Create the CA).
     fn roots(&self) -> Result<RootCertStore, Error> {
         let mut roots = RootCertStore::empty();
 
@@ -742,11 +784,11 @@ mod tests {
         assert!(server_name("").is_err());
     }
 
-    /// The lab's Control Plane: its attestation names its identifier as its one URI SAN beside
+    /// The lab's Control Plane: its credential names its identifier as its one URI SAN beside
     /// the DNS name its listener answers to (`req1-iam-community.md` Who the server is).
     const CONTROL_PLANE: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
 
-    /// A listener serving `ca`'s attestation for `uri` and `dns`, and its key.
+    /// A listener serving `ca`'s credential for `uri` and `dns`, and its key.
     fn served(
         ca: &permguard_host::x509::testing::Ca,
         uri: &str,
@@ -792,7 +834,7 @@ mod tests {
         panic!("the handshake never ended");
     }
 
-    /// The fact behind `req1-iam-community.md` Attestation, 1. Create the CA: the verifier every
+    /// The fact behind `req1-iam-community.md` Credentials, 1. Create the CA: the verifier every
     /// rustls client checks a server with (`rustls-webpki` 0.103, the workspace's) implements no
     /// URI subtree and refuses each certificate with a URI SAN under one, even a URI inside it;
     /// under a DNS subtree a certificate with a DNS SAN inside it and a URI SAN passes, and one
@@ -840,7 +882,7 @@ mod tests {
     }
 
     /// The lab-shaped chain through the CLI's own TLS configuration: a Plane named by identifier,
-    /// its listener serving an attestation (URI SAN and DNS name) of the domain's CA limited by a
+    /// its listener serving a credential (URI SAN and DNS name) of the domain's CA limited by a
     /// DNS subtree, checked against that CA by `--tls-ca-file`, is proved; a DNS name outside the
     /// subtree and another identifier are refused in the handshake.
     #[test]

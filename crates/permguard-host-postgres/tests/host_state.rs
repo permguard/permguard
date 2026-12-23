@@ -151,9 +151,9 @@ fn a_registry_write_by_an_instance_that_lost_the_lease_writes_nothing() {
 
 fn published(audit: &str, history: &str) -> PlatformRecord {
     let text = format!(
-        "attestation:
-  cert: /etc/permguard/attestation/platform-plane.pem
-  key: /etc/permguard/attestation/platform-plane.key
+        "credential:
+  cert: /etc/permguard/credentials/platform-plane.pem
+  key: /etc/permguard/credentials/platform-plane.key
 authority:
   identifier: {PLANES}/authority-plane
   url: https://ap.acme.com:8443

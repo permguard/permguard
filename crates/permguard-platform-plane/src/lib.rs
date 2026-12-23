@@ -9,7 +9,7 @@
 //!
 //! | Rule              | Here                                                                       |
 //! | ----------------- | -------------------------------------------------------------------------- |
-//! | configuration     | `platformPlane`, read whole at start; its own identifier from its attestation, never a setting ([`Platform::compose`]) |
+//! | configuration     | `platformPlane`, read whole at start; its own identifier from its credential, never a setting ([`Platform::compose`]) |
 //! | read only         | one document, the same at both paths; no route changes anything, no gRPC   |
 //! | no secret         | a projection of named fields, never the file (`permguard_host::platform::document`) |
 //! | starts alone      | no token, no membership, no storage of its own                             |
@@ -22,7 +22,7 @@ use permguard_core::Config;
 use permguard_core::identifier::Identifier;
 use permguard_core::planes::discovery::PlaneId;
 use permguard_core::platform::{PlatformPlaneConfig, PlatformRecord};
-use permguard_host::attestation::{self, PLATFORM_PLANE};
+use permguard_host::credential::{self, PLATFORM_PLANE};
 use permguard_host::platform::document;
 
 /// The id `runtime.planes` selects it by.
@@ -38,8 +38,8 @@ pub struct Platform {
 }
 
 impl Platform {
-    /// The Platform Plane of `config`'s attestation, publishing what `section` names: its own
-    /// identifier from its attestation, of the kind `platform-plane`, giving the org and partition
+    /// The Platform Plane of `config`'s credential, publishing what `section` names: its own
+    /// identifier from its credential, of the kind `platform-plane`, giving the org and partition
     /// every Plane it names must be of. A change is a deployment: the process starts again with
     /// the new file.
     pub fn compose(config: &Config, section: &PlatformPlaneConfig) -> Result<Self, String> {
@@ -60,31 +60,31 @@ impl Platform {
     }
 }
 
-/// The Platform Plane's own identifier: the one URI SAN of its attestation's certificate, of the
+/// The Platform Plane's own identifier: the one URI SAN of its credential's certificate, of the
 /// kind `platform-plane`.
 pub fn own_identifier(config: &Config) -> Result<Identifier, String> {
-    attestation::own_identifier(config, &PLATFORM_PLANE)
+    credential::own_identifier(config, &PLATFORM_PLANE)
 }
 
-/// What the Platform Plane requires before the process starts: an attestation, unless
+/// What the Platform Plane requires before the process starts: a credential, unless
 /// `autogenerate` writes the development one, and a section that names Planes of its own org and
-/// partition, checked against that attestation, or under `autogenerate` the one provisioning
+/// partition, checked against that credential, or under `autogenerate` the one provisioning
 /// writes. Without its `platformPlane` section it is dormant, as every Plane given no address is:
 /// it has no listener and publishes nothing.
 pub fn startup_check(config: &Config, section: Option<&PlatformPlaneConfig>) -> Result<(), String> {
     let Some(section) = section else {
         return Ok(());
     };
-    if section.attestation().is_none() && !config.autogenerate() {
+    if section.credential().is_none() && !config.autogenerate() {
         return Err(
-            "`platformPlane.attestation` is required: the Platform Plane proves who it is by it, \
+            "`platformPlane.credential` is required: the Platform Plane proves who it is by it, \
              under every Host's `platform.anchor`, and its listener serves it"
                 .to_owned(),
         );
     }
-    // Under `autogenerate` with no attestation yet, the one provisioning is about to write: its
+    // Under `autogenerate` with no credential yet, the one provisioning is about to write: its
     // section is checked against it all the same, and refused at start when wrong.
-    let own = match attestation::attested_identifier(config, &PLATFORM_PLANE)? {
+    let own = match credential::attested_identifier(config, &PLATFORM_PLANE)? {
         Some(own) => own,
         None => PLATFORM_PLANE
             .development_identifier

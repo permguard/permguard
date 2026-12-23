@@ -176,12 +176,12 @@ pub struct Plan {
 }
 
 /// What a token is asked with: an access key and its secret key, or, with no secret, the
-/// attestation the TLS options present, `client_id` the identifier it attests (RFC 8705).
+/// credential the TLS options present, `client_id` the identifier it attests (RFC 8705).
 #[derive(Clone, Default)]
 pub struct TokenAsk {
     /// The access key, or the identifier the certificate attests.
     pub client_id: String,
-    /// Empty for an attestation.
+    /// Empty for a certificate or an SVID.
     pub secret_key: Zeroizing<String>,
     /// Operations, space separated, narrowing what the rights give.
     pub scope: Option<String>,
@@ -459,7 +459,7 @@ pub trait Authority {
     fn metadata(&self) -> Result<AuthorizationServerMetadata, Failure>;
     /// The `authority.tokens` key set.
     fn keys(&self) -> Result<serde_json::Value, Failure>;
-    /// A token for one destination, for an access key or an attestation.
+    /// A token for one destination, for an access key or a credential.
     fn issue_token(&self, ask: &TokenAsk) -> Result<TokenAnswer, Failure>;
     /// One page of one tenant's accounts, or of every tenant's the caller reads when `None`.
     fn service_accounts(
@@ -637,7 +637,7 @@ pub fn client(
         .map_err(|error| error.to_string())?
         .with_narrator(narrator);
         // The token endpoint is reached without the bearer: its proof is the access key's, or the
-        // attestation the options present.
+        // credential the options present.
         let mut bare = tls.clone();
         bare.token = None;
         Ok(Box::new(RestAuthority {
@@ -731,9 +731,9 @@ fn tenant_query(tenant: Option<&str>) -> String {
 }
 
 #[cfg(feature = "http")]
-/// The token request as RFC 6749 encodes it: an access key's proof in Basic, an attestation's
+/// The token request as RFC 6749 encodes it: an access key's proof in Basic, a credential's
 /// identifier in the form; the rest in the form. The second member is the Basic header, none for
-/// an attestation.
+/// a credential.
 fn token_form(ask: &TokenAsk) -> (String, Option<String>) {
     use base64::Engine as _;
     let form = crate::encode::value;
@@ -820,7 +820,7 @@ fn refused_token(error: &str, description: &str, ask: &TokenAsk) -> String {
         let client_id = &ask.client_id;
         if ask.secret_key.trim().is_empty() {
             return format!(
-                "the Authority Plane did not accept the attestation of {client_id}: the \
+                "the Authority Plane did not accept the credential of {client_id}: the \
                  certificate does not chain to the one active authority of its identifier's \
                  longest prefix, is outside its dates, or is revoked"
             );
@@ -849,7 +849,7 @@ impl Authority for RestAuthority {
 
     fn issue_token(&self, ask: &TokenAsk) -> Result<TokenAnswer, Failure> {
         let (body, basic) = token_form(ask);
-        // A secret key crosses verified TLS only; an attestation is the certificate the TLS
+        // A secret key crosses verified TLS only; a credential is the certificate the TLS
         // options present.
         let client = Client::new(
             std::time::Duration::from_secs(30),
@@ -2451,7 +2451,7 @@ mod tests {
             client_id: "permguard://acme.com/global/eu-west-1/data-plane/dp".to_owned(),
             ..TokenAsk::default()
         });
-        assert!(basic.is_none(), "an attestation sends no secret");
+        assert!(basic.is_none(), "a credential sends no secret");
         assert!(body.contains("client_id=permguard"), "{body}");
         assert!(segment("a/b").is_err());
         assert_eq!(segment("billing").ok().as_deref(), Some("billing"));
@@ -2483,7 +2483,7 @@ mod tests {
             &attested,
         );
         assert!(
-            failure.detail.contains("the attestation of permguard://"),
+            failure.detail.contains("the credential of permguard://"),
             "{}",
             failure.detail
         );

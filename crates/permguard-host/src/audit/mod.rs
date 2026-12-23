@@ -265,15 +265,15 @@ pub const REGISTRY: &[ActionSchema] = &[
     // The Host's time guard (WP-2.12).
     action("host.clock_anomaly", Class::Security, HOST),
     action("host.clock_restored", Class::Security, HOST),
-    // A space's attestation near its end, then past it (`req1-iam-community.md` Run a Plane with
-    // its attestation).
+    // A space's credential near its end, then past it (`req1-iam-community.md` Run a Plane with
+    // its credential).
     action(
-        crate::attestation::AUDIT_ATTESTATION_EXPIRING,
+        crate::credential::AUDIT_CREDENTIAL_EXPIRING,
         Class::Security,
         HOST,
     ),
     action(
-        crate::attestation::AUDIT_ATTESTATION_EXPIRED,
+        crate::credential::AUDIT_CREDENTIAL_EXPIRED,
         Class::Security,
         HOST,
     ),
@@ -292,7 +292,7 @@ pub const REGISTRY: &[ActionSchema] = &[
     mutation("authority.token.revoked", AUTHORITY),
     // A Host revoked at the Authority Plane: its tokens end, and it gets none again.
     mutation("authority.host.revoked", AUTHORITY),
-    // A revoked Host's attestation keys a coordinator reported, denied (`keys.report`).
+    // A revoked Host's credential keys a coordinator reported, denied (`keys.report`).
     mutation("authority.keys.reported", AUTHORITY),
     mutation("authority.platform.followed", AUTHORITY),
     // Every revocation of the Authority Plane, whole, with the space's `security_seq`, in the

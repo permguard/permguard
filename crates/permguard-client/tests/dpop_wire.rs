@@ -27,7 +27,7 @@ use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use permguard_client::authority_v1 as proto;
-use permguard_client::credentials::{AttestationFiles, Listener};
+use permguard_client::credentials::{CredentialFiles, Listener};
 use permguard_client::narrate::Silent;
 use permguard_client::tls::TlsOptions;
 use permguard_client::token_source::{AuthorityPlane, Credentials, Renewal, TokenSource};
@@ -54,7 +54,7 @@ impl Drop for Scratch {
     }
 }
 
-/// An authority, the listeners' certificate for `localhost`, and the workload's attestation.
+/// An authority, the listeners' certificate for `localhost`, and the workload's credential.
 fn pki(dir: &Path) -> (PathBuf, (PathBuf, PathBuf), (PathBuf, PathBuf)) {
     std::fs::create_dir_all(dir).expect("the scratch directory");
     let write = |name: &str, text: &str| {
@@ -90,7 +90,7 @@ fn pki(dir: &Path) -> (PathBuf, (PathBuf, PathBuf), (PathBuf, PathBuf)) {
     (ca, server, workload)
 }
 
-/// Puts `stem`'s certificate and key in place of the workload's attestation.
+/// Puts `stem`'s certificate and key in place of the workload's credential.
 fn rotate_to(dir: &Path, stem: &str) {
     for extension in ["pem", "key"] {
         std::fs::copy(
@@ -445,10 +445,10 @@ async fn a_workload_calls_a_tls_listener_with_dpop_and_one_nonce_retry() {
             ))
             .into_axum_router(),
         );
-    let attestation =
-        TlsSettings::new(&server_cert, &server_key).with_client_auth(ClientAuth::Attestation);
+    let credential =
+        TlsSettings::new(&server_cert, &server_key).with_client_auth(ClientAuth::Credential);
     let token_surface = Surface::listener("token", "127.0.0.1:0", token_router)
-        .tls(Some(&attestation))
+        .tls(Some(&credential))
         .start()
         .await
         .expect("the token endpoint listens");
@@ -501,7 +501,7 @@ async fn a_workload_calls_a_tls_listener_with_dpop_and_one_nonce_retry() {
                         url: format!("{scheme}://{token_address}"),
                         issuer: Some(ISSUER.to_owned()),
                     },
-                    Credentials::Attestation(AttestationFiles::new(
+                    Credentials::Certificate(CredentialFiles::new(
                         workload_cert.clone(),
                         workload_key.clone(),
                     )),
@@ -567,7 +567,7 @@ async fn a_workload_calls_a_tls_listener_with_dpop_and_one_nonce_retry() {
                 source
                     .attested()
                     .expect("read")
-                    .expect("an attestation")
+                    .expect("a credential")
                     .proof_key
                     .jkt()
                     .to_owned()
@@ -856,10 +856,10 @@ async fn a_second_use_dpop_nonce_refusal_is_returned_never_retried_again() {
             ))
             .into_axum_router(),
         );
-    let attestation =
-        TlsSettings::new(&server_cert, &server_key).with_client_auth(ClientAuth::Attestation);
+    let credential =
+        TlsSettings::new(&server_cert, &server_key).with_client_auth(ClientAuth::Credential);
     let token_surface = Surface::listener("token", "127.0.0.1:0", token_router)
-        .tls(Some(&attestation))
+        .tls(Some(&credential))
         .start()
         .await
         .expect("the token endpoint listens");
@@ -903,7 +903,7 @@ async fn a_second_use_dpop_nonce_refusal_is_returned_never_retried_again() {
                         url: format!("{scheme}://{token_address}"),
                         issuer: Some(ISSUER.to_owned()),
                     },
-                    Credentials::Attestation(AttestationFiles::new(
+                    Credentials::Certificate(CredentialFiles::new(
                         workload_cert.clone(),
                         workload_key.clone(),
                     )),

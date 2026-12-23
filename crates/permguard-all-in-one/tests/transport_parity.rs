@@ -107,7 +107,7 @@ fn start_once(tag: &str, served: Served) -> Result<Running, String> {
             "http: {{ enabled: false }}\n    grpc: {{ enabled: true, addr: 127.0.0.1:{port}, tls: {{ cert: tls/server.pem, key: tls/server.key }} }}"
         ),
     };
-    // The Authority Plane serves its attestation on whichever transport it serves, at the address
+    // The Authority Plane serves its credential on whichever transport it serves, at the address
     // the Platform Plane publishes; in one process its keys and lists are handed over in memory,
     // never fetched.
     let attested = "tls: { cert: tls/authority-plane.pem, key: tls/authority-plane.key }";
@@ -213,7 +213,7 @@ fn ready(running: &Running) -> bool {
         .is_ok_and(|output| output.stdout == b"200")
 }
 
-/// The authority the runtime generated its certificates and attestations under.
+/// The authority the runtime generated its certificates and credentials under.
 fn verified(running: &Running) -> TlsOptions {
     TlsOptions {
         ca_file: Some(running.dir.join("tls/ca.pem")),

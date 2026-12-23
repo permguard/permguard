@@ -5,9 +5,9 @@
 //! (`req1-iam-community.md` Workspace remotes, Resolution, Who the server is; SEC-021, SEC-048).
 //!
 //! The Control Plane here answers `GET /control-plane/v1/ring-statement?challenge=` with a Host
-//! presentation, a `control.attest` ring statement and the first-contact proof, signed by an
-//! attestation a test CA issued. The Authority Plane publishes its key sets and that CA as the
-//! authority of `permguard://localhost/global/local/`, and is reached proving its own attestation
+//! presentation, a `control.attest` ring statement and the first-contact proof, signed by a
+//! credential a test CA issued. The Authority Plane publishes its key sets and that CA as the
+//! authority of `permguard://localhost/global/local/`, and is reached proving its own credential
 //! under the anchor the CLI is given, `--platform-anchor`.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -57,9 +57,9 @@ fn pem_of(der: &[u8]) -> String {
     )
 }
 
-/// An attestation of `identifier` the CA issued, served under `localhost`: its certificate and
+/// A credential of `identifier` the CA issued, served under `localhost`: its certificate and
 /// key files under `dir`, named `name`.
-fn attestation(ca: &Ca, dir: &Path, name: &str, identifier: &str) -> (PathBuf, PathBuf) {
+fn credential(ca: &Ca, dir: &Path, name: &str, identifier: &str) -> (PathBuf, PathBuf) {
     let (der, key) = ca.attest_server(identifier, &["localhost"]);
     let (certificate, key_file) = (
         dir.join(format!("{name}.pem")),
@@ -131,7 +131,7 @@ fn recorded(router: Router, by: &'static str, log: Log) -> Router {
 }
 
 /// The Authority Plane: its key sets, and the CA published as the authority of every workload of
-/// `permguard://localhost/global/local/`, reached under its attestation of [`AUTHORITY_PLANE`];
+/// `permguard://localhost/global/local/`, reached under its credential of [`AUTHORITY_PLANE`];
 /// every request it receives recorded in `log`.
 fn authority_plane(ca: &Ca, dir: &Path, log: Log) -> String {
     let authority = Arc::new(TestAuthority::new());
@@ -167,7 +167,7 @@ fn authority_plane(ca: &Ca, dir: &Path, log: Log) -> String {
                 async move { published }
             }),
         );
-    let (certificate, key) = attestation(ca, dir, "authority-plane", AUTHORITY_PLANE);
+    let (certificate, key) = credential(ca, dir, "authority-plane", AUTHORITY_PLANE);
     let router = recorded(router, "authority-plane", log);
     format!(
         "https://localhost:{}",
@@ -176,7 +176,7 @@ fn authority_plane(ca: &Ca, dir: &Path, log: Log) -> String {
 }
 
 /// What a Control Plane answers a first contact: its Host's presentation and `control.attest` ring
-/// statement, and the proof of `proves` for the caller's challenge, signed by an attestation
+/// statement, and the proof of `proves` for the caller's challenge, signed by a credential
 /// `attesting` issued.
 #[derive(Clone)]
 struct Prover {
@@ -207,7 +207,7 @@ impl Prover {
         )
         .expect("the Host's ring verifies")
         .first_fingerprint;
-        let (attested, attested_key) = attestation(attesting, dir, "control-plane-proof", proves);
+        let (attested, attested_key) = credential(attesting, dir, "control-plane-proof", proves);
         Self {
             presentation,
             statement,
@@ -292,7 +292,7 @@ fn platform_plane(ca: &Ca, dir: &Path, authority: &str) -> String {
             async move { document }
         }),
     );
-    let (certificate, key) = attestation(ca, dir, "platform-plane", PLATFORM_PLANE);
+    let (certificate, key) = credential(ca, dir, "platform-plane", PLATFORM_PLANE);
     format!(
         "https://localhost:{}",
         serve(router, &certificate, &key).port()
@@ -300,12 +300,12 @@ fn platform_plane(ca: &Ca, dir: &Path, authority: &str) -> String {
 }
 
 /// A Control Plane served under a certificate `ca` issued, whose first-contact proof is signed by
-/// the attestation of `proves` `attesting` issued: its address, and the fingerprint of the Host
+/// the credential of `proves` `attesting` issued: its address, and the fingerprint of the Host
 /// identity it presents.
 fn control_plane(ca: &Ca, attesting: &Ca, dir: &Path, proves: &str) -> (String, String) {
     let prover = Prover::new(attesting, dir, proves);
     let fingerprint = prover.fingerprint.clone();
-    let (certificate, key) = attestation(ca, dir, "control-plane", proves);
+    let (certificate, key) = credential(ca, dir, "control-plane", proves);
     // The catalog answers no ledger: a checkout, once the remote is proved, asks it by tenant.
     let router = prover.router().fallback(|uri: axum::http::Uri| async move {
         (
@@ -506,7 +506,7 @@ fn sec_021_a_remote_whose_proof_names_another_identifier_is_refused() {
     assert!(!target.exists(), "nothing is created");
 }
 
-/// SEC-021: an attestation a CA the Authority Plane does not publish signed proves nothing, and
+/// SEC-021: a credential a CA the Authority Plane does not publish signed proves nothing, and
 /// without `auth.client.platform_anchor` no proof can be checked: every remote is refused.
 #[test]
 fn sec_021_a_proof_outside_the_published_authorities_or_without_the_anchor_is_refused() {
@@ -694,7 +694,7 @@ fn recorded_control_plane(lab: &Lab, proves: &str) -> (u16, String) {
                 .to_string(),
             )
         });
-    let (certificate, key) = attestation(&lab.ca, &lab.dir, "control-plane", proves);
+    let (certificate, key) = credential(&lab.ca, &lab.dir, "control-plane", proves);
     let router = recorded(router, "control-plane", Arc::clone(&lab.log));
     (serve(router, &certificate, &key).port(), fingerprint)
 }

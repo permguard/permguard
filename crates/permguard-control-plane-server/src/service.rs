@@ -1027,7 +1027,7 @@ mod tests {
                         permguard_core::ListenerClass::Host,
                         Some(
                             &permguard_core::TlsSettings::new("c", "k")
-                                .with_client_auth(permguard_core::ClientAuth::Attestation),
+                                .with_client_auth(permguard_core::ClientAuth::Credential),
                         ),
                         false,
                     ),

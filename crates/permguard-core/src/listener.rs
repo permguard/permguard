@@ -6,7 +6,7 @@
 //!
 //! | Class          | Minimum                                                       | Refused at Bootstrap, from `production`                          |
 //! | -------------- | ------------------------------------------------------------- | ---------------------------------------------------------------- |
-//! | `host`         | TLS; mTLS; Host proof for peers; Host grants for operators    | no TLS; no `client_auth: attestation` beyond a development loopback (WP-2.5) |
+//! | `host`         | TLS; mTLS; Host proof for peers; Host grants for operators    | no TLS; no `client_auth: credential` beyond a development loopback (WP-2.5) |
 //! | `plane_public` | TLS; explicit deployment auth policy; deny by default         | the clear on a bind that is not loopback, unless `upstream_tls`  |
 //! | `telemetry`    | loopback or private bind; TLS outside that trust              | the clear on a public IP literal                                 |
 //!
@@ -54,7 +54,7 @@ pub enum ListenerAuthentication {
     /// TLS the process serves, no client certificate.
     Tls,
     /// TLS the process serves, a client certificate demanded and its key proved, with no
-    /// authority: `client_auth: attestation`.
+    /// authority: `client_auth: credential`.
     MutualTls,
     /// TLS the process serves, a client certificate asked without being required, verified against
     /// every authority the Authority Plane registered: the Authority Plane's own listener.
@@ -227,7 +227,7 @@ mod tests {
             ListenerAuthentication::None,
             "the clear asks no certificate"
         );
-        let mutual = tls.with_client_auth(crate::ClientAuth::Attestation);
+        let mutual = tls.with_client_auth(crate::ClientAuth::Credential);
         let mutual = ListenerReport::of("x", ListenerClass::Host, Some(&mutual), false);
         assert_eq!(mutual.authentication, ListenerAuthentication::MutualTls);
         let json = serde_json::to_value(&mutual).expect("serializes");

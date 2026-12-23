@@ -979,7 +979,7 @@ fn registration_samples() -> Vec<Sample> {
         plane_id: ZONE_ID,
         boot_id: SCOPE_ID,
         generation,
-        attestation: "pjWakjxuKS_si4pTXSzDOKRylCtUO0dAgEaNeVe55yw".to_owned(),
+        credential: "pjWakjxuKS_si4pTXSzDOKRylCtUO0dAgEaNeVe55yw".to_owned(),
         keys: vec![key.clone()],
         previous,
         challenge: CHALLENGE.to_owned(),

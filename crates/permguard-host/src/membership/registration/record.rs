@@ -6,7 +6,7 @@
 //! | Message                | Envelope                                         | Body labels |
 //! | ---------------------- | ------------------------------------------------ | ----------- |
 //! | Host enrollment        | COSE_Sign1 `permguard.host.enrollment.v1`, by the identity key, its epoch the kid | {1 version, 2 host_id, 3 document, 4 successions, 5 first_public_key, 6 challenge, 7 issued_at, 8 expires_at} |
-//! | Space key registration | COSE_Sign `permguard.host.key-registration.v1`, one signature a key: `host/identity`, `attestation`, `<set>/<epoch>` | {1 version, 2 identifier, 3 host_id, 4 host_key, 5 plane_id, 6 boot_id, 7? claim_generation, 8? lease_generation, 9 attestation, 10 keys, 11? previous, 12 challenge, 13 issued_at, 14 expires_at, 15? earlier} |
+//! | Space key registration | COSE_Sign `permguard.host.key-registration.v1`, one signature a key: `host/identity`, `credential`, `<set>/<epoch>` | {1 version, 2 identifier, 3 host_id, 4 host_key, 5 plane_id, 6 boot_id, 7? claim_generation, 8? lease_generation, 9 credential, 10 keys, 11? previous, 12 challenge, 13 issued_at, 14 expires_at, 15? earlier} |
 //! | A registered key       | an item of label 10                              | {1 set, 2 purpose, 3 epoch, 4 suite, 5 public} |
 //! | An earlier epoch       | an item of label 15, the Host's own space only    | {1 epoch, 2 suite, 3 keys [public], 4 binding} |
 //!
@@ -17,7 +17,7 @@
 //!
 //! Exactly one generation is present: `claim_generation` for a Host on a volume, `lease_generation`
 //! for a shared Host. A registration carries exactly the signatures of the Host's identity, of the
-//! attestation and of each key it registers, and no other.
+//! credential and of each key it registers, and no other.
 
 use permguard_core::domains::protected;
 use permguard_core::identifier::{Identifier, Kind};
@@ -26,7 +26,7 @@ use permguard_objects::cose::{Sign, Sign1};
 use permguard_objects::crypto::suite::Suite;
 use permguard_objects::digest::Digest;
 
-use super::keys::{Alg, AttestationKey};
+use super::keys::{Alg, CredentialKey};
 use crate::identity::record::{Labelled, RecordError, encode, uint};
 use crate::identity::{self, Identity, Verified};
 
@@ -44,8 +44,8 @@ pub const MAX_KEYS: usize = 16;
 pub const LIFETIME: u64 = 86_400;
 /// The kid of the Host identity's signature.
 pub const IDENTITY_KID: &str = "host/identity";
-/// The kid of the attestation key's signature.
-pub const ATTESTATION_KID: &str = "attestation";
+/// The kid of the credential key's signature.
+pub const CREDENTIAL_KID: &str = "credential";
 
 /// The generation a registration is made under: the claim generation of a Host on a volume, or
 /// the lease generation of a shared Host, never compared across the two.
@@ -251,8 +251,8 @@ pub struct Body {
     pub plane_id: [u8; 16],
     pub boot_id: [u8; 16],
     pub generation: Generation,
-    /// The RFC 7638 thumbprint of the attestation key the call proves.
-    pub attestation: String,
+    /// The RFC 7638 thumbprint of the credential key the call proves.
+    pub credential: String,
     pub keys: Vec<RegisteredKey>,
     /// The digest of the registration it replaces; none at the first.
     pub previous: Option<Digest>,
@@ -279,7 +279,7 @@ impl Body {
             Generation::Claim(value) => pairs.push((Value::Int(7), uint(value)?)),
             Generation::Lease(value) => pairs.push((Value::Int(8), uint(value)?)),
         }
-        pairs.push((Value::Int(9), Value::Text(self.attestation.clone())));
+        pairs.push((Value::Int(9), Value::Text(self.credential.clone())));
         pairs.push((
             Value::Int(10),
             Value::Array(
@@ -333,7 +333,7 @@ impl Body {
                 ));
             }
         };
-        let attestation = map.text(9)?;
+        let credential = map.text(9)?;
         let keys = map
             .array(10)?
             .into_iter()
@@ -364,7 +364,7 @@ impl Body {
             plane_id,
             boot_id,
             generation,
-            attestation,
+            credential,
             keys,
             previous,
             challenge,
@@ -391,8 +391,8 @@ impl Body {
         if Digest::parse(&self.host_key).is_err() {
             return refused("its host_key is not a fingerprint");
         }
-        if !permguard_objects::crypto::thumbprint::is_thumbprint(&self.attestation) {
-            return refused("its attestation is not a thumbprint");
+        if !permguard_objects::crypto::thumbprint::is_thumbprint(&self.credential) {
+            return refused("its credential is not a thumbprint");
         }
         if crate::first_contact::check_challenge(&self.challenge).is_err() {
             return refused("its challenge is not one a coordinator issues");
@@ -447,19 +447,19 @@ pub struct Registration {
     bytes: Vec<u8>,
 }
 
-/// Signs what the Host registers beside its identity: the attestation key, and each key.
+/// Signs what the Host registers beside its identity: the credential key, and each key.
 pub trait Countersigner {
     /// Adds this key's signature to `envelope` under `kid`.
     fn countersign(&self, envelope: &mut Sign, kid: &[u8]) -> Result<(), String>;
 }
 
 impl Registration {
-    /// `body` signed by `identity`, by `attestation` and by each of `keys`, given in the order of
+    /// `body` signed by `identity`, by `credential` and by each of `keys`, given in the order of
     /// the body's keys: one signature a key, over the same bytes.
     pub fn sign(
         body: Body,
         identity: &Identity,
-        attestation: &dyn Countersigner,
+        credential: &dyn Countersigner,
         keys: &[&dyn Countersigner],
     ) -> Result<Self, RecordError> {
         body.check()?;
@@ -473,9 +473,9 @@ impl Registration {
         identity
             .countersign(&mut envelope, IDENTITY_KID.as_bytes())
             .map_err(|error| RecordError(format!("the Host identity did not sign: {error}")))?;
-        attestation
-            .countersign(&mut envelope, ATTESTATION_KID.as_bytes())
-            .map_err(|error| RecordError(format!("the attestation did not sign: {error}")))?;
+        credential
+            .countersign(&mut envelope, CREDENTIAL_KID.as_bytes())
+            .map_err(|error| RecordError(format!("the credential did not sign: {error}")))?;
         for (key, signer) in body.keys.iter().zip(keys) {
             signer
                 .countersign(&mut envelope, key.kid().as_bytes())
@@ -505,7 +505,7 @@ impl Registration {
             )));
         }
         let body = Body::decode(envelope.payload_unverified())?;
-        let mut expected: Vec<String> = vec![IDENTITY_KID.to_owned(), ATTESTATION_KID.to_owned()];
+        let mut expected: Vec<String> = vec![IDENTITY_KID.to_owned(), CREDENTIAL_KID.to_owned()];
         expected.extend(body.keys.iter().map(RegisteredKey::kid));
         let mut signed: Vec<String> = envelope
             .signers()
@@ -517,7 +517,7 @@ impl Registration {
         signed.sort();
         if signed != expected {
             return Err(RecordError(
-                "a key registration is signed by the Host's identity, the attestation and each \
+                "a key registration is signed by the Host's identity, the credential and each \
                  key it registers, and by no other"
                     .to_owned(),
             ));
@@ -543,13 +543,13 @@ impl Registration {
         Digest::compute(&self.bytes)
     }
 
-    /// Verifies every signature: the Host identity's under `identity`, the attestation's under
+    /// Verifies every signature: the Host identity's under `identity`, the credential's under
     /// the key the call proved, and each registered key's under itself; nothing signs itself, the
     /// body standing apart.
     pub fn verify(
         &self,
         identity: (Suite, &[u8]),
-        attestation: &AttestationKey,
+        credential: &CredentialKey,
     ) -> Result<(), String> {
         let (suite, public) = identity;
         self.envelope
@@ -565,10 +565,10 @@ impl Registration {
         self.envelope
             .verify(
                 protected::HOST_KEY_REGISTRATION,
-                ATTESTATION_KID.as_bytes(),
-                |alg, bytes, signature| attestation.verifies(alg, bytes, signature),
+                CREDENTIAL_KID.as_bytes(),
+                |alg, bytes, signature| credential.verifies(alg, bytes, signature),
             )
-            .map_err(|_| "the registration is not signed by the attestation key".to_owned())?;
+            .map_err(|_| "the registration is not signed by the credential key".to_owned())?;
         for key in &self.body.keys {
             self.envelope
                 .verify(

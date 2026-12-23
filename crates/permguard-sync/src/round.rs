@@ -174,7 +174,7 @@ pub struct Context {
     /// `dataPlane.mirrors.expire_after`, which every round reports to its coordinators
     /// (`req1-iam-community.md`, Tenants): what an `expired` exclusion is checked against.
     pub expire_after: Option<Duration>,
-    /// The Data Plane's identifier, which every round reports; empty when no attestation names
+    /// The Data Plane's identifier, which every round reports; empty when no credential names
     /// it.
     pub data_plane: String,
     /// The replica's space on its Host, the plane id of the Host's registry, which every round

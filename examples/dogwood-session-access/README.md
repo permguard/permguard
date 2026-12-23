@@ -123,8 +123,8 @@ The administrator creates the zone, once it has given itself the right to.
 The zone is the tenant `application`'s, since no `--tenant` names another.
 
 ```bash
-task cli -- config set tls.cert_file $v/tls/administrator.pem
-task cli -- config set tls.key_file $v/tls/administrator.key
+task cli -- config set credential.cert $v/tls/administrator.pem
+task cli -- config set credential.key $v/tls/administrator.key
 task cli -- authority rights set $id/authority-plane/tenants/administration/identity/administrator \
   --resource $id/control-plane/local --scope "zone-manager@plane/control/*"
 task cli -- zones create acme
@@ -134,8 +134,8 @@ The developer, whose rights already give every zone role of `application`, does 
 `init` takes no arguments: it adopts the example's manifest, which names the workspace `dogwood-session-access`.
 
 ```bash
-task cli -- config set tls.cert_file $v/tls/developer.pem
-task cli -- config set tls.key_file $v/tls/developer.key
+task cli -- config set credential.cert $v/tls/developer.pem
+task cli -- config set credential.key $v/tls/developer.key
 task cli -- ledgers create --zone acme agent-governance
 
 task cli -- -w examples/dogwood-session-access init

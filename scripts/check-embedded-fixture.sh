@@ -51,7 +51,7 @@ engines_of() {
 
 # The most packages a profile may link, the application counted: measured on 2026-12-18 at 106,
 # 175, 200, 202 and 276, where the Data Plane of the release before the refactoring linked 418.
-# IAM Community grew each profile by the X.509 parser every Host reads its attestations with,
+# IAM Community grew each profile by the X.509 parser every Host reads its credentials with,
 # `x509-parser` and its ASN.1 and time crates, 25 packages with no language, and jsonschema 0.66
 # a profile with Rego by one more, `jsonschema-graph`; on 2026-11-16 they were 80, 153, 183, 181
 # and 260.

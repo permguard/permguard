@@ -561,7 +561,7 @@ fn the_dogwood_variants_are_the_only_shipped_configurations_that_turn_it_on() {
 }
 
 /// D-1076: the experimental flow runs on TLS. The all-in-one's experimental template serves the
-/// Control and Data Planes with their attestations, as `config.local-tls.yml` does, so the CLI proves
+/// Control and Data Planes with their credentials, as `config.local-tls.yml` does, so the CLI proves
 /// each one and acts with a certificate; and what it grants a caller without a credential is no
 /// wider than the TLS template's but for the temporal submissions, never a zone or any other
 /// change: `host.authz.public` is not widened.
@@ -578,7 +578,7 @@ fn the_experimental_all_in_one_serves_its_planes_over_tls_and_grants_nobody_a_zo
             .exists(),
         "the clear experimental template is gone"
     );
-    for (section, keys, attestation) in [
+    for (section, keys, credential) in [
         (
             "controlPlane",
             PlaneSettingKeys::CONTROL,
@@ -593,8 +593,8 @@ fn the_experimental_all_in_one_serves_its_planes_over_tls_and_grants_nobody_a_zo
             assert!(
                 settings
                     .iter()
-                    .any(|(key, value)| key == endpoint.tls.cert && value == attestation),
-                "{section} serves {attestation}: {settings:?}"
+                    .any(|(key, value)| key == endpoint.tls.cert && value == credential),
+                "{section} serves {credential}: {settings:?}"
             );
         }
     }

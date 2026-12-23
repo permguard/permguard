@@ -416,14 +416,8 @@ pub fn host_tls(
             trace.say(format!("bearer token: {}", named.display()));
             options.token = Some(read_token(&named)?);
         }
-        Some(crate::client_token::Configured::Certificate { certificate, key }) => {
-            options.cert_file = Some(certificate);
-            match key {
-                crate::client_token::KeyOf::File(key) => options.key_file = Some(key),
-                crate::client_token::KeyOf::Pem(pem) => {
-                    options.key_pem = Some(permguard_client::tls::Credential::new(pem.to_vec()));
-                }
-            }
+        Some(crate::client_token::Configured::Certificate(files)) => {
+            files.shown_on(&mut options);
         }
         Some(asking) => {
             return Err(Failure::usage(match resource {
@@ -519,6 +513,7 @@ pub fn base_tls(globals: &Globals, store: &Store, _trace: &Trace) -> Result<TlsO
             None => configured("tls.ca_file", store, globals),
         },
         cert_file: None,
+        chain_file: None,
         key_file: None,
         server_name: server_name(globals, store)?,
         skip_verify: skip_verify(globals)?,
@@ -530,23 +525,28 @@ pub fn base_tls(globals: &Globals, store: &Store, _trace: &Trace) -> Result<TlsO
     })
 }
 
-/// The attestation the flags or the configuration name, a certificate and its key, when they
-/// name one: the key a flag (or its variable) names, then a reference, `tls.key_ref`, then the
-/// configuration file, where naming it twice is a mistake rather than a precedence. Half an
-/// attestation, a certificate without its key or a key without its certificate, is refused.
-pub fn attestation_files(
+/// The credential the flags or the configuration name, a certificate, its intermediates and its
+/// key, when they name one: the key a flag (or its variable) names, then a reference,
+/// `credential.key_ref`, then the configuration file, where naming it twice is a mistake rather
+/// than a precedence. Half a credential, a certificate without its key, a key or a chain without
+/// its certificate, is refused.
+pub fn credential_files(
     globals: &Globals,
     store: &Store,
     trace: &Trace,
-) -> Result<Option<(std::path::PathBuf, crate::client_token::KeyOf)>, Failure> {
+) -> Result<Option<crate::client_token::CertificateFiles>, Failure> {
     use crate::client_token::KeyOf;
-    let certificate = match &globals.tls_cert_file {
+    let certificate = match &globals.credential_cert {
         Some(flag) => Some(rooted_at(&globals.workdir, flag)),
-        None => configured("tls.cert_file", store, globals),
+        None => configured("credential.cert", store, globals),
     };
-    let key_file = setting_value("tls.key_file", store);
-    let key_ref = setting_value("tls.key_ref", store);
-    let key = if let Some(flag) = &globals.tls_key_file {
+    let chain = match &globals.credential_chain {
+        Some(flag) => Some(rooted_at(&globals.workdir, flag)),
+        None => configured("credential.chain", store, globals),
+    };
+    let key_file = setting_value("credential.key", store);
+    let key_ref = setting_value("credential.key_ref", store);
+    let key = if let Some(flag) = &globals.credential_key {
         Some(KeyOf::File(rooted_at(&globals.workdir, flag)))
     } else {
         match (key_ref, key_file) {
@@ -555,32 +555,40 @@ pub fn attestation_files(
                 Some((_, crate::settings::Origin::File)),
             ) => {
                 return Err(Failure::usage(
-                    "the client key is named twice in the configuration, by `tls.key_file` and \
-                     by `tls.key_ref`: keep one",
+                    "the client key is named twice in the configuration, by `credential.key` and \
+                     by `credential.key_ref`: keep one",
                 ));
             }
             (Some((reference, origin)), _) => {
                 Some(key_by_reference(&reference, origin, store, globals, trace)?)
             }
-            (None, Some(_)) => configured("tls.key_file", store, globals).map(KeyOf::File),
+            (None, Some(_)) => configured("credential.key", store, globals).map(KeyOf::File),
             (None, None) => None,
         }
     };
     match (certificate, key) {
-        (Some(certificate), Some(key)) => Ok(Some((certificate, key))),
+        (Some(certificate), Some(key)) => Ok(Some(crate::client_token::CertificateFiles {
+            certificate,
+            chain,
+            key,
+        })),
+        (None, None) if chain.is_some() => Err(Failure::usage(
+            "the credential's chain is configured without its certificate: credential.cert \
+             (--credential-cert)",
+        )),
         (None, None) => Ok(None),
         (Some(_), None) => Err(Failure::usage(
-            "the attestation's certificate is configured without its key: tls.key_file \
-             (--tls-key-file) or tls.key_ref",
+            "the credential's certificate is configured without its key: credential.key \
+             (--credential-key) or credential.key_ref",
         )),
         (None, Some(_)) => Err(Failure::usage(
-            "the attestation's key is configured without its certificate: tls.cert_file \
-             (--tls-cert-file)",
+            "the credential's key is configured without its certificate: credential.cert \
+             (--credential-cert)",
         )),
     }
 }
 
-/// The key a `tls.key_ref` names: a variable's PEM, or a file resolved as its origin resolves.
+/// The key a `credential.key_ref` names: a variable's PEM, or a file resolved as its origin resolves.
 fn key_by_reference(
     reference: &str,
     origin: crate::settings::Origin,
@@ -591,26 +599,28 @@ fn key_by_reference(
     use crate::client_token::KeyOf;
     match reference.split_once(':') {
         Some(("env", name)) if !name.is_empty() => {
-            trace.say(format!("client key: the variable {name} [tls.key_ref]"));
+            trace.say(format!(
+                "client key: the variable {name} [credential.key_ref]"
+            ));
             let pem = std::env::var_os(name).ok_or_else(|| {
                 Failure::usage(format!(
-                    "`tls.key_ref` names the variable {name}, which is not set"
+                    "`credential.key_ref` names the variable {name}, which is not set"
                 ))
             })?;
             let pem = pem.into_string().map_err(|_| {
                 Failure::usage(format!(
-                    "`tls.key_ref` names the variable {name}, which does not hold text"
+                    "`credential.key_ref` names the variable {name}, which does not hold text"
                 ))
             })?;
             if pem.trim().is_empty() {
                 return Err(Failure::usage(format!(
-                    "`tls.key_ref` names the variable {name}, which is empty"
+                    "`credential.key_ref` names the variable {name}, which is empty"
                 )));
             }
             Ok(KeyOf::Pem(zeroize::Zeroizing::new(pem.into_bytes())))
         }
         Some(("file", named)) if !named.is_empty() => {
-            trace.say(format!("client key: {named} [tls.key_ref]"));
+            trace.say(format!("client key: {named} [credential.key_ref]"));
             let named = std::path::Path::new(named);
             Ok(KeyOf::File(match origin {
                 crate::settings::Origin::File => rooted_at(&config_dir(store), named),
@@ -618,7 +628,7 @@ fn key_by_reference(
             }))
         }
         _ => Err(Failure::usage(
-            "`tls.key_ref` is a reference: env:NAME or file:PATH",
+            "`credential.key_ref` is a reference: env:NAME or file:PATH",
         )),
     }
 }
@@ -784,8 +794,8 @@ mod tests {
             control_endpoint: None,
             data_plane: Some("permguard://localhost/global/local/data-plane/local".to_owned()),
             data_endpoint: Some("http://127.0.0.1:1".to_owned()),
-            spiffe_socket: None,
-            spiffe_id: None,
+            credential_spiffe_socket: None,
+            credential_spiffe_id: None,
             platform_anchor: None,
             host_endpoint: None,
             volume: None,
@@ -798,8 +808,9 @@ mod tests {
             authority_tls_ca_file: None,
             authority_tls_server_name: None,
             tls_ca_file: None,
-            tls_cert_file: None,
-            tls_key_file: None,
+            credential_cert: None,
+            credential_chain: None,
+            credential_key: None,
             tls_server_name: None,
             tls_skip_verify: false,
         }

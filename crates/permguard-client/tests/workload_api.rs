@@ -3,14 +3,14 @@
 
 //! The SVID from the SPIFFE Workload API (`req1-iam-community.md` CLI, SDKs, Authority Plane and
 //! SPIFFE): `FetchX509SVID` asked with its security header, the SVID the client names taken, or
-//! the only one, and read as the attestation a connection shows and a token is asked with.
+//! the only one, and read as the credential a connection shows and a token is asked with.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-use permguard_client::credentials::AttestationFiles;
+use permguard_client::credentials::CredentialFiles;
 use permguard_client::workload_api::{X509Svid, X509SvidRequest, X509SvidResponse};
 use permguard_host::x509::testing::Ca;
 
@@ -130,13 +130,13 @@ fn svid(ca: &Ca, id: &str) -> X509Svid {
     }
 }
 
-/// The SVID named is the attestation: its SPIFFE ID its identifier, its chain whole; every
+/// The SVID named is the credential: its SPIFFE ID its identifier, its chain whole; every
 /// request carries the security header.
 #[test]
-fn the_svid_named_is_the_attestation() {
+fn the_svid_named_is_the_credential() {
     let ca = Ca::new("acme", None);
     let (socket, headers) = serve(vec![svid(&ca, OTHER), svid(&ca, CHECKOUT)]);
-    let attested = AttestationFiles::svid(&socket, Some(CHECKOUT))
+    let attested = CredentialFiles::svid(&socket, Some(CHECKOUT))
         .expect("a Workload API")
         .current()
         .expect("the SVID");
@@ -160,7 +160,7 @@ fn the_svid_is_read_from_a_task_of_an_asynchronous_runtime() {
         .build()
         .expect("a runtime");
     let identifier = runtime.block_on(async {
-        AttestationFiles::svid(&socket, Some(CHECKOUT))
+        CredentialFiles::svid(&socket, Some(CHECKOUT))
             .expect("a Workload API")
             .current()
             .expect("the SVID, read inside the runtime")
@@ -176,19 +176,19 @@ fn the_svid_is_read_from_a_task_of_an_asynchronous_runtime() {
 fn several_svids_need_the_id_and_an_unknown_one_is_refused() {
     let ca = Ca::new("acme", None);
     let (one, _) = serve(vec![svid(&ca, CHECKOUT)]);
-    let attested = AttestationFiles::svid(&one, None)
+    let attested = CredentialFiles::svid(&one, None)
         .expect("a Workload API")
         .current()
         .expect("the only SVID");
     assert_eq!(attested.identifier, CHECKOUT);
 
     let (several, _) = serve(vec![svid(&ca, OTHER), svid(&ca, CHECKOUT)]);
-    let refused = AttestationFiles::svid(&several, None)
+    let refused = CredentialFiles::svid(&several, None)
         .expect("a Workload API")
         .current()
         .expect_err("two SVIDs and no id");
-    assert!(refused.contains("auth.client.spiffe.id"), "{refused}");
-    let refused = AttestationFiles::svid(&several, Some("spiffe://acme.com/ns/x/sa/y"))
+    assert!(refused.contains("credential.spiffe.id"), "{refused}");
+    let refused = CredentialFiles::svid(&several, Some("spiffe://acme.com/ns/x/sa/y"))
         .expect("a Workload API")
         .current()
         .expect_err("no such SVID");
@@ -199,9 +199,9 @@ fn several_svids_need_the_id_and_an_unknown_one_is_refused() {
 /// an id that is no workload's, is refused before anything is asked.
 #[test]
 fn a_malformed_socket_or_id_is_refused() {
-    assert!(AttestationFiles::svid("/run/spire/agent.sock", None).is_err());
+    assert!(CredentialFiles::svid("/run/spire/agent.sock", None).is_err());
     assert!(
-        AttestationFiles::svid("unix:///run/spire/agent.sock", Some("spiffe://acme.com")).is_err()
+        CredentialFiles::svid("unix:///run/spire/agent.sock", Some("spiffe://acme.com")).is_err()
     );
-    assert!(AttestationFiles::svid("tcp://127.0.0.1:1", Some(CHECKOUT)).is_ok());
+    assert!(CredentialFiles::svid("tcp://127.0.0.1:1", Some(CHECKOUT)).is_ok());
 }

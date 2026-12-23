@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! One listener for every space of a Host (`req1-iam-community.md` APIs, the Peer API): the TLS
-//! handshake shows the attestation of the space the caller's server name names, the token's `aud`
+//! handshake shows the credential of the space the caller's server name names, the token's `aud`
 //! must name that space and no other, and a mismatch is refused before any route reads the request.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -21,14 +21,14 @@ use x509_parser::prelude::{FromDer as _, GeneralName, X509Certificate};
 use permguard_core::AccessDenial;
 use permguard_core::authz::{Actor, Authenticator, Presented};
 use permguard_core::identifier::Identifier;
-use permguard_transport::{Attestations, Served, ServedAttestation, ServedKey, Surface};
+use permguard_transport::{Credentials, Served, ServedCredential, ServedKey, Surface};
 
 const BILLING: &str = "permguard://acme.com/global/eu-west-1/control-plane/billing";
 const PAYMENTS: &str = "permguard://acme.com/global/eu-west-1/control-plane/payments";
 
 fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
-        "permguard-transport-attestations-{tag}-{}",
+        "permguard-transport-credentials-{tag}-{}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&dir);
@@ -36,9 +36,9 @@ fn scratch(tag: &str) -> PathBuf {
     dir
 }
 
-/// An attestation of `identifier` with the DNS names `names`, self-signed: a space's certificate
+/// A credential of `identifier` with the DNS names `names`, self-signed: a space's certificate
 /// and key, written below `dir`.
-fn attestation(
+fn credential(
     dir: &std::path::Path,
     stem: &str,
     identifier: &str,
@@ -65,8 +65,8 @@ fn attestation(
     (cert, key_path)
 }
 
-fn served(identifier: &str, (cert, key): (PathBuf, PathBuf)) -> ServedAttestation {
-    ServedAttestation {
+fn served(identifier: &str, (cert, key): (PathBuf, PathBuf)) -> ServedCredential {
+    ServedCredential {
         identifier: Identifier::parse(identifier).expect("an identifier"),
         source: Served::Files {
             certificate: cert,
@@ -213,38 +213,38 @@ async fn ask(
     Ok((answer.lines().next().unwrap_or_default().to_owned(), uri))
 }
 
-async fn listener(attestations: Attestations) -> Surface {
+async fn listener(credentials: Credentials) -> Surface {
     Surface::listener(
         "peer-api",
         "127.0.0.1:0",
         Router::new().route("/", get(|| async { "read by the space\n" })),
     )
-    .attestations(Arc::new(attestations))
+    .credentials(Arc::new(credentials))
     .authenticator(Some(Arc::new(AudienceIsTheToken)))
     .start()
     .await
     .expect("the listener binds")
 }
 
-/// The handshake shows the attestation of the space the server name names, and a token whose
+/// The handshake shows the credential of the space the server name names, and a token whose
 /// `aud` is that space is served; one naming the Host's other space, or no space of the Host, is
 /// refused before the route reads it.
 #[tokio::test]
 async fn one_listener_serves_every_space_its_sni_and_aud_pick_one() {
     let dir = scratch("pick");
-    let attestations = Attestations::new(vec![
+    let credentials = Credentials::new(vec![
         served(
             BILLING,
-            attestation(&dir, "billing", BILLING, &["cp.billing.acme.internal"]),
+            credential(&dir, "billing", BILLING, &["cp.billing.acme.internal"]),
         ),
         served(
             PAYMENTS,
-            attestation(&dir, "payments", PAYMENTS, &["cp.payments.acme.internal"]),
+            credential(&dir, "payments", PAYMENTS, &["cp.payments.acme.internal"]),
         ),
     ])
     .expect("two spaces, two names");
-    let surface = listener(attestations).await;
-    let client = attestation(
+    let surface = listener(credentials).await;
+    let client = credential(
         &dir,
         "member",
         "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
@@ -259,10 +259,7 @@ async fn one_listener_serves_every_space_its_sni_and_aud_pick_one() {
         let (status, shown) = ask(address, name, &client, Some(identifier))
             .await
             .expect("served");
-        assert_eq!(
-            shown, identifier,
-            "SNI {name} picks its space's attestation"
-        );
+        assert_eq!(shown, identifier, "SNI {name} picks its space's credential");
         assert!(status.contains("200"), "{name}: {status}");
     }
     // The connection showed billing: a token for payments, or for nothing this Host runs, is
@@ -277,7 +274,7 @@ async fn one_listener_serves_every_space_its_sni_and_aud_pick_one() {
         assert_eq!(shown, BILLING);
         assert!(status.contains("401"), "aud {aud}: {status}");
     }
-    // A name no space holds shows no attestation: the handshake ends.
+    // A name no space holds shows no credential: the handshake ends.
     assert!(
         ask(address, "cp.other.acme.internal", &client, None)
             .await
@@ -293,9 +290,9 @@ async fn one_listener_serves_every_space_its_sni_and_aud_pick_one() {
 #[test]
 fn a_space_without_a_dns_name_or_two_under_one_are_refused() {
     let dir = scratch("refused");
-    let refused = Attestations::new(vec![served(
+    let refused = Credentials::new(vec![served(
         BILLING,
-        attestation(&dir, "nameless", BILLING, &[]),
+        credential(&dir, "nameless", BILLING, &[]),
     )])
     .expect_err("no DNS name");
     assert!(
@@ -303,14 +300,14 @@ fn a_space_without_a_dns_name_or_two_under_one_are_refused() {
         "{refused:#}"
     );
 
-    let refused = Attestations::new(vec![
+    let refused = Credentials::new(vec![
         served(
             BILLING,
-            attestation(&dir, "one", BILLING, &["cp.acme.internal"]),
+            credential(&dir, "one", BILLING, &["cp.acme.internal"]),
         ),
         served(
             PAYMENTS,
-            attestation(&dir, "two", PAYMENTS, &["cp.acme.internal"]),
+            credential(&dir, "two", PAYMENTS, &["cp.acme.internal"]),
         ),
     ])
     .expect_err("one name, two spaces");
@@ -319,9 +316,9 @@ fn a_space_without_a_dns_name_or_two_under_one_are_refused() {
         "{refused:#}"
     );
 
-    let refused = Attestations::new(vec![served(
+    let refused = Credentials::new(vec![served(
         PAYMENTS,
-        attestation(&dir, "other", BILLING, &["cp.acme.internal"]),
+        credential(&dir, "other", BILLING, &["cp.acme.internal"]),
     )])
     .expect_err("another identifier");
     assert!(format!("{refused:#}").contains("URI SANs"), "{refused:#}");
@@ -333,10 +330,10 @@ fn a_space_without_a_dns_name_or_two_under_one_are_refused() {
 #[tokio::test]
 async fn sec_020_a_replaced_certificate_is_shown_by_the_next_connection() {
     let dir = scratch("rotate");
-    let files = attestation(&dir, "billing", BILLING, &["cp.billing.acme.internal"]);
+    let files = credential(&dir, "billing", BILLING, &["cp.billing.acme.internal"]);
     let surface =
-        listener(Attestations::new(vec![served(BILLING, files.clone())]).expect("one space")).await;
-    let client = attestation(
+        listener(Credentials::new(vec![served(BILLING, files.clone())]).expect("one space")).await;
+    let client = credential(
         &dir,
         "member",
         "permguard://acme.com/global/eu-west-1/host/h",
@@ -345,7 +342,7 @@ async fn sec_020_a_replaced_certificate_is_shown_by_the_next_connection() {
     let first = shown_der(&surface, &client).await;
     // The modification time moves forward even on a coarse file system clock.
     std::thread::sleep(std::time::Duration::from_millis(1100));
-    let replaced = attestation(&dir, "billing", BILLING, &["cp.billing.acme.internal"]);
+    let replaced = credential(&dir, "billing", BILLING, &["cp.billing.acme.internal"]);
     assert_eq!(replaced, files);
     let second = shown_der(&surface, &client).await;
     assert_ne!(first, second, "the new certificate is shown");
@@ -391,7 +388,7 @@ async fn sec_020_a_space_attested_by_an_svid_shows_the_one_its_workload_api_give
     let spiffe_id = "spiffe://acme.com/eu-west-1/control-plane/billing";
     let rotated = Arc::new(std::sync::Mutex::new(None::<(Vec<u8>, Vec<u8>)>));
     let issue = |stem: &str| {
-        let (cert, key) = attestation(&dir, stem, spiffe_id, &["cp.billing.acme.internal"]);
+        let (cert, key) = credential(&dir, stem, spiffe_id, &["cp.billing.acme.internal"]);
         (
             std::fs::read(cert).expect("its chain"),
             std::fs::read(key).expect("its key"),
@@ -408,18 +405,18 @@ async fn sec_020_a_space_attested_by_an_svid_shows_the_one_its_workload_api_give
                 .ok_or_else(|| "no SVID".to_owned())
         })
     };
-    let svid = |spiffe_id: &str| ServedAttestation {
+    let svid = |spiffe_id: &str| ServedCredential {
         identifier: Identifier::parse(BILLING).expect("an identifier"),
         source: Served::Svid {
             spiffe_id: spiffe_id.to_owned(),
             read: Arc::clone(&read),
         },
     };
-    let refused = Attestations::new(vec![svid("spiffe://acme.com/ns/other/sa/billing")])
+    let refused = Credentials::new(vec![svid("spiffe://acme.com/ns/other/sa/billing")])
         .expect_err("another SPIFFE ID");
     assert!(format!("{refused:#}").contains("URI SANs"), "{refused:#}");
-    let surface = listener(Attestations::new(vec![svid(spiffe_id)]).expect("one space")).await;
-    let client = attestation(
+    let surface = listener(Credentials::new(vec![svid(spiffe_id)]).expect("one space")).await;
+    let client = credential(
         &dir,
         "member",
         "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",

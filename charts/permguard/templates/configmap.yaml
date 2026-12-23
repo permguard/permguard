@@ -34,8 +34,8 @@ data:
     {{- $spaces := list "host" }}
     {{- if eq $component "platform-plane" }}
     {{- /*
-    The Platform Plane: one listener, serving its attestation, and what it names. Its own
-    identifier, from its attestation, gives the org and the partition every Plane it names is of.
+    The Platform Plane: one listener, serving its credential, and what it names. Its own
+    identifier, from its credential, gives the org and the partition every Plane it names is of.
     */ -}}
     {{- $spaces = append $spaces "platform" }}
     {{- $_ := set $config "platformPlane" (dict
@@ -65,7 +65,7 @@ data:
     {{- if $plane.authority.enabled }}
     {{- /* The Authority Plane beside the control plane, under the public listener's TLS. */ -}}
     {{- $spaces = append $spaces "authority" }}
-    {{- $authority := include "permguard.authorityListener" (dict "port" $plane.ports.authority "tls" (include "permguard.listenerTls" (dict "root" $ "tls" $plane.tls "kind" "authority-plane" "attestation" $plane.attestations.authority) | fromYaml) "publicUrl" (include "permguard.authorityUrl" $)) | fromYaml }}
+    {{- $authority := include "permguard.authorityListener" (dict "port" $plane.ports.authority "tls" (include "permguard.listenerTls" (dict "root" $ "tls" $plane.tls "kind" "authority-plane" "credential" $plane.credentials.authority) | fromYaml) "publicUrl" (include "permguard.authorityUrl" $)) | fromYaml }}
     {{- $_ := set $config "authorityPlane" $authority }}
     {{- $_ := set $config "runtime" (dict "planes" (list "authority" "control")) }}
     {{- else }}
@@ -80,7 +80,7 @@ data:
     {{- $config = mergeOverwrite $config (include "permguard.peerConfig" (dict "root" $ "name" $component "port" $plane.ports.peer) | fromYaml) }}
     {{- end }}
     {{- $config = mergeOverwrite $config (include "permguard.platformConfig" $ | fromYaml) }}
-    {{- $config = mergeOverwrite $config (include "permguard.attestationConfig" (dict "attestations" $plane.attestations "spaces" $spaces) | fromYaml) }}
+    {{- $config = mergeOverwrite $config (include "permguard.credentialConfig" (dict "credentials" $plane.credentials "spaces" $spaces) | fromYaml) }}
     {{- with (include "permguard.storageConfig" $plane.storage | fromYaml) }}
     {{- $config = mergeOverwrite $config . }}
     {{- end }}
@@ -144,10 +144,10 @@ data:
           "authority" $names.authority
           "audit" $names.audit
           "inventory" $names.inventory) }}
-    {{- $_ := set $config "authorityPlane" (include "permguard.authorityListener" (dict "port" $aio.ports.authority "tls" (include "permguard.listenerTls" (dict "root" . "tls" $aio.tls "kind" "authority-plane" "attestation" $aio.attestations.authority) | fromYaml) "publicUrl" (include "permguard.authorityUrl" .)) | fromYaml) }}
+    {{- $_ := set $config "authorityPlane" (include "permguard.authorityListener" (dict "port" $aio.ports.authority "tls" (include "permguard.listenerTls" (dict "root" . "tls" $aio.tls "kind" "authority-plane" "credential" $aio.credentials.authority) | fromYaml) "publicUrl" (include "permguard.authorityUrl" .)) | fromYaml) }}
     {{- $config = mergeOverwrite $config (include "permguard.peerConfig" (dict "root" . "name" "all-in-one" "port" $aio.ports.peer) | fromYaml) }}
     {{- $config = mergeOverwrite $config (include "permguard.platformConfig" . | fromYaml) }}
-    {{- $config = mergeOverwrite $config (include "permguard.attestationConfig" (dict "attestations" $aio.attestations "spaces" (list "host" "platform" "authority" "audit" "inventory" "control" "data")) | fromYaml) }}
+    {{- $config = mergeOverwrite $config (include "permguard.credentialConfig" (dict "credentials" $aio.credentials "spaces" (list "host" "platform" "authority" "audit" "inventory" "control" "data")) | fromYaml) }}
     {{- $merged := mergeOverwrite $config ($aio.extraConfig | default dict) }}
     {{- $merged = mergeOverwrite (include "permguard.hostControlsConfig" . | fromYaml) $merged }}
     {{- $merged = mergeOverwrite $merged (include "permguard.assuranceConfig" (include "permguard.planeAssurance" $aio | fromJson) | fromYaml) }}

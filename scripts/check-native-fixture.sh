@@ -66,7 +66,7 @@ budget_of() {
 
 # The most packages a profile may link, the application counted: measured on 2026-12-18 at
 # 139, 206 and 207 (136, 203 and 204 resolved for Linux). IAM Community grew each profile by the
-# X.509 parser every Host reads its attestations with, `x509-parser` and its ASN.1 and time crates,
+# X.509 parser every Host reads its credentials with, `x509-parser` and its ASN.1 and time crates,
 # and by the Platform Plane's client every Host needs, `permguard-client` over hyper and rustls; on
 # 2026-11-17 they were 83, 156 and 157.
 BUDGET_NONE=146

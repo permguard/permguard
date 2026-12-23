@@ -284,8 +284,8 @@ pub struct HostApi {
     /// The Authority Plane's trust, whose Host identity an operator confirms
     /// (`permguard host authority trust`).
     authority: Option<Arc<crate::authz::AuthorityTrust>>,
-    /// Each space's attestation, the Host's first (`permguard host attestation show`).
-    attestations: Vec<crate::attestation::SpaceAttestation>,
+    /// Each space's credential, the Host's first (`permguard host credential show`).
+    credentials: Vec<crate::credential::SpaceCredential>,
     /// The Audit and Inventory Planes of this Host the Peer API serves, each published once its
     /// Plane composed.
     peer_planes: Arc<peer_planes::PeerServedPlanes>,
@@ -343,7 +343,7 @@ impl HostApi {
             imports: Vec::new(),
             shipping: None,
             authority: None,
-            attestations: Vec::new(),
+            credentials: Vec::new(),
             peer_planes: Arc::default(),
         }
     }
@@ -355,13 +355,13 @@ impl HostApi {
         self
     }
 
-    /// This facade listing `attestations`, each space's, the Host's first
-    /// (`permguard host attestation show`).
-    pub fn with_attestations(
+    /// This facade listing `credentials`, each space's, the Host's first
+    /// (`permguard host credential show`).
+    pub fn with_credentials(
         mut self,
-        attestations: Vec<crate::attestation::SpaceAttestation>,
+        credentials: Vec<crate::credential::SpaceCredential>,
     ) -> Self {
-        self.attestations = attestations;
+        self.credentials = credentials;
         self
     }
 
@@ -1424,7 +1424,7 @@ pub(crate) mod testing {
                 permguard_core::ListenerClass::Host,
                 Some(
                     &permguard_core::TlsSettings::new("c", "k")
-                        .with_client_auth(permguard_core::ClientAuth::Attestation),
+                        .with_client_auth(permguard_core::ClientAuth::Credential),
                 ),
                 false,
             )],
@@ -1549,15 +1549,15 @@ mod tests {
         }
     }
 
-    /// `permguard host attestation show` (`req1-iam-community.md` Run a Plane with its
-    /// attestation): each space's attestation, the Host's first, under `identity.read`, with its
+    /// `permguard host credential show` (`req1-iam-community.md` Run a Plane with its
+    /// credential): each space's credential, the Host's first, under `identity.read`, with its
     /// identifier, its source, its authority, its expiry and its `x5t#S256`.
     #[test]
-    fn the_attestations_are_listed_under_identity_read() {
-        use crate::attestation::{KeyAt, Source, SpaceAttestation};
+    fn the_credentials_are_listed_under_identity_read() {
+        use crate::credential::{KeyAt, Source, SpaceCredential};
 
         let dir = std::env::temp_dir().join(format!(
-            "permguard-host-api-attestations-{}",
+            "permguard-host-api-credentials-{}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).expect("scratch");
@@ -1574,8 +1574,8 @@ mod tests {
         let path = dir.join("data-plane.pem");
         std::fs::write(&path, certificate.pem()).expect("written");
         let plane_id = crate::spaces::PlaneId::from_bytes([7; 16]);
-        let api = facade("attestations").with_attestations(vec![
-            SpaceAttestation {
+        let api = facade("credentials").with_credentials(vec![
+            SpaceCredential {
                 space: None,
                 identifier: Identifier::parse(
                     "permguard://acme.com/global/eu-west-1/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf",
@@ -1586,7 +1586,7 @@ mod tests {
                     id: "spiffe://acme.com/eu-west-1/host/h".to_owned(),
                 },
             },
-            SpaceAttestation {
+            SpaceCredential {
                 space: Some(plane_id),
                 identifier: Identifier::parse(identifier).expect("the Data Plane"),
                 source: Source::Files {
@@ -1596,13 +1596,13 @@ mod tests {
             },
         ]);
         let refused = api
-            .attestations(&actor("spiffe://acme/nobody"))
+            .credentials(&actor("spiffe://acme/nobody"))
             .expect_err("no grant");
         assert!(matches!(refused, Refusal::Denied(denial) if denial.http_status() == 403));
-        let listed = api.attestations(&admin()).expect("served").attestations;
+        let listed = api.credentials(&admin()).expect("served").credentials;
         assert_eq!(listed.len(), 2);
         assert_eq!(
-            (listed[0].space.as_str(), listed[0].source.as_str()),
+            (listed[0].space.as_str(), listed[0].credential.as_str()),
             ("host", "svid")
         );
         assert_eq!(
@@ -1614,14 +1614,10 @@ mod tests {
         assert_eq!(data.space, plane_id.to_string());
         assert_eq!(data.identifier, identifier);
         assert_eq!(
-            (data.source.as_str(), data.key.as_deref()),
+            (data.credential.as_str(), data.key.as_deref()),
             ("files", Some("file"))
         );
-        assert_eq!(
-            data.authority.as_deref(),
-            Some("dp-01"),
-            "self-signed: itself"
-        );
+        assert_eq!(data.source.as_deref(), Some("dp-01"), "self-signed: itself");
         let der = certificate.der().to_vec();
         assert_eq!(
             data.x5t_s256.as_deref(),

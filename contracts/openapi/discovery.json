@@ -635,7 +635,7 @@
           "served"
         ],
         "additionalProperties": false,
-        "description": "Whether peer Host sessions are served: by the Peer API's own listener, `peer.addr`, mutual TLS 1.3 with the caller's attestation, never decided by the Operations API's listener; `GET /host/v1/status` carries the same block.",
+        "description": "Whether peer Host sessions are served: by the Peer API's own listener, `peer.addr`, mutual TLS 1.3 with the caller's credential, never decided by the Operations API's listener; `GET /host/v1/status` carries the same block.",
         "x-grpc-message": null,
         "x-grpc-note": "The process-level registry has no gRPC counterpart; the same block travels over gRPC as `permguard.host.v1.PeerSessions` inside `GetStatusResponse`."
       },
@@ -664,7 +664,7 @@
               "mutual_tls_optional",
               "upstream_tls"
             ],
-            "description": "What the listener demands of a client before a route: `none` (the clear), `tls` (TLS the process serves), `mutual_tls` (a client certificate demanded and its key proved, with no authority: `tls.client_auth: attestation`), `mutual_tls_optional` (a client certificate asked without being required, verified against every authority the Authority Plane registered: the Authority Plane's own listener) or `upstream_tls` (the clear behind an ingress or a sidecar the deployment declares terminates TLS: the relaxation `tls.terminated_upstream`)."
+            "description": "What the listener demands of a client before a route: `none` (the clear), `tls` (TLS the process serves), `mutual_tls` (a client certificate demanded and its key proved, with no authority: `tls.client_auth: credential`), `mutual_tls_optional` (a client certificate asked without being required, verified against every authority the Authority Plane registered: the Authority Plane's own listener) or `upstream_tls` (the clear behind an ingress or a sidecar the deployment declares terminates TLS: the relaxation `tls.terminated_upstream`)."
           },
           "tls_min_version": {
             "type": "string",

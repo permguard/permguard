@@ -3,7 +3,7 @@
 
 //! The Peer API listener as a [`Service`] (`req1-iam-community.md` APIs): binds `peer.addr` and
 //! serves the PeerChannel, one listener for every space of the Host. The TLS handshake shows the
-//! attestation of the space the caller's server name names, each space's key signing through the
+//! credential of the space the caller's server name names, each space's key signing through the
 //! Host's custody when it holds it; a token's `aud` must name that space, or the request is refused
 //! before any space reads it. It starts and stops with the Host's other services.
 
@@ -14,8 +14,8 @@ use tracing::info;
 
 use permguard_core::{BoxFuture, ServerContext, Service, ready};
 use permguard_host::api::HostApi;
-use permguard_host::attestation::{KeyAt, PeerApiSpaces, Source};
-use permguard_transport::{Attestations, Served, ServedAttestation, ServedKey, Surface};
+use permguard_host::credential::{KeyAt, PeerApiSpaces, Source};
+use permguard_transport::{Credentials, Served, ServedCredential, ServedKey, Surface};
 
 use super::PEER_COMPONENT;
 
@@ -40,9 +40,9 @@ impl PeerApiService {
     }
 }
 
-/// The attestations the listener serves, one per space of `spaces`, a certificate or the X.509-SVID
+/// The credentials the listener serves, one per space of `spaces`, a certificate or the X.509-SVID
 /// the space's Workload API gives: refused when none is left.
-pub fn served(spaces: &PeerApiSpaces) -> Result<Attestations> {
+pub fn served(spaces: &PeerApiSpaces) -> Result<Credentials> {
     let mut served = Vec::with_capacity(spaces.0.len());
     for space in &spaces.0 {
         let source = match &space.source {
@@ -78,14 +78,14 @@ pub fn served(spaces: &PeerApiSpaces) -> Result<Attestations> {
                 }
             }
         };
-        served.push(ServedAttestation {
+        served.push(ServedCredential {
             identifier: space.identifier.clone(),
             source,
         });
     }
-    Attestations::new(served).context(
+    Credentials::new(served).context(
         "the Peer API serves the Control, Audit and Inventory Planes of this Host, each by its \
-         attestation",
+         credential",
     )
 }
 
@@ -115,11 +115,11 @@ impl Service for PeerApiService {
             let spaces = context
                 .extension::<PeerApiSpaces>()
                 .unwrap_or_else(|| Arc::new(PeerApiSpaces::default()));
-            let attestations = Arc::new(
+            let credentials = Arc::new(
                 served(&spaces)
                     .with_context(|| format!("starting the Peer API at {configured}"))?,
             );
-            let identifiers = attestations.identifiers();
+            let identifiers = credentials.identifiers();
             let admission = api.authorization();
             let surface = Surface::listener(
                 PEER_COMPONENT,
@@ -130,7 +130,7 @@ impl Service for PeerApiService {
                     admission,
                 ),
             )
-            .attestations(attestations)
+            .credentials(credentials)
             .limits(context.config().limits())
             .metrics(context.metrics().clone())
             .authenticator(context.authenticator())

@@ -18,7 +18,7 @@ use permguard_host::identity::record::uuid_text;
 use permguard_host::platform::HeldPlatform;
 use permguard_host::time::TimeGuard;
 
-use permguard_host::membership::registration::keys::AttestationKey;
+use permguard_host::membership::registration::keys::CredentialKey;
 use permguard_host::membership::registration::registrar::{self, Registrar};
 use permguard_host::membership::registration::revocations::{self, Freshness, Learnt, Revoked};
 use permguard_host::membership::registration::store::SharedRegistrations;
@@ -74,7 +74,7 @@ impl Settings {
 }
 
 /// Who ships a batch, once bound: the boot of the registration it ships under, or a registration
-/// whose attestation key is revoked.
+/// whose credential key is revoked.
 enum Shipping {
     Bound([u8; 16]),
     KeyRevoked,
@@ -345,14 +345,14 @@ impl AuditPlane {
         Ok(Stream::new(Arc::clone(self), call))
     }
 
-    /// Who ships the trails of `batch`, `call` proving `attestation`: the Host itself for its own
+    /// Who ships the trails of `batch`, `call` proving `credential`: the Host itself for its own
     /// trail, the space registered here for a space's, of a Host not revoked, each on a call
-    /// proving the attestation key its registration here proved. Answers the boot of the
+    /// proving the credential key its registration here proved. Answers the boot of the
     /// registration it ships under, or that the key the registration names is revoked.
     fn bound(
         &self,
         call: &Call,
-        attestation: &AttestationKey,
+        credential: &CredentialKey,
         batch: &Batch,
     ) -> Result<Shipping, Refusal> {
         let denied = |why: String| Refusal::Denied(AccessDenial::forbidden(why));
@@ -402,26 +402,26 @@ impl AuditPlane {
         })?;
         // The key the call proves is the registration's: a replica on another Host, or any other
         // holder of the identifier's token, ships nothing into this trail.
-        if shipper.attestation != attestation.thumbprint() {
+        if shipper.credential != credential.thumbprint() {
             return Err(denied(
-                "the call proves another attestation key than the registration held here: a \
+                "the call proves another credential key than the registration held here: a \
                  trail is shipped only on a call proving the key its registration proved"
                     .to_owned(),
             ));
         }
-        if registry.revoked_keys.contains_key(&shipper.attestation) {
+        if registry.revoked_keys.contains_key(&shipper.credential) {
             return Ok(Shipping::KeyRevoked);
         }
         Ok(Shipping::Bound(shipper.boot_id))
     }
 
-    /// Accepts `batch` on a call of `actor` proving `attestation`: checked as a unary call is, at
+    /// Accepts `batch` on a call of `actor` proving `credential`: checked as a unary call is, at
     /// acceptance and again inside the commit that keeps it, verified, kept before it is
     /// acknowledged. Every write it makes holds with the Host's backup barrier.
     pub(crate) fn accept(
         &self,
         actor: &Actor,
-        attestation: &AttestationKey,
+        credential: &CredentialKey,
         batch: &Batch,
     ) -> Result<Ack, Refusal> {
         self.authorize(actor, SHIP, &Resource::plane(crate::PLANE))?;
@@ -438,13 +438,13 @@ impl AuditPlane {
             ));
         }
         self.commits(actor, &call)?;
-        let shipping = self.bound(&call, attestation, batch)?;
+        let shipping = self.bound(&call, credential, batch)?;
         self.beside(|| self.kept(actor, &call, batch, shipping))?
     }
 
-    /// Hears `heartbeat`, `audit.ship` with no batch, on a call of `actor` proving `attestation`
+    /// Hears `heartbeat`, `audit.ship` with no batch, on a call of `actor` proving `credential`
     /// (`req1-iam-community.md` Audit Plane, Heartbeat): the Host's own token, for this Audit
-    /// Plane, active; the Host registered here, not revoked, its registration's attestation key
+    /// Plane, active; the Host registered here, not revoked, its registration's credential key
     /// and boot the call's and the heartbeat's. Checked at acceptance and again in the commit
     /// that keeps it; it records the Host's contact, its own space's live session and each trail
     /// as the Host states it, so a trail that stopped shows. Every write holds with the Host's
@@ -452,7 +452,7 @@ impl AuditPlane {
     pub fn heartbeat(
         &self,
         actor: &Actor,
-        attestation: &AttestationKey,
+        credential: &CredentialKey,
         heartbeat: &Heartbeat,
     ) -> Result<HeartbeatAck, Refusal> {
         self.authorize(actor, SHIP, &Resource::plane(crate::PLANE))?;
@@ -501,11 +501,11 @@ impl AuditPlane {
                 "the Host {host_id} is revoked: it ships nothing here"
             )));
         }
-        if host.attestation != attestation.thumbprint()
-            || registry.revoked_keys.contains_key(&host.attestation)
+        if host.credential != credential.thumbprint()
+            || registry.revoked_keys.contains_key(&host.credential)
         {
             return Err(denied(
-                "the call proves another attestation key than the Host's registration held here, \
+                "the call proves another credential key than the Host's registration held here, \
                  or a revoked one"
                     .to_owned(),
             ));
@@ -643,10 +643,10 @@ impl AuditPlane {
                     batch,
                     crate::store::Reason::Unverified {
                         trail: batch.trail.clone(),
-                        detail: "the attestation key its registration proved is revoked".to_owned(),
+                        detail: "the credential key its registration proved is revoked".to_owned(),
                     },
                     Refusal::Denied(AccessDenial::forbidden(
-                        "the attestation key the trail's registration proved is revoked: the \
+                        "the credential key the trail's registration proved is revoked: the \
                          batch is kept in the quarantine, and the trail ships again under a new \
                          registration",
                     )),
@@ -879,7 +879,7 @@ impl AuditPlane {
             identifier: registration.identifier.to_string(),
             host_id: registration.host_id,
             host_key: registration.host_key.clone(),
-            attestation: registration.attestation.clone(),
+            credential: registration.credential.clone(),
             plane_id: registration.plane_id,
             boot_id: registration.boot_id,
             generation: registration.generation,
@@ -994,10 +994,10 @@ pub fn declaration(_config: &Config) -> permguard_host::composition::Declaration
         .audits::<crate::recovery::AuditPlaneAudit>()
 }
 
-/// The Audit Plane's own identifier: the one URI SAN of its attestation's certificate, of the
+/// The Audit Plane's own identifier: the one URI SAN of its credential's certificate, of the
 /// kind `audit-plane`.
 pub fn own_identifier(config: &Config) -> Result<Identifier, String> {
-    permguard_host::attestation::own_identifier(config, &permguard_host::attestation::AUDIT_PLANE)
+    permguard_host::credential::own_identifier(config, &permguard_host::credential::AUDIT_PLANE)
 }
 
 fn compose(context: &PlaneContext<'_>) -> Option<Arc<AuditPlane>> {

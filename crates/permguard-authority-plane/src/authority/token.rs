@@ -40,7 +40,7 @@ use crate::authorities;
 use crate::rights;
 use crate::tokens::{IssuedToken, TokenDraft, status};
 
-/// A workload's token: ten minutes, never past its attestation's `notAfter`.
+/// A workload's token: ten minutes, never past its credential's `notAfter`.
 pub const WORKLOAD_LIFETIME: u64 = 600;
 /// A person's or the CLI's token, as today.
 pub const DEFAULT_LIFETIME: u64 = 3_600;
@@ -438,7 +438,7 @@ impl Authority {
             .map_err(TokenRefusal::Unavailable)?
         {
             tracing::info!(
-                event.name = "authority.attestation_refused",
+                event.name = "authority.credential_refused",
                 component = crate::COMPONENT,
                 reason = "a Host revoked, or a key denied",
                 "a revoked credential was refused at the token endpoint"

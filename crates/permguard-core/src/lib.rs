@@ -19,7 +19,6 @@
 
 pub mod api;
 pub mod assurance;
-pub mod attestation;
 pub mod audit;
 pub mod authz;
 pub mod brand;
@@ -30,6 +29,7 @@ pub mod config;
 pub mod config_file;
 pub mod config_section;
 pub mod correlation;
+pub mod credential;
 pub mod decisions;
 pub mod domains;
 pub mod egress;

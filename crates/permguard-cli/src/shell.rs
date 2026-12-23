@@ -420,7 +420,7 @@ fn removed_form(args: &[std::ffi::OsString]) -> Option<String> {
         );
     }
     let proved = "the Control Plane a space follows is the one `dataPlane.control` names, proved by \
-                  its attestation under the authorities the Authority Plane publishes, and each \
+                  its credential under the authorities the Authority Plane publishes, and each \
                   session carries the space's token";
     if follows(&["host", "identity", "pin"]).is_some() {
         return Some(format!(
@@ -957,7 +957,7 @@ fn target_of(command: &Command) -> (&'static str, crate::target::Class) {
                 | HostAction::Backup { .. }
                 | HostAction::Imports { .. }
                 | HostAction::Authority { .. }
-                | HostAction::Attestation { .. } => Class::Host,
+                | HostAction::Credential { .. } => Class::Host,
             };
             ("host", class)
         }

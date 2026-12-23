@@ -23,7 +23,7 @@ use permguard_host::api::Refusal as Answer;
 use permguard_host::api::peer_planes::{Delivery, PeerServed, PeerServedPlanes};
 use permguard_host::inventory::{Ack, Destination, Heartbeat, InventoryPlane};
 use permguard_host::membership::registration::host::{Coordinator, InProcess, Registrant};
-use permguard_host::membership::registration::keys::AttestationKey;
+use permguard_host::membership::registration::keys::CredentialKey;
 use permguard_host::membership::registration::registrar::Registered;
 use permguard_host::session::Refusal;
 use permguard_inventory_plane::plane::Composition;
@@ -141,7 +141,7 @@ impl PeerServed for Served {
     fn register(
         &self,
         _actor: &Actor,
-        _attestation: &AttestationKey,
+        _credential: &CredentialKey,
         _registration: &[u8],
     ) -> Result<Registered, Answer> {
         Err(invalid(KEYLESS))
@@ -150,7 +150,7 @@ impl PeerServed for Served {
     fn deliver(
         &self,
         actor: &Actor,
-        _attestation: &AttestationKey,
+        _credential: &CredentialKey,
         delivery: Delivery<'_>,
     ) -> Result<Vec<u8>, Answer> {
         let ack = match delivery {

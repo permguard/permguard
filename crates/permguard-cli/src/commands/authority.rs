@@ -89,8 +89,8 @@ fn authority_over(
 /// Without a credential and without `--token-file`, there is no token in use.
 fn no_client() -> Failure {
     Failure::usage(
-        "no credential is configured: a certificate (--tls-cert-file and --tls-key-file), an \
-         SVID (--spiffe-socket) or an access key (--secret-key-file), with the Platform Plane \
+        "no credential is configured: a certificate (--credential-cert and --credential-key), an \
+         SVID (--credential-spiffe-socket) or an access key (--secret-key-file), with the Platform Plane \
          (--platform-endpoint or auth.client.platform_endpoint); or --token-file",
     )
 }
@@ -629,14 +629,14 @@ fn token(
         Some(crate::client_token::Configured::TokenFile(_)) | None => {
             return Err(Failure::usage(
                 "a token is obtained with the client's credential: a certificate \
-                 (--tls-cert-file), an SVID (--spiffe-socket) or an access key \
+                 (--credential-cert), an SVID (--credential-spiffe-socket) or an access key \
                  (--secret-key-file)",
             ));
         }
         Some(_) => {
             if scope.is_some() {
                 return Err(Failure::usage(
-                    "--scope narrows an access key's token: an attestation's token narrows by \
+                    "--scope narrows an access key's token: a credential's token narrows by \
                      auth.client.scope",
                 ));
             }
@@ -1312,25 +1312,25 @@ fn bootstrap(
         use permguard_host::storage::Dir;
 
         let volume = volume_of(globals)?;
-        // The Authority Plane's namespace is read from its own attestation, never from the
+        // The Authority Plane's namespace is read from its own credential, never from the
         // identifier given: its configuration's, or the one provisioning left on the volume.
         let attested = match server_config {
             Some(_) => permguard_authority_plane::plane::own_identifier(&super::shared::config_of(
                 server_config,
             )?),
-            None => permguard_host::attestation::identifier_of(
-                &volume.join(permguard_host::attestation::AUTHORITY_PLANE.development.0),
+            None => permguard_host::credential::identifier_of(
+                &volume.join(permguard_host::credential::AUTHORITY_PLANE.development.0),
             ),
         }
         .map_err(|error| {
             Failure::usage(format!(
-                "the Authority Plane's identifier is read from its attestation, and it does not \
+                "the Authority Plane's identifier is read from its credential, and it does not \
                  read: {error}; name its configuration with --server-config <file>"
             ))
         })?;
         if attested != own {
             return Err(Failure::usage(format!(
-                "{asked} is not a principal of {attested}, the Authority Plane the attestation \
+                "{asked} is not a principal of {attested}, the Authority Plane the credential \
                  names"
             )));
         }

@@ -248,7 +248,7 @@ struct Follows {
 }
 
 /// A Host on its own runtime: its Operations API over `certificate`, its Control Plane `stem`
-/// served on its Peer API by the Control Plane's attestation under `trusted`'s CA, its Data Plane
+/// served on its Peer API by the Control Plane's credential under `trusted`'s CA, its Data Plane
 /// following `follows` when given, registered there before any session.
 fn launch_host(
     root: PathBuf,
@@ -353,7 +353,7 @@ fn launch_host(
                     .expect("the task handler registers"),
                 ..permguard_host::membership::task::Tasks::default()
             });
-            // The Host's spaces and their attestations under the test Authority Plane's CA.
+            // The Host's spaces and their credentials under the test Authority Plane's CA.
             let control = Space::new(
                 permguard_host::keys::ring::testing::CONTROL_SPACE,
                 members::control_plane(&stem),
@@ -364,22 +364,22 @@ fn launch_host(
                 members::data_plane(&stem),
             )
             .expect("a space");
-            let attestations = root.join("attestation");
-            let host_attestation = trusted.attest(
-                &attestations,
+            let credentials = root.join("credential");
+            let host_credential = trusted.attest(
+                &credentials,
                 "host",
                 &members::host_identifier(&identity),
                 false,
             );
-            let control_attestation =
-                trusted.attest(&attestations, "control", control.identifier(), true);
-            let data_attestation = trusted.attest(&attestations, "data", data.identifier(), false);
+            let control_credential =
+                trusted.attest(&credentials, "control", control.identifier(), true);
+            let data_credential = trusted.attest(&credentials, "data", data.identifier(), false);
             let (coordinating, registrations) = members::coordinating(
                 &trusted,
                 members::Coordinator {
                     volume: &volume,
                     space: &control,
-                    attestation: &control_attestation,
+                    credential: &control_credential,
                     service: Arc::new(permguard_host::membership::service::Coordinating {
                         space: control.clone(),
                         store: Arc::clone(&members),
@@ -396,10 +396,10 @@ fn launch_host(
                     time: Arc::clone(&time),
                 },
             );
-            let connector = Arc::new(trusted.connector(&host_attestation, &data_attestation))
+            let connector = Arc::new(trusted.connector(&host_credential, &data_credential))
                 as Arc<dyn permguard_host::membership::member::Connector>;
             let settings = TlsSettings::new(&certificate, &key)
-                .with_client_auth(permguard_core::ClientAuth::Attestation);
+                .with_client_auth(permguard_core::ClientAuth::Credential);
             let api = Arc::new(
                 HostApi::new(Composition {
                     authorization: Arc::new(Authorization::closed()),
@@ -464,17 +464,17 @@ fn launch_host(
                 .with_streams(Arc::new(FixedStreams))
                 // The spaces whose sets this Host holds.
                 .with_spaces(permguard_host::keys::ring::testing::spaces())
-                // The Host's own attestation (`host attestation show`): its listener's certificate.
-                .with_attestations(vec![permguard_host::attestation::SpaceAttestation {
+                // The Host's own credential (`host credential show`): its listener's certificate.
+                .with_credentials(vec![permguard_host::credential::SpaceCredential {
                     space: None,
                     identifier: permguard_core::identifier::Identifier::parse(&format!(
                         "permguard://localhost/global/local/host/{}",
                         identity.host_id_text()
                     ))
                     .expect("the Host's identifier"),
-                    source: permguard_host::attestation::Source::Files {
+                    source: permguard_host::credential::Source::Files {
                         certificate: certificate.clone(),
-                        key: permguard_host::attestation::KeyAt::File(key.clone()),
+                        key: permguard_host::credential::KeyAt::File(key.clone()),
                     },
                 }])
                 // The application-consistent backups (TC-3).
@@ -510,11 +510,11 @@ fn launch_host(
             .await
             .expect("the Host listener binds");
             // The Peer API, apart from the Operations API (`req1-iam-community.md` APIs): the
-            // Control Plane's attestation shown, every call under its caller's token.
+            // Control Plane's credential shown, every call under its caller's token.
             let peer = members::peer_api(
                 Arc::clone(&api),
                 &trusted,
-                &control_attestation,
+                &control_credential,
                 "127.0.0.1:0",
             )
             .await;
@@ -524,7 +524,7 @@ fn launch_host(
                     &follows.registrations,
                     &identity,
                     &data,
-                    &data_attestation,
+                    &data_credential,
                     &data_ring,
                 )
                 .expect("registered");
@@ -588,9 +588,9 @@ fn cli(workdir: &Path, endpoint: &str, tls: &OperatorTls, args: &[String]) -> Ou
             endpoint,
             "--tls-ca-file",
             tls.authority.to_str().expect("a UTF-8 path"),
-            "--tls-cert-file",
+            "--credential-cert",
             tls.certificate.to_str().expect("a UTF-8 path"),
-            "--tls-key-file",
+            "--credential-key",
             tls.key.to_str().expect("a UTF-8 path"),
         ])
         .args(args)
@@ -663,7 +663,7 @@ fn lifecycle(scheme: &str) {
     let control = coordinator.control.to_string();
 
     // The public document alone is not the answer: the member Host opens a `prove` session with
-    // its own token, and the Control Plane's attestation and first-contact proof name the
+    // its own token, and the Control Plane's credential and first-contact proof name the
     // identifier asked for. Completing it sends no enrollment and creates no pending membership.
     let proved = call(
         &root,
@@ -2173,28 +2173,28 @@ fn the_identity_and_bootstrap_commands_answer_over_both_transports() {
     for scheme in ["https", "grpcs"] {
         let endpoint = format!("{scheme}://127.0.0.1:{}", host.address.port());
         let call = |args: &[&str]| call(&root, &endpoint, &tls, &words(args));
-        // Each space's attestation, the Host's first (`req1-iam-community.md` Run a Plane with its
-        // attestation): its identifier, its source, its authority, its expiry and `x5t#S256`.
-        let attested = call(&["host", "attestation", "show"]);
-        let host_attestation = &attested["attestations"][0];
-        assert_eq!(host_attestation["space"], "host", "{scheme}: {attested}");
+        // Each space's credential, the Host's first (`req1-iam-community.md` Run a Plane with its
+        // credential): its identifier, its credential, its source, its expiry and `x5t#S256`.
+        let attested = call(&["host", "credential", "show"]);
+        let host_credential = &attested["credentials"][0];
+        assert_eq!(host_credential["space"], "host", "{scheme}: {attested}");
         assert_eq!(
-            host_attestation["identifier"],
+            host_credential["identifier"],
             format!("permguard://localhost/global/local/host/{}", host.host_id),
             "{scheme}"
         );
         assert_eq!(
-            (&host_attestation["source"], &host_attestation["key"]),
+            (&host_credential["credential"], &host_credential["key"]),
             (&serde_json::json!("files"), &serde_json::json!("file")),
             "{scheme}"
         );
         assert!(
-            host_attestation["x5t_s256"]
+            host_credential["x5t_s256"]
                 .as_str()
                 .is_some_and(|x5t| x5t.len() == 43),
             "{scheme}: {attested}"
         );
-        assert!(host_attestation["expires"].is_string(), "{scheme}");
+        assert!(host_credential["expires"].is_string(), "{scheme}");
         // The identity rotates to its next epoch online; a rotation from a stale epoch is refused.
         let shown = call(&["host", "identity", "show"]);
         let epoch = shown["epoch"].as_u64().expect("an epoch");

@@ -72,12 +72,12 @@ impl Service for HostApiService {
                 );
             };
             // Peer Hosts and the recovery principal prove their certificate's key on every
-            // connection (`client_auth: attestation`); only a loopback bind in development serves
+            // connection (`client_auth: credential`); only a loopback bind in development serves
             // plain TLS.
             if !tls.is_mutual() && !context.config().admin_plain_tls_allowed() {
                 bail!(
                     "the Host listener at {configured} demands no client certificate and is not a \
-                     loopback bind in development: set `admin.tls.client_auth: attestation`"
+                     loopback bind in development: set `admin.tls.client_auth: credential`"
                 );
             }
             // Every closed route, as the contract states it, is asked only by a caller with
@@ -96,7 +96,7 @@ impl Service for HostApiService {
                 .tls(Some(&tls))
                 // On plain TLS a client certificate is asked without being required, as the Authority
                 // Plane's own listener asks it: the recovery principal `host grants bootstrap`
-                // commits proves its certificate's key, an attestation binds its token by
+                // commits proves its certificate's key, a credential binds its token by
                 // `cnf.x5t#S256`, and an access key shows none (`req1-iam-community.md` Who can use
                 // mTLS; Configuration and runtime state, Bootstrap and recovery).
                 .client_trust((!tls.is_mutual()).then(|| {

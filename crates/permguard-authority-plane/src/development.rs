@@ -45,10 +45,10 @@ const ZONE_ROLES: &str =
     "ledger-reader,ledger-pusher,ledger-manager,evidence-reader,evaluator,event-producer,auditor";
 
 /// The two people the local authority attests, as provisioning wrote their certificates
-/// (`permguard_host::attestation::DEVELOPMENT_PEOPLE`): the administrator of `administration`,
+/// (`permguard_host::credential::DEVELOPMENT_PEOPLE`): the administrator of `administration`,
 /// then the developer of `application`.
 pub fn identities() -> [Identifier; 2] {
-    permguard_host::attestation::DEVELOPMENT_PEOPLE.map(|person| {
+    permguard_host::credential::DEVELOPMENT_PEOPLE.map(|person| {
         Identifier::parse(person.identifier)
             .unwrap_or_else(|_| unreachable!("a development identity is canonical"))
     })

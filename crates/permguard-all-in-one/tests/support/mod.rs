@@ -27,7 +27,7 @@ pub const SHARED: Shared<'static> = Shared {
 };
 
 /// The configuration's `platform` and `platformPlane` sections: the Platform Plane on `port`,
-/// reached at `localhost`, served by this process with its development attestation, naming the
+/// reached at `localhost`, served by this process with its development credential, naming the
 /// Authority Plane at `authority` and the Audit and Inventory Planes where `shared` says, and the
 /// Host reading it there under the volume's local authority. The process runs it when `runtime.planes` names
 /// `platform`.
@@ -46,7 +46,7 @@ pub fn platform(port: u16, authority: &str, shared: &Shared<'_>) -> String {
          platformPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{port}, public_url: \"https://localhost:{port}\" }}\n  \
          authority:\n    identifier: permguard://localhost/global/local/authority-plane\n    \
          url: {authority}\n{}{}",
-        // The Audit Plane's listener serves its attestation, named by its own DNS name.
+        // The Audit Plane's listener serves its credential, named by its own DNS name.
         plane("audit", shared.audit),
         plane("inventory", shared.inventory),
     )

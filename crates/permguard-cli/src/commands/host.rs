@@ -169,7 +169,7 @@ fn takes(action: &HostAction) -> (&'static str, Takes) {
         HostAction::Backup { .. } => ("host backup", Takes::Host),
         HostAction::Imports { .. } => ("host imports", Takes::Space),
         HostAction::Authority { .. } => ("host authority", Takes::Host),
-        HostAction::Attestation { .. } => ("host attestation", Takes::Host),
+        HostAction::Credential { .. } => ("host credential", Takes::Host),
         HostAction::Spaces { .. } => ("host spaces", Takes::Neither),
     }
 }
@@ -214,9 +214,9 @@ pub fn host_command(
         HostAction::Authority { action } => {
             super::host_ops::authority(globals, about, action, trace)
         }
-        HostAction::Attestation {
-            action: crate::args::HostAttestationAction::Show,
-        } => super::host_ops::attestations(globals, about, trace),
+        HostAction::Credential {
+            action: crate::args::HostCredentialAction::Show,
+        } => super::host_ops::credentials(globals, about, trace),
         HostAction::Spaces { .. } => Err(Failure::internal("`host spaces` is dispatched above")),
     }
 }
@@ -243,7 +243,7 @@ fn spaces_remove(
         .filter(|plane_id| *plane_id != PlaneId::HOST)
         .ok_or_else(|| {
             Failure::usage(format!(
-                "--space `{named}` is not a space's plane id, as `permguard host attestation show` \
+                "--space `{named}` is not a space's plane id, as `permguard host credential show` \
                  lists them"
             ))
         })?;

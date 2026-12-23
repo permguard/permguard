@@ -28,7 +28,7 @@
 #   permguard-lab pg <command>              the CLI as the lab's administrator, by its certificate
 #
 # A lab is an isolated test authority, and only a lab does what this script does. Its authority is
-# the domain's CA (`req1-iam-community.md` Attestation): it signs, for the partition
+# the domain's CA (`req1-iam-community.md` Credentials): it signs, for the partition
 # `permguard://permguard.lab/global/local`, the requests a Host of the lab makes for itself and for
 # each of its Planes, each key made on the Host's own volume and never leaving it, and those the
 # lab's tools make for the people and the application they act as. A deployment's CA checks what
@@ -46,7 +46,7 @@ pki="${lab}/pki"
 state="${lab}/state"
 requests="${LAB_REQUESTS:-/lab-requests}"
 volume=/var/lib/permguard/volume
-attestations=/var/lib/permguard/attestation
+credentials=/var/lib/permguard/credential
 examples="${LAB_EXAMPLES:-/opt/permguard/examples}"
 templates="${LAB_TEMPLATES:-/opt/permguard/lab}"
 
@@ -111,7 +111,7 @@ cmd_ca() {
         (
             umask 077
             openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 90 \
-                -subj "/O=${org}/CN=${org} attestation CA" \
+                -subj "/O=${org}/CN=${org} credential CA" \
                 -addext "subjectAltName=URI:permguard://${org}" \
                 -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
                 -addext "keyUsage=critical,keyCertSign,cRLSign" \
@@ -225,7 +225,7 @@ attest_own() { # dir, name, san, eku
 # serve
 # ---------------------------------------------------------------------------------------------
 
-# The spaces `host` runs besides its own, one per line: the attestation's file name, the Plane's
+# The spaces `host` runs besides its own, one per line: the credential's file name, the Plane's
 # identifier and the DNS names its listeners answer to.
 spaces_of() { # host
     case "$1" in
@@ -390,14 +390,14 @@ cmd_serve() {
     # so it is there before the configuration is read to make the identity.
     local names="DNS:${host}"
     [ "${host}" != control-plane ] || names="${names},DNS:control-plane-1,DNS:control-plane-2"
-    attest_own "${attestations}" admin "${names}" serverAuth
+    attest_own "${credentials}" admin "${names}" serverAuth
     id="$(host_id "${binary}" "${config}")"
     if [ "${LAB_SPIFFE:-0}" = 1 ]; then
         serve_spiffe "${id}"
     else
-        attest_own "${attestations}" host "URI:${partition}/host/${id}" clientAuth
+        attest_own "${credentials}" host "URI:${partition}/host/${id}" clientAuth
         while read -r name identifier dns; do
-            attest_own "${attestations}" "${name}" "URI:${identifier},${dns}" serverAuth,clientAuth
+            attest_own "${credentials}" "${name}" "URI:${identifier},${dns}" serverAuth,clientAuth
         done < <(spaces_of "${host}")
     fi
     log "${host}: the Host ${partition}/host/${id}, its Planes: $(spaces_of "${host}" | cut -d' ' -f2 | tr '\n' ' ')"
@@ -426,8 +426,8 @@ serve_spiffe() { # host id
     mkdir -p "${requests}/spiffe"
     printf '%s' "${id}" >"${requests}/spiffe/host_id.tmp"
     mv "${requests}/spiffe/host_id.tmp" "${requests}/spiffe/host_id"
-    export "PERMGUARD_ATTESTATION_SPIFFE_ID=spiffe://${org}/local/host/${id}"
-    attest_own "${attestations}" public "URI:$(data_plane_of "${LAB_HOST}"),DNS:${LAB_HOST}" serverAuth
+    export "PERMGUARD_CREDENTIAL_SPIFFE_ID=spiffe://${org}/local/host/${id}"
+    attest_own "${credentials}" public "URI:$(data_plane_of "${LAB_HOST}"),DNS:${LAB_HOST}" serverAuth
     until [ -f "${requests}/spiffe/mapped" ]; do
         [ "${SECONDS}" -lt "${deadline}" ] || fail "${LAB_HOST}: its SVIDs were never registered and mapped"
         sleep 2
@@ -546,8 +546,8 @@ pg_base() {
 # The operator: the lab's administrator, by its certificate, which the lab's authority signed for
 # a key the lab's tools made.
 pg() {
-    pg_base --tls-cert-file "${state}/people/administrator.crt" \
-        --tls-key-file "${state}/people/administrator.key" "$@"
+    pg_base --credential-cert "${state}/people/administrator.crt" \
+        --credential-key "${state}/people/administrator.key" "$@"
 }
 
 # The administrator's certificate, once.
@@ -915,7 +915,7 @@ decide() { # service, zone, ledger, request, [token]
     case "${token}" in
     "") credential=(--token-file "$(token_for "${service}")") ;;
     none) ;;
-    app) credential=(--tls-cert-file "${state}/people/lab-app.crt" --tls-key-file "${state}/people/lab-app.key") ;;
+    app) credential=(--credential-cert "${state}/people/lab-app.crt" --credential-key "${state}/people/lab-app.key") ;;
     *) credential=(--token-file "${token}") ;;
     esac
     pg_base ${credential[@]+"${credential[@]}"} --data-plane "$(dp_identifier "${service}")" \
@@ -1093,7 +1093,7 @@ assert_e2e() {
     claims="$(payload_of "${state}/tokens/whoami-client.jwt")"
     jq -e --arg sub "${lab_client}" '.sub == $sub and .permguard_tenant.id == "application" and (.cnf == null)' \
         >/dev/null <<<"${claims}" || fail "lab-client's token does not name it: ${claims}"
-    pg_base --tls-cert-file "${state}/people/lab-app.crt" --tls-key-file "${state}/people/lab-app.key" \
+    pg_base --credential-cert "${state}/people/lab-app.crt" --credential-key "${state}/people/lab-app.key" \
         authority token --resource "$(dp_identifier "${services[0]}")" --out "${state}/tokens/whoami-app.jwt" >/dev/null ||
         fail "lab-app gets no token"
     claims="$(payload_of "${state}/tokens/whoami-app.jwt")"
@@ -1384,14 +1384,14 @@ assert_freshness() { # service, zone, ledger
 assert_spiffe() {
     local shown
     step "spiffe: the Host and its Data Plane proved by their SVIDs"
-    shown="$(on_host data-plane host attestation show)"
-    jq -e '[.attestations[] | select(.source == "svid")] | length == 2' >/dev/null <<<"${shown}" ||
+    shown="$(on_host data-plane host credential show)"
+    jq -e '[.credentials[] | select(.credential == "svid")] | length == 2' >/dev/null <<<"${shown}" ||
         fail "the SPIFFE Host's two spaces are not attested by SVIDs: ${shown}"
-    jq -e --arg dp "$(dp_identifier data-plane)" '[.attestations[] | select(.identifier == $dp and .source == "svid")] | length == 1' \
+    jq -e --arg dp "$(dp_identifier data-plane)" '[.credentials[] | select(.identifier == $dp and .source == "svid")] | length == 1' \
         >/dev/null <<<"${shown}" || fail "the Data Plane is not $(dp_identifier data-plane) by its SVID: ${shown}"
     pg authority attestations list | jq -e '[.. | objects | select(.id? == "lab-spire" and .format? == "spiffe")] | length >= 1' \
         >/dev/null || fail "the Authority Plane holds no lab-spire"
-    printf '%s\n' "${shown}" >"${state}/spiffe-attestations.json"
+    printf '%s\n' "${shown}" >"${state}/spiffe-credentials.json"
     log "the Host and $(dp_identifier data-plane) are their SVIDs' mapped identifiers, attested by lab-spire"
 }
 

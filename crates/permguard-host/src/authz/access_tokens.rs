@@ -422,10 +422,10 @@ fn proved(
         (Confirmation::Bearer, ListenerProfile::Tls) => {
             refuse("not bound to a key, and its sub is not a service account")
         }
-        (Confirmation::Bearer, ListenerProfile::Attestation) => {
+        (Confirmation::Bearer, ListenerProfile::Credential) => {
             refuse("not bound to a key, on a listener that proves keys by certificate")
         }
-        (Confirmation::Certificate(bound), ListenerProfile::Attestation) => match on.certificate {
+        (Confirmation::Certificate(bound), ListenerProfile::Credential) => match on.certificate {
             Some(presented) if presented == bound => Ok(()),
             Some(_) => refuse("bound to another certificate"),
             None => refuse("bound to a certificate the connection does not present"),
@@ -433,7 +433,7 @@ fn proved(
         (Confirmation::Certificate(_), ListenerProfile::Tls) => {
             refuse("bound to a certificate, on a listener that proves keys by DPoP")
         }
-        (Confirmation::Key(_), ListenerProfile::Attestation) => {
+        (Confirmation::Key(_), ListenerProfile::Credential) => {
             refuse("bound to a key by DPoP, on a listener that proves keys by certificate")
         }
         (Confirmation::Key(_), ListenerProfile::Tls) if on.scheme != TokenScheme::Dpop => {
@@ -868,7 +868,7 @@ mod tests {
     /// An mTLS listener of `audiences`, the connection showing `certificate`.
     fn mtls<'a>(audiences: &'a [Identifier], certificate: Option<&'a str>) -> Listener<'a> {
         Listener {
-            profile: ListenerProfile::Attestation,
+            profile: ListenerProfile::Credential,
             certificate,
             audiences,
             scheme: TokenScheme::Bearer,
@@ -1221,7 +1221,7 @@ mod tests {
         let pending = authenticator
             .authenticate(
                 &Presented::new(Some(&shown), Some(&bound))
-                    .on(ListenerProfile::Attestation, &audiences),
+                    .on(ListenerProfile::Credential, &audiences),
             )
             .expect_err("stale under regulated");
         assert!(pending.is_pending(), "{pending}");
@@ -2154,9 +2154,9 @@ mod tests {
             (
                 TokenScheme::Dpop,
                 Some(fresh()),
-                ListenerProfile::Attestation,
+                ListenerProfile::Credential,
             ),
-            (TokenScheme::Bearer, None, ListenerProfile::Attestation),
+            (TokenScheme::Bearer, None, ListenerProfile::Credential),
         ] {
             let refused =
                 present(scheme, proof.as_deref(), profile).expect_err("not this token's profile");
@@ -2188,7 +2188,7 @@ mod tests {
             .expect("a service account's bearer on TLS");
         for (token, peer, profile) in [
             (&bearer, None, ListenerProfile::Tls),
-            (&bound, Some(&shown), ListenerProfile::Attestation),
+            (&bound, Some(&shown), ListenerProfile::Credential),
         ] {
             let proof = dpop_proof(&key, token, Some(&nonce), "sent-as-dpop", json!({}));
             let refused = authenticator

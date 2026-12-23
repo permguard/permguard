@@ -218,7 +218,7 @@ impl Sign1 {
     }
 }
 
-/// The most signatures one [`Sign`] carries: a Host's identity, an attestation and the keys one
+/// The most signatures one [`Sign`] carries: a Host's identity, a credential and the keys one
 /// space registers stay far below it.
 pub const MAX_SIGNATURES: usize = 64;
 

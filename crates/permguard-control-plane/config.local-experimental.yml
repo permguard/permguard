@@ -48,7 +48,7 @@ host:
 
 # The partition's Platform Plane (`req1-iam-community.md` Platform Plane): where this Host reads which
 # Authority, Audit and Inventory Plane the partition uses, for every space it runs, never from this
-# file. Whoever answers at `url` must prove `identifier` by its attestation under `anchor`; a Host
+# file. Whoever answers at `url` must prove `identifier` by its credential under `anchor`; a Host
 # that has never read its document is not ready, and one that holds it keeps working while the
 # Platform Plane is unreachable. Read again every `refresh`, 5 minutes unless stated.
 platform:

@@ -20,7 +20,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use permguard_host::api::authority::{AuthorityTrusted, PlanAuthorityTrust, RunAuthorityTrust};
 use permguard_host::api::identity::{
-    AttestationView, AttestationsView, IdentityRotated, IdentityVerified, IdentityView,
+    CredentialView, CredentialsView, IdentityRotated, IdentityVerified, IdentityView,
     RotateIdentity, VerifyIdentity,
 };
 use permguard_host::api::members::{
@@ -103,8 +103,8 @@ pub trait Host: Operations {
     fn stream_anchors(&self, stream: &StreamName<'_>) -> Result<AnchorList, Failure>;
     /// `GET /host/v1/identity`, `IdentityService.GetIdentity`.
     fn identity(&self) -> Result<IdentityView, Failure>;
-    /// `GET /host/v1/attestations`, `IdentityService.ListAttestations`.
-    fn attestations(&self) -> Result<AttestationsView, Failure>;
+    /// `GET /host/v1/credentials`, `IdentityService.ListCredentials`.
+    fn credentials(&self) -> Result<CredentialsView, Failure>;
     /// `POST /host/v1/identity/verify`, `IdentityService.VerifyIdentity`.
     fn verify_identity(&self, request: &VerifyIdentity) -> Result<IdentityVerified, Failure>;
     /// `POST /host/v1/identity/rotate`, `IdentityService.RotateIdentity`.
@@ -342,8 +342,8 @@ impl Host for RestHost {
         )
     }
 
-    fn attestations(&self) -> Result<AttestationsView, Failure> {
-        self.get("/host/v1/attestations")
+    fn credentials(&self) -> Result<CredentialsView, Failure> {
+        self.get("/host/v1/credentials")
     }
 
     fn verify_identity(&self, request: &VerifyIdentity) -> Result<IdentityVerified, Failure> {
@@ -863,26 +863,26 @@ impl Host for GrpcHost {
         })
     }
 
-    fn attestations(&self) -> Result<AttestationsView, Failure> {
+    fn credentials(&self) -> Result<CredentialsView, Failure> {
         let mut client =
             proto::identity_service_client::IdentityServiceClient::new(self.0.channel());
         let answer = self
             .0
             .run(
-                "ListAttestations",
-                client.list_attestations(proto::ListAttestationsRequest {}),
+                "ListCredentials",
+                client.list_credentials(proto::ListCredentialsRequest {}),
             )
             .map_err(crate::grpc::failure_of)?;
-        Ok(AttestationsView {
-            attestations: answer
-                .attestations
+        Ok(CredentialsView {
+            credentials: answer
+                .credentials
                 .into_iter()
-                .map(|held| AttestationView {
+                .map(|held| CredentialView {
                     space: held.space,
                     identifier: held.identifier,
-                    source: held.source,
+                    credential: held.credential,
                     key: held.key,
-                    authority: held.authority,
+                    source: held.source,
                     expires: held.expires,
                     x5t_s256: held.x5t_s256,
                     spiffe_id: held.spiffe_id,

@@ -776,7 +776,7 @@ mod document_tests {
         ];
         let mutual = [
             plain.as_slice(),
-            &[(SETTING_ADMIN_TLS_CLIENT_AUTH, "attestation")],
+            &[(SETTING_ADMIN_TLS_CLIENT_AUTH, "credential")],
         ]
         .concat();
         let peer = (SETTING_PEER_ADDR, "0.0.0.0:5445");
@@ -877,7 +877,7 @@ mod document_tests {
             ),
             (
                 permguard_core::config::SETTING_ADMIN_TLS_CLIENT_AUTH,
-                "attestation",
+                "credential",
             ),
             (permguard_core::config::SETTING_KEYS_ENABLED, "true"),
         ]);

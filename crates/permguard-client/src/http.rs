@@ -172,7 +172,7 @@ impl fmt::Display for Error {
             }
             Self::ClientCertificateRequired { address } => write!(
                 f,
-                "`{address}` requires a client certificate: pass --tls-cert-file and --tls-key-file"
+                "`{address}` requires a client certificate: pass --credential-cert and --credential-key"
             ),
             Self::Resolve { address, source } => write!(f, "resolving `{address}`: {source}"),
             Self::Refused { address } => {
@@ -193,7 +193,7 @@ impl fmt::Display for Error {
                 f,
                 "`{address}` closed the connection before answering ({source}): a listener that \
                  requires a client certificate does so when none is presented — pass \
-                 --tls-cert-file and --tls-key-file if it does"
+                 --credential-cert and --credential-key if it does"
             ),
             Self::Closed {
                 address, source, ..
@@ -542,7 +542,7 @@ impl Client {
 
     /// Hands back the stream the request is written to: the socket, or TLS over it, and the
     /// listener's profile its handshake told: with the client's own credential the connection
-    /// shows its attestation, or no certificate, and tells whether the listener asked for one.
+    /// shows its credential, or no certificate, and tells whether the listener asked for one.
     fn wrap(
         &self,
         endpoint: &Endpoint,
@@ -564,7 +564,7 @@ impl Client {
         };
         let name = tls::server_name(self.tls.name_for(endpoint.host()))
             .map_err(|source| Error::Tls { source })?;
-        // With the client's own credential, the connection shows its attestation, or nothing, and
+        // With the client's own credential, the connection shows its credential, or nothing, and
         // tells the listener's profile; otherwise the configured client certificate, if any.
         let (config, showing) = match &self.tls.authorizer {
             Some(_) => {

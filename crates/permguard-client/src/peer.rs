@@ -7,7 +7,7 @@
 //! TLS 1.3 connection.
 //!
 //! ```text
-//! member ── TLS 1.3, the space's attestation shown ── the server proved `control.identifier`
+//! member ── TLS 1.3, the space's credential shown ── the server proved `control.identifier`
 //!           under the authorities the Authority Plane publishes, before any byte is sent
 //!        ── authorization: Bearer <the space's token toward that Control Plane>
 //!        ── open { operation, membership, task, challenge, declared profile } ──────────▶
@@ -17,8 +17,8 @@
 //!
 //! | Rule              | Here                                                                   |
 //! | ----------------- | ---------------------------------------------------------------------- |
-//! | who answers       | the server's attestation and its first-contact proof name the identifier the space's configuration names, never the name it was dialled by |
-//! | one token         | the space's own, from its attestation, its `aud` the Control Plane, bound to the certificate the connection shows (`cnf.x5t#S256`); the Host's own for `prove` |
+//! | who answers       | the server's credential and its first-contact proof name the identifier the space's configuration names, never the name it was dialled by |
+//! | one token         | the space's own, from its credential, its `aud` the Control Plane, bound to the certificate the connection shows (`cnf.x5t#S256`); the Host's own for `prove` |
 //! | the coordinator   | the Host identity the proof binds to that identifier, handed to what builds the request before anything else is sent |
 //!
 //! [`Connection`] is one TCP connection and one TLS handshake, handed to the gRPC client by a
@@ -188,7 +188,7 @@ impl Connection {
             .connect(server_name.clone(), tcp)
             .await
             .map_err(|error| {
-                // A server whose attestation does not prove who was asked answered, and is
+                // A server whose credential does not prove who was asked answered, and is
                 // refused: never a connection that could not be opened.
                 match error
                     .get_ref()
@@ -196,7 +196,7 @@ impl Connection {
                 {
                     Some(rustls::Error::InvalidCertificate(_)) => PeerError::Refused(Refusal {
                         code: codes::host::SESSION_REFUSED,
-                        reason: format!("the server's attestation is refused: {error}"),
+                        reason: format!("the server's credential is refused: {error}"),
                     }),
                     _ => transport(error),
                 }
@@ -314,7 +314,7 @@ struct Presenting {
 
 /// How a member reaches the Control Plane its space follows: one connection, one session and one
 /// request per exchange, each with the token of the space it acts for, the server proved by its
-/// attestation and its first-contact proof as the identifier the space's configuration names.
+/// credential and its first-contact proof as the identifier the space's configuration names.
 pub struct PeerConnector {
     sources: Sources,
     trust: Arc<AuthorityTrust>,
@@ -408,7 +408,7 @@ impl PeerConnector {
         HANDSHAKE.saturating_mul(attempts.saturating_add(2))
     }
 
-    /// What a session with `target` shows and sends, read off the async runtime: the attestation
+    /// What a session with `target` shows and sends, read off the async runtime: the credential
     /// of the space it acts for, as its files hold it now, and that space's token toward
     /// `target.identifier`, bound to its certificate. Material this Host cannot read is its own
     /// fault, never the coordinator's: `peer_client_unconfigured` (WP-2.11).
@@ -700,9 +700,9 @@ impl PeerConnector {
     }
 }
 
-/// What a session with `target` shows and sends: the attestation of `target.space`, the Host's
+/// What a session with `target` shows and sends: the credential of `target.space`, the Host's
 /// own under `None`, its token toward `target.identifier` from `sources`, and a TLS 1.3 client
-/// that shows the attestation and proves the server under `trust` as `target.identifier`.
+/// that shows the credential and proves the server under `trust` as `target.identifier`.
 fn presenting(
     sources: &Sources,
     trust: Arc<AuthorityTrust>,
@@ -717,11 +717,11 @@ fn presenting(
         .attested()
         .map_err(|failure| {
             unconfigured(format!(
-                "the attestation the session shows cannot be used: {}",
+                "the credential the session shows cannot be used: {}",
                 failure.detail
             ))
         })?
-        .ok_or_else(|| unconfigured("the session's credential is not an attestation".to_owned()))?;
+        .ok_or_else(|| unconfigured("the session's credential is not a credential".to_owned()))?;
     let issued = source
         .token(
             Some(&target.identifier.to_string()),
@@ -733,7 +733,7 @@ fn presenting(
                 "no token toward `{}` for `{}`: {}",
                 target.identifier, attested.identifier, failure.detail
             );
-            // An attestation past its dates asks no token: this Host's own to renew.
+            // A credential past its dates asks no token: this Host's own to renew.
             if failure.usage {
                 unconfigured(reason)
             } else {
@@ -749,12 +749,12 @@ fn presenting(
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|error| unconfigured(format!("the TLS versions of the session: {error}")))?
         .dangerous()
-        .with_custom_certificate_verifier(permguard_tls::AttestedServer::new(Arc::new(
+        .with_custom_certificate_verifier(permguard_tls::TrustedServer::new(Arc::new(
             UnderPublished::new(trust, target.identifier.clone()),
         )))
         .with_no_client_auth();
     let (tls, _) = crate::credentials::showing(&Arc::new(base), Some(&attested))
-        .map_err(|error| unconfigured(format!("the attestation the session shows: {error}")))?;
+        .map_err(|error| unconfigured(format!("the credential the session shows: {error}")))?;
     Ok(Presenting {
         tls,
         bearer,

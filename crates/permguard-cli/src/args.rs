@@ -298,14 +298,14 @@ pub struct Globals {
     pub data_endpoint: Option<String>,
 
     /// The SPIFFE Workload API whose X.509-SVID is the credential, used only when named
-    /// [env: PERMGUARD_SPIFFE_SOCKET]
+    /// [env: PERMGUARD_CREDENTIAL_SPIFFE_SOCKET]
     #[arg(long, global = true, value_name = "SOCKET")]
-    pub spiffe_socket: Option<String>,
+    pub credential_spiffe_socket: Option<String>,
 
     /// The SPIFFE ID of the SVID taken, when the socket gives more than one
-    /// [env: PERMGUARD_SPIFFE_ID]
+    /// [env: PERMGUARD_CREDENTIAL_SPIFFE_ID]
     #[arg(long, global = true, value_name = "SPIFFE_ID")]
-    pub spiffe_id: Option<String>,
+    pub credential_spiffe_id: Option<String>,
 
     /// The certificate of the authority that attests the Platform Plane and the Authority Plane:
     /// both are proved under it, and a workspace remote's proof is checked from it
@@ -371,23 +371,33 @@ pub struct Globals {
     )]
     pub tls_ca_file: Option<PathBuf>,
 
-    /// Our own certificate, for an endpoint that asks for one — mutual TLS (PEM).
+    /// The credential's certificate: shown to an endpoint that asks for one — mutual TLS — and
+    /// the credential tokens are asked with (PEM).
     #[arg(
         long,
         global = true,
-        env = "PERMGUARD_TLS_CERT_FILE",
+        env = "PERMGUARD_CREDENTIAL_CERT",
         value_name = "FILE"
     )]
-    pub tls_cert_file: Option<PathBuf>,
+    pub credential_cert: Option<PathBuf>,
 
-    /// The private key belonging to that certificate (PEM).
+    /// The intermediate certificates sent after the credential's certificate (PEM).
     #[arg(
         long,
         global = true,
-        env = "PERMGUARD_TLS_KEY_FILE",
+        env = "PERMGUARD_CREDENTIAL_CHAIN",
         value_name = "FILE"
     )]
-    pub tls_key_file: Option<PathBuf>,
+    pub credential_chain: Option<PathBuf>,
+
+    /// The credential's private key (PEM).
+    #[arg(
+        long,
+        global = true,
+        env = "PERMGUARD_CREDENTIAL_KEY",
+        value_name = "FILE"
+    )]
+    pub credential_key: Option<PathBuf>,
 
     // Neither of the two below is read by clap from the environment: a variable is read where TLS
     // is, so a malformed one fails the commands that use it, naming the variable, rather than every
@@ -449,7 +459,7 @@ pub enum Command {
         server_config: Option<PathBuf>,
         /// The Host a call through the Operations API is about, by its identifier,
         /// `…/host/<host_id>`: its token's resource, for what is the Host's own (its identity,
-        /// keys, configuration, status, plans, backups, attestations, its trust of the Authority
+        /// keys, configuration, status, plans, backups, credentials, its trust of the Authority
         /// Plane).
         #[arg(long, global = true, value_name = "IDENTIFIER")]
         host: Option<String>,
@@ -1267,7 +1277,7 @@ pub enum ConfigAction {
     Show,
     /// Print one setting's value, and nothing else.
     #[command(
-        after_help = "Examples:\n  permguard config get control-plane.identifier\n  permguard config get auth.client.platform_endpoint\n  permguard config get tls.cert_file -o json"
+        after_help = "Examples:\n  permguard config get control-plane.identifier\n  permguard config get auth.client.platform_endpoint\n  permguard config get credential.cert -o json"
     )]
     Get {
         /// The setting to read.
@@ -1275,7 +1285,7 @@ pub enum ConfigAction {
     },
     /// Write one setting into the configuration file.
     #[command(
-        after_help = "Examples:\n  permguard config set auth.client.platform_endpoint https://platform.acme.com:11443\n  permguard config set auth.client.platform permguard://acme.com/global/eu-west-1/platform-plane\n  permguard config set auth.client.platform_anchor ~/.permguard/acme-ca.pem\n  permguard config set tls.cert_file ~/.permguard/mario.pem\n  permguard config set tls.key_file ~/.permguard/mario.key\n  permguard config set auth.client.spiffe.socket unix:///run/spire/sockets/agent.sock\n  permguard config set auth.client.scope decision.evaluate\n  permguard config set control-plane.identifier permguard://acme.com/global/eu-west-1/control-plane/billing\n  permguard config set data-plane.identifier permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01\n  permguard config set control-plane.endpoint https://permguard.internal:6443"
+        after_help = "Examples:\n  permguard config set auth.client.platform_endpoint https://platform.acme.com:11443\n  permguard config set auth.client.platform permguard://acme.com/global/eu-west-1/platform-plane\n  permguard config set auth.client.platform_anchor ~/.permguard/acme-ca.pem\n  permguard config set credential.cert ~/.permguard/mario.pem\n  permguard config set credential.key ~/.permguard/mario.key\n  permguard config set credential.spiffe.socket unix:///run/spire/sockets/agent.sock\n  permguard config set auth.client.scope decision.evaluate\n  permguard config set control-plane.identifier permguard://acme.com/global/eu-west-1/control-plane/billing\n  permguard config set data-plane.identifier permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01\n  permguard config set control-plane.endpoint https://permguard.internal:6443"
     )]
     Set {
         /// The setting to write.
@@ -2377,11 +2387,11 @@ Examples:\n  permguard host status\n  permguard --host-endpoint grpcs://host.exa
         #[command(subcommand)]
         action: HostAuthorityAction,
     },
-    /// Each space's attestation: the credential the Host and each Plane it runs prove who they
+    /// Each space's credential: the credential the Host and each Plane it runs prove who they
     /// are with.
-    Attestation {
+    Credential {
         #[command(subcommand)]
-        action: HostAttestationAction,
+        action: HostCredentialAction,
     },
     /// The Host's spaces, offline, every instance of the Host stopped.
     Spaces {
@@ -2407,12 +2417,12 @@ pub enum HostSpacesAction {
     },
 }
 
-/// `permguard host attestation …`.
+/// `permguard host credential …`.
 #[derive(Debug, Subcommand)]
-pub enum HostAttestationAction {
-    /// Each space's attestation: its identifier, source, authority, expiry and `x5t#S256`.
+pub enum HostCredentialAction {
+    /// Each space's credential: its identifier, credential, source, expiry and `x5t#S256`.
     #[command(
-        after_help = "The Host's first, then each space by its plane id; the source is `files`, with the custody that holds the key when it is no file, or `svid`. Under `identity.read` on the Host, through its Operations API.\n\nExamples:\n  permguard host attestation show\n  permguard --host-endpoint https://localhost:5444 host attestation show -o json"
+        after_help = "The Host's first, then each space by its plane id; the credential is `files`, with the custody that holds the key when it is no file, or `svid`; the source is its certificate's issuer. Under `identity.read` on the Host, through its Operations API.\n\nExamples:\n  permguard host credential show\n  permguard --host-endpoint https://localhost:5444 host credential show -o json"
     )]
     Show,
 }
@@ -2846,7 +2856,7 @@ Examples:\n  permguard host identity show\n  permguard --host-endpoint grpcs://h
     Show,
     /// Prove the Control Plane at a Peer API and print the Host identity its proof binds.
     #[command(
-        after_help = "This Host opens a `prove` session to the address with its own token: the server's attestation and its first-contact proof must name the identifier, under the authorities the Authority Plane publishes. Nothing is pinned.\n\nExamples:\n  permguard host identity verify https://cp.billing.example:5445 --identifier permguard://acme.com/global/eu-west-1/control-plane/billing\n  permguard host identity verify https://cp.billing.example:5445 --identifier permguard://acme.com/global/eu-west-1/control-plane/billing --fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -o json"
+        after_help = "This Host opens a `prove` session to the address with its own token: the server's credential and its first-contact proof must name the identifier, under the authorities the Authority Plane publishes. Nothing is pinned.\n\nExamples:\n  permguard host identity verify https://cp.billing.example:5445 --identifier permguard://acme.com/global/eu-west-1/control-plane/billing\n  permguard host identity verify https://cp.billing.example:5445 --identifier permguard://acme.com/global/eu-west-1/control-plane/billing --fingerprint sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -o json"
     )]
     Verify {
         /// The Control Plane's Peer API, `https://<host>:<port>`.
@@ -3435,7 +3445,7 @@ pub enum ReclaimAction {
     /// line per claim; `--host-endpoint` names the coordinator's Host listener, `--space` the
     /// Control Plane whose side coordinates the group.
     #[command(
-        after_help = "Examples:\n  permguard --host-endpoint https://pg-permguard-control-plane-host:5444 reclaim run --selector app.kubernetes.io/instance=pg,app.kubernetes.io/component=data-plane,permguard.com/group=billing --job-template /etc/permguard-reclaim/job.json\n  permguard --host-endpoint https://coordinator.example:5444 --tls-ca-file ca.crt --tls-cert-file operator.crt --tls-key-file operator.key reclaim --space permguard://acme.com/global/eu-west-1/control-plane/main run --namespace permguard --kube-api https://127.0.0.1:6443 --kube-token-file token --kube-ca kube-ca.crt --selector permguard.com/group=billing --job-template job.json"
+        after_help = "Examples:\n  permguard --host-endpoint https://pg-permguard-control-plane-host:5444 reclaim run --selector app.kubernetes.io/instance=pg,app.kubernetes.io/component=data-plane,permguard.com/group=billing --job-template /etc/permguard-reclaim/job.json\n  permguard --host-endpoint https://coordinator.example:5444 --tls-ca-file ca.crt --credential-cert operator.crt --credential-key operator.key reclaim --space permguard://acme.com/global/eu-west-1/control-plane/main run --namespace permguard --kube-api https://127.0.0.1:6443 --kube-token-file token --kube-ca kube-ca.crt --selector permguard.com/group=billing --job-template job.json"
     )]
     Run(ReclaimRun),
 }

@@ -2,7 +2,7 @@
 layout: page
 pageClass: pg-page-concepts
 title: Platform Plane
-description: Where every Host and client starts. The Platform Plane names the partition's Authority, Audit and Inventory Plane, and publishes them read only, without a token, proved by its attestation.
+description: Where every Host and client starts. The Platform Plane names the partition's Authority, Audit and Inventory Plane, and publishes them read only, without a token, proved by its credential.
 ---
 
 <!-- Copyright (c) 2022 Nitro Agility S.r.l. -->
@@ -18,7 +18,7 @@ import { withBase } from 'vitepress'
     <h1>Where everything starts.</h1>
     <p>Every Host and every client starts here. The Platform Plane names the partition's one Authority Plane, one Audit Plane and one Inventory Plane, and publishes them, read only, to whoever asks.</p>
     <div class="pgx-hero-visual">
-      <div class="pgx-hero-visual__art" role="img" aria-label="Every Host, the command line and the SDKs read the Platform Plane's document on port 11443, without a token. The Platform Plane serves one document, from its configuration only, and proves it by its attestation under the platform anchor. The document names the Authority Plane on port 8443, the Audit Plane on port 9443 and the Inventory Plane on port 10443; each is then reached, its own attestation proved as the identifier named.">
+      <div class="pgx-hero-visual__art" role="img" aria-label="Every Host, the command line and the SDKs read the Platform Plane's document on port 11443, without a token. The Platform Plane serves one document, from its configuration only, and proves it by its credential under the platform anchor. The document names the Authority Plane on port 8443, the Audit Plane on port 9443 and the Inventory Plane on port 10443; each is then reached, its own credential proved as the identifier named.">
         <svg class="pgx-hv pgx-hv--wide" viewBox="0 0 1040 380" aria-hidden="true" focusable="false">
           <defs>
             <linearGradient id="pgx-pp-wide-flow" gradientUnits="userSpaceOnUse" x1="220" y1="0" x2="790" y2="0"><stop offset="0" stop-color="#f05c80"/><stop offset="1" stop-color="#cc34df"/></linearGradient>
@@ -31,7 +31,7 @@ import { withBase } from 'vitepress'
           </g>
           <text class="pgx-hv__m" x="295" y="140" text-anchor="middle">1 · read, no token</text>
           <text class="pgx-hv__m" x="295" y="222" text-anchor="middle">2 · the document</text>
-          <text class="pgx-hv__m" x="520" y="366" text-anchor="middle">3 · each Plane reached, its attestation proved</text>
+          <text class="pgx-hv__m" x="520" y="366" text-anchor="middle">3 · each Plane reached, its credential proved</text>
           <text class="pgx-hv__m" x="735" y="120" text-anchor="middle">names</text>
           <g class="pgx-hv__node pgx-hv__node--idp">
             <rect x="20" y="110" width="210" height="126" rx="14"/>
@@ -50,7 +50,7 @@ import { withBase } from 'vitepress'
             <text class="pgx-hv__p" x="406" y="166">Configuration only</text>
             <text class="pgx-hv__m" x="406" y="185">no storage, no secret, read only</text>
             <rect class="pgx-hv__pdp" x="388" y="206" width="264" height="56" rx="10"/>
-            <text class="pgx-hv__d" x="406" y="230">PROVED BY ATTESTATION</text>
+            <text class="pgx-hv__d" x="406" y="230">PROVED BY CREDENTIAL</text>
             <text class="pgx-hv__m" x="406" y="249">under platform.anchor</text>
           </g>
           <g class="pgx-hv__cluster">
@@ -92,7 +92,7 @@ import { withBase } from 'vitepress'
             <text class="pgx-hv__p" x="54" y="312">Configuration only</text>
             <text class="pgx-hv__m" x="54" y="332">no storage, no secret</text>
             <rect class="pgx-hv__pdp" x="36" y="352" width="288" height="52" rx="10"/>
-            <text class="pgx-hv__d" x="54" y="374">PROVED BY ATTESTATION</text>
+            <text class="pgx-hv__d" x="54" y="374">PROVED BY CREDENTIAL</text>
             <text class="pgx-hv__m" x="54" y="394">under platform.anchor</text>
           </g>
           <g class="pgx-hv__cluster">
@@ -107,7 +107,7 @@ import { withBase } from 'vitepress'
       <dl class="pgx-legend">
         <div data-term="idp"><dt>Who starts here</dt><dd>Every Host, for all the spaces it runs, and the command line and the SDKs, before they hold any token.</dd></div>
         <div data-term="cp"><dt>Platform Plane</dt><dd>Publishes, read only, which Authority, Audit and Inventory Plane the partition uses.</dd></div>
-        <div data-term="pdp"><dt>Its attestation</dt><dd>A certificate naming <code>…/platform-plane</code>, checked under the platform anchor before the document is believed.</dd></div>
+        <div data-term="pdp"><dt>Its credential</dt><dd>A certificate naming <code>…/platform-plane</code>, checked under the platform anchor before the document is believed.</dd></div>
       </dl>
     </div>
   </section>
@@ -116,16 +116,16 @@ import { withBase } from 'vitepress'
     <div class="pgx-section-head"><div><div class="pgx-kicker">The idea</div><h2>Discovery, and nothing more.</h2></div><p>It says where to go. It grants nothing, decides nothing, and no decision ever waits on it.</p></div>
     <div class="pgx-principles">
       <article><span>Name</span><h3>One set for the partition.</h3><p>One Platform Plane per partition, such as <code>…/global/eu-west-1/platform-plane</code>, names one Authority, one Audit and one Inventory Plane, used by every cluster and every Host, in every region.</p></article>
-      <article><span>Prove</span><h3>No token, still proved.</h3><p>It is read before anything holds a token, so it is served without one. Its listener shows its attestation, and a reader checks it under the platform anchor, the one certificate it trusts.</p></article>
+      <article><span>Prove</span><h3>No token, still proved.</h3><p>It is read before anything holds a token, so it is served without one. Its listener shows its credential, and a reader checks it under the platform anchor, the one certificate it trusts.</p></article>
       <article><span>Stay light</span><h3>Configuration only.</h3><p>What it publishes is its configuration, read at start. It needs no other Plane, no storage and no membership, and offers no API that changes anything.</p></article>
     </div>
   </section>
 
   <section class="pgx-section pgx-section--tint">
     <div class="pgx-section-head"><div><div class="pgx-kicker">In practice</div><h2>Read it, then go where it says.</h2></div><p>Three steps, at a Host's start and before a client's first token.</p></div>
-    <div class="pgx-discovery pgx-discovery--decision" role="img" aria-label="A Host or a client reads the Platform Plane's document without a token. It checks the Platform Plane's attestation under the platform anchor. Then it reaches each Plane the document names, and checks that Plane's attestation too.">
+    <div class="pgx-discovery pgx-discovery--decision" role="img" aria-label="A Host or a client reads the Platform Plane's document without a token. It checks the Platform Plane's credential under the platform anchor. Then it reaches each Plane the document names, and checks that Plane's credential too.">
       <article><small>HOST OR CLIENT · READ</small><strong>Ask for the document</strong><span><code>/.well-known/permguard-platform</code></span></article><i>→</i>
-      <article class="pgx-discovery__accent"><small>ATTESTATION · CHECK</small><strong>It is the Platform Plane</strong><span>its identifier, under the anchor</span></article><i>→</i>
+      <article class="pgx-discovery__accent"><small>CREDENTIAL · CHECK</small><strong>It is the Platform Plane</strong><span>its identifier, under the anchor</span></article><i>→</i>
       <article><small>EACH PLANE · REACH</small><strong>Go where it says</strong><span>each proved as the identifier named</span></article>
     </div>
     <div class="vp-doc pgx-anatomy">
@@ -144,7 +144,7 @@ platform:
   url: "https://platform.acme.com:11443"
   identifier: "permguard://acme.com/global/eu-west-1/platform-plane"
   # the certificate of the authority that attests the Platform Plane and the Authority Plane
-  anchor: /etc/permguard/attestation/chain.pem
+  anchor: /etc/permguard/credentials/chain.pem
 ```
 
 </div>
@@ -169,14 +169,14 @@ platform:
 }
 ```
 
-| Field      | What it says                                                                                       |
-| ---------- | -------------------------------------------------------------------------------------------------- |
-| `platform` | its own identifier, read from its attestation: it gives the org and the partition, never a setting |
-| `issuer`   | the issuer every token of the Authority Plane carries: a Plane accepts no other                    |
-| `peer`     | where Hosts ship to the Audit Plane and report to the Inventory Plane: their Peer API              |
-| `url`      | where readers read: their public listener                                                          |
-| `history`  | the Audit or Inventory Planes that came before, newest first, each with its identifier and `url`   |
-| `digest`   | the SHA-256 of the document without it, so a Host tells a change from a refresh                    |
+| Field      | What it says                                                                                      |
+| ---------- | ------------------------------------------------------------------------------------------------- |
+| `platform` | its own identifier, read from its credential: it gives the org and the partition, never a setting |
+| `issuer`   | the issuer every token of the Authority Plane carries: a Plane accepts no other                   |
+| `peer`     | where Hosts ship to the Audit Plane and report to the Inventory Plane: their Peer API             |
+| `url`      | where readers read: their public listener                                                         |
+| `history`  | the Audit or Inventory Planes that came before, newest first, each with its identifier and `url`  |
+| `digest`   | the SHA-256 of the document without it, so a Host tells a change from a refresh                   |
 
 </div>
     <p class="pgx-anatomy__note">It is a projection of named fields, never the file: no key, credential, database string, secret reference or Operations API address is ever in it.</p>
@@ -188,10 +188,10 @@ platform:
 
 ```yaml
 platformPlane:
-  attestation:
-    cert: /etc/permguard/attestation/platform-plane.pem
-    key: /etc/permguard/attestation/platform-plane.key
-    chain: /etc/permguard/attestation/chain.pem
+  credential:
+    cert: /etc/permguard/credentials/platform-plane.pem
+    key: /etc/permguard/credentials/platform-plane.key
+    chain: /etc/permguard/credentials/chain.pem
   public:
     http: { addr: 0.0.0.0:11443, public_url: "https://platform.acme.com:11443" }
   authority:
@@ -246,7 +246,7 @@ platformPlane:
     <div class="pgx-principles">
       <article><span>Developers</span><h3>One address to know.</h3><p>The CLI and the SDKs need the Platform Plane's address, and find the Authority Plane and its issuer there.</p></article>
       <article><span>Platform &amp; IT</span><h3>Move a shared Plane once.</h3><p>No Host names its Authority, Audit or Inventory Plane, so changing one is one deployment, followed by every Host within its refresh.</p></article>
-      <article><span>Security &amp; CISO</span><h3>An address says where, never who.</h3><p>Every Plane it names is believed only once its own attestation proves the identifier named, under one anchor every Host holds.</p></article>
+      <article><span>Security &amp; CISO</span><h3>An address says where, never who.</h3><p>Every Plane it names is believed only once its own credential proves the identifier named, under one anchor every Host holds.</p></article>
     </div>
   </section>
 
@@ -254,7 +254,7 @@ platformPlane:
     <div class="pgx-section-head"><div><div class="pgx-kicker">Questions</div><h2>What people ask first.</h2></div><p>Straight answers.</p></div>
     <div class="pgx-faq">
       <details><summary>Is it an orchestrator?</summary><p>No. It registers, starts and deletes no Plane, holds no tenant and decides nothing. It publishes what its configuration says.</p></details>
-      <details><summary>Why is it served without a token?</summary><p>Because it tells a Host or a client where the Authority Plane is, before either holds a token. Its attestation proves who answers, and the document grants nothing.</p></details>
+      <details><summary>Why is it served without a token?</summary><p>Because it tells a Host or a client where the Authority Plane is, before either holds a token. Its credential proves who answers, and the document grants nothing.</p></details>
       <details><summary>Does a decision depend on it?</summary><p>No. A Host that holds its record keeps working while the Platform Plane is down, and no decision ever asks it anything.</p></details>
       <details><summary>Does it hold secrets?</summary><p>No. It has no storage of its own, and its document names Planes and their public addresses only.</p></details>
       <details><summary>Where does it run?</summary><p>On port <code>11443</code>, one per partition: first of the Planes of the all-in-one in development, or on a Host of its own.</p></details>

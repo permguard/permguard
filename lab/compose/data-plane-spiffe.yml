@@ -5,7 +5,7 @@
 # `docker-compose.lab.spiffe.yml`): `data-plane.yml`, its workloads proved by X.509-SVIDs the SPIRE
 # agent gives over the Workload API, `unix://`, instead of certificate files. The Host's own space
 # takes `spiffe://permguard.lab/local/host/<host_id>`, which `permguard-lab serve` names once the
-# Host's identity is made (`PERMGUARD_ATTESTATION_SPIFFE_ID`), and the Data Plane's space
+# Host's identity is made (`PERMGUARD_CREDENTIAL_SPIFFE_ID`), and the Data Plane's space
 # `spiffe://permguard.lab/local/data-plane/data-plane`: one SVID per space. The Authority Plane maps
 # each to its `permguard://` identifier by the lab's `spiffe` authority (`lab-spire`).
 #
@@ -26,15 +26,15 @@ host: { addr: 0.0.0.0:5443 }
 # lab's authority, its DNS name the service's.
 admin:
   addr: 0.0.0.0:5444
-  tls: { cert: /var/lib/permguard/attestation/admin.crt, key: /var/lib/permguard/attestation/admin.key, client_auth: attestation }
+  tls: { cert: /var/lib/permguard/credential/admin.crt, key: /var/lib/permguard/credential/admin.key, client_auth: credential }
 
 # The partition's Platform Plane: where this Host reads which Authority, Audit and Inventory Plane
-# the partition uses, proving its attestation under the lab's authority.
+# the partition uses, proving its credential under the lab's authority.
 platform:
   url: "https://platform-plane:11443"
   identifier: "permguard://permguard.lab/global/local/platform-plane"
   anchor: /lab/pki/ca.crt
-attestation:
+credential:
   spiffe: { socket: "unix:///run/spire/sockets/agent.sock" }
 
 operations:
@@ -47,9 +47,9 @@ operations:
   backup: { recovery_key: backup-recovery, encryption_profile: lab-volume-copy, retention: 30d, destruction: LAB-DESTROY }
 
 dataPlane:
-  # The Data Plane's attestation: the SVID of `spiffe://permguard.lab/local/data-plane/data-plane`,
+  # The Data Plane's credential: the SVID of `spiffe://permguard.lab/local/data-plane/data-plane`,
   # which the published mapping turns into `…/data-plane/data-plane`.
-  attestation:
+  credential:
     spiffe:
       socket: "unix:///run/spire/sockets/agent.sock"
       id: "spiffe://permguard.lab/local/data-plane/data-plane"
@@ -64,10 +64,10 @@ dataPlane:
   public:
     http:
       addr: 0.0.0.0:7443
-      tls: { cert: /var/lib/permguard/attestation/public.crt, key: /var/lib/permguard/attestation/public.key }
+      tls: { cert: /var/lib/permguard/credential/public.crt, key: /var/lib/permguard/credential/public.key }
     grpc:
       addr: 0.0.0.0:7443
-      tls: { cert: /var/lib/permguard/attestation/public.crt, key: /var/lib/permguard/attestation/public.key }
+      tls: { cert: /var/lib/permguard/credential/public.crt, key: /var/lib/permguard/credential/public.key }
   # The ledgers the membership's `policy.mirror` task names, and nothing else.
   mirrors: { enabled: "true", interval: 5s }
   # Every answered decision has a durable record, shipped over the `decisions.ship` task.

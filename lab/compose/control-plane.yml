@@ -7,7 +7,7 @@
 # keys under `members.join`; the Data Planes join it at its Peer API, inside the grants the lab's
 # administrator makes there.
 #
-# Every attestation is made on this Host's own volume and signed by the lab's authority: the Host's,
+# Every credential is made on this Host's own volume and signed by the lab's authority: the Host's,
 # `…/host/<host_id>`, and the Control Plane's, which its public listener and its Peer API serve.
 #
 # A lab, on its own network: the development profile and a test authority. Never a template for a
@@ -30,7 +30,7 @@ host: { addr: 0.0.0.0:5443 }
 # authority, its DNS name the service's.
 admin:
   addr: 0.0.0.0:5444
-  tls: { cert: /var/lib/permguard/attestation/admin.crt, key: /var/lib/permguard/attestation/admin.key, client_auth: attestation }
+  tls: { cert: /var/lib/permguard/credential/admin.crt, key: /var/lib/permguard/credential/admin.key, client_auth: credential }
 # The Peer API: where the Data Planes join, register their keys and run their tasks.
 peer: { addr: 0.0.0.0:5445, public_url: "https://control-plane:5445" }
 
@@ -38,27 +38,27 @@ platform:
   url: "https://platform-plane:11443"
   identifier: "permguard://permguard.lab/global/local/platform-plane"
   anchor: /lab/pki/ca.crt
-attestation:
-  cert: /var/lib/permguard/attestation/host.crt
-  key: /var/lib/permguard/attestation/host.key
+credential:
+  cert: /var/lib/permguard/credential/host.crt
+  key: /var/lib/permguard/credential/host.key
   chain: /lab/pki/ca.crt
 
 controlPlane:
-  attestation:
-    cert: /var/lib/permguard/attestation/control-plane.crt
-    key: /var/lib/permguard/attestation/control-plane.key
+  credential:
+    cert: /var/lib/permguard/credential/control-plane.crt
+    key: /var/lib/permguard/credential/control-plane.key
     chain: /lab/pki/ca.crt
-  # The catalog and the ledgers, mutual TLS: every caller proves its attestation's key, the
+  # The catalog and the ledgers, mutual TLS: every caller proves its credential's key, the
   # operator by the administrator's certificate.
   public:
     http:
       addr: 0.0.0.0:6443
       public_url: "https://control-plane:6443"
-      tls: { cert: /var/lib/permguard/attestation/control-plane.crt, key: /var/lib/permguard/attestation/control-plane.key, client_auth: attestation }
+      tls: { cert: /var/lib/permguard/credential/control-plane.crt, key: /var/lib/permguard/credential/control-plane.key, client_auth: credential }
     grpc:
       addr: 0.0.0.0:6443
       public_url: "https://control-plane:6443"
-      tls: { cert: /var/lib/permguard/attestation/control-plane.crt, key: /var/lib/permguard/attestation/control-plane.key, client_auth: attestation }
+      tls: { cert: /var/lib/permguard/credential/control-plane.crt, key: /var/lib/permguard/credential/control-plane.key, client_auth: credential }
   # The decisions its Data Planes ship over `decisions.ship`, read from the runs this Host received,
   # each verified under the keys the member's space registered here: no store, no producer key.
   decisions: { enabled: "true" }

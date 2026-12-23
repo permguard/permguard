@@ -137,7 +137,7 @@ either bound turns autoscaling on, unless the group says `enabled: false`.
       "pullLedgers" (dig "ledgers" list $pull | default list)
       "identity" ($g.identity | default dict)
       "identifier" (toString ($g.identifier | default (printf "%s/data-plane/%s" (include "permguard.partitionBase" $root) $name)))
-      "attestations" (mergeOverwrite (deepCopy (ternary ($dp.attestations | default dict) (omit ($dp.attestations | default dict) "host") $flag.persistence)) (deepCopy ($g.attestations | default dict)))
+      "credentials" (mergeOverwrite (deepCopy (ternary ($dp.credentials | default dict) (omit ($dp.credentials | default dict) "host") $flag.persistence)) (deepCopy ($g.credentials | default dict)))
       "control" (include "permguard.groupControl" (dict "root" $root "group" $g) | fromJson)
 -}}
 {{- $groups = append $groups $resolved -}}
@@ -146,7 +146,7 @@ either bound turns autoscaling on, unless the group says `enabled: false`.
 {{- end -}}
 
 {{/*
-The Control Plane a group follows (`req1-iam-community.md` Run a Plane with its attestation), its
+The Control Plane a group follows (`req1-iam-community.md` Run a Plane with its credential), its
 own `control` over `dataPlane.control`, and both left empty this release's Control Plane: its
 Service's Peer API and `controlPlane.identifier`. `{"url", "identifier"}` as JSON, both empty when
 it follows none.
@@ -405,7 +405,7 @@ Every Host this release configures, for the checks a configuration answers whate
 
 {{/*
 The `admin` section of a Host whose `hostListener` is on (TD-2): every interface, the mounted
-Secret's certificate and key, and `client_auth: attestation`: every caller proves its certificate's
+Secret's certificate and key, and `client_auth: credential`: every caller proves its certificate's
 key, with no authority named, and acts by the Authority Plane's token.
 Takes `(dict "listener" $hostListener "publicUrl" url)`; answers YAML, empty when the listener is
 off.
@@ -415,7 +415,7 @@ off.
 {{- if $l.enabled -}}
 {{- $admin := dict
       "addr" (printf "0.0.0.0:%d" (int $l.port))
-      "tls" (dict "cert" "/etc/permguard-host-tls/tls.crt" "key" "/etc/permguard-host-tls/tls.key" "client_auth" "attestation")
+      "tls" (dict "cert" "/etc/permguard-host-tls/tls.crt" "key" "/etc/permguard-host-tls/tls.key" "client_auth" "credential")
 -}}
 {{- with .publicUrl }}{{ $_ := set $admin "public_url" . }}{{ end -}}
 {{- toYaml (dict "admin" $admin) -}}

@@ -7,7 +7,7 @@
 //!
 //! | Part             | Here                                                                         |
 //! | ---------------- | ---------------------------------------------------------------------------- |
-//! | token endpoint   | an access key, or an attestation, for a token of one destination (`token`)   |
+//! | token endpoint   | an access key, or a credential, for a token of one destination (`token`)   |
 //! | keys and lists   | the `tokens` and `trust` key sets, bound to the Host identity; each list signed again on a change or its `ttl` |
 //! | published        | the authorities, one document signed with `trust` (`publication`)          |
 //! | trust            | the key set and every list handed to this Host in-process, after each change  |
@@ -505,7 +505,7 @@ pub struct TokenView {
     /// The tenant its `sub` names, when it names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant: Option<String>,
-    /// The access key it was obtained with; empty for an attestation.
+    /// The access key it was obtained with; empty for a certificate or an SVID.
     pub access_key: String,
     /// Its `aud`.
     pub audience: String,
@@ -777,7 +777,7 @@ pub fn source_key(source: &str) -> String {
 
 /// What the facade is built from.
 pub struct Parts {
-    /// The Authority Plane's own identifier, read from its attestation: its trust domain and
+    /// The Authority Plane's own identifier, read from its credential: its trust domain and
     /// partition are everything it governs.
     pub own: Identifier,
     pub accounts: Arc<dyn AccountStore>,

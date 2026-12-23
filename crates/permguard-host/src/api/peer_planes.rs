@@ -4,7 +4,7 @@
 //! The Audit and Inventory Planes this Host runs, as other Hosts reach them on its Peer API
 //! (`req1-iam-community.md` APIs; Audit Plane; Inventory Plane; Key registration): every Host
 //! ships its trails and sends its reports to them there, and registers its keys there, each call
-//! with its own token and on a connection showing its attestation.
+//! with its own token and on a connection showing its credential.
 //!
 //! | Route                                       | Under              | Answers                         |
 //! | ------------------------------------------- | ------------------ | ------------------------------- |
@@ -28,7 +28,7 @@ use permguard_core::{AccessDenial, ErrorClass, PeerIdentity, codes};
 use serde::{Deserialize, Serialize};
 
 use super::{HostApi, Refusal};
-use crate::membership::registration::keys::AttestationKey;
+use crate::membership::registration::keys::CredentialKey;
 use crate::membership::registration::registrar::Registered;
 
 /// What a caller delivers to a shared Plane, as the bytes of its contract.
@@ -55,7 +55,7 @@ impl Delivery<'_> {
 }
 
 /// An Audit or Inventory Plane of this Host, as its Peer API reaches it: every call with the
-/// verified token of its caller, `actor`, and the attestation key its connection proves.
+/// verified token of its caller, `actor`, and the credential key its connection proves.
 pub trait PeerServed: Send + Sync {
     /// The Plane's identifier: the `aud` a call for it carries.
     fn identifier(&self) -> &Identifier;
@@ -66,20 +66,20 @@ pub trait PeerServed: Send + Sync {
     /// The Host's enrollment, with its own token: answers the registry's revision.
     fn enroll(&self, actor: &Actor, enrollment: &[u8]) -> Result<u64, Refusal>;
 
-    /// A space's registration, or the Host's own, on a call proving `attestation`.
+    /// A space's registration, or the Host's own, on a call proving `credential`.
     fn register(
         &self,
         actor: &Actor,
-        attestation: &AttestationKey,
+        credential: &CredentialKey,
         registration: &[u8],
     ) -> Result<Registered, Refusal>;
 
-    /// A batch, a report or a heartbeat, on a call proving `attestation`: answers the bytes of
+    /// A batch, a report or a heartbeat, on a call proving `credential`: answers the bytes of
     /// its acknowledgement. A delivery the Plane does not take is refused `invalid_argument`.
     fn deliver(
         &self,
         actor: &Actor,
-        attestation: &AttestationKey,
+        credential: &CredentialKey,
         delivery: Delivery<'_>,
     ) -> Result<Vec<u8>, Refusal>;
 }
@@ -156,14 +156,14 @@ fn bytes(name: &str, text: &str) -> Result<Vec<u8>, Refusal> {
     })
 }
 
-/// The attestation key the connection proves: the key of the certificate `peer` showed.
-pub(super) fn attestation_of(peer: Option<&PeerIdentity>) -> Result<AttestationKey, Refusal> {
+/// The credential key the connection proves: the key of the certificate `peer` showed.
+pub(super) fn credential_of(peer: Option<&PeerIdentity>) -> Result<CredentialKey, Refusal> {
     let certificate = peer.and_then(|peer| peer.chain().first()).ok_or_else(|| {
         AccessDenial::forbidden(
             "the call needs the connection's certificate: its key is what the call proves",
         )
     })?;
-    AttestationKey::of_certificate(certificate).map_err(|why| {
+    CredentialKey::of_certificate(certificate).map_err(|why| {
         AccessDenial::forbidden(format!("the connection's certificate does not read: {why}")).into()
     })
 }
@@ -208,8 +208,8 @@ impl HostApi {
                     }
                 ))
             })?;
-        let attestation = attestation_of(peer)?;
-        let ack = plane.deliver(actor, &attestation, delivery)?;
+        let credential = credential_of(peer)?;
+        let ack = plane.deliver(actor, &credential, delivery)?;
         Ok(Delivered {
             ack: URL_SAFE_NO_PAD.encode(ack),
         })

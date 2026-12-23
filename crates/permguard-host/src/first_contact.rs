@@ -7,19 +7,19 @@
 //!
 //! A caller names the Control Plane before any contact, by its identifier, and sends a challenge
 //! of its own. The Control Plane answers with its Host identity and signed key ring, as before,
-//! and with one proof that binds them to who it is: its attestation, and a signature by the
-//! attestation's key over the challenge, the identifier, the Host identity's fingerprint and the
+//! and with one proof that binds them to who it is: its credential, and a signature by the
+//! credential's key over the challenge, the identifier, the Host identity's fingerprint and the
 //! key ring's digest.
 //!
 //! | Member          | What it binds                                                         |
 //! | --------------- | --------------------------------------------------------------------- |
 //! | `challenge`     | the caller's, single use: a proof is never replayed to another caller |
-//! | `identifier`    | the Control Plane the attestation names: the one the caller expects   |
+//! | `identifier`    | the Control Plane the credential names: the one the caller expects   |
 //! | `host_identity` | the fingerprint of the Host identity's epoch-1 key, what a pin names  |
 //! | `key_ring`      | `sha256:` and the hex of the ring statement presented beside it       |
 //!
 //! On the wire the proof is a compact JWS whose header names its own type, [`PROOF_TYPE`], and
-//! carries the attestation's chain in `x5c` (RFC 7515, section 4.1.6): the signature is never
+//! carries the credential's chain in `x5c` (RFC 7515, section 4.1.6): the signature is never
 //! valid as a token, a DPoP proof or anything else. The caller checks the chain against the
 //! authorities the Authority Plane publishes for the identifier it expects, the signature under
 //! the chain's end entity, and every member against what it sent and what it was presented.
@@ -38,7 +38,7 @@ pub use zeroize::Zeroizing;
 
 use permguard_core::identifier::Identifier;
 
-use crate::attestation::{HeldKey, KeyAt, Source, SpaceAttestation};
+use crate::credential::{HeldKey, KeyAt, Source, SpaceCredential};
 use crate::identity::Suite;
 
 /// The `typ` of a first-contact proof.
@@ -59,7 +59,7 @@ const ED25519: &str = "1.3.101.112";
 pub struct Claims {
     /// The caller's challenge, unpadded base64url.
     pub challenge: String,
-    /// The identifier the attestation names.
+    /// The identifier the credential names.
     pub identifier: String,
     /// The fingerprint of the Host identity's epoch-1 key.
     pub host_identity: String,
@@ -102,13 +102,13 @@ pub fn challenge() -> Result<String, String> {
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
-/// Signs `claims` with the attestation `chain_pem` names and its key `key_pem`: a compact JWS of
+/// Signs `claims` with the credential `chain_pem` names and its key `key_pem`: a compact JWS of
 /// [`PROOF_TYPE`] whose `x5c` carries the chain. Refused when the key is not the certificate's.
 pub fn sign(chain_pem: &[u8], key_pem: &[u8], claims: &Claims) -> Result<String, String> {
     signed(chain_pem, claims, |leaf| Signer::of(leaf, key_pem))
 }
 
-/// Signs `claims` with the attestation `chain_pem` names and the key `signer` gives for its end
+/// Signs `claims` with the credential `chain_pem` names and the key `signer` gives for its end
 /// entity in DER.
 fn signed(
     chain_pem: &[u8],
@@ -117,11 +117,11 @@ fn signed(
 ) -> Result<String, String> {
     check_challenge(&claims.challenge)?;
     let chain = crate::x509::pem_certificates(
-        std::str::from_utf8(chain_pem).map_err(|_| "the attestation is not PEM text".to_owned())?,
+        std::str::from_utf8(chain_pem).map_err(|_| "the credential is not PEM text".to_owned())?,
     )?;
     let leaf = chain
         .first()
-        .ok_or_else(|| "the attestation holds no certificate".to_owned())?;
+        .ok_or_else(|| "the credential holds no certificate".to_owned())?;
     let signer = signer(leaf)?;
     let header = serde_json::json!({
         "typ": PROOF_TYPE,
@@ -171,7 +171,7 @@ pub fn verify(proof: &str) -> Result<(Claims, Vec<Vec<u8>>), String> {
     let chain = header["x5c"]
         .as_array()
         .filter(|chain| !chain.is_empty())
-        .ok_or_else(|| "the proof carries no attestation (`x5c`)".to_owned())?
+        .ok_or_else(|| "the proof carries no credential (`x5c`)".to_owned())?
         .iter()
         .map(|certificate| {
             certificate
@@ -181,7 +181,7 @@ pub fn verify(proof: &str) -> Result<(Claims, Vec<Vec<u8>>), String> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     let (_, leaf) = X509Certificate::from_der(&chain[0])
-        .map_err(|error| format!("the proof's attestation does not read: {error}"))?;
+        .map_err(|error| format!("the proof's credential does not read: {error}"))?;
     let public = leaf.public_key().subject_public_key.data.as_ref();
     let algorithm: &dyn signature::VerificationAlgorithm = match alg {
         "ES256" => &signature::ECDSA_P256_SHA256_FIXED,
@@ -200,7 +200,7 @@ pub fn verify(proof: &str) -> Result<(Claims, Vec<Vec<u8>>), String> {
         .unwrap_or_default();
     signature::UnparsedPublicKey::new(algorithm, public)
         .verify(signed.as_bytes(), &decode(signature, "signature")?)
-        .map_err(|_| "the proof's signature does not verify under its attestation".to_owned())?;
+        .map_err(|_| "the proof's signature does not verify under its credential".to_owned())?;
     let claims: Claims = serde_json::from_slice(&decode(payload, "payload")?)
         .map_err(|error| format!("the proof's claims do not read: {error}"))?;
     Ok((claims, chain))
@@ -217,7 +217,7 @@ pub trait SvidKeys: Send + Sync {
 #[derive(Clone)]
 pub struct SvidKeysOf(pub Arc<dyn SvidKeys>);
 
-/// A space that proves who it is at first contact: its attestation's certificate, read again for
+/// A space that proves who it is at first contact: its credential's certificate, read again for
 /// every proof, so a certificate replaced on disk, or an SVID rotated, is the one the next proof
 /// carries, and its key, a file read with it, a key the Host's custody holds, which signs there,
 /// or the SVID's own key.
@@ -264,10 +264,10 @@ enum KeyRead {
 }
 
 impl Attesting {
-    /// The attestation the Host read for a space at start. An SVID proves its identifier only
+    /// The credential the Host read for a space at start. An SVID proves its identifier only
     /// when `svids` reads its key from the Workload API: `None` without it.
-    pub fn of(attestation: &SpaceAttestation, svids: Option<&SvidKeysOf>) -> Option<Self> {
-        let material = match &attestation.source {
+    pub fn of(credential: &SpaceCredential, svids: Option<&SvidKeysOf>) -> Option<Self> {
+        let material = match &credential.source {
             Source::Files { certificate, key } => Material::Files {
                 certificate: certificate.clone(),
                 key: key.clone(),
@@ -280,12 +280,12 @@ impl Attesting {
         };
         Some(Self {
             identifier: matches!(material, Material::Svid { .. })
-                .then(|| attestation.identifier.clone()),
+                .then(|| credential.identifier.clone()),
             material,
         })
     }
 
-    /// The attestation at `certificate` and `key`.
+    /// The credential at `certificate` and `key`.
     pub fn at(certificate: PathBuf, key: PathBuf) -> Self {
         Self {
             identifier: None,
@@ -319,7 +319,7 @@ impl Attesting {
     }
 
     /// The proof of the Host `presentation` and the ring `statement` presented beside it, for the
-    /// caller's `challenge`: the identifier the attestation proves, the fingerprint of the Host
+    /// caller's `challenge`: the identifier the credential proves, the fingerprint of the Host
     /// identity's epoch-1 key, as a pin names it, and the statement's digest.
     pub fn prove(
         &self,
@@ -339,7 +339,7 @@ impl Attesting {
         let identifier = match (&self.identifier, &self.material) {
             (Some(identifier), _) => identifier.clone(),
             (None, Material::Files { certificate, .. }) => {
-                crate::attestation::identifier_of(certificate)?
+                crate::credential::identifier_of(certificate)?
             }
             (None, Material::Svid { id, .. }) => {
                 return Err(format!("the SVID {id} names no identifier"));
@@ -353,7 +353,7 @@ impl Attesting {
         })
     }
 
-    /// `claims` signed with the attestation as it is now: its key file read with the certificate,
+    /// `claims` signed with the credential as it is now: its key file read with the certificate,
     /// its key signing in the custody, or the SVID's key read with it.
     pub(crate) fn sign(&self, claims: &Claims) -> Result<String, String> {
         let (chain, key) = self.read()?;
@@ -365,16 +365,15 @@ impl Attesting {
 }
 
 impl Attesting {
-    /// The end entity of the attestation as it is now, in DER, and the key that signs for it.
+    /// The end entity of the credential as it is now, in DER, and the key that signs for it.
     fn leaf_and_signer(&self) -> Result<(Vec<u8>, Signer), String> {
         let (chain, key) = self.read()?;
         let leaf = crate::x509::pem_certificates(
-            std::str::from_utf8(&chain)
-                .map_err(|_| "the attestation is not PEM text".to_owned())?,
+            std::str::from_utf8(&chain).map_err(|_| "the credential is not PEM text".to_owned())?,
         )?
         .into_iter()
         .next()
-        .ok_or_else(|| "the attestation holds no certificate".to_owned())?;
+        .ok_or_else(|| "the credential holds no certificate".to_owned())?;
         let signer = match key {
             KeyRead::Pem(key) => Signer::of(&leaf, &key)?,
             KeyRead::Held(key) => Signer::held(&leaf, &key)?,
@@ -382,15 +381,15 @@ impl Attesting {
         Ok((leaf, signer))
     }
 
-    /// The RFC 7638 thumbprint of the attestation's key as it is now: what a key registration's
-    /// `attestation` names (`req1-iam-community.md` Key registration).
+    /// The RFC 7638 thumbprint of the credential's key as it is now: what a key registration's
+    /// `credential` names (`req1-iam-community.md` Key registration).
     pub fn thumbprint(&self) -> Result<String, String> {
         let (leaf, _) = self.leaf_and_signer()?;
         crate::x509::key_of(&leaf)
-            .ok_or_else(|| "the attestation's key has no RFC 7638 thumbprint".to_owned())
+            .ok_or_else(|| "the credential's key has no RFC 7638 thumbprint".to_owned())
     }
 
-    /// Adds the attestation key's signature to `envelope` under `kid`, when the key is still the
+    /// Adds the credential key's signature to `envelope` under `kid`, when the key is still the
     /// one of `thumbprint`: a certificate replaced meanwhile signs nothing the body does not name.
     pub fn countersign(
         &self,
@@ -400,11 +399,11 @@ impl Attesting {
     ) -> Result<(), String> {
         let (leaf, signer) = self.leaf_and_signer()?;
         if crate::x509::key_of(&leaf).as_deref() != Some(thumbprint) {
-            return Err("the attestation's key changed since the registration named it".to_owned());
+            return Err("the credential's key changed since the registration named it".to_owned());
         }
         let alg =
             crate::membership::registration::keys::Alg::of_jose(signer.alg()).ok_or_else(|| {
-                "the attestation's key signs with no algorithm a registration reads".to_owned()
+                "the credential's key signs with no algorithm a registration reads".to_owned()
             })?;
         envelope
             .add(alg.cose(), kid, |bytes| signer.sign(bytes))
@@ -412,7 +411,7 @@ impl Attesting {
     }
 }
 
-/// The key a proof is signed with: the attestation's, checked against its certificate.
+/// The key a proof is signed with: the credential's, checked against its certificate.
 enum Signer {
     Ecdsa(EcdsaKeyPair, &'static str),
     Ed25519(Ed25519KeyPair),
@@ -425,10 +424,10 @@ impl Signer {
     /// The key `key` the custody holds, refused unless it is the key of the certificate `leaf`.
     fn held(leaf: &[u8], key: &Arc<HeldKey>) -> Result<Self, String> {
         let (_, certificate) = X509Certificate::from_der(leaf)
-            .map_err(|error| format!("the attestation does not read: {error}"))?;
+            .map_err(|error| format!("the credential does not read: {error}"))?;
         if certificate.public_key().subject_public_key.data.as_ref() != key.public() {
             return Err(format!(
-                "the attestation's certificate is not of the key the custody holds ({key:?})"
+                "the credential's certificate is not of the key the custody holds ({key:?})"
             ));
         }
         Ok(Self::Held(Arc::clone(key)))
@@ -438,14 +437,14 @@ impl Signer {
     /// certificate `leaf`.
     fn of(leaf: &[u8], key_pem: &[u8]) -> Result<Self, String> {
         let (_, certificate) = X509Certificate::from_der(leaf)
-            .map_err(|error| format!("the attestation does not read: {error}"))?;
+            .map_err(|error| format!("the credential does not read: {error}"))?;
         let spki = certificate.public_key();
         let public = spki.subject_public_key.data.as_ref();
-        let mismatch = || "the attestation's key is not the key of its certificate".to_owned();
+        let mismatch = || "the credential's key is not the key of its certificate".to_owned();
         let block = x509_parser::pem::Pem::iter_from_buffer(key_pem)
             .next()
-            .ok_or_else(|| "the attestation's key file holds no PEM".to_owned())?
-            .map_err(|_| "the attestation's key is not PEM".to_owned())?;
+            .ok_or_else(|| "the credential's key file holds no PEM".to_owned())?
+            .map_err(|_| "the credential's key is not PEM".to_owned())?;
         let random = SystemRandom::new();
         let signer = match block.label.as_str() {
             "PRIVATE KEY" if spki.algorithm.algorithm.to_id_string() == ED25519 => Self::Ed25519(
@@ -468,7 +467,7 @@ impl Signer {
                 } else {
                     Self::Rsa(RsaKeyPair::from_pkcs8(&block.contents).map_err(|error| {
                         format!(
-                            "the attestation's key is none a proof is signed with (EC P-256, \
+                            "the credential's key is none a proof is signed with (EC P-256, \
                              P-384, Ed25519 or RSA): {error}"
                         )
                     })?)
@@ -480,7 +479,7 @@ impl Signer {
             ),
             other => {
                 return Err(format!(
-                    "the attestation's key is a `{other}` block: write it as PKCS#8 (`openssl \
+                    "the credential's key is a `{other}` block: write it as PKCS#8 (`openssl \
                      pkcs8 -topk8 -nocrypt`)"
                 ));
             }
@@ -549,8 +548,8 @@ mod tests {
         }
     }
 
-    /// An attestation of `identifier` with a key of its own, the PEM of its certificate and key.
-    fn attestation(identifier: &str) -> (String, String) {
+    /// A credential of `identifier` with a key of its own, the PEM of its certificate and key.
+    fn credential(identifier: &str) -> (String, String) {
         let mut params = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
         params.subject_alt_names = vec![rcgen::SanType::URI(identifier.try_into().expect("a URI"))];
         let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
@@ -558,10 +557,10 @@ mod tests {
         (certificate.pem(), key.serialize_pem())
     }
 
-    /// A proof verifies under its own attestation, and gives back what it binds and the chain.
+    /// A proof verifies under its own credential, and gives back what it binds and the chain.
     #[test]
-    fn a_proof_verifies_under_the_attestation_it_carries() {
-        let (certificate, key) = attestation(CONTROL_PLANE);
+    fn a_proof_verifies_under_the_credential_it_carries() {
+        let (certificate, key) = credential(CONTROL_PLANE);
         let claims = claims();
         let proof = sign(certificate.as_bytes(), key.as_bytes(), &claims).expect("signed");
         let (verified, chain) = verify(&proof).expect("verified");
@@ -573,7 +572,7 @@ mod tests {
     /// refused.
     #[test]
     fn an_altered_proof_or_another_key_is_refused() {
-        let (certificate, key) = attestation(CONTROL_PLANE);
+        let (certificate, key) = credential(CONTROL_PLANE);
         let proof = sign(certificate.as_bytes(), key.as_bytes(), &claims()).expect("signed");
         let (signed, signature) = proof.rsplit_once('.').expect("three parts");
         let (header, _) = signed.split_once('.').expect("a header");
@@ -581,7 +580,7 @@ mod tests {
         forged.identifier = "permguard://acme.com/global/eu-west-1/control-plane/payments".into();
         let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&forged).expect("claims"));
         assert!(verify(&format!("{header}.{payload}.{signature}")).is_err());
-        let (_, other_key) = attestation(CONTROL_PLANE);
+        let (_, other_key) = credential(CONTROL_PLANE);
         assert!(sign(certificate.as_bytes(), other_key.as_bytes(), &claims()).is_err());
         let mut short = claims();
         short.challenge = URL_SAFE_NO_PAD.encode([0u8; 4]);
@@ -606,7 +605,7 @@ mod tests {
     #[test]
     fn an_svid_space_proves_its_mapped_identifier_with_the_svid_it_holds_now() {
         let spiffe = "spiffe://acme.com/eu-west-1/control-plane/billing";
-        let svid = SpaceAttestation {
+        let svid = SpaceCredential {
             space: None,
             identifier: Identifier::parse(CONTROL_PLANE).expect("an identifier"),
             source: Source::Svid {
@@ -615,12 +614,12 @@ mod tests {
             },
         };
         assert!(Attesting::of(&svid, None).is_none());
-        let (first, second) = (attestation(spiffe), attestation(spiffe));
+        let (first, second) = (credential(spiffe), credential(spiffe));
         let keys = SvidKeysOf(Arc::new(Rotating(std::sync::Mutex::new(vec![
             first.clone(),
             second.clone(),
         ]))));
-        let attesting = Attesting::of(&svid, Some(&keys)).expect("an SVID's attestation");
+        let attesting = Attesting::of(&svid, Some(&keys)).expect("an SVID's credential");
         assert_eq!(
             attesting
                 .identifier

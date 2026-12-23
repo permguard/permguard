@@ -1378,14 +1378,12 @@ impl v1::revocation_service_server::RevocationService for Served {
             .registrations
             .into_iter()
             .map(|reported| {
-                serde_json::from_str(&reported.attestation)
-                    .map(|attestation| ReportedRegistration {
+                serde_json::from_str(&reported.credential)
+                    .map(|credential| ReportedRegistration {
                         registration: reported.registration,
-                        attestation,
+                        credential,
                     })
-                    .map_err(|_| {
-                        Status::invalid_argument("a reported attestation key is not a JWK")
-                    })
+                    .map_err(|_| Status::invalid_argument("a reported credential key is not a JWK"))
             })
             .collect::<Result<Vec<_>, Status>>()?;
         let reported = self

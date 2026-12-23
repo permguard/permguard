@@ -2551,7 +2551,7 @@ fn secret_bearing_json_errors_never_repeat_the_secret() {
 #[test]
 fn a_key_reference_names_a_variable_or_a_file() {
     let dir = scratch("key-ref");
-    // The certificate: an attestation, read before its key.
+    // The certificate: a credential, read before its key.
     let (certificate, _) = permguard_host::x509::testing::Ca::new("acme", None).attest(
         "permguard://localhost/global/local/authority-plane/tenants/administration/identity/operator",
     );
@@ -2566,11 +2566,11 @@ fn a_key_reference_names_a_variable_or_a_file() {
                 "list",
                 "--control-endpoint",
                 "https://127.0.0.1:1",
-                "--tls-cert-file",
+                "--credential-cert",
                 "cert.pem",
             ])
             .env("PERMGUARD_CONFIG", dir.join("cli-config.yml"))
-            .env("PERMGUARD_TLS_KEY_REF", reference)
+            .env("PERMGUARD_CREDENTIAL_KEY_REF", reference)
             // A certificate is the credential its tokens are asked with: the key is read before
             // anything is asked of the Authority Plane.
             .env("PERMGUARD_PLATFORM_ENDPOINT", "https://127.0.0.1:1")
@@ -2588,7 +2588,7 @@ fn a_key_reference_names_a_variable_or_a_file() {
     assert_eq!(code, Some(64), "{why}");
     assert!(why.contains("not set"), "{why}");
     // The flag (or its variable) is the most specific statement: it wins over a reference.
-    let (code, why) = with("file:key.pem", &[("PERMGUARD_TLS_KEY_FILE", "other.pem")]);
+    let (code, why) = with("file:key.pem", &[("PERMGUARD_CREDENTIAL_KEY", "other.pem")]);
     assert_ne!(code, Some(0), "{why}");
     assert!(
         why.contains("other.pem"),
@@ -2597,7 +2597,7 @@ fn a_key_reference_names_a_variable_or_a_file() {
     // Both in the configuration file is a mistake, not a precedence.
     std::fs::write(
         dir.join("cli-config.yml"),
-        "tls:\n  keyFile: a.pem\n  keyRef: file:b.pem\n",
+        "credential:\n  key: a.pem\n  keyRef: file:b.pem\n",
     )
     .expect("written");
     let output = run(
@@ -4711,23 +4711,23 @@ fn two_credentials_configured_together_are_refused() {
         vec![
             "--token-file",
             "token",
-            "--spiffe-socket",
+            "--credential-spiffe-socket",
             "unix:///run/spire/agent.sock",
         ],
         vec![
             "--token-file",
             "token",
-            "--tls-cert-file",
+            "--credential-cert",
             "cert.pem",
-            "--tls-key-file",
+            "--credential-key",
             "key.pem",
         ],
         vec![
-            "--spiffe-socket",
+            "--credential-spiffe-socket",
             "unix:///run/spire/agent.sock",
-            "--tls-cert-file",
+            "--credential-cert",
             "cert.pem",
-            "--tls-key-file",
+            "--credential-key",
             "key.pem",
         ],
     ] {
@@ -4776,7 +4776,7 @@ fn spiffe_endpoint_socket_alone_never_changes_the_credential() {
         .as_array()
         .expect("settings")
         .iter()
-        .find(|setting| setting["key"] == "auth.client.spiffe.socket")
+        .find(|setting| setting["key"] == "credential.spiffe.socket")
         .expect("the setting")
         .clone();
     assert_eq!(socket["value"], "", "{socket}");
@@ -4938,5 +4938,111 @@ fn status_prints_the_tracked_reference_with_its_tenant() {
             "origin/tenants/{tenant}/profile/native/zones/payroll/ledgers/release"
         )),
         "{printed}"
+    );
+}
+
+/// `req1-iam-community.md` CLI, SEC-058: the client's credential is `credential.*`; a
+/// configuration file that names it under `tls` or `auth.client.spiffe` is refused, naming the
+/// key, and so is a flag outside `--credential-*`.
+#[test]
+fn the_credential_is_named_only_as_the_credential() {
+    let dir = scratch("credential-names");
+    for (file, key) in [
+        ("tls:\n  certFile: a.pem\n", "tls.certFile"),
+        ("tls:\n  keyFile: a.pem\n", "tls.keyFile"),
+        ("tls:\n  keyRef: env:A\n", "tls.keyRef"),
+        (
+            "auth:\n  client:\n    spiffe:\n      socket: unix:///run/agent.sock\n",
+            "auth.client.spiffe",
+        ),
+        ("attestation:\n  cert: a.pem\n", "attestation"),
+    ] {
+        std::fs::write(dir.join("cli-config.yml"), file).expect("written");
+        let output = run(&dir, &["config", "show"]);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "{file}: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains("is not valid configuration")
+                && stderr(&output).contains(&format!("no setting is named `{key}`")),
+            "{file}: {}",
+            stderr(&output)
+        );
+    }
+    std::fs::remove_file(dir.join("cli-config.yml")).expect("removed");
+    for flag in [
+        "--tls-cert-file",
+        "--tls-key-file",
+        "--spiffe-socket",
+        "--spiffe-id",
+    ] {
+        let output = run(&dir, &["config", "show", flag, "a"]);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "{flag}: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains(&format!("unexpected argument '{flag}'")),
+            "{flag}: {}",
+            stderr(&output)
+        );
+    }
+    // The credential's settings read and write under their names, the chain among them.
+    for (key, value) in [
+        ("credential.cert", "a.pem"),
+        ("credential.key", "a.key"),
+        ("credential.chain", "chain.pem"),
+        ("credential.key_ref", "env:A_KEY"),
+        ("credential.spiffe.socket", "unix:///run/agent.sock"),
+        ("credential.spiffe.id", "spiffe://acme.com/cli"),
+    ] {
+        let output = run(&dir, &["config", "set", key, value]);
+        assert_eq!(output.status.code(), Some(0), "{key}: {}", stderr(&output));
+    }
+    let written = std::fs::read_to_string(dir.join("cli-config.yml")).expect("read");
+    for line in [
+        "credential:",
+        "cert: a.pem",
+        "key: a.key",
+        "chain: chain.pem",
+        "keyRef: env:A_KEY",
+        "spiffe:",
+        "socket: unix:///run/agent.sock",
+        "id: spiffe://acme.com/cli",
+    ] {
+        assert!(written.contains(line), "{line} in {written}");
+    }
+    assert!(!written.contains("tls:"), "{written}");
+}
+
+/// D-038: a chain configured without the certificate it follows is half a credential, refused
+/// before anything is reached.
+#[test]
+fn a_chain_without_its_certificate_is_refused() {
+    let dir = scratch("credential-chain-alone");
+    let output = run(
+        &dir,
+        &[
+            "zones",
+            "list",
+            "--control-endpoint",
+            "https://127.0.0.1:1",
+            "--credential-chain",
+            "chain.pem",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(64), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains(
+            "the credential's chain is configured without its certificate: credential.cert \
+             (--credential-cert)"
+        ),
+        "{}",
+        stderr(&output)
     );
 }

@@ -1207,9 +1207,9 @@ mod tests {
     /// `req1-iam-community.md` Workspace remotes, CL Memberships ("Serve the first-contact proof on
     /// a Control Plane's public listener"): with a challenge, both transports answer the
     /// presentation, the statement and a proof that verifies under the Control Plane's
-    /// attestation and binds the challenge, its identifier, the Host identity's fingerprint and
+    /// credential and binds the challenge, its identifier, the Host identity's fingerprint and
     /// the statement's digest; a malformed challenge is the caller's, and a Control Plane without
-    /// an attestation proves nothing.
+    /// a credential proves nothing.
     #[tokio::test]
     async fn test_both_transports_answer_the_first_contact_proof() {
         use crate::v1::git_like_store_server::GitLikeStore;
@@ -1316,7 +1316,7 @@ mod tests {
             tonic::Request::new(crate::v1::GetRingStatementRequest { challenge }),
         )
         .await
-        .expect_err("no attestation proves nothing");
+        .expect_err("no credential proves nothing");
         assert_eq!(refused.code(), tonic::Code::Unavailable);
         let _ = std::fs::remove_dir_all(&dir);
     }

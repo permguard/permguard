@@ -1,20 +1,20 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! The attestations one listener serves, each picked by the server name its caller asks: the Peer
+//! The credentials one listener serves, each picked by the server name its caller asks: the Peer
 //! API, one listener for every space of its Host (`req1-iam-community.md` APIs).
 //!
 //! | Step          | Picks                   | By                                                    |
 //! | ------------- | ----------------------- | ----------------------------------------------------- |
-//! | TLS handshake | The attestation shown   | The server name the caller asks (SNI), one DNS name a space |
+//! | TLS handshake | The credential shown   | The server name the caller asks (SNI), one DNS name a space |
 //! | Request       | The space that answers  | The token's `aud`: the identifier of the space shown, alone |
 //!
-//! Each space serves its attestation with `serverAuth` and its DNS name beside the URI SAN (Who the
+//! Each space serves its credential with `serverAuth` and its DNS name beside the URI SAN (Who the
 //! server is): the DNS names of a certificate are what the handshake is picked by, so a space
 //! without one cannot be reached, and two spaces with one name could not be told apart; both are
 //! refused when the listener is described. A server name no space holds, or none at all, finds no
 //! certificate and ends the handshake. A certificate is read again when its file changes, so the
-//! next connection shows the new one (Run a Plane with its attestation, Certificate replaced). A
+//! next connection shows the new one (Run a Plane with its credential, Certificate replaced). A
 //! space attested by an X.509-SVID shows the one its Workload API gives, whose one URI SAN is its
 //! SPIFFE ID, read again once the Workload API rotated it (Authority Plane and SPIFFE, One SVID per
 //! space).
@@ -30,12 +30,12 @@ use x509_parser::prelude::{FromDer as _, GeneralName, X509Certificate};
 
 use permguard_core::identifier::Identifier;
 
-/// The identifier of the space whose attestation a connection's handshake showed: on every
+/// The identifier of the space whose credential a connection's handshake showed: on every
 /// request of that connection, the one audience its tokens may name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShownSpace(pub Identifier);
 
-/// Where one space's attestation key is.
+/// Where one space's credential key is.
 pub enum ServedKey {
     /// A PEM file.
     File(PathBuf),
@@ -56,7 +56,7 @@ impl std::fmt::Debug for ServedKey {
 /// same until the Workload API rotates it. It blocks only when it reads the socket.
 pub type SvidRead = Arc<dyn Fn() -> std::result::Result<(Vec<u8>, Vec<u8>), String> + Send + Sync>;
 
-/// Where one space's attestation is.
+/// Where one space's credential is.
 pub enum Served {
     /// A certificate file, then its chain, in PEM, whose one URI SAN is the space's identifier;
     /// and its key.
@@ -91,22 +91,22 @@ impl std::fmt::Display for Served {
     }
 }
 
-/// One space's attestation, as the listener serves it.
+/// One space's credential, as the listener serves it.
 #[derive(Debug)]
-pub struct ServedAttestation {
-    /// The space's identifier: the attestation's one URI SAN, or the one its SPIFFE ID maps to.
+pub struct ServedCredential {
+    /// The space's identifier: the credential's one URI SAN, or the one its SPIFFE ID maps to.
     pub identifier: Identifier,
     pub source: Served,
 }
 
-/// What tells a new attestation from the one read: its file's last change, or the SVID's chain.
+/// What tells a new credential from the one read: its file's last change, or the SVID's chain.
 #[derive(Debug, PartialEq, Eq)]
 enum Stamp {
     Modified(Option<SystemTime>),
     Chain(Vec<u8>),
 }
 
-/// A space's attestation as last read.
+/// A space's credential as last read.
 struct Read {
     stamp: Stamp,
     names: Vec<String>,
@@ -114,16 +114,16 @@ struct Read {
 }
 
 struct Space {
-    served: ServedAttestation,
+    served: ServedCredential,
     read: Mutex<Read>,
 }
 
-/// The attestations a listener serves, picked by server name.
-pub struct Attestations {
+/// The credentials a listener serves, picked by server name.
+pub struct Credentials {
     spaces: Vec<Space>,
 }
 
-impl std::fmt::Debug for Attestations {
+impl std::fmt::Debug for Credentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_list()
             .entries(self.spaces.iter().map(|space| &space.served.identifier))
@@ -131,25 +131,25 @@ impl std::fmt::Debug for Attestations {
     }
 }
 
-impl Attestations {
-    /// The attestations of `spaces`, each read now: refused when one does not read, names no DNS
+impl Credentials {
+    /// The credentials of `spaces`, each read now: refused when one does not read, names no DNS
     /// name, or names one another space names too.
-    pub fn new(spaces: Vec<ServedAttestation>) -> Result<Self> {
+    pub fn new(spaces: Vec<ServedCredential>) -> Result<Self> {
         if spaces.is_empty() {
-            bail!("no space serves on this listener: it would show no attestation");
+            bail!("no space serves on this listener: it would show no credential");
         }
         let mut read = Vec::with_capacity(spaces.len());
         for served in spaces {
             let now = load(&served)
-                .with_context(|| format!("the attestation of `{}`", served.identifier))?;
+                .with_context(|| format!("the credential of `{}`", served.identifier))?;
             read.push(Space {
                 served,
                 read: Mutex::new(now),
             });
         }
-        let attestations = Self { spaces: read };
-        attestations.check_names()?;
-        Ok(attestations)
+        let credentials = Self { spaces: read };
+        credentials.check_names()?;
+        Ok(credentials)
     }
 
     /// Refuses two spaces that share a DNS name: the handshake could not tell them apart.
@@ -161,7 +161,7 @@ impl Attestations {
                 if let Some((_, other)) = seen.iter().find(|(held, _)| held == name) {
                     bail!(
                         "`{}` and `{other}` both name `{name}`: each space that serves on this \
-                         listener has a DNS name of its own, which picks its attestation",
+                         listener has a DNS name of its own, which picks its credential",
                         space.served.identifier
                     );
                 }
@@ -179,7 +179,7 @@ impl Attestations {
             .collect()
     }
 
-    /// The space whose attestation a caller asking `server_name` is shown, and that attestation as
+    /// The space whose credential a caller asking `server_name` is shown, and that credential as
     /// its files hold it now: `None` when no space holds the name.
     pub fn pick(&self, server_name: &str) -> Option<(Identifier, Arc<CertifiedKey>)> {
         let wanted = server_name.trim_end_matches('.').to_ascii_lowercase();
@@ -198,13 +198,13 @@ impl Attestations {
                         *read = now;
                     }
                     Ok(_) => tracing::warn!(
-                        event.name = "transport.attestation_not_reloaded",
+                        event.name = "transport.credential_not_reloaded",
                         identifier = %space.served.identifier,
                         "the new certificate names a DNS name another space serves under: the \
                          one held is kept"
                     ),
                     Err(error) => tracing::warn!(
-                        event.name = "transport.attestation_not_reloaded",
+                        event.name = "transport.credential_not_reloaded",
                         identifier = %space.served.identifier,
                         error = %format!("{error:#}"),
                         "the new certificate does not read: the one held is kept"
@@ -242,7 +242,7 @@ impl Attestations {
     }
 }
 
-impl ResolvesServerCert for Attestations {
+impl ResolvesServerCert for Credentials {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let name = hello.server_name()?;
         self.pick(name).map(|(_, certified)| certified)
@@ -257,7 +257,7 @@ fn modified(path: &Path) -> Option<SystemTime> {
 }
 
 /// What `served` stands at now: `None` when an SVID cannot be read, which keeps the one held.
-fn stamp(served: &ServedAttestation) -> Option<Stamp> {
+fn stamp(served: &ServedCredential) -> Option<Stamp> {
     match &served.source {
         Served::Files { certificate, .. } => Some(Stamp::Modified(modified(certificate))),
         Served::Svid { read, .. } => read().ok().map(|(chain, _)| Stamp::Chain(chain)),
@@ -265,7 +265,7 @@ fn stamp(served: &ServedAttestation) -> Option<Stamp> {
 }
 
 /// Reads `served`: its chain, its key, matched to the certificate, and its DNS names.
-fn load(served: &ServedAttestation) -> Result<Read> {
+fn load(served: &ServedCredential) -> Result<Read> {
     use rustls::pki_types::pem::PemObject as _;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
@@ -310,13 +310,13 @@ fn load(served: &ServedAttestation) -> Result<Read> {
     }
     if uris != [uri.as_str()] {
         bail!(
-            "{}: its URI SANs are {uris:?}, and an attestation holds one, `{uri}`",
+            "{}: its URI SANs are {uris:?}, and a credential holds one, `{uri}`",
             served.source
         );
     }
     if names.is_empty() {
         bail!(
-            "{}: the certificate names no DNS name, and a caller picks a space's attestation by \
+            "{}: the certificate names no DNS name, and a caller picks a space's credential by \
              its DNS name: issue it with the space's DNS name beside its URI SAN",
             served.source
         );
@@ -344,7 +344,7 @@ fn load(served: &ServedAttestation) -> Result<Read> {
     })
 }
 
-/// An attestation's key, read or held by the Host's custody.
+/// A credential's key, read or held by the Host's custody.
 enum Key {
     Der(rustls::pki_types::PrivateKeyDer<'static>),
     Held(Arc<dyn SigningKey>),

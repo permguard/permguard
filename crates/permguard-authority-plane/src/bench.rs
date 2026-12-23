@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! A whole Authority in a test: its stores on a scratch volume, the mutation engine, its two
-//! rings bound to a Host identity that presents them, a CA whose attestations it may trust, and
+//! rings bound to a Host identity that presents them, a CA whose credentials it may trust, and
 //! its rights table seeded through the store, as bootstrap seeds it (iteration 03, decision E30).
 //!
 //! What it proves is what no store proves alone: the token endpoint end to end, from the
@@ -820,7 +820,7 @@ impl Bench {
             .expect("trusted");
     }
 
-    /// A token request with an attestation `ca` signed for `uri`, toward `resource`.
+    /// A token request with a credential `ca` signed for `uri`, toward `resource`.
     fn attested(ca: &Ca, uri: &str, resource: Option<&str>) -> TokenRequest {
         let (certificate, _) = ca.attest(uri);
         TokenRequest {
@@ -1068,7 +1068,7 @@ fn admin_gets_platform_admin_toward_the_plane_it_asks() {
     );
 }
 
-/// A workload's attestation at `/token` (RFC 8705): its URI SAN its `sub`, ten minutes, bound to
+/// A workload's credential at `/token` (RFC 8705): its URI SAN its `sub`, ten minutes, bound to
 /// its certificate, the authority that attested it named by owner and `id`, no tenant.
 #[test]
 fn a_workload_gets_a_token_bound_to_its_certificate() {

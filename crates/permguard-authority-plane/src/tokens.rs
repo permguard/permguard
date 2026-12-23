@@ -128,7 +128,7 @@ impl std::error::Error for TokenError {}
 pub struct TokenDraft {
     /// Its `sub`: the identifier it was issued to.
     pub subject: String,
-    /// The access key it was obtained with; empty for an attestation.
+    /// The access key it was obtained with; empty for a certificate or an SVID.
     pub access_key: String,
     /// Its `aud`: the one destination it is for.
     pub audience: String,

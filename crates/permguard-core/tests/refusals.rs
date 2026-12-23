@@ -9,7 +9,7 @@
 //! validation rule that stops being enforced fails silently by definition.
 
 use permguard_core::config::*;
-use permguard_core::{BuildSettings, Config};
+use permguard_core::{BuildSettings, Config, ConfigFile};
 
 /// The extra-settings layer of a build that declares none.
 const NO_DECLARED: [&str; 0] = [];
@@ -72,7 +72,7 @@ fn test_generating_material_is_refused_to_a_deployment_that_has_not_said_it_is_a
 
 /// The Host listener's TLS material, as real files: validation checks the material before it
 /// checks the policy, and these tests are about the policy.
-fn host_listener_tls(tag: &str, attestation: bool) -> Vec<(&'static str, String)> {
+fn host_listener_tls(tag: &str, credential: bool) -> Vec<(&'static str, String)> {
     let volume = std::env::temp_dir().join(format!(
         "permguard-refusals-admin-{tag}-{}-{:?}",
         std::process::id(),
@@ -87,8 +87,8 @@ fn host_listener_tls(tag: &str, attestation: bool) -> Vec<(&'static str, String)
         (SETTING_ADMIN_TLS_CERT, "tls/server.pem".to_owned()),
         (SETTING_ADMIN_TLS_KEY, "tls/server.key".to_owned()),
     ];
-    if attestation {
-        settings.push((SETTING_ADMIN_TLS_CLIENT_AUTH, "attestation".to_owned()));
+    if credential {
+        settings.push((SETTING_ADMIN_TLS_CLIENT_AUTH, "credential".to_owned()));
     }
     settings
 }
@@ -119,7 +119,7 @@ fn test_a_host_listener_the_world_can_reach_must_demand_a_certificate() {
     let why = refusal(&serving(&settings));
 
     assert!(why.contains("0.0.0.0:5444"), "{why}");
-    assert!(why.contains("client_auth: attestation"), "{why}");
+    assert!(why.contains("client_auth: credential"), "{why}");
 }
 
 #[test]
@@ -260,7 +260,7 @@ fn test_plain_tls_on_loopback_is_allowed_in_development_only() {
             .collect();
         settings.push((SETTING_ADMIN_ADDR, address));
         let why = refusal(&serving(&settings));
-        assert!(why.contains("client_auth: attestation"), "{address}: {why}");
+        assert!(why.contains("client_auth: credential"), "{address}: {why}");
         settings.push((SETTING_DEVELOPMENT_MODE, "true"));
         serving(&settings)
             .validate()
@@ -290,7 +290,7 @@ fn test_mutual_tls_needs_no_list_of_peers_now_that_a_certificate_grants_nothing(
         (SETTING_ADMIN_ADDR, "0.0.0.0:6443"),
         (SETTING_ADMIN_TLS_CERT, "tls/server.pem"),
         (SETTING_ADMIN_TLS_KEY, "tls/server.key"),
-        (SETTING_ADMIN_TLS_CLIENT_AUTH, "attestation"),
+        (SETTING_ADMIN_TLS_CLIENT_AUTH, "credential"),
     ];
 
     // A certificate proves a key and grants nothing by itself: administration is decided by an
@@ -324,7 +324,7 @@ fn test_mutual_tls_needs_no_list_of_peers_now_that_a_certificate_grants_nothing(
         .expect_err("a retired word")
     );
     assert!(
-        refused.contains("`none`") && refused.contains("`attestation`"),
+        refused.contains("`none`") && refused.contains("`credential`"),
         "{refused}"
     );
 }
@@ -759,4 +759,78 @@ fn test_a_process_with_no_listener_is_refused_unless_a_composition_embeds_it() {
     embedded
         .validate()
         .expect("an embedded process binds no listener by design");
+}
+
+/// SEC-058 (D30): what a Host, a Plane or a client proves itself with is its credential. A
+/// configuration that names it otherwise, as a section, a variable or a listener's `client_auth`,
+/// is refused at start, naming what it set, rather than started without the credential it meant.
+#[test]
+fn test_a_credential_named_otherwise_is_refused_naming_the_name() {
+    let file = ConfigFile::parse("attestation:\n  cert: host.pem\n  key: host.key\n")
+        .expect("an unknown section parses, to be refused by name");
+    let why = format!(
+        "{:#}",
+        file.reject_unknown_sections(std::iter::empty())
+            .expect_err("the section is refused")
+    );
+    assert!(
+        why.contains("the configuration file declares unknown section(s): attestation."),
+        "{why}"
+    );
+
+    let config = serving(&[]);
+    for variable in [
+        "PERMGUARD_ATTESTATION_CERT",
+        "PERMGUARD_ATTESTATION_SPIFFE_SOCKET",
+        "PERMGUARD_DATA_ATTESTATION_CERT",
+        "PERMGUARD_CONTROL_ATTESTATION_KEY",
+        "PERMGUARD_TLS_CERT_FILE",
+        "PERMGUARD_SPIFFE_SOCKET",
+    ] {
+        let why = format!(
+            "{:#}",
+            config
+                .check_environment([variable])
+                .expect_err("the variable is refused")
+        );
+        assert_eq!(
+            why,
+            format!(
+                "the environment sets `{variable}`, which is not a setting of this build: a \
+                 misspelt or retired name would otherwise be ignored without a word"
+            )
+        );
+    }
+    for variable in [
+        "PERMGUARD_CREDENTIAL_CERT",
+        "PERMGUARD_CREDENTIAL_CHAIN",
+        "PERMGUARD_CREDENTIAL_KEY_REF",
+        "PERMGUARD_CREDENTIAL_SPIFFE_ID",
+    ] {
+        config
+            .check_environment([variable])
+            .unwrap_or_else(|error| panic!("{variable}: {error:#}"));
+    }
+
+    let why = format!(
+        "{:#}",
+        Config::from_layers(
+            BuildSettings::new("1.2.3", "2026", "Build Holder"),
+            NO_DECLARED,
+            Layers::new().with_file(
+                [
+                    (SETTING_ADMIN_TLS_CERT, "tls/server.pem"),
+                    (SETTING_ADMIN_TLS_KEY, "tls/server.key"),
+                    (SETTING_ADMIN_TLS_CLIENT_AUTH, "attestation"),
+                ]
+                .map(|(key, value)| (key.to_owned(), value.to_owned())),
+            ),
+        )
+        .expect_err("the value is refused")
+    );
+    assert_eq!(
+        why,
+        "reading PERMGUARD_ADMIN_TLS_CLIENT_AUTH: `attestation` is not a client_auth: `none` \
+         (TLS, the default) or `credential` (mTLS)"
+    );
 }

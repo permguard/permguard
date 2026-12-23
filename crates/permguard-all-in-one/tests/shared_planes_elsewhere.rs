@@ -245,9 +245,9 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) {
         "json",
         "--tls-ca-file",
         &path("ca.pem"),
-        "--tls-cert-file",
+        "--credential-cert",
         &path("administrator.pem"),
-        "--tls-key-file",
+        "--credential-key",
         &path("administrator.key"),
         "--platform-endpoint",
         &platform,
@@ -400,8 +400,8 @@ fn arch_009_sec_047_a_host_ships_and_reports_to_its_shared_planes_elsewhere_with
     configure_control(&control_dir, ports);
     let control = start(&control_dir, true);
 
-    let host = permguard_host::attestation::identifier_of(&control_dir.join("tls/host.pem"))
-        .expect("the Host's attestation");
+    let host = permguard_host::credential::identifier_of(&control_dir.join("tls/host.pem"))
+        .expect("the Host's credential");
     let host_id_text = host.name().expect("a Host's name").as_str().to_owned();
     let host_id = permguard_host::secrets::parse_uuid(&host_id_text).expect("a host_id");
     let dirs = [&platform_dir as &Path, &shared_dir, &control_dir];

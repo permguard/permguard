@@ -4040,7 +4040,7 @@
       "get": {
         "operationId": "listRevocations",
         "summary": "The Hosts revoked and the keys denied",
-        "description": "Under `tokens.read` on `plane/authority`: one page of what bars a token beside the authorities, by key: each Host revoked, each key denied by its authority's CRL and each key a coordinator reported, with the table's revision (`req1-iam-community.md` Revocation). Under `keys.report` alone, a coordinator's (`key-reporter`): the Hosts revoked, which it refuses and whose keys it reports (D-WP21-6), and the keys denied, whose registrations it revokes (Revocation, Key of a replica revoked). To the Inventory Plane the platform record names, on a token bound to its attestation: the Hosts revoked only, which it refuses (Revocation, Host compromised).",
+        "description": "Under `tokens.read` on `plane/authority`: one page of what bars a token beside the authorities, by key: each Host revoked, each key denied by its authority's CRL and each key a coordinator reported, with the table's revision (`req1-iam-community.md` Revocation). Under `keys.report` alone, a coordinator's (`key-reporter`): the Hosts revoked, which it refuses and whose keys it reports (D-WP21-6), and the keys denied, whose registrations it revokes (Revocation, Key of a replica revoked). To the Inventory Plane the platform record names, on a token bound to its credential: the Hosts revoked only, which it refuses (Revocation, Host compromised).",
         "parameters": [
           {
             "name": "page_size",
@@ -4246,7 +4246,7 @@
       "post": {
         "operationId": "reportKeys",
         "summary": "Report a revoked Host's keys",
-        "description": "Under `keys.report` on `plane/authority`: a coordinator that held a revoked Host's registrations reports its attestation keys (`req1-iam-community.md` Revocation, Host compromised). Denied only for a Host this Authority Plane revoked itself, each key only when its registration verifies under the Host's identity key, which the enrollment binds to its `host_id`, and under the key itself, so neither a Plane nor the revoked Host can deny another workload's key. Every token bound to a key denied, or obtained with a certificate of it, is marked revoked, and the key gets no token again. A key denied before is acknowledged again, so the coordinator's retry ends. A security mutation with the space's `security_seq`.",
+        "description": "Under `keys.report` on `plane/authority`: a coordinator that held a revoked Host's registrations reports its credential keys (`req1-iam-community.md` Revocation, Host compromised). Denied only for a Host this Authority Plane revoked itself, each key only when its registration verifies under the Host's identity key, which the enrollment binds to its `host_id`, and under the key itself, so neither a Plane nor the revoked Host can deny another workload's key. Every token bound to a key denied, or obtained with a certificate of it, is marked revoked, and the key gets no token again. A key denied before is acknowledged again, so the coordinator's retry ends. A security mutation with the space's `security_seq`.",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -4284,7 +4284,7 @@
             }
           },
           "400": {
-            "description": "The body is not the request's shape, the Host is not of this Authority Plane's trust domain and partition, a registration does not verify under the Host's identity key and its attestation key, or the idempotency key is invalid (`invalid_argument`).",
+            "description": "The body is not the request's shape, the Host is not of this Authority Plane's trust domain and partition, a registration does not verify under the Host's identity key and its credential key, or the idempotency key is invalid (`invalid_argument`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4744,7 +4744,7 @@
           },
           "access_key": {
             "type": "string",
-            "description": "The key it was obtained with; empty for an attestation.",
+            "description": "The key it was obtained with; empty for a certificate or an SVID.",
             "x-grpc-field": "access_key"
           },
           "audience": {
@@ -6773,15 +6773,15 @@
             "description": "The key registration as it travelled, a COSE_Sign `permguard.host.key-registration.v1`, base64url.",
             "x-grpc-field": "registration"
           },
-          "attestation": {
+          "credential": {
             "type": "object",
-            "description": "The attestation key the call that carried it proved: a JWK of its RFC 7638 members. A JSON text over gRPC.",
-            "x-grpc-field": "attestation"
+            "description": "The credential key the call that carried it proved: a JWK of its RFC 7638 members. A JSON text over gRPC.",
+            "x-grpc-field": "credential"
           }
         },
         "required": [
           "registration",
-          "attestation"
+          "credential"
         ],
         "additionalProperties": false,
         "description": "One registration a coordinator accepted from a revoked Host.",

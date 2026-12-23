@@ -45,7 +45,7 @@ impl PlaneInfo {
 }
 
 /// What the discovery document says after `plane` and `state`: the identifier the Plane's
-/// attestation proves, the transports it serves, and, with an HTTP listener, where its reads are.
+/// credential proves, the transports it serves, and, with an HTTP listener, where its reads are.
 fn document_rest(config: &permguard_core::Config, inventory: &Inventory) -> String {
     let grpc = grpc_planes(config)
         .iter()

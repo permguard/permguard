@@ -69,7 +69,7 @@ const RECEIPTS_PUBLIC: &str = "  authz:\n    public:\n      - operations: [fixtu
 
 /// A fresh directory for one test, and its configuration file holding `body` after the
 /// development profile, the volume and the `host` section with `host` beside its address. In
-/// development the material every start needs is generated, the attestations of the Host and of
+/// development the material every start needs is generated, the credentials of the Host and of
 /// each Plane and the authority they chain to, `tls/ca.pem`, and the Platform Plane every Host
 /// reads is named; it does not answer here.
 fn workspace(name: &str, host: &str, body: &str) -> (PathBuf, PathBuf) {

@@ -138,7 +138,7 @@ permguard apply -m "readers may read documents"
 
 </div>
     </div>
-    <p class="pgx-anatomy__note">The CLI resolves the identifier to an address, or takes the remote's <code>--url</code>, and believes whoever answers only once its attestation proves that identifier. The whole round, from an empty folder to a first decision, is in <a :href="withBase('/how-it-works/getting-started')">Getting Started</a>.</p>
+    <p class="pgx-anatomy__note">The CLI resolves the identifier to an address, or takes the remote's <code>--url</code>, and believes whoever answers only once its credential proves that identifier. The whole round, from an empty folder to a first decision, is in <a :href="withBase('/how-it-works/getting-started')">Getting Started</a>.</p>
   </section>
 
   <section class="pgx-section" id="tenants">

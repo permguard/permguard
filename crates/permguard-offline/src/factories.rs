@@ -77,10 +77,10 @@ pub fn ring_policy(config: &Config) -> Policy {
     }
 }
 
-/// Refuses `ring`, an attestation ring that takes the Host's custody, outside a PKCS#11 token or a
+/// Refuses `ring`, a credential ring that takes the Host's custody, outside a PKCS#11 token or a
 /// KMS under `regulated` (iteration 06, D11). It signs head statements or sealed batches, outside a
 /// decision's wait, so a KMS is allowed; response signing on the decision path keeps its own rule.
-fn attestation_custody(config: &Config, ring: &str) -> anyhow::Result<()> {
+fn credential_custody(config: &Config, ring: &str) -> anyhow::Result<()> {
     use permguard_core::assurance::AssuranceProfile;
     use permguard_core::config::KeyCustody;
 
@@ -109,7 +109,7 @@ pub fn control_signing_keys_for(
     if !config.control_signing_keys_enabled() {
         return Ok(None);
     }
-    attestation_custody(config, CONTROL_ATTEST)?;
+    credential_custody(config, CONTROL_ATTEST)?;
 
     Ok(Some(rings.open(
         in_space(space, CONTROL_ATTEST),
@@ -128,7 +128,7 @@ pub fn data_signing_keys_for(
     if !config.data_signing_keys_enabled() {
         return Ok(None);
     }
-    attestation_custody(config, DATA_ATTEST)?;
+    credential_custody(config, DATA_ATTEST)?;
 
     Ok(Some(rings.open(
         in_space(space, DATA_ATTEST),
@@ -342,13 +342,13 @@ mod tests {
         );
     }
 
-    /// Iteration 06, D11: under `regulated` the attestation rings, which take the Host's custody,
+    /// Iteration 06, D11: under `regulated` the credential rings, which take the Host's custody,
     /// are kept in a PKCS#11 token or a KMS; `production` keeps `file`.
     #[test]
-    fn regulated_keeps_the_attestation_rings_in_a_token_or_a_kms() {
+    fn regulated_keeps_the_credential_rings_in_a_token_or_a_kms() {
         for ring in [CONTROL_ATTEST, DATA_ATTEST] {
             for custody in ["file", "development"] {
-                let refused = attestation_custody(
+                let refused = credential_custody(
                     &config(&[
                         (SETTING_ASSURANCE_PROFILE, "regulated"),
                         (SETTING_KEYS_CUSTODY, custody),
@@ -361,7 +361,7 @@ mod tests {
                 assert!(said.contains("PKCS#11 token or a KMS"), "{said}");
             }
             for custody in ["pkcs11", "kms"] {
-                attestation_custody(
+                credential_custody(
                     &config(&[
                         (SETTING_ASSURANCE_PROFILE, "regulated"),
                         (SETTING_KEYS_CUSTODY, custody),
@@ -370,7 +370,7 @@ mod tests {
                 )
                 .expect(custody);
             }
-            attestation_custody(
+            credential_custody(
                 &config(&[
                     (SETTING_ASSURANCE_PROFILE, "production"),
                     (SETTING_KEYS_CUSTODY, "file"),

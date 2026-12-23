@@ -6,7 +6,7 @@
 //! Instances: replicas on volumes of their own are distinct Hosts).
 //!
 //! The first Host runs the Platform and Authority Planes and a Control Plane; every other Host
-//! takes the first one's local authority before its first start, so its own attestation, and
+//! takes the first one's local authority before its first start, so its own credential, and
 //! every space's, chain to the authority the Authority Plane trusts, as an operator gives every
 //! Host a certificate of the domain's CA. Each Host is driven through the CLI as the development
 //! administrator, its certificate the first Host's.
@@ -148,7 +148,7 @@ pub fn logged(dir: &Path) -> String {
 }
 
 /// Gives the volume `to` the local authority of the volume `from`, before its first start: its
-/// provisioning then signs every attestation it makes under it.
+/// provisioning then signs every credential it makes under it.
 pub fn share_authority(from: &Path, to: &Path) {
     for file in ["ca.pem", "ca.key", "ca.crl", "server.pem", "server.key"] {
         let source = from.join("tls").join(file);
@@ -158,7 +158,7 @@ pub fn share_authority(from: &Path, to: &Path) {
     }
 }
 
-/// Issues the attestation of `identifier` under the local authority of the volume `authority`,
+/// Issues the credential of `identifier` under the local authority of the volume `authority`,
 /// to `<into>/tls/<stem>.pem` and `.key`, with its own DNS name for the Peer API.
 pub fn attest(authority: &Path, into: &Path, stem: &str, identifier: &str) {
     let tls = authority.join("tls");
@@ -237,7 +237,7 @@ pub fn host_config(operations: u16, peer: Option<u16>, planes: &str, platform: &
          log:\n  level: info\n  format: json\n\
          host:\n  addr: 127.0.0.1:{host}\n\
          admin:\n  addr: 127.0.0.1:{operations}\n  \
-         tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: attestation }}\n\
+         tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: credential }}\n\
          {peer}\
          public:\n  tls: {{ cert: tls/server.pem, key: tls/server.key }}\n\
          runtime:\n  planes: {planes}\n\
@@ -266,9 +266,9 @@ pub fn platform_reader(port: u16) -> String {
 /// One Control Plane of a Host's `controlPlane` list.
 pub fn control_plane(stem: &str, port: u16) -> String {
     format!(
-        "\x20 - attestation: {{ cert: tls/{stem}.pem, key: tls/{stem}.key }}\n\
+        "\x20 - credential: {{ cert: tls/{stem}.pem, key: tls/{stem}.key }}\n\
          \x20   public:\n      {}\n",
-        public(port, stem, "attestation", "      "),
+        public(port, stem, "credential", "      "),
     )
 }
 
@@ -276,12 +276,12 @@ pub fn control_plane(stem: &str, port: u16) -> String {
 /// API `peer`, its mirrors read every second.
 pub fn data_plane(stem: &str, port: u16, peer: u16, control: &str) -> String {
     format!(
-        "\x20 - attestation: {{ cert: tls/{stem}.pem, key: tls/{stem}.key }}\n\
+        "\x20 - credential: {{ cert: tls/{stem}.pem, key: tls/{stem}.key }}\n\
          \x20   public:\n      {}\n\
          \x20   control: {{ url: \"https://localhost:{peer}\", identifier: \"{control}\" }}\n\
          \x20   mirrors: {{ enabled: \"true\", interval: 1s }}\n\
          \x20   decisions: {{ log: {{ enabled: \"true\" }} }}\n",
-        public(port, stem, "attestation", "      "),
+        public(port, stem, "credential", "      "),
     )
 }
 
@@ -317,7 +317,7 @@ impl Cli {
         self.as_identity("administrator", args)
     }
 
-    /// Runs `args` under `-o json` with the attestation `tls/<stem>.pem` of the first Host's
+    /// Runs `args` under `-o json` with the credential `tls/<stem>.pem` of the first Host's
     /// volume as the credential, its tokens kept beside the administrator's.
     pub fn as_identity(&self, stem: &str, args: &[&str]) -> Answered {
         let tls = self.first.join("tls");
@@ -332,9 +332,9 @@ impl Cli {
             "json",
             "--tls-ca-file",
             &path("ca.pem"),
-            "--tls-cert-file",
+            "--credential-cert",
             &path(&format!("{stem}.pem")),
-            "--tls-key-file",
+            "--credential-key",
             &path(&format!("{stem}.key")),
             "--platform-endpoint",
             &platform,
@@ -537,8 +537,8 @@ pub fn identity_of(dir: &Path) -> String {
 
 /// The Host identifier the volume `dir` attests, `…/host/<host_id>`, and its `host_id`.
 pub fn host_of(dir: &Path) -> (String, String) {
-    let host = permguard_host::attestation::identifier_of(&dir.join("tls/host.pem"))
-        .expect("the Host's attestation");
+    let host = permguard_host::credential::identifier_of(&dir.join("tls/host.pem"))
+        .expect("the Host's credential");
     let host_id = host.name().expect("a Host's name").as_str().to_owned();
     (host.to_string(), host_id)
 }

@@ -153,7 +153,7 @@ permguard inventory host 01a26437-4af8-7cdf-a862-9ef8d58f9abf
 
 </div>
     </div>
-    <p class="pgx-anatomy__note">The command line proves the Inventory Plane's attestation, <code>…/inventory-plane</code>, under the platform anchor before it sends anything. In development the all-in-one gives every Host its rights at its first start.</p>
+    <p class="pgx-anatomy__note">The command line proves the Inventory Plane's credential, <code>…/inventory-plane</code>, under the platform anchor before it sends anything. In development the all-in-one gives every Host its rights at its first start.</p>
   </section>
 
   <section class="pgx-section" id="report">

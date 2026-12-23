@@ -193,7 +193,7 @@ dataPlane:
 Setting one and not the other refuses to start, by name.
 `v1alpha1` is honest: the wire and replication shapes may still change, and the switch is what makes accepting that a decision rather than a default that moved.
 
-Working configurations ship as `config.local-experimental-tls.yml` beside the all-in-one, every Plane over TLS with its attestation, and as `config.local-experimental.yml` beside the Control Plane and Data Plane crates.
+Working configurations ship as `config.local-experimental-tls.yml` beside the all-in-one, every Plane over TLS with its credential, and as `config.local-experimental.yml` beside the Control Plane and Data Plane crates.
 [`examples/dogwood-session-access`](examples/dogwood-session-access) is a whole ledger: schemas, policies, and a test that asserts the verdicts its README claims.
 The contract is documented under [Temporal Authorization](https://docs.permguard.com/how-it-works/temporal-authorization).
 
@@ -599,8 +599,8 @@ The Authority, Audit and Inventory Planes are the ones the Platform Plane names,
 The administrator creates a zone, once it has given itself the right to:
 
 ```sh
-permguard config set tls.cert_file $v/tls/administrator.pem
-permguard config set tls.key_file $v/tls/administrator.key
+permguard config set credential.cert $v/tls/administrator.pem
+permguard config set credential.key $v/tls/administrator.key
 permguard authority rights set $id/authority-plane/tenants/administration/identity/administrator \
   --resource $id/control-plane/local --scope "zone-manager@plane/control/*"
 permguard zones create acme              # a zone of the tenant `application`
@@ -609,8 +609,8 @@ permguard zones create acme              # a zone of the tenant `application`
 The developer, whose rights already give every zone role of `application`, does the rest:
 
 ```sh
-permguard config set tls.cert_file $v/tls/developer.pem
-permguard config set tls.key_file $v/tls/developer.key
+permguard config set credential.cert $v/tls/developer.pem
+permguard config set credential.key $v/tls/developer.key
 permguard ledgers create main-ledger --zone acme
 
 permguard -w examples/basics init basics --language cedar,rego   # the example ships the sources; this tracks them
@@ -752,7 +752,7 @@ Use `task`:
 ```sh
 task build                         # build the workspace
 task run:all                       # every Plane in one process; the Control and Data Planes in the clear
-task run-as-tls:all                # every Plane in one process, each over TLS with its attestation
+task run-as-tls:all                # every Plane in one process, each over TLS with its credential
 task run-as-mtls:all               # the same, the Control and Data Planes under mutual TLS
 task run:experimental              # every Plane in one process over TLS, the temporal interface on
 task run:platform                  # one Plane alone; also run:authority, run:audit, run:control, run:data, run:inventory
@@ -800,7 +800,7 @@ cargo run -p permguard-control-plane-server --bin permguard-control-plane -- \
 
 A server reads its settings from the configuration file, then from `PERMGUARD_*` environment variables, then from these flags.
 Each plane listens at the address of its own section (`platformPlane.public`, `authorityPlane.public`, `auditPlane.public`, `inventoryPlane.public`, `controlPlane.public`, `dataPlane.public`), the Operations API at `admin` and the Peer API at `peer`; `--public-http-addr` and `--public-grpc-addr` set the process's own public listener, which only a composition serving a plane there uses, and the first-party servers refuse them by name rather than accept an address nothing listens on.
-A Host runs several Control Planes when `controlPlane` is a list of such mappings, one entry per Plane, each with its own `attestation` and `public` listeners: each answers as its own identifier and keeps its own zones, ledgers and audit trails in its own space, `spaces/<plane_id>/`.
+A Host runs several Control Planes when `controlPlane` is a list of such mappings, one entry per Plane, each with its own `credential` and `public` listeners: each answers as its own identifier and keeps its own zones, ledgers and audit trails in its own space, `spaces/<plane_id>/`.
 An environment variable named like a setting the server does not have stops the start by name, so a misspelt setting is never ignored.
 The variables Permguard's own clients read, the CLI's, the SDKs' and the bench's, are passed over, so one shell or CI environment can serve a server and the clients that talk to it.
 
@@ -818,7 +818,7 @@ Each server crate ships `config.local.yml` and `config.template.yml`, every sett
 | `config.template.yml`               | every setting, documented                                                 |
 
 The Helm chart, `charts/permguard/`, deploys the Platform, Audit and Inventory Planes, the Control Plane, the Data Plane groups or the all-in-one, each enabled on its own.
-One `platform` value, its `url`, `identifier` and `anchor`, serves every workload, and each workload's attestations are Secrets, or SVIDs from the SPIFFE Workload API.
+One `platform` value, its `url`, `identifier` and `anchor`, serves every workload, and each workload's credentials are Secrets, or SVIDs from the SPIFFE Workload API.
 A workload that runs the Platform Plane or the Authority Plane takes Secrets alone: the SVIDs of every other Host are mapped by what it publishes, so it starts from `platform.anchor` and never waits on itself.
 No value holds a right: the chart renders the member rows its Hosts and Planes need as `rights.sh`, in the ConfigMap `<fullname>-member-rights`, the `permguard authority rights set` commands an administrator runs once; `task check:chart` checks it.
 
@@ -850,7 +850,7 @@ Readiness is held while a measured lag or headroom is past four fifths of its ob
 <details>
 <summary><b>CLI workflow</b></summary>
 
-Name the partition and the Planes once, with the credential to act with: a certificate (`tls.cert_file`, `tls.key_file`), an SVID (`auth.client.spiffe.socket`), or a service account's access key (`auth.client.access_key`, `auth.client.secret_file`), never two at once.
+Name the partition and the Planes once, with the credential to act with: a certificate (`credential.cert`, `credential.key`), an SVID (`credential.spiffe.socket`), or a service account's access key (`auth.client.access_key`, `auth.client.secret_file`), never two at once.
 
 ```sh
 permguard config set auth.client.platform permguard://localhost/global/local/platform-plane
@@ -954,7 +954,7 @@ permguard host members grants --help   # who may join a Control Plane's space: a
 permguard host members --help    # the memberships of the space --space names
 permguard host streams --help    # the streams the Host produces and consumes
 permguard host status --help     # the phase of the Host, every Plane and every service
-permguard host attestation --help      # each space's attestation: identifier, source, authority, expiry
+permguard host credential --help      # each space's credential: identifier, credential, source, expiry
 permguard host authority trust --help  # the Authority Plane's Host identity this Host trusts
 permguard host spaces remove --help    # a space removed offline, every instance stopped, confirmed by its identifier
 permguard host identity --help   # the Host identity; provisioning and emergency reset are offline

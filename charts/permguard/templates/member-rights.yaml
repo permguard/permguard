@@ -67,7 +67,7 @@ data:
     # Plane {{ .Values.platform.identifier }} names. Run once, as an administrator with
     # rights.write on plane/authority, giving the CLI's global flags as arguments:
     #   sh rights.sh --platform-endpoint <url> --platform <identifier> --platform-anchor <file> \
-    #     --tls-cert-file <administrator.pem> --tls-key-file <administrator.key>
+    #     --credential-cert <administrator.pem> --credential-key <administrator.key>
     # `rights set` replaces the roles of one destination of an entry and keeps its others.
     set -eu
     {{- range $row := $rows }}

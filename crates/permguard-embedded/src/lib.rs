@@ -35,13 +35,13 @@
 //! | authorization   | the Host's: access tokens, and the public grants the configuration declares    |
 //! | synchronization | a verified local mirror; with `membership`, the tasks of a coordinator it joins |
 //! | the network     | nothing by default; each adapter is a feature the application selects          |
-//! | shared Planes   | with `audit-plane`, `inventory-plane`: each in its own space when its section names its attestation, dormant otherwise |
+//! | shared Planes   | with `audit-plane`, `inventory-plane`: each in its own space when its section names its credential, dormant otherwise |
 //! | shipping        | with `shared-planes`: the Host registers, ships its trails and reports to the Audit and Inventory Plane the platform record names in another process; without it, a record naming one refuses the start, naming the feature; a Plane composed beside it is a facade, registered nowhere |
 //!
 //! The partition's Audit and Inventory Planes are composed as the all-in-one composes them
 //! (`req1-iam-community.md` New Planes): each in a space of its own, under the identifier its
-//! attestation names, not ready while the platform record names it neither active nor in its
-//! `history`. With no listener, its section names no address to wake it: its attestation does, as
+//! credential names, not ready while the platform record names it neither active nor in its
+//! `history`. With no listener, its section names no address to wake it: its credential does, as
 //! every space starts with its own. The application reaches it through its facade, which
 //! authorizes every call as its routes do.
 //!
@@ -160,7 +160,7 @@ impl Builder {
             plane_settings(value, PlaneSettingKeys::DATA)
         })
         .with_structured_section(SECTION, data_plane_section)
-        // The Data Plane's own attestation, as every layer states it, refused before it starts.
+        // The Data Plane's own credential, as every layer states it, refused before it starts.
         .with_startup_check(|config| check_plane_settings(config, PlaneSettingKeys::DATA))
         // The Plane declares itself to the Host before any service starts, and is required.
         .with_plane_declaration(|config| {
@@ -204,7 +204,7 @@ impl Builder {
 /// Publishes, once the Host is composed, the Control Plane its Data Plane follows
 /// (`dataPlane.control`), on that Control Plane's Peer API: the Host registers the Data Plane's
 /// keys there with its token before any membership session (`req1-iam-community.md` Memberships,
-/// step 3; Key registration), its server proved by its attestation as `control.identifier`.
+/// step 3; Key registration), its server proved by its credential as `control.identifier`.
 #[cfg(feature = "membership")]
 struct Following;
 
@@ -230,9 +230,9 @@ impl permguard_core::Service for Following {
 #[cfg(feature = "membership")]
 fn follow(context: &permguard_core::ServerContext<'_>) -> Result<(), String> {
     use permguard_client::registration::{PeerCoordinator, SpaceSources};
-    use permguard_host::attestation::SpaceAttestations;
     use permguard_host::authz::AuthorityTrust;
     use permguard_host::authz::server::UnderPublished;
+    use permguard_host::credential::SpaceCredentials;
     use permguard_host::membership::registration::host::Followed;
 
     let Some(followed) = context.extension::<Followed>() else {
@@ -250,8 +250,8 @@ fn follow(context: &permguard_core::ServerContext<'_>) -> Result<(), String> {
         .identifier(PLANE)
         .ok_or("the Data Plane has no identifier")?;
     let space = context
-        .extension::<SpaceAttestations>()
-        .and_then(|attestations| attestations.of(own).and_then(|held| held.space))
+        .extension::<SpaceCredentials>()
+        .and_then(|credentials| credentials.of(own).and_then(|held| held.space))
         .ok_or("the Data Plane has no space of its own")?;
     let trust = context
         .extension::<AuthorityTrust>()
@@ -287,7 +287,7 @@ impl Embedded {
     }
 
     /// Composes the partition's Audit Plane beside the Data Plane, as the all-in-one does: in a
-    /// space of its own when `auditPlane` names its attestation, its readiness held on the
+    /// space of its own when `auditPlane` names its credential, its readiness held on the
     /// platform record and its quarantine kept within its retention; dormant otherwise. The
     /// promise answers its facade once it is up.
     #[cfg(feature = "audit-plane")]
@@ -311,7 +311,7 @@ impl Embedded {
     }
 
     /// Composes the partition's Inventory Plane beside the Data Plane, as the all-in-one does: in
-    /// a space of its own when `inventoryPlane` names its attestation, its readiness held on the
+    /// a space of its own when `inventoryPlane` names its credential, its readiness held on the
     /// platform record; dormant otherwise. The promise answers its facade once it is up.
     #[cfg(feature = "inventory-plane")]
     pub fn with_inventory_plane(self) -> (Self, Composed<Inventory>) {
@@ -331,7 +331,7 @@ impl Embedded {
     }
 
     /// Composes `shared`, read from the section `section`: its settings as a server reads them,
-    /// declared to the Host, so given its space, only when the section names its attestation.
+    /// declared to the Host, so given its space, only when the section names its credential.
     #[cfg(any(feature = "audit-plane", feature = "inventory-plane"))]
     fn with_shared<T: Send + Sync + 'static>(
         mut self,
@@ -401,8 +401,8 @@ impl Embedded {
 
     /// Composes the membership side's connector: the Data Plane joins the Control Plane its
     /// configuration follows, `dataPlane.control`, and this Host opens every session itself, on
-    /// TLS 1.3, showing the Data Plane's attestation and carrying its token toward that Control
-    /// Plane, whose attestation and first-contact proof must name `control.identifier`.
+    /// TLS 1.3, showing the Data Plane's credential and carrying its token toward that Control
+    /// Plane, whose credential and first-contact proof must name `control.identifier`.
     /// Its policies are then mirrored, and its decisions and events shipped, over the tasks of
     /// that membership, and what it still owes is shipped when it stops, or the stop is reported
     /// incomplete. No listener is bound, and nobody enrolls with this Host.
@@ -467,12 +467,12 @@ impl Embedded {
     }
 }
 
-/// Whether `config` configures the shared Plane of `keys`: its section names its attestation, its
+/// Whether `config` configures the shared Plane of `keys`: its section names its credential, its
 /// certificate or its SVID. One named wrongly is configured, so the start refuses it.
 #[cfg(any(feature = "audit-plane", feature = "inventory-plane"))]
 fn configured(config: &Config, keys: PlaneSettingKeys) -> bool {
     !matches!(
-        permguard_core::attestation::Attestation::stated(keys.attestation(), |key| config
+        permguard_core::credential::Credential::stated(keys.credential(), |key| config
             .setting(key)),
         Ok(None)
     )
@@ -485,7 +485,7 @@ pub struct Composed<T>(tokio::sync::oneshot::Receiver<Arc<T>>);
 #[cfg(any(feature = "audit-plane", feature = "inventory-plane"))]
 impl<T> Composed<T> {
     /// The facade, once the Plane is up in its space; `None` when its section names no
-    /// attestation, so it is dormant, or when the Host ended before it was up, which the Host's
+    /// credential, so it is dormant, or when the Host ended before it was up, which the Host's
     /// own result says why.
     pub async fn plane(self) -> Option<Arc<T>> {
         self.0.await.ok()
@@ -562,7 +562,7 @@ impl<T: Send + Sync + 'static> permguard_core::Service for Shared<T> {
         Box::pin(async move {
             let plane = self.keys.id();
             let context = permguard_core::PlaneContext::new(server, plane);
-            // Its section names no attestation: the Host declared it nothing and gave it no space,
+            // Its section names no credential: the Host declared it nothing and gave it no space,
             // and the promise answers at once that it is dormant.
             if context
                 .handles::<permguard_host::composition::Registration>()

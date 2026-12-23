@@ -34,10 +34,10 @@ event-evidence = ["permguard-embedded/event-evidence"]
 permguard-embedded = { path = "../../crates/permguard-embedded", default-features = false, features = ["authority-refresh", "shared-planes"] }
 
 [dev-dependencies]
-# The Host's attestation, provisioned once its identity is open, as a server's start provisions it.
+# The Host's credential, provisioned once its identity is open, as a server's start provisions it.
 anyhow = "1"
 permguard-core = { path = "../../crates/permguard-core" }
-# A test's own attestations and the anchor they chain to, which every start needs, and the Data
+# A test's own credentials and the anchor they chain to, which every start needs, and the Data
 # Plane's space its mirrors live in (`test-support`).
 permguard-host = { path = "../../crates/permguard-host", features = ["test-support"] }
 # The repository's examples as verified mirrors, read by the Data Plane's own test support. No

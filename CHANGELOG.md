@@ -32,6 +32,15 @@ is cut.
   Such a Host read the mapping of its SVIDs from itself before it listened: it started only while the published authorities it held were in force, and once stopped for more than an hour it never started again.
   Give its spaces certificates under `platform.anchor`, or let `autogenerate` write the development ones, and keep SVIDs for the Hosts that run neither Plane.
   The Helm chart refuses the same values at render.
+- What a Host, a Plane or a client proves itself with is its credential, under that name everywhere.
+  The configuration's `attestation:` sections are `credential:`, the Host's, each Plane's (`dataPlane.credential:`) and `platformPlane.credential:`; a listener that admits callers by their certificates says `client_auth: credential`.
+  The variables are `PERMGUARD_CREDENTIAL_CERT`, `_KEY`, `_CHAIN`, `_SPIFFE_SOCKET` and `_SPIFFE_ID` for the Host, and `PERMGUARD_<PLANE>_CREDENTIAL_*` for a Plane.
+  The command line names its own the same way: `credential.cert`, `credential.key`, `credential.chain`, `credential.key_ref`, `credential.spiffe.socket` and `credential.spiffe.id`, the flags `--credential-cert`, `--credential-key`, `--credential-chain`, `--credential-spiffe-socket` and `--credential-spiffe-id`, and the variables `PERMGUARD_CREDENTIAL_*`; `credential.chain` is new, the intermediates sent after the certificate.
+  `tls.ca_file`, `tls.server_name` and `tls.skip_verify` stay, and so do a service account's access key and secret key file.
+  `permguard host credential show` lists `SPACE IDENTIFIER CREDENTIAL SOURCE EXPIRES X5T#S256`, and `GET /host/v1/credentials` and `IdentityService.ListCredentials` answer `credential` (`files` or `svid`) and `source` (its certificate's issuer).
+  The expiry metric is `permguard_credential_expiry_timestamp_seconds`, its alert `PermguardCredentialExpiringSoon`, and the Helm chart's values are `credentials:`, mounted under `/etc/permguard-credentials/<space>/`.
+  A registration's field 9 is `credential`, and its credential countersignature's kid is `credential`.
+  Any other name, an `attestation` section or key, a `PERMGUARD_ATTESTATION_*` variable, `client_auth: attestation`, or a command line's `tls.cert_file`, is refused at start as unknown, naming it.
 
 ## [0.1.40] - 2026-12-20
 

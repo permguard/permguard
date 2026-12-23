@@ -367,7 +367,7 @@ tasks:
         vars: { PLANE: data, CONFIG: config.local-experimental.yml, ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }
 
   run:experimental:
-    desc: Run every Plane in one process, each over TLS with its attestation, with every experimental runtime this build carries turned on (today, Dogwood).
+    desc: Run every Plane in one process, each over TLS with its credential, with every experimental runtime this build carries turned on (today, Dogwood).
     cmds:
       - task: run:all
         vars: { CONFIG: config.local-experimental-tls.yml, ARGS: '{{.ARGS}}', RELEASE: '{{.RELEASE}}' }

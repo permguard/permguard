@@ -452,42 +452,42 @@ pub(super) fn status(
     Ok(ExitCode::SUCCESS)
 }
 
-/// `permguard host attestation show` (`req1-iam-community.md` Run a Plane with its attestation):
-/// each space's attestation, the Host's first, as a table, or whole as JSON or YAML.
-pub(super) fn attestations(
+/// `permguard host credential show` (`req1-iam-community.md` Run a Plane with its credential):
+/// each space's credential, the Host's first, as a table, or whole as JSON or YAML.
+pub(super) fn credentials(
     globals: &Globals,
     about: &super::host::About,
     trace: &Trace,
 ) -> Result<ExitCode, Failure> {
     let host = online_host_about(globals, trace, about.resource())?;
-    let listed = host.attestations().map_err(failed)?;
-    crate::session::render(&AttestationsReport(listed), globals.output, trace)?;
+    let listed = host.credentials().map_err(failed)?;
+    crate::session::render(&CredentialsReport(listed), globals.output, trace)?;
     Ok(ExitCode::SUCCESS)
 }
 
-/// What `host attestation show` prints.
+/// What `host credential show` prints.
 #[derive(Debug, serde::Serialize)]
 #[serde(transparent)]
-struct AttestationsReport(permguard_host::api::identity::AttestationsView);
+struct CredentialsReport(permguard_host::api::identity::CredentialsView);
 
-impl crate::output::Report for AttestationsReport {
+impl crate::output::Report for CredentialsReport {
     fn render_terminal(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
         let rows: Vec<[String; 6]> = self
             .0
-            .attestations
+            .credentials
             .iter()
             .map(|held| {
                 let or_dash = |value: &Option<String>| value.clone().unwrap_or_else(|| "-".into());
-                let source = match (&held.key, &held.spiffe_id) {
-                    (Some(key), _) if key != "file" => format!("{} ({key})", held.source),
-                    (_, Some(id)) => format!("{} ({id})", held.source),
-                    _ => held.source.clone(),
+                let credential = match (&held.key, &held.spiffe_id) {
+                    (Some(key), _) if key != "file" => format!("{} ({key})", held.credential),
+                    (_, Some(id)) => format!("{} ({id})", held.credential),
+                    _ => held.credential.clone(),
                 };
                 [
                     held.space.clone(),
                     held.identifier.clone(),
-                    source,
-                    or_dash(&held.authority),
+                    credential,
+                    or_dash(&held.source),
                     or_dash(&held.expires),
                     or_dash(&held.x5t_s256),
                 ]
@@ -496,8 +496,8 @@ impl crate::output::Report for AttestationsReport {
         let header = [
             "SPACE",
             "IDENTIFIER",
+            "CREDENTIAL",
             "SOURCE",
-            "AUTHORITY",
             "EXPIRES",
             "X5T#S256",
         ];

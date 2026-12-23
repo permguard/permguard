@@ -482,7 +482,7 @@ impl Coordinator for Link<'_> {
                 .enroll(
                     Caller {
                         principal: &principal(&self.host.to_string()),
-                        attestation: None,
+                        credential: None,
                         stands: None,
                     },
                     enrollment,
@@ -502,7 +502,7 @@ impl Coordinator for Link<'_> {
                 .register(
                     Caller {
                         principal: &principal(&self.space.identifier.to_string()),
-                        attestation: Some(&self.space.key),
+                        credential: Some(&self.space.key),
                         stands: None,
                     },
                     registration,
@@ -569,7 +569,7 @@ async fn sec_042_sec_007_a_restarted_shared_host_registers_again_under_its_lease
                 &Space {
                     registrant: Registrant::Space(space.plane_id),
                     identifier: space.identifier.clone(),
-                    attestation: attesting,
+                    credential: attesting,
                     keys: vec![&data],
                     earlier: Vec::new(),
                 },
@@ -657,7 +657,7 @@ async fn sec_042_sec_007_a_restarted_shared_host_registers_again_under_its_lease
             &Space {
                 registrant: Registrant::Space(space.plane_id),
                 identifier: space.identifier.clone(),
-                attestation: &renewed,
+                credential: &renewed,
                 keys: vec![&data],
                 earlier: Vec::new(),
             },

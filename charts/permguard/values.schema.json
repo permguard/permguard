@@ -369,13 +369,13 @@
               },
               "identifier": {
                 "type": "string",
-                "description": "The group's Data Plane identifier, the URI SAN of its attestation; `\u2026/data-plane/<name>` of `platform.identifier` unless stated.",
+                "description": "The group's Data Plane identifier, the URI SAN of its credential; `\u2026/data-plane/<name>` of `platform.identifier` unless stated.",
                 "pattern": "^permguard://"
               },
-              "attestations": {
+              "credentials": {
                 "type": "object",
                 "additionalProperties": false,
-                "description": "Each space's attestation, and the Host's (`req1-iam-community.md` Run a Plane with its attestation).",
+                "description": "Each space's credential, and the Host's (`req1-iam-community.md` Run a Plane with its credential).",
                 "properties": {
                   "host": {
                     "type": "object",
@@ -782,10 +782,10 @@
             }
           }
         },
-        "attestations": {
+        "credentials": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Each space's attestation, and the Host's (`req1-iam-community.md` Run a Plane with its attestation).",
+          "description": "Each space's credential, and the Host's (`req1-iam-community.md` Run a Plane with its credential).",
           "properties": {
             "host": {
               "type": "object",
@@ -895,12 +895,12 @@
       "properties": {
         "identifier": {
           "type": "string",
-          "description": "The Control Plane's identifier, the URI SAN of its attestation."
+          "description": "The Control Plane's identifier, the URI SAN of its credential."
         },
-        "attestations": {
+        "credentials": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Each space's attestation, and the Host's (`req1-iam-community.md` Run a Plane with its attestation).",
+          "description": "Each space's credential, and the Host's (`req1-iam-community.md` Run a Plane with its credential).",
           "properties": {
             "host": {
               "type": "object",
@@ -954,10 +954,10 @@
     "allInOne": {
       "type": "object",
       "properties": {
-        "attestations": {
+        "credentials": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Each space's attestation, and the Host's (`req1-iam-community.md` Run a Plane with its attestation).",
+          "description": "Each space's credential, and the Host's (`req1-iam-community.md` Run a Plane with its credential).",
           "properties": {
             "host": {
               "type": "object",
@@ -1071,10 +1071,10 @@
     "platformPlane": {
       "type": "object",
       "properties": {
-        "attestations": {
+        "credentials": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Each space's attestation, and the Host's (`req1-iam-community.md` Run a Plane with its attestation).",
+          "description": "Each space's credential, and the Host's (`req1-iam-community.md` Run a Plane with its credential).",
           "properties": {
             "host": {
               "type": "object",
@@ -1193,10 +1193,10 @@
     "auditPlane": {
       "type": "object",
       "properties": {
-        "attestations": {
+        "credentials": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Each space's attestation, and the Host's (`req1-iam-community.md` Run a Plane with its attestation).",
+          "description": "Each space's credential, and the Host's (`req1-iam-community.md` Run a Plane with its credential).",
           "properties": {
             "host": {
               "type": "object",
@@ -1235,10 +1235,10 @@
     "inventoryPlane": {
       "type": "object",
       "properties": {
-        "attestations": {
+        "credentials": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Each space's attestation, and the Host's (`req1-iam-community.md` Run a Plane with its attestation).",
+          "description": "Each space's credential, and the Host's (`req1-iam-community.md` Run a Plane with its credential).",
           "properties": {
             "host": {
               "type": "object",

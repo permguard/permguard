@@ -39,10 +39,10 @@ struct Ports {
     operations: u16,
 }
 
-/// The first Host: the Platform and Authority Planes, `attestation` its own space's, if any.
-fn first_config(ports: Ports, attestation: &str) -> String {
+/// The first Host: the Platform and Authority Planes, `credential` its own space's, if any.
+fn first_config(ports: Ports, credential: &str) -> String {
     format!(
-        "{host}authorityPlane:\n  public:\n    {authority}\n{attestation}",
+        "{host}authorityPlane:\n  public:\n    {authority}\n{credential}",
         host = hosts::host_config(
             ports.operations,
             None,
@@ -62,7 +62,7 @@ fn first_config(ports: Ports, attestation: &str) -> String {
 fn second_config(platform: u16, socket: &str) -> String {
     format!(
         "{host}controlPlane:\n\
-         \x20 - attestation: {{ spiffe: {{ socket: \"{socket}\", id: \"{PAYMENTS_SVID}\" }} }}\n\
+         \x20 - credential: {{ spiffe: {{ socket: \"{socket}\", id: \"{PAYMENTS_SVID}\" }} }}\n\
          \x20   public:\n      {listener}\n",
         host = hosts::host_config(
             hosts::free_port(),
@@ -70,7 +70,7 @@ fn second_config(platform: u16, socket: &str) -> String {
             "[control]",
             &hosts::platform_reader(platform),
         ),
-        listener = hosts::public(hosts::free_port(), "server", "attestation", "      "),
+        listener = hosts::public(hosts::free_port(), "server", "credential", "      "),
     )
 }
 
@@ -119,14 +119,14 @@ fn sec_050_the_trust_root_starts_on_certificates_and_a_host_elsewhere_on_its_svi
         first_config(
             ports,
             &format!(
-                "attestation:\n  spiffe: {{ socket: \"{socket}\", id: \"spiffe://localhost/host/first\" }}\n"
+                "credential:\n  spiffe: {{ socket: \"{socket}\", id: \"spiffe://localhost/host/first\" }}\n"
             ),
         ),
     )
     .expect("written");
     let said = refused(&first);
     assert!(
-        said.contains("the Host's attestation is an SVID, and this Host runs the Platform Plane"),
+        said.contains("the Host's credential is an SVID, and this Host runs the Platform Plane"),
         "{said}"
     );
     assert!(said.contains("`platform.anchor`"), "{said}");

@@ -2004,9 +2004,9 @@ pub enum ListenerProfile {
     /// only for a service account.
     #[default]
     Tls,
-    /// `client_auth: attestation`: mTLS, a key proved by the certificate on the connection
+    /// `client_auth: credential`: mTLS, a key proved by the certificate on the connection
     /// (`cnf.x5t#S256`).
-    Attestation,
+    Credential,
 }
 
 /// The first stage of every route's authorization, asked by the transport before a request's body

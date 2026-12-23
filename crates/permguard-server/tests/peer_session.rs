@@ -3,8 +3,8 @@
 
 //! Membership sessions between in-process Hosts over loopback mutual TLS 1.3
 //! (`req1-iam-community.md` Memberships, Transport, Who the server is): each Host's Peer API
-//! serves its Control Plane's space by its attestation, and a member space reaches it with its
-//! own token, the server proved by its attestation and its first-contact proof as the Control
+//! serves its Control Plane's space by its credential, and a member space reaches it with its
+//! own token, the server proved by its credential and its first-contact proof as the Control
 //! Plane the space follows; nothing is pinned.
 
 #![allow(clippy::expect_used)]
@@ -33,7 +33,7 @@ use permguard_host::time::TimeGuard;
 use permguard_server::host_api::peer::{Connection, PeerConnector};
 use permguard_transport::Surface;
 
-use members::{Attestation, Trusted};
+use members::{Trusted, WorkloadCredential};
 
 fn scratch(tag: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!(
@@ -97,7 +97,7 @@ const SERVED: PeerSessionsReport = PeerSessionsReport {
 };
 
 /// One Host as the tests run it (WP-4.1): its Control Plane's space coordinates memberships,
-/// served on its Peer API by the Control Plane's attestation, and its Data Plane's space follows
+/// served on its Peer API by the Control Plane's credential, and its Data Plane's space follows
 /// the Control Plane another side runs, when it follows one; one store holds both sides of its
 /// memberships, its facade composes its rings, a mutation journal and an administrator.
 struct Side {
@@ -119,10 +119,10 @@ struct Side {
     /// The Data Plane this Host runs, and the `data.attest` set it registers.
     data: Space,
     data_ring: Arc<permguard_host::keys::ring::Ring>,
-    /// The attestations of the Host and of its two spaces.
-    host_attestation: Attestation,
-    control_attestation: Attestation,
-    data_attestation: Attestation,
+    /// The credentials of the Host and of its two spaces.
+    host_credential: WorkloadCredential,
+    control_credential: WorkloadCredential,
+    data_credential: WorkloadCredential,
     trusted: Arc<Trusted>,
 }
 
@@ -139,7 +139,7 @@ impl Side {
     /// How this Host reaches the Control Planes its Data Plane follows, on its own.
     fn peer_connector(&self) -> PeerConnector {
         self.trusted
-            .connector(&self.host_attestation, &self.data_attestation)
+            .connector(&self.host_credential, &self.data_credential)
     }
 
     /// The Peer API of this Host's Control Plane: `https://localhost:<port>`.
@@ -165,7 +165,7 @@ fn registered(member: &Side, coordinator: &Side) {
         &coordinator.registrations,
         &member.host.identity,
         &member.data,
-        &member.data_attestation,
+        &member.data_credential,
         &member.data_ring,
     )
     .expect("registered");
@@ -486,7 +486,7 @@ async fn side_with(
                 .with(permguard_decisions::stream::STREAM, Arc::clone(producer)),
         )
     });
-    // The Host's spaces and their attestations under the test Authority Plane's CA: a Data
+    // The Host's spaces and their credentials under the test Authority Plane's CA: a Data
     // Plane's space of its own, so two members of a test are two spaces.
     let control = Space::new(
         permguard_host::keys::ring::testing::CONTROL_SPACE,
@@ -498,21 +498,21 @@ async fn side_with(
         members::data_plane(stem),
     )
     .expect("a space");
-    let attestations = root.join("attestation");
-    let host_attestation = trusted.attest(
-        &attestations,
+    let credentials = root.join("credential");
+    let host_credential = trusted.attest(
+        &credentials,
         "host",
         &members::host_identifier(&host.identity),
         false,
     );
-    let control_attestation = trusted.attest(&attestations, "control", control.identifier(), true);
-    let data_attestation = trusted.attest(&attestations, "data", data.identifier(), false);
+    let control_credential = trusted.attest(&credentials, "control", control.identifier(), true);
+    let data_credential = trusted.attest(&credentials, "data", data.identifier(), false);
     let (coordinating, registrations) = members::coordinating(
         trusted,
         members::Coordinator {
             volume: &host.volume,
             space: &control,
-            attestation: &control_attestation,
+            credential: &control_credential,
             service: Arc::new(permguard_host::membership::service::Coordinating {
                 space: control.clone(),
                 store: Arc::clone(&members),
@@ -533,7 +533,7 @@ async fn side_with(
         .fill(Arc::clone(&registrations))
         .expect("filled once");
     let connector = Some(
-        Arc::new(trusted.connector(&host_attestation, &data_attestation))
+        Arc::new(trusted.connector(&host_credential, &data_credential))
             as Arc<dyn permguard_host::membership::member::Connector>,
     );
     let api = HostApi::new(Composition {
@@ -593,15 +593,14 @@ async fn side_with(
         None => api,
     };
     let api = Arc::new(api);
-    let listener =
-        members::peer_api(Arc::clone(&api), trusted, &control_attestation, address).await;
+    let listener = members::peer_api(Arc::clone(&api), trusted, &control_credential, address).await;
     // A Data Plane registers at the Control Plane it follows at every start, before any session.
     if let Some(coordinator) = follows {
         members::register(
             &coordinator.registrations,
             &host.identity,
             &data,
-            &data_attestation,
+            &data_credential,
             &data_ring,
         )
         .expect("registered");
@@ -621,9 +620,9 @@ async fn side_with(
         registrations,
         data,
         data_ring,
-        host_attestation,
-        control_attestation,
-        data_attestation,
+        host_credential,
+        control_credential,
+        data_credential,
         trusted: Arc::clone(trusted),
     }
 }
@@ -699,7 +698,7 @@ async fn join_under(
 
 /// A membership session opened by hand from `member` to `coordinator`'s Control Plane, with
 /// `bearer` as its token: the connection the member's client makes, its server proved by its
-/// attestation as that Control Plane.
+/// credential as that Control Plane.
 async fn connection(member: &Side, coordinator: &Side, bearer: Option<&str>) -> Connection {
     opening(member, coordinator, bearer)
         .await
@@ -718,16 +717,16 @@ async fn opening(
         .with_protocol_versions(&[&rustls::version::TLS13])
         .expect("TLS 1.3")
         .dangerous()
-        .with_custom_certificate_verifier(permguard_tls::AttestedServer::new(Arc::new(
+        .with_custom_certificate_verifier(permguard_tls::TrustedServer::new(Arc::new(
             UnderPublished::new(
                 member.trusted.trust(),
                 coordinator.control.identifier().clone(),
             ),
         )))
         .with_client_auth_cert(
-            permguard_transport::load_certificates(&member.data_attestation.certificate)
+            permguard_transport::load_certificates(&member.data_credential.certificate)
                 .expect("the certificate"),
-            permguard_transport::load_key(&member.data_attestation.key).expect("the key"),
+            permguard_transport::load_key(&member.data_credential.key).expect("the key"),
         )
         .expect("a client configuration");
     Connection::open(
@@ -814,7 +813,7 @@ async fn two_hosts_prove_each_others_control_plane_over_loopback_mutual_tls_both
 }
 
 /// H-11, in the session on tokens: a coordinator's proof answers the challenge its own session
-/// opened with, on the connection that showed its attestation; the same proof is refused for
+/// opened with, on the connection that showed its credential; the same proof is refused for
 /// another session's challenge, and a session carries one exchange.
 #[tokio::test]
 async fn a_proof_answers_only_the_challenge_of_the_session_it_was_given_on() {
@@ -840,7 +839,7 @@ async fn a_proof_answers_only_the_challenge_of_the_session_it_was_given_on() {
     .await;
     registered(&member, &coordinator);
     let token = trusted.token(
-        &member.data_attestation,
+        &member.data_credential,
         coordinator.control.identifier(),
         members::TOKEN_LIFETIME,
     );
@@ -914,13 +913,13 @@ async fn a_proof_answers_only_the_challenge_of_the_session_it_was_given_on() {
         .expect("stops");
 }
 
-/// SEC-047 (memberships), member half: a member refuses a coordinator whose attestation names
+/// SEC-047 (memberships), member half: a member refuses a coordinator whose credential names
 /// another identifier than the Control Plane its space follows, at the handshake, before its
-/// token is sent; and one whose attestation is the right one but whose first-contact proof names
+/// token is sent; and one whose credential is the right one but whose first-contact proof names
 /// another, before its request is sent. Neither is passed over for the next endpoint.
 #[tokio::test]
-async fn sec_047_a_member_refuses_a_coordinator_whose_attestation_or_proof_names_another_identifier()
- {
+async fn sec_047_a_member_refuses_a_coordinator_whose_credential_or_proof_names_another_identifier()
+{
     let root = scratch("sec-047-member");
     let trusted = Trusted::new();
     let coordinator = side(
@@ -952,7 +951,7 @@ async fn sec_047_a_member_refuses_a_coordinator_whose_attestation_or_proof_names
     .await;
     registered(&member, &coordinator);
 
-    // Another Control Plane's listener at the address: its attestation proves `other`.
+    // Another Control Plane's listener at the address: its credential proves `other`.
     let elsewhere = Target {
         address: other.peer_url(),
         ..coordinator.target(Some(member.data.plane_id()))
@@ -961,7 +960,7 @@ async fn sec_047_a_member_refuses_a_coordinator_whose_attestation_or_proof_names
         .peer_connector()
         .prove(elsewhere)
         .await
-        .expect_err("another Control Plane's attestation");
+        .expect_err("another Control Plane's credential");
     assert_eq!(
         refused.code,
         codes::host::SESSION_REFUSED,
@@ -974,8 +973,8 @@ async fn sec_047_a_member_refuses_a_coordinator_whose_attestation_or_proof_names
         refused.reason
     );
 
-    // The right attestation at the handshake, and a proof signed for another Control Plane: a
-    // Host whose Peer API shows `coordinator`'s attestation and proves with `other`'s.
+    // The right credential at the handshake, and a proof signed for another Control Plane: a
+    // Host whose Peer API shows `coordinator`'s credential and proves with `other`'s.
     let lying = peer_api_of(
         &root.join("lying"),
         &coordinator,
@@ -1012,7 +1011,7 @@ async fn sec_047_a_member_refuses_a_coordinator_whose_attestation_or_proof_names
     }
 }
 
-/// A Peer API in front of `shown`'s Host, its Control Plane's attestation shown and its
+/// A Peer API in front of `shown`'s Host, its Control Plane's credential shown and its
 /// sessions answered as `sessions` says, its facade otherwise composed of nothing: a replay
 /// journal of its own at `root`.
 async fn peer_api_of(root: &Path, shown: &Side, sessions: PeerSessions) -> Surface {
@@ -1048,7 +1047,7 @@ async fn peer_api_of(root: &Path, shown: &Side, sessions: PeerSessions) -> Surfa
     let listener = members::peer_api(
         api,
         &shown.trusted,
-        &shown.control_attestation,
+        &shown.control_credential,
         "127.0.0.1:0",
     )
     .await;
@@ -1056,11 +1055,11 @@ async fn peer_api_of(root: &Path, shown: &Side, sessions: PeerSessions) -> Surfa
     listener
 }
 
-/// The sessions `side` serves, its Control Plane proving with `proving`'s attestation: what a
+/// The sessions `side` serves, its Control Plane proving with `proving`'s credential: what a
 /// coordinator that relays another's proof would answer.
 fn proving_as(side: &Side, proving: &Side) -> PeerSessions {
     let mut space = side.coordinating.clone();
-    space.attesting = proving.control_attestation.attesting();
+    space.attesting = proving.control_credential.attesting();
     PeerSessions {
         report: SERVED,
         context: Some(Context {
@@ -1152,7 +1151,7 @@ async fn an_established_channel_carries_more_than_the_body_limit_frame_by_frame(
     .await;
     registered(&member, &coordinator);
     let token = trusted.token(
-        &member.data_attestation,
+        &member.data_credential,
         coordinator.control.identifier(),
         members::TOKEN_LIFETIME,
     );
@@ -1210,7 +1209,7 @@ async fn sec_008_a_session_whose_token_is_revoked_is_ended_at_its_next_frame() {
     .await;
     registered(&member, &coordinator);
     let token = trusted.token(
-        &member.data_attestation,
+        &member.data_credential,
         coordinator.control.identifier(),
         members::TOKEN_LIFETIME,
     );
@@ -1350,7 +1349,7 @@ async fn a_member_reaches_its_coordinator_at_the_next_endpoint_when_one_cannot_c
             coordinator.host.identity.first_fingerprint()
         );
     }
-    // Another Control Plane at an endpoint answers for itself, and its attestation refuses it:
+    // Another Control Plane at an endpoint answers for itself, and its credential refuses it:
     // never passed over, and said as the endpoint's, not as the coordinator's answer (BUG-0436).
     let refused = connector(&[&elsewhere, &live])
         .prove(target(&elsewhere))
@@ -2530,10 +2529,10 @@ async fn a_member_refuses_a_coordinator_its_published_authorities_no_longer_atte
     }
 }
 
-/// WP-2.11 Part 2 step 3: an enrolled member whose attestation then expires cannot establish a
-/// task session; its attestation valid again, it can. The member's client takes the
-/// attestation on disk at every session and asks no token with one past its dates
-/// (`req1-iam-community.md` Run a Plane with its attestation: certificate expired); a revocation
+/// WP-2.11 Part 2 step 3: an enrolled member whose credential then expires cannot establish a
+/// task session; its credential valid again, it can. The member's client takes the
+/// credential on disk at every session and asks no token with one past its dates
+/// (`req1-iam-community.md` Run a Plane with its credential: certificate expired); a revocation
 /// is the Authority Plane's, by the authority's CRL at `/token`: no listener holds a list.
 #[tokio::test]
 async fn an_expired_member_cannot_open_a_task_session() {
@@ -2634,26 +2633,26 @@ async fn an_expired_member_cannot_open_a_task_session() {
     };
     wait_closed().await;
 
-    // The Data Plane's attestation past its dates: no token is asked with it and no connection
+    // The Data Plane's credential past its dates: no token is asked with it and no connection
     // shows it, its own fault, before any connection; the coordinator holds no session.
-    let attestation = &member.data_attestation;
+    let credential = &member.data_credential;
     let held = (
-        std::fs::read(&attestation.certificate).expect("the certificate"),
-        std::fs::read(&attestation.key).expect("the key"),
+        std::fs::read(&credential.certificate).expect("the certificate"),
+        std::fs::read(&credential.key).expect("the key"),
     );
     let mut expired = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
     expired.subject_alt_names = vec![rcgen::SanType::URI(
-        rcgen::string::Ia5String::try_from(attestation.identifier.to_string()).expect("a URI"),
+        rcgen::string::Ia5String::try_from(credential.identifier.to_string()).expect("a URI"),
     )];
     expired.not_before = rcgen::date_time_ymd(2020, 1, 1);
     expired.not_after = rcgen::date_time_ymd(2021, 1, 1);
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     std::fs::write(
-        &attestation.certificate,
+        &credential.certificate,
         expired.self_signed(&key).expect("signed").pem(),
     )
     .expect("written");
-    std::fs::write(&attestation.key, key.serialize_pem()).expect("written");
+    std::fs::write(&credential.key, key.serialize_pem()).expect("written");
     match open().await {
         Err(MembershipError::Remote { code, reason }) => {
             assert_eq!(code, codes::host::PEER_CLIENT_UNCONFIGURED, "{reason}");
@@ -2667,8 +2666,8 @@ async fn an_expired_member_cannot_open_a_task_session() {
         "the coordinator holds no session"
     );
     // Material this Host cannot read is its own fault: the same code, before any connection.
-    std::fs::write(&attestation.certificate, &held.0).expect("written");
-    std::fs::write(&attestation.key, "not a key").expect("written");
+    std::fs::write(&credential.certificate, &held.0).expect("written");
+    std::fs::write(&credential.key, "not a key").expect("written");
     match open().await {
         Err(MembershipError::Remote { code, .. }) => {
             assert_eq!(code, codes::host::PEER_CLIENT_UNCONFIGURED);
@@ -2676,7 +2675,7 @@ async fn an_expired_member_cannot_open_a_task_session() {
         Err(other) => panic!("refused for another reason: {other}"),
         Ok(_) => panic!("a task session without a usable key"),
     }
-    std::fs::write(&attestation.key, &held.1).expect("written");
+    std::fs::write(&credential.key, &held.1).expect("written");
     drop(open().await.expect("valid again, a lease"));
     wait_closed().await;
 
@@ -3928,7 +3927,7 @@ async fn a_member_lists_its_mirror_tasks_and_reads_over_a_session_it_opens() {
 
 /// `1-architecture/3`, A member with no listener: a Host embedded in an application binds
 /// nothing, and is a member all the same. Composed by the headless runtime with its spaces'
-/// attestations and no `admin.addr`, it joins at start, over mutual TLS 1.3, the Control Plane its
+/// credentials and no `admin.addr`, it joins at start, over mutual TLS 1.3, the Control Plane its
 /// Data Plane follows, inside the grant there, pending until the coordinator approves.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to() {
@@ -3977,7 +3976,7 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
     // The grant the embedded Data Plane joins under, at start: no invitation, nothing to run.
     granted(&coordinator, "plane/data/*", vec![decisions()]).await;
 
-    // The embedded Host: a volume of its own, its attestations, and no listener anywhere.
+    // The embedded Host: a volume of its own, its credentials, and no listener anywhere.
     let anchor = root.join("anchor.pem");
     std::fs::write(&anchor, trusted.ca.pem()).expect("the platform anchor");
     let configuration = |extra: &str| {
@@ -3986,7 +3985,7 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
             &file,
             format!(
                 "assurance:\n  profile: development\nworking_dir: {}\nhost:\n  addr: \"off\"\n\
-                 attestation:\n  cert: {}\n  key: {}\n\
+                 credential:\n  cert: {}\n  key: {}\n\
                  platform:\n  url: https://localhost:1\n  \
                  identifier: permguard://localhost/global/local/platform-plane\n  anchor: {}\n{extra}",
                 root.join(format!("embedded-volume-{}", extra.len()))
@@ -3999,17 +3998,17 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
         .expect("the configuration file");
         file
     };
-    // Every space starts with its attestation: the Data Plane's, stated as the Data Plane's
+    // Every space starts with its credential: the Data Plane's, stated as the Data Plane's
     // settings, and the Host's, written once its identity is open.
-    permguard_host::attestation::testing::write_attestation(
+    permguard_host::credential::testing::write_credential(
         &root.join("embedded-data-plane.pem"),
         &root.join("embedded-data-plane.key"),
         "permguard://localhost/global/local/data-plane/local",
     )
-    .expect("the Data Plane's attestation");
-    // The Data Plane's attestation, and the Control Plane it follows when `follows`.
+    .expect("the Data Plane's credential");
+    // The Data Plane's credential, and the Control Plane it follows when `follows`.
     let attested = |follows: bool| {
-        let keys = permguard_core::planes::settings::DATA_ATTESTATION;
+        let keys = permguard_core::planes::settings::DATA_CREDENTIAL;
         let mut settings = vec![
             (
                 keys.cert.to_owned(),
@@ -4044,11 +4043,11 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
             Box::new(permguard_std::storage::MemoryStorage::new()),
             Box::new(permguard_std::audit::RecordingAuditSink::new()),
         )
-        .with_host_attestation_provisioner(|config, host_id| {
-            permguard_host::attestation::testing::provision_host(config, host_id)
+        .with_host_credential_provisioner(|config, host_id| {
+            permguard_host::credential::testing::provision_host(config, host_id)
                 .map_err(anyhow::Error::msg)
         })
-        .with_declared_settings(permguard_core::planes::settings::DATA_ATTESTATION.settings())
+        .with_declared_settings(permguard_core::planes::settings::DATA_CREDENTIAL.settings())
         .with_declared_settings(vec![
             permguard_core::planes::settings::SETTING_DATA_CONTROL_URL,
             permguard_core::planes::settings::SETTING_DATA_CONTROL_IDENTIFIER,
@@ -4161,31 +4160,31 @@ async fn an_embedded_host_with_no_listener_joins_the_coordinator_it_dials_out_to
     );
 }
 
-/// The attestations of the Host composed under `context` and of its one Data Plane, as the
+/// The credentials of the Host composed under `context` and of its one Data Plane, as the
 /// composition read them.
-fn embedded_attestations(
+fn embedded_credentials(
     context: &permguard_core::ServerContext<'_>,
-) -> (Attestation, Attestation) {
-    use permguard_host::attestation::{KeyAt, Source, SpaceAttestations};
+) -> (WorkloadCredential, WorkloadCredential) {
+    use permguard_host::credential::{KeyAt, Source, SpaceCredentials};
 
     let held = context
-        .extension::<SpaceAttestations>()
-        .expect("the spaces' attestations");
+        .extension::<SpaceCredentials>()
+        .expect("the spaces' credentials");
     let of = |space: bool| {
-        let attestation = held
+        let credential = held
             .0
             .iter()
-            .find(|attestation| attestation.space.is_some() == space)
-            .expect("an attestation");
+            .find(|credential| credential.space.is_some() == space)
+            .expect("a credential");
         let Source::Files {
             certificate,
             key: KeyAt::File(key),
-        } = &attestation.source
+        } = &credential.source
         else {
-            panic!("an attestation of files");
+            panic!("a credential of files");
         };
-        Attestation {
-            identifier: attestation.identifier.clone(),
+        WorkloadCredential {
+            identifier: credential.identifier.clone(),
             certificate: certificate.clone(),
             key: key.clone(),
         }
@@ -4194,13 +4193,13 @@ fn embedded_attestations(
 }
 
 /// How an embedded Host composed under `context` reaches `coordinator`: its sessions carry the
-/// tokens the test Authority Plane issues its attestations, which a Host obtains at the
+/// tokens the test Authority Plane issues its credentials, which a Host obtains at the
 /// Authority Plane its platform record names, none answering in these tests.
 fn embedded_connector(
     trusted: &Arc<Trusted>,
     context: &permguard_core::ServerContext<'_>,
 ) -> Arc<dyn permguard_host::membership::member::Connector> {
-    let (host, data) = embedded_attestations(context);
+    let (host, data) = embedded_credentials(context);
     Arc::new(trusted.connector(&host, &data))
 }
 
@@ -4226,9 +4225,9 @@ impl permguard_core::Service for Registers {
         Box::pin(async move {
             use permguard_host::membership::registration::host::Followed;
 
-            let (host, data) = embedded_attestations(context);
+            let (host, data) = embedded_credentials(context);
             let space = context
-                .extension::<permguard_host::attestation::SpaceAttestations>()
+                .extension::<permguard_host::credential::SpaceCredentials>()
                 .and_then(|held| held.of(&data.identifier).and_then(|held| held.space))
                 .expect("the Data Plane's space");
             let trusted = Arc::clone(&self.trusted);
@@ -4337,7 +4336,7 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
     // The grant the application's Data Plane joins under, at start.
     granted(&coordinator, "plane/data/*", tasks).await;
 
-    // The application's Host: its volume, its attestations, its rings, a decision log, one public
+    // The application's Host: its volume, its credentials, its rings, a decision log, one public
     // grant, the Control Plane its Data Plane follows, and no listener anywhere.
     let volume = root.join("embedded-volume");
     let secrets = volume.join("operations/secrets");
@@ -4362,10 +4361,10 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
              publish_ahead: 1h\n    rotate_every: 30d\n    retain: 365d\n  secrets:\n    \
              provider: directory\n  audit:\n    \
              pseudonym:\n      enabled: true\n      key_ref: audit-pseudonym\n      \
-             key_version: \"v1\"\nattestation:\n  cert: {host_cert}\n  key: {host_key}\n\
+             key_version: \"v1\"\ncredential:\n  cert: {host_cert}\n  key: {host_key}\n\
              platform:\n  url: https://localhost:1\n  \
              identifier: permguard://localhost/global/local/platform-plane\n  anchor: {anchor}\n\
-             dataPlane:\n  attestation:\n    cert: {plane_cert}\n    key: {plane_key}\n  \
+             dataPlane:\n  credential:\n    cert: {plane_cert}\n    key: {plane_key}\n  \
              control:\n    url: \"{control_url}\"\n    identifier: \"{control}\"\n  \
              decisions:\n    log:\n      enabled: \"true\"\n",
             host_cert = root.join("embedded-host.pem").display(),
@@ -4387,14 +4386,14 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
     )
     .build()
     .expect("the build's languages are registered once");
-    // Every space starts with its attestation: the Data Plane's here, the Host's once its
+    // Every space starts with its credential: the Data Plane's here, the Host's once its
     // identity is open.
-    permguard_host::attestation::testing::write_attestation(
+    permguard_host::credential::testing::write_credential(
         &root.join("embedded-data-plane.pem"),
         &root.join("embedded-data-plane.key"),
         "permguard://localhost/global/local/data-plane/local",
     )
-    .expect("the Data Plane's attestation");
+    .expect("the Data Plane's credential");
     let embedded = embedded
         .with_membership()
         .with_authority_refresh()
@@ -4412,8 +4411,8 @@ async fn an_embedded_data_plane_decides_and_ships_its_decisions_to_the_coordinat
                     identifier: coordinator.control.identifier().clone(),
                     url: coordinator.peer_url(),
                 }))
-                .with_host_attestation_provisioner(|config, host_id| {
-                    permguard_host::attestation::testing::provision_host(config, host_id)
+                .with_host_credential_provisioner(|config, host_id| {
+                    permguard_host::credential::testing::provision_host(config, host_id)
                         .map_err(anyhow::Error::msg)
                 })
         });

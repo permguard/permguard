@@ -81,8 +81,8 @@ permguard config set auth.client.platform permguard://localhost/global/local/pla
 permguard config set auth.client.platform_endpoint https://localhost:11443
 permguard config set auth.client.platform_anchor $TLS/ca.pem
 permguard config set tls.ca_file $TLS/ca.pem
-permguard config set tls.cert_file $TLS/administrator.pem
-permguard config set tls.key_file $TLS/administrator.key
+permguard config set credential.cert $TLS/administrator.pem
+permguard config set credential.key $TLS/administrator.key
 permguard config set control-plane.identifier permguard://localhost/global/local/control-plane/local
 permguard config set data-plane.identifier permguard://localhost/global/local/data-plane/local
 
@@ -120,8 +120,8 @@ task cli -- config set auth.client.platform permguard://localhost/global/local/p
 task cli -- config set auth.client.platform_endpoint https://localhost:11443
 task cli -- config set auth.client.platform_anchor $TLS/ca.pem
 task cli -- config set tls.ca_file $TLS/ca.pem
-task cli -- config set tls.cert_file $TLS/administrator.pem
-task cli -- config set tls.key_file $TLS/administrator.key
+task cli -- config set credential.cert $TLS/administrator.pem
+task cli -- config set credential.key $TLS/administrator.key
 task cli -- config set control-plane.identifier permguard://localhost/global/local/control-plane/local
 task cli -- config set data-plane.identifier permguard://localhost/global/local/data-plane/local
 

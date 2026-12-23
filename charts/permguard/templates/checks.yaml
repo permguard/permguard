@@ -40,7 +40,7 @@ of its own.
 */ -}}
 {{- $platformUrl := include "permguard.platformUrl" . }}
 {{- if not (and $platformUrl .Values.platform.identifier (or (include "permguard.developmentLocal" .) (and .Values.platform.anchor.secretName .Values.platform.anchor.key))) }}
-{{- fail "platform names no Platform Plane: set platform.url (or run it here, platformPlane.enabled), platform.identifier and platform.anchor.secretName, the Secret whose ca.crt its attestation chains to. Every Host reads the partition's Authority, Audit and Inventory Plane from it, and does not start without it." }}
+{{- fail "platform names no Platform Plane: set platform.url (or run it here, platformPlane.enabled), platform.identifier and platform.anchor.secretName, the Secret whose ca.crt its credential chains to. Every Host reads the partition's Authority, Audit and Inventory Plane from it, and does not start without it." }}
 {{- end }}
 {{- if not (hasPrefix "https://" $platformUrl) }}
 {{- fail (printf "platform.url is %q: the Platform Plane is reached over https only." $platformUrl) }}
@@ -80,7 +80,7 @@ anything else at start; said here, at render.
 {{- end }}
 {{- end }}
 {{- if gt (int (ternary .Values.allInOne.replicaCount .Values.platformPlane.replicaCount .Values.allInOne.enabled)) 1 }}
-{{- fail "the Platform Plane runs as one replica: its Host and its listener serve one attestation, and every Host keeps the record it read, working while it is unreachable." }}
+{{- fail "the Platform Plane runs as one replica: its Host and its listener serve one credential, and every Host keeps the record it read, working while it is unreachable." }}
 {{- end }}
 {{- end }}
 {{- range $values, $plane := dict "auditPlane" .Values.auditPlane "inventoryPlane" .Values.inventoryPlane }}
@@ -90,7 +90,7 @@ anything else at start; said here, at render.
 {{- end }}
 
 {{- /*
-The Control Plane each group follows (`req1-iam-community.md` Run a Plane with its attestation):
+The Control Plane each group follows (`req1-iam-community.md` Run a Plane with its credential):
 where to connect, over https, and who must answer there, a Control Plane of the Host's own org and
 partition. None when this release runs none and the group names none.
 */ -}}
@@ -891,8 +891,8 @@ workload runs only verified images.
 {{- end }}
 {{- end }}
 {{- /*
-Every Host's and every Plane's attestation (`req1-iam-community.md` Run a Plane with its
-attestation, The key is the identity): a start without one stops, naming the setting, so each is
+Every Host's and every Plane's credential (`req1-iam-community.md` Run a Plane with its
+credential, The key is the identity): a start without one stops, naming the setting, so each is
 stated, from a Secret or in `extraConfig`, but under `autogenerate`, where the Host writes a
 development one. A key from a Secret is a file the Pod's group reads: from `production` a key others
 can read is refused, so there it is named in the Host's custody. A group's replicas are Hosts of
@@ -903,31 +903,31 @@ ordinal; a group without one has no ordinal to take it by.
 {{- range $component, $plane := dict "controlPlane" .Values.controlPlane "platformPlane" .Values.platformPlane "auditPlane" .Values.auditPlane "inventoryPlane" .Values.inventoryPlane "allInOne" .Values.allInOne }}
 {{- if $plane.enabled }}
 {{- $spaces := get (dict "controlPlane" (ternary (list "host" "control" "authority") (list "host" "control") (eq (toString (dig "authority" "enabled" false $plane)) "true")) "platformPlane" (list "host" "platform") "auditPlane" (list "host" "audit") "inventoryPlane" (list "host" "inventory") "allInOne" (list "host" "platform" "authority" "audit" "inventory" "control" "data")) $component }}
-{{- $units = append $units (dict "label" $component "attestations" ($plane.attestations | default dict) "spaces" $spaces "extraConfig" ($plane.extraConfig | default dict) "profile" (include "permguard.planeAssurance" $plane | fromJson).profile "stateful" false) }}
+{{- $units = append $units (dict "label" $component "credentials" ($plane.credentials | default dict) "spaces" $spaces "extraConfig" ($plane.extraConfig | default dict) "profile" (include "permguard.planeAssurance" $plane | fromJson).profile "stateful" false) }}
 {{- end }}
 {{- end }}
 {{- if .Values.dataPlane.enabled }}
 {{- range $g := (include "permguard.dataPlaneGroups" . | fromJson).groups }}
-{{- $units = append $units (dict "label" (printf "dataPlane.groups[%s]" $g.name) "attestations" $g.attestations "spaces" (list "host" "data") "extraConfig" $g.extraConfig "profile" $g.assurance.profile "stateful" $g.persistence.enabled) }}
+{{- $units = append $units (dict "label" (printf "dataPlane.groups[%s]" $g.name) "credentials" $g.credentials "spaces" (list "host" "data") "extraConfig" $g.extraConfig "profile" $g.assurance.profile "stateful" $g.persistence.enabled) }}
 {{- end }}
 {{- end }}
 {{- range $unit := $units }}
 {{- /* A workload that runs the Platform Plane or the Authority Plane is the trust root: every space it serves proves itself by a certificate under platform.anchor (req1-iam-community.md Authority Plane and SPIFFE, Trust root; SEC-050). */}}
 {{- $root := ternary "Authority Plane" (ternary "Platform Plane" "" (has "platform" $unit.spaces)) (has "authority" $unit.spaces) }}
 {{- range $space := $unit.spaces }}
-{{- $a := get $unit.attestations $space | default dict }}
-{{- $section := include "permguard.attestationSection" $space }}
-{{- $inConfig := ternary (dig "attestation" "" $unit.extraConfig) (dig $section "attestation" "" $unit.extraConfig) (eq $space "host") }}
-{{- $named := printf "%s.attestations.%s" $unit.label $space }}
+{{- $a := get $unit.credentials $space | default dict }}
+{{- $section := include "permguard.credentialSection" $space }}
+{{- $inConfig := ternary (dig "credential" "" $unit.extraConfig) (dig $section "credential" "" $unit.extraConfig) (eq $space "host") }}
+{{- $named := printf "%s.credentials.%s" $unit.label $space }}
 {{- $what := ternary "Host" (printf "%s Plane" $space) (eq $space "host") }}
 {{- if and $a.secretName $inConfig }}
-{{- fail (printf "%s names a Secret and %s.extraConfig states the same attestation: state it once." $named $unit.label) }}
+{{- fail (printf "%s names a Secret and %s.extraConfig states the same credential: state it once." $named $unit.label) }}
 {{- end }}
 {{- if and $root (kindIs "map" $inConfig) (hasKey (default dict $inConfig) "spiffe") }}
 {{- fail (printf "%s.extraConfig states an SVID for the %s, and %s runs the %s: an SVID's identifier is what the Authority Plane's published mapping gives it, which this Host would read from itself before it listens, and could not once the authorities it holds expire. Every space of a workload that runs the Platform Plane or the Authority Plane proves itself by a certificate under platform.anchor: name its Secret (%s.secretName), or let autogenerate write the development one." $unit.label $what $unit.label $root $named) }}
 {{- end }}
 {{- if not (or $a.secretName $inConfig $.Values.autogenerate) }}
-{{- fail (printf "%s states no attestation: the %s proves who it is by its own, and does not start without it. Name its Secret (%s.secretName), or state it in %s.extraConfig%s." $named $what $named $unit.label (ternary "" ", as an SVID of the SPIFFE Workload API" (ne $root "")) ) }}
+{{- fail (printf "%s states no credential: the %s proves who it is by its own, and does not start without it. Name its Secret (%s.secretName), or state it in %s.extraConfig%s." $named $what $named $unit.label (ternary "" ", as an SVID of the SPIFFE Workload API" (ne $root "")) ) }}
 {{- end }}
 {{- if and $a.secretName (not $a.key) (ne (toString $unit.profile) "development") }}
 {{- fail (printf "%s takes its key from its Secret, a file the Pod's group reads, and %s runs the `%s` profile, which refuses a key others can read: name it in the Host's custody, %s.key: pkcs11:<label> or kms:<name>." $named $unit.label $unit.profile $named) }}
@@ -936,7 +936,7 @@ ordinal; a group without one has no ordinal to take it by.
 {{- fail (printf "%s.key names {ordinal}, and %s has none: only the replicas of a data plane group that keeps a volume are told apart by an ordinal." $named $unit.label) }}
 {{- end }}
 {{- if and $a.secretName (eq $space "host") (not $unit.stateful) (hasPrefix "dataPlane" $unit.label) }}
-{{- fail (printf "%s: a group without a volume makes a new Host, with a new host_id, at every start, and a certificate issued before names none of them. Keep a volume (persistence.enabled), let the Host write its development attestation (autogenerate), or attest it by its SVID in extraConfig." $named) }}
+{{- fail (printf "%s: a group without a volume makes a new Host, with a new host_id, at every start, and a certificate issued before names none of them. Keep a volume (persistence.enabled), let the Host write its development credential (autogenerate), or attest it by its SVID in extraConfig." $named) }}
 {{- end }}
 {{- end }}
 {{- end }}

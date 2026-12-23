@@ -170,7 +170,7 @@ struct Calls {
     authorizer: Option<std::sync::Arc<dyn crate::credentials::Authorizer>>,
     /// The endpoint's `host:port`, which a proof's URL names.
     authority: String,
-    /// The connection showing the client's attestation now, with what it learnt.
+    /// The connection showing the client's credential now, with what it learnt.
     session: std::sync::Mutex<Option<Session>>,
 }
 
@@ -371,7 +371,7 @@ pub struct GrpcChannel {
     /// transport failure is diagnosed with (BUG-0050, BUG-0180, BUG-0253).
     endpoint: crate::Endpoint,
     tls: TlsOptions,
-    /// How a connection is made: one at first, and a new one whenever the client's attestation
+    /// How a connection is made: one at first, and a new one whenever the client's credential
     /// changed.
     dial: Box<Dial>,
 }
@@ -422,8 +422,8 @@ impl Dial {
         Ok(endpoint.connect_with_connector_lazy(self.tcp()))
     }
 
-    /// A connection showing an attestation, its TLS made here with `config`, which shows it and
-    /// verifies the server as `name`: the attestation's key signs the handshake wherever it is
+    /// A connection showing a credential, its TLS made here with `config`, which shows it and
+    /// verifies the server as `name`: the credential's key signs the handshake wherever it is
     /// held, a file or the Host's custody (`req1-iam-community.md` The key is the identity). Lazy,
     /// as [`Self::channel`], every new connection through the same handshake.
     fn attested_channel(
@@ -557,7 +557,7 @@ impl GrpcChannel {
             .transpose()
             .map_err(|_| "the token cannot travel as gRPC metadata".to_owned())?;
         // Without a credential of the client's own, one connection, showing the configured client
-        // certificate; with one, a connection per attestation, made when a call needs it.
+        // certificate; with one, a connection per credential, made when a call needs it.
         let fixed = if tls.authorizer.is_none() {
             let identity = if secure {
                 // The identity is read and checked as the HTTP client reads it (BUG-0450): a file
@@ -567,12 +567,8 @@ impl GrpcChannel {
                 if tls.is_mutual() {
                     tls.client_config().map_err(|error| error.to_string())?;
                 }
-                match (&tls.cert_file, tls.key_pem_bytes()?) {
-                    (Some(cert), Some(key)) => Some((
-                        std::fs::read(cert)
-                            .map_err(|error| format!("reading {}: {error}", cert.display()))?,
-                        key,
-                    )),
+                match (tls.certificate_pem_bytes()?, tls.key_pem_bytes()?) {
+                    (Some(certificate), Some(key)) => Some((certificate, key)),
                     (None, None) => None,
                     // Half an identity is a typo, as over HTTP.
                     (Some(_), None) => return Err("a client certificate needs its key".to_owned()),
@@ -581,7 +577,7 @@ impl GrpcChannel {
             } else {
                 None
             };
-            // A server proved by its identifier or its attestation is verified by this client's
+            // A server proved by its identifier or its credential is verified by this client's
             // own TLS, as over HTTP: tonic's checks the DNS name alone.
             if secure && (tls.expect_identifier.is_some() || tls.server_trust.is_some()) {
                 let name = crate::tls::server_name(tls.name_for(parsed.host()))
@@ -624,7 +620,7 @@ impl GrpcChannel {
         self.channel.clone()
     }
 
-    /// With the client's own credential, before a call and outside the runtime: the attestation
+    /// With the client's own credential, before a call and outside the runtime: the credential
     /// read again, a new connection when it changed, showing it, with the listener its handshake
     /// tells, and the token that connection's calls carry. A certificate, its token and the
     /// connection that shows them rotate together (SEC-020).
@@ -655,7 +651,7 @@ impl GrpcChannel {
                 || self.tls.expect_identifier.is_some()
                 || self.tls.server_trust.is_some();
             let channel = match &attested {
-                // Over TLS this client makes itself, so the attestation's key signs the handshake
+                // Over TLS this client makes itself, so the credential's key signs the handshake
                 // wherever it is held, and a server proved by its identifier is checked as over
                 // HTTP.
                 shown if self.dial.secure && own_tls => {

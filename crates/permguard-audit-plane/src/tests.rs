@@ -34,7 +34,7 @@ use permguard_host::time::{ManualClock, ManualMonotonic, TimeGuard};
 use permguard_objects::digest::Digest;
 
 use permguard_host::membership::registration::host::{RegisteringKey, RingKey};
-use permguard_host::membership::registration::keys::AttestationKey;
+use permguard_host::membership::registration::keys::CredentialKey;
 use permguard_host::membership::registration::record::Generation;
 use permguard_host::membership::registration::registrar::space_key;
 use permguard_host::membership::registration::revocations::Revoked;
@@ -220,7 +220,7 @@ fn settings() -> Settings {
 }
 
 /// A Host and the Audit Plane it ships to, both on volumes of their own: the Host with its real
-/// identity, its `host.operations` ring and an attestation for itself and its space.
+/// identity, its `host.operations` ring and a credential for itself and its space.
 struct World {
     volume: Volume,
     wall: Arc<ManualClock>,
@@ -228,7 +228,7 @@ struct World {
     engine: Arc<Engine>,
     ring: Arc<Ring>,
     shipping: Shipping,
-    /// The Host as it enrolls and registers: its identity, and its attestations.
+    /// The Host as it enrolls and registers: its identity, and its credentials.
     host: TestHost,
     host_id: [u8; 16],
     /// The Host's own space, `…/host/<host_id>`, as it registers and ships.
@@ -534,7 +534,7 @@ impl World {
     }
 
     /// `space`'s registration of `keys`, after `previous`, under `generation`, its challenge
-    /// asked with its own token: the bytes, signed by the Host's identity, its attestation and
+    /// asked with its own token: the bytes, signed by the Host's identity, its credential and
     /// each key.
     fn registration(
         &self,
@@ -572,7 +572,7 @@ impl World {
 
     /// The Host enrolled, then its own space with its `host.operations` key and the space
     /// `control-plane/billing`, keyless, each registered with its own token on a call proving its
-    /// own attestation.
+    /// own credential.
     fn register(&self) {
         self.register_at(&self.plane);
     }
@@ -602,8 +602,8 @@ impl World {
             .expect("the space registers");
     }
 
-    /// Who ships the trails of `shipper`: its subject and the attestation key its call proves.
-    fn shipper(&self, shipper: Shipper) -> (String, &AttestationKey) {
+    /// Who ships the trails of `shipper`: its subject and the credential key its call proves.
+    fn shipper(&self, shipper: Shipper) -> (String, &CredentialKey) {
         match shipper {
             Shipper::Host => (self.host_subject(), &self.own.key),
             Shipper::Space(_) => (space_subject(), &self.billing.key),
@@ -619,7 +619,7 @@ impl World {
             .and_then(|stream| stream.accept(&call, key, batch))
     }
 
-    /// `heartbeat` sent with the Host's own token, on a call proving its own attestation.
+    /// `heartbeat` sent with the Host's own token, on a call proving its own credential.
     fn heartbeat_as(&self, heartbeat: &Heartbeat) -> Result<HeartbeatAck, Refusal> {
         let call = self.call(&self.host_subject(), &["audit.ship"]);
         self.plane.heartbeat(&call, &self.own.key, heartbeat)
@@ -661,7 +661,7 @@ impl World {
 
 /// The `audit.ship` link of these tests: each batch on a stream of its own, opened with the
 /// shipper's token, the batch read from the contract's bytes and sent on a call of its own, the
-/// shipper's token and the attestation key it proves.
+/// shipper's token and the credential key it proves.
 impl Link for World {
     fn ship<'a>(
         &'a self,
@@ -1913,7 +1913,7 @@ fn sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its
 
 /// SEC-003 at the Audit Plane (Revocation, Host compromised; D-WP21-6): a Host the Authority
 /// Plane's revocations list, enrolled here, is revoked here once: it registers nothing more, and
-/// every attestation key a registration of it proved, the Inventory Plane's keyless one included,
+/// every credential key a registration of it proved, the Inventory Plane's keyless one included,
 /// is pending a report until the Authority Plane acknowledges it. A Host of another partition, or
 /// never enrolled here, changes nothing.
 #[test]
@@ -2046,7 +2046,7 @@ fn sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_key
     assert_eq!(
         held.registrations.len(),
         2,
-        "every attestation key a registration proved"
+        "every credential key a registration proved"
     );
     report::verify(held).expect("a report the Authority Plane verifies");
 
@@ -2113,7 +2113,7 @@ fn shipped_on(
     w: &World,
     opening: &Actor,
     call: &Actor,
-    key: &AttestationKey,
+    key: &CredentialKey,
     batch: &Batch,
 ) -> Result<Ack, Refusal> {
     w.plane
@@ -2521,7 +2521,7 @@ fn sec_003_an_audit_plane_past_max_staleness_without_the_revocations_accepts_no_
 }
 
 /// SEC-002 (Audit Plane, Bound and Verified; Key registration, step 3): a trail ships only on a
-/// call proving the attestation key its registration here proved, so a replica on another Host,
+/// call proving the credential key its registration here proved, so a replica on another Host,
 /// with the identifier's token but its own key, appends nothing; and a record past the trail's
 /// last seal is kept only when it names a key the Host registered here, else it is refused and
 /// kept in the quarantine.
@@ -2815,7 +2815,7 @@ fn a_backup_taken_while_a_host_ships_holds_the_audit_planes_space_quiesced() {
 }
 
 /// Audit Plane, Heartbeat and Liveness: with nothing to ship the Host sends `audit.ship` with no
-/// batch, its own token on a call proving its own attestation; the Audit Plane hears it, keeps the
+/// batch, its own token on a call proving its own credential; the Audit Plane hears it, keeps the
 /// Host live, then stale after three intervals and dead after `audit.host_dead_after` with nothing
 /// heard, live again at its next contact, and shows a trail whose records or checkpoint the Host
 /// states beyond what it keeps: a trail that stopped.

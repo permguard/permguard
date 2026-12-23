@@ -12,9 +12,9 @@
 //!
 //! The Operations API is the `admin` section of the configuration: `admin.addr` and `admin.tls`
 //! (owner decision, 2026-10-06). TLS is required and mutual TLS with it, `client_auth:
-//! attestation`, except on a loopback bind under `development_mode`; every route authorizes with
+//! credential`, except on a loopback bind under `development_mode`; every route authorizes with
 //! the caller's access token, or the recovery principal. The Peer API is `peer.addr`: one listener
-//! for every space of the Host, each space's attestation picked by the server name its caller
+//! for every space of the Host, each space's credential picked by the server name its caller
 //! asks, a token's `aud` held to that space.
 
 pub mod grpc;

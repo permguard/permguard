@@ -28,7 +28,7 @@ mod support;
 use std::path::Path;
 use std::sync::Arc;
 
-use permguard_client::credentials::AttestationFiles;
+use permguard_client::credentials::CredentialFiles;
 use permguard_client::grpc::GrpcChannel;
 use permguard_client::narrate::Silent;
 use permguard_client::tls::{ServerTrusted, TlsOptions};
@@ -67,7 +67,7 @@ const PACE: &str = "audit:\n  ship_interval: 1s\n  checkpoint_interval: 2s\n  ho
                     inventory:\n  report_interval: 1s\n  host_dead_after: 6s\n\
                     revocation:\n  refresh: 2s\n";
 
-/// One listener over HTTP and gRPC on `port`, served by the attestation `tls/<cert>.pem`, reached
+/// One listener over HTTP and gRPC on `port`, served by the credential `tls/<cert>.pem`, reached
 /// as `host`.
 fn listener(port: u16, cert: &str, host: &str) -> String {
     let tls = format!("tls: {{ cert: tls/{cert}.pem, key: tls/{cert}.key }}");
@@ -90,7 +90,7 @@ fn first_config(ports: Ports, control: bool) -> String {
          log:\n  level: info\n  format: json\n\
          host:\n  addr: 127.0.0.1:{host}\n\
          admin:\n  addr: 127.0.0.1:{operations}\n  \
-         tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: attestation }}\n\
+         tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: credential }}\n\
          peer:\n  addr: 127.0.0.1:{peer}\n\
          public:\n  tls: {{ cert: tls/server.pem, key: tls/server.key }}\n\
          runtime:\n  planes: {planes}\n\
@@ -111,7 +111,7 @@ fn first_config(ports: Ports, control: bool) -> String {
             ports.platform,
             &format!("https://localhost:{}", ports.authority),
             &support::Shared {
-                // The Audit Plane at the DNS name its attestation serves, on a port of its own.
+                // The Audit Plane at the DNS name its credential serves, on a port of its own.
                 audit: (support::SHARED.audit.0, ports.audit),
                 inventory: ("inventory-plane.localhost", ports.inventory),
                 peer: ports.peer,
@@ -143,7 +143,7 @@ fn second_config(platform: u16) -> String {
          log:\n  level: info\n  format: json\n\
          host:\n  addr: 127.0.0.1:{host}\n\
          admin:\n  addr: 127.0.0.1:{operations}\n  \
-         tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: attestation }}\n\
+         tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: credential }}\n\
          public:\n  tls: {{ cert: tls/server.pem, key: tls/server.key }}\n\
          runtime:\n  planes: [control]\n\
          {PACE}\
@@ -159,13 +159,13 @@ fn second_config(platform: u16) -> String {
     )
 }
 
-/// The tokens of the attestation `tls/<stem>.pem` of the first Host, asked of its Authority
+/// The tokens of the credential `tls/<stem>.pem` of the first Host, asked of its Authority
 /// Plane, proved under the volume's anchor.
 fn source(first: &Path, ports: Ports, stem: &str) -> Arc<TokenSource> {
     Arc::new(
         TokenSource::new(
             AuthorityPlane::at(&format!("https://localhost:{}", ports.authority)),
-            Credentials::Attestation(AttestationFiles::new(
+            Credentials::Certificate(CredentialFiles::new(
                 first.join(format!("tls/{stem}.pem")),
                 first.join(format!("tls/{stem}.key")),
             )),
@@ -183,7 +183,7 @@ fn source(first: &Path, ports: Ports, stem: &str) -> Arc<TokenSource> {
     )
 }
 
-/// The Plane `identifier` at `url` over gRPC, the attestation `stem`'s token asked for it.
+/// The Plane `identifier` at `url` over gRPC, the credential `stem`'s token asked for it.
 fn grpc(first: &Path, ports: Ports, stem: &str, url: &str, identifier: &str) -> GrpcChannel {
     GrpcChannel::connect(
         url,
@@ -275,7 +275,7 @@ fn the_partition_reads_and_the_operations_api_answer_through_the_cli_and_both_pr
         peer: hosts::free_port(),
         operations: hosts::free_port(),
     };
-    // The first start provisions the local authority; then the Control Planes' attestations, and
+    // The first start provisions the local authority; then the Control Planes' credentials, and
     // the development identity of `application`, under it.
     std::fs::write(first.join("config.yml"), first_config(ports, false)).expect("written");
     hosts::start(&first).stop();

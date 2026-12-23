@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! What the tests of key registration share, on any backend of the coordinator's registry: a Host
-//! on a volume of its own with its real identity, rings and attestations, the bodies it signs, and
+//! on a volume of its own with its real identity, rings and credentials, the bodies it signs, and
 //! the calls a coordinator receives. Tests only, never a release build.
 
 #![allow(clippy::expect_used)]
@@ -20,7 +20,7 @@ use permguard_core::identifier::Identifier;
 use permguard_objects::crypto::suite::Suite;
 
 use super::host::RegisteringKey;
-use super::keys::AttestationKey;
+use super::keys::CredentialKey;
 use super::record::{Body, Countersigner, Enrollment, Generation, LIFETIME, Registration};
 use super::registrar::{Caller, Registrar, Sessions};
 use crate::first_contact::Attesting;
@@ -78,7 +78,7 @@ pub fn pem(der: &[u8]) -> String {
     )
 }
 
-/// A Host on a volume of its own: its identity, a ring, and an attestation for each workload.
+/// A Host on a volume of its own: its identity, a ring, and a credential for each workload.
 pub struct TestHost {
     pub root: std::path::PathBuf,
     _volume: Volume,
@@ -119,7 +119,7 @@ impl TestHost {
     }
 
     /// The same Host started again on its volume: a new boot under the claim generation it held,
-    /// its identity, rings, attestations and CA kept, as a plain restart of its process.
+    /// its identity, rings, credentials and CA kept, as a plain restart of its process.
     pub fn restart(self) -> Self {
         let Self {
             root,
@@ -154,8 +154,8 @@ impl TestHost {
         ))
     }
 
-    /// An attestation of `uri`, its files on the volume, and the key its certificate holds.
-    pub fn attest(&self, name: &str, uri: &str) -> (Attesting, AttestationKey) {
+    /// A credential of `uri`, its files on the volume, and the key its certificate holds.
+    pub fn attest(&self, name: &str, uri: &str) -> (Attesting, CredentialKey) {
         let (der, key) = self.ca.attest(uri);
         let certificate = self.root.join(format!("{name}.pem"));
         let private = self.root.join(format!("{name}.key"));
@@ -163,7 +163,7 @@ impl TestHost {
         std::fs::write(&private, key.serialize_pem()).expect("written");
         (
             Attesting::at(certificate, private),
-            AttestationKey::of_certificate(&der).expect("its key"),
+            CredentialKey::of_certificate(&der).expect("its key"),
         )
     }
 }
@@ -204,7 +204,7 @@ pub struct TestSpace {
     pub identifier: Identifier,
     pub plane_id: PlaneId,
     pub attesting: Attesting,
-    pub key: AttestationKey,
+    pub key: CredentialKey,
 }
 
 /// A body for `space` of `host`, on `challenge`, naming `previous`.
@@ -228,7 +228,7 @@ pub fn body<'k>(
             plane_id: *space.plane_id.as_bytes(),
             boot_id: host.identity.boot_id(),
             generation,
-            attestation: space.key.thumbprint().to_owned(),
+            credential: space.key.thumbprint().to_owned(),
             keys,
             previous,
             challenge,
@@ -278,7 +278,7 @@ pub fn enroll(registrar: &Registrar, host: &TestHost) {
         .enroll(
             Caller {
                 principal: &principal(&host.host_identifier().to_string()),
-                attestation: None,
+                credential: None,
                 stands: None,
             },
             enrollment.bytes(),
@@ -287,7 +287,7 @@ pub fn enroll(registrar: &Registrar, host: &TestHost) {
         .expect("enrolled");
 }
 
-/// Sends `registration` of `space` to `registrar`, with the space's token and attestation.
+/// Sends `registration` of `space` to `registrar`, with the space's token and credential.
 pub fn register(
     registrar: &Registrar,
     space: &TestSpace,
@@ -298,7 +298,7 @@ pub fn register(
     registrar.register(
         Caller {
             principal: &principal(&space.identifier.to_string()),
-            attestation: Some(&space.key),
+            credential: Some(&space.key),
             stands: None,
         },
         registration.bytes(),
@@ -541,7 +541,7 @@ pub fn member_keys(registrar: &Registrar, root: &std::path::Path) {
     forbidden(&theirs.public(), "another space's key");
     forbidden(&SetKey::of(0x31, 1).public(), "a key no registration holds");
 
-    // A revoked key: the attestation key the space's registrations proved, and every key they
+    // A revoked key: the credential key the space's registrations proved, and every key they
     // registered with it.
     registrar
         .revoke_key(&principal(ISSUER), space.key.thumbprint(), NOW)

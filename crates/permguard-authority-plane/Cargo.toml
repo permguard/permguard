@@ -44,7 +44,7 @@ tracing.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-# Certificate authorities and attestations made for the tests.
+# Certificate authorities and credentials made for the tests.
 rcgen.workspace = true
 # A schema of a test's own at the Host's tables and the Plane's, and the mutation engine over it.
 permguard-host-postgres = { workspace = true, features = ["test-support"] }

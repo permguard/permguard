@@ -330,7 +330,7 @@ pub(crate) fn token_request(
         request.client_secret = Zeroizing::new(secret);
         request.basic = true;
     }
-    // A secret, or an attestation the connection presents: which, the endpoint decides.
+    // A secret, or a credential the connection presents: which, the endpoint decides.
     if request.client_id.is_empty() && !request.client_secret.is_empty() {
         return Err(TokenRefusal::InvalidClient);
     }
@@ -469,7 +469,7 @@ fn with_nonce(authority: &Authority, mut response: Response) -> Response {
 }
 
 /// The chain of the client certificate the connection's TLS handshake proved the key of, on either
-/// transport: the attestation `tls_client_auth` verifies (RFC 8705). A certificate a proxy
+/// transport: the credential `tls_client_auth` verifies (RFC 8705). A certificate a proxy
 /// asserted in a header is never read: behind `terminated_upstream` there is none.
 pub(crate) fn presented(peer: Option<&Arc<permguard_core::PeerIdentity>>) -> Vec<Vec<u8>> {
     peer.map(|peer| peer.chain().to_vec()).unwrap_or_default()
@@ -1316,7 +1316,7 @@ mod tests {
         .unwrap_or_else(|_| unreachable!("read"));
         assert!(
             attested.client_secret.is_empty(),
-            "an attestation carries no secret"
+            "a credential carries no secret"
         );
         assert_eq!(
             attested.resource.as_deref(),

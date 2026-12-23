@@ -7,8 +7,8 @@
 //! | -------------------- | -------------------------------------------------------------------------- |
 //! | A Host revoked       | `POST /authority/v1/revocations/hosts`, under `tokens.revoke` on `plane/authority`: its tokens marked revoked, and no token for it again |
 //! | A key denied         | by its authority's CRL, in the change that brings the CRL: no token for it in any certificate or proof |
-//! | A key reported       | `POST /authority/v1/revocations/keys`, under `keys.report` on `plane/authority`: a revoked Host's attestation keys, each proved the Host's by a registration its identity key and the key itself signed |
-//! | Read                 | `GET /authority/v1/revocations`, paginated, under `tokens.read` on `plane/authority`; the Hosts revoked and the keys denied under `keys.report`, a coordinator's; the Hosts revoked alone to the Inventory Plane the platform record names, on a token bound to its attestation |
+//! | A key reported       | `POST /authority/v1/revocations/keys`, under `keys.report` on `plane/authority`: a revoked Host's credential keys, each proved the Host's by a registration its identity key and the key itself signed |
+//! | Read                 | `GET /authority/v1/revocations`, paginated, under `tokens.read` on `plane/authority`; the Hosts revoked and the keys denied under `keys.report`, a coordinator's; the Hosts revoked alone to the Inventory Plane the platform record names, on a token bound to its credential |
 //! | `/token`             | refuses a revoked Host and a denied key, `invalid_client`, read in the token's transaction |
 //! | Audit                | every revocation a security mutation: the space's next `security_seq`, its record whole in the trail of the tenant it is about |
 
@@ -55,7 +55,7 @@ pub struct ReportKeys {
     pub host: String,
     /// The Host's enrollment at the coordinator, base64url.
     pub enrollment: String,
-    /// Each registration the coordinator accepted from it, with the attestation key its call
+    /// Each registration the coordinator accepted from it, with the credential key its call
     /// proved.
     pub registrations: Vec<ReportedRegistration>,
 }
@@ -184,7 +184,7 @@ impl Authority {
     /// refuse a revoked Host and report its keys, and to revoke the registration of a key denied
     /// (D-WP21-6, Revocation: Key of a replica revoked): the Hosts revoked and the keys denied,
     /// never an authority's other revocations; and to the Inventory Plane the platform record
-    /// names, on a token bound to its attestation, the Hosts revoked alone, which it refuses.
+    /// names, on a token bound to its credential, the Hosts revoked alone, which it refuses.
     pub fn list_revocations(
         &self,
         actor: &Actor,
@@ -227,7 +227,7 @@ impl Authority {
     }
 
     /// Whether `actor` is the Inventory Plane the platform record names, on a token bound to its
-    /// attestation: what reads the Hosts revoked to refuse them (`req1-iam-community.md`
+    /// credential: what reads the Hosts revoked to refuse them (`req1-iam-community.md`
     /// Revocation, Host compromised).
     fn names_the_inventory(&self, actor: &Actor) -> bool {
         let Actor::Authenticated(context) = actor else {
@@ -359,7 +359,7 @@ impl Authority {
         Ok(answer)
     }
 
-    /// `POST /authority/v1/revocations/keys`: a revoked Host's attestation keys, reported by a
+    /// `POST /authority/v1/revocations/keys`: a revoked Host's credential keys, reported by a
     /// coordinator that held its registrations (Revocation, Host compromised). Denied only for a
     /// Host this Authority Plane revoked itself, each proved the Host's by a registration its
     /// identity key and the key itself signed; its tokens are marked revoked, and it gets no token

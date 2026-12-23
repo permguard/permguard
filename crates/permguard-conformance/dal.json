@@ -97,7 +97,7 @@
     },
     {
       "path": "crates/permguard-host/src/membership/registration/testing.rs",
-      "reason": "test support, behind `test-support`: a Host on a volume of its own, with its identity, rings and attestations, registering with a coordinator on either backend"
+      "reason": "test support, behind `test-support`: a Host on a volume of its own, with its identity, rings and credentials, registering with a coordinator on either backend"
     },
     {
       "path": "crates/permguard-host/src/audit/store.rs",
@@ -318,12 +318,12 @@
       "reason": "reads the password file a Plane's own `<plane>Database:` section names, on any backend: the secret is handed over as a file the configuration points at, never held in it (Enterprise 03-database)"
     },
     {
-      "source": "crates/permguard-host/src/attestation.rs",
-      "reason": "reads the certificate of the attestation the configuration names for the Host and each Plane, or the one provisioning wrote below the working directory in development, for its identifier"
+      "source": "crates/permguard-host/src/credential.rs",
+      "reason": "reads the certificate of the credential the configuration names for the Host and each Plane, or the one provisioning wrote below the working directory in development, for its identifier"
     },
     {
       "source": "crates/permguard-host/src/first_contact.rs",
-      "reason": "reads the certificate and key of the Control Plane's attestation the configuration names, or the ones provisioning wrote below the working directory in development, for each first-contact proof it signs"
+      "reason": "reads the certificate and key of the Control Plane's credential the configuration names, or the ones provisioning wrote below the working directory in development, for each first-contact proof it signs"
     },
     {
       "source": "crates/permguard-host/src/authz/server.rs",

@@ -144,7 +144,7 @@ pub fn learn(
         learnt.hosts += 1;
     }
     for key in &revoked.keys {
-        if !registry.attestations.contains_key(key) || registry.revoked_keys.contains_key(key) {
+        if !registry.credentials.contains_key(key) || registry.revoked_keys.contains_key(key) {
             continue;
         }
         registrar.revoke_key(initiator, key, now)?;

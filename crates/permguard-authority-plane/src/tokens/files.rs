@@ -23,7 +23,7 @@
 //! | 7     | `index`        | uint          | `list.draw`, `token.issue`, `token.status`: the entry of the list |
 //! | 8     | `jti`          | bytes, 16     | `list.draw`, `token.issue`, `token.status`  |
 //! | 9     | `subject`      | text          | `token.issue`: its `sub`                    |
-//! | 10    | `access_key`   | text          | `token.issue`: the key it was obtained with, empty for an attestation |
+//! | 10    | `access_key`   | text          | `token.issue`: the key it was obtained with, empty for a certificate or an SVID |
 //! | 11    | `details`      | array of `{1 operations, 2 selector}` | `token.issue`: its elements |
 //! | 12    | `expires_at`   | uint, seconds | `list.draw`, `token.issue`                  |
 //! | 13    | `status`       | uint          | `token.status`: 0 valid, 1 invalid, 2 suspended |

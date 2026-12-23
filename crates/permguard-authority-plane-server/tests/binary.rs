@@ -152,7 +152,7 @@ fn the_binary_serves_the_authority_plane_alone_and_issues_a_token() {
                 .ok_or(format!("no {name} in the key file"))
         };
         let (access_key, secret_key) = (field("access_key:")?, field("secret_key:")?);
-        // The listener serves the Authority Plane's attestation, under the volume's authority.
+        // The listener serves the Authority Plane's credential, under the volume's authority.
         let ca = dir.join("tls").join("ca.pem");
         let issued = Command::new("curl")
             .args([

@@ -4,7 +4,7 @@
 # The Inventory Plane on its own: where every Host of the partition reports what it runs. It reads
 # its platform record from the Platform Plane, `task run:platform`, which names it at
 # `https://inventory-plane.localhost:10443`, and the tokens of its callers from the Authority Plane
-# that record names; its listener serves its development attestation, `…/inventory-plane`.
+# that record names; its listener serves its development credential, `…/inventory-plane`.
 development_mode: true
 autogenerate: true
 
@@ -31,14 +31,14 @@ runtime:
   planes:
     - inventory
 
-# This Host reads its Platform Plane, as every Host does: its attestation proved under the
+# This Host reads its Platform Plane, as every Host does: its credential proved under the
 # volume's local authority.
 platform:
   url: "https://localhost:11443"
   identifier: "permguard://localhost/global/local/platform-plane"
   anchor: tls/ca.pem
 
-# Its own attestation is the development one `autogenerate` writes, `…/inventory-plane`, the
+# Its own credential is the development one `autogenerate` writes, `…/inventory-plane`, the
 # identifier the Platform Plane names.
 inventoryPlane:
   public:

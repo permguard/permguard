@@ -85,7 +85,7 @@ struct Ports {
 }
 
 /// The Platform, Authority and Control Planes, each listener over HTTP and gRPC; the Control Plane
-/// and the Operations API ask for an attestation.
+/// and the Operations API ask for a credential.
 fn configure(dir: &Path) -> Ports {
     let ports = Ports {
         platform: free_port(),
@@ -110,7 +110,7 @@ fn configure(dir: &Path) -> Ports {
              log:\n  level: info\n  format: json\n\
              host:\n  addr: 127.0.0.1:{host}\n\
              admin:\n  addr: 127.0.0.1:{operations}\n  \
-             tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: attestation }}\n\
+             tls: {{ cert: tls/server.pem, key: tls/server.key, client_auth: credential }}\n\
              public:\n  tls: {{ cert: tls/server.pem, key: tls/server.key }}\n\
              runtime:\n  planes: [platform, authority, control]\n\
              {platform}\
@@ -126,9 +126,9 @@ fn configure(dir: &Path) -> Ports {
                 ports.platform,
                 &format!("https://localhost:{}", ports.authority), &support::SHARED
             ),
-            // The Authority Plane serves its attestation, which the CLI proves under the anchor.
+            // The Authority Plane serves its credential, which the CLI proves under the anchor.
             authority = public(ports.authority, "authority-plane", "none"),
-            control = public(ports.control, "control-plane", "attestation"),
+            control = public(ports.control, "control-plane", "credential"),
         ),
     )
     .expect("the config writes");
@@ -207,9 +207,9 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) -> Answered {
         "json",
         "--tls-ca-file",
         &path("ca.pem"),
-        "--tls-cert-file",
+        "--credential-cert",
         &path("administrator.pem"),
-        "--tls-key-file",
+        "--credential-key",
         &path("administrator.key"),
         "--platform-endpoint",
         &platform,

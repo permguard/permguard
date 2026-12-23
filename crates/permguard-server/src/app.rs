@@ -92,7 +92,7 @@ impl App {
             composition: Composition::new(identity, build_settings, server, storage, audit)
                 // How this Host, as a member, reaches the Control Planes its spaces follow: each
                 // session with the token of the space it acts for, the server proved by its
-                // attestation as the identifier the space's configuration names.
+                // credential as the identifier the space's configuration names.
                 .with_peer_connector(permguard_client::peer::connector)
                 // How this Host reaches the Audit and Inventory Plane its platform record names
                 // when they run elsewhere: on their Peer API, each proved under `platform.anchor`.
@@ -237,16 +237,16 @@ impl App {
         self
     }
 
-    /// Supplies the step that writes the Host's own attestation once its identity is open.
+    /// Supplies the step that writes the Host's own credential once its identity is open.
     ///
-    /// A build that registers none never writes one: its Host is given its attestation.
-    pub fn with_host_attestation_provisioner<F>(mut self, provisioner: F) -> Self
+    /// A build that registers none never writes one: its Host is given its credential.
+    pub fn with_host_credential_provisioner<F>(mut self, provisioner: F) -> Self
     where
         F: Fn(&Config, &str) -> Result<()> + Send + Sync + 'static,
     {
         self.composition = self
             .composition
-            .with_host_attestation_provisioner(provisioner);
+            .with_host_credential_provisioner(provisioner);
 
         self
     }

@@ -29,7 +29,7 @@ use serde_json::Value;
 
 /// The issuer every token names: where a Host would reach the Authority Plane.
 const ISSUER: &str = "https://localhost:8443";
-/// The Authority Plane's identifier, the one URI SAN of its attestation.
+/// The Authority Plane's identifier, the one URI SAN of its credential.
 const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
 /// Its region, where the workloads the tests give rights to are named.
 const AUTHORITY_PLANE_ROOT: &str = "permguard://localhost/global/local";
@@ -45,9 +45,9 @@ fn account_identifier(name: &str) -> String {
     format!("{AUTHORITY_PLANE}/tenants/administration/service-account/{name}")
 }
 
-/// The Authority Plane's attestation under `dir`: a certificate whose one URI SAN is
+/// The Authority Plane's credential under `dir`: a certificate whose one URI SAN is
 /// [`AUTHORITY_PLANE`], and its key.
-fn attestation(dir: &Path) -> (PathBuf, PathBuf) {
+fn credential(dir: &Path) -> (PathBuf, PathBuf) {
     let mut params = rcgen::CertificateParams::new(Vec::new()).expect("parameters");
     params.subject_alt_names = vec![rcgen::SanType::URI(
         rcgen::string::Ia5String::try_from(AUTHORITY_PLANE).expect("a URI"),
@@ -137,7 +137,7 @@ fn scratch(tag: &str) -> PathBuf {
     path
 }
 
-/// A certificate authority, and the attestation of the Authority Plane for `localhost` it signed,
+/// A certificate authority, and the credential of the Authority Plane for `localhost` it signed,
 /// which its listener serves: the CA's path, the certificate's and its key's. The CA is the
 /// platform anchor a Host and the CLI prove the Authority Plane under, and the authority a DNS
 /// check trusts.
@@ -149,7 +149,7 @@ fn pki(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
     (path, certificate, key)
 }
 
-/// A server attestation of `identifier` for `localhost`, signed by `ca`, written as `<name>.pem`
+/// A server credential of `identifier` for `localhost`, signed by `ca`, written as `<name>.pem`
 /// and `<name>.key` under `dir`.
 fn attested(
     dir: &Path,
@@ -273,8 +273,8 @@ fn serve_with(
     let root = dir.join("volume");
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
     seed_rights(&volume, &root);
-    let (attested, attested_key) = attestation(dir);
-    let keys = permguard_core::planes::settings::AUTHORITY_ATTESTATION;
+    let (attested, attested_key) = credential(dir);
+    let keys = permguard_core::planes::settings::AUTHORITY_CREDENTIAL;
     let identity = Arc::new(
         permguard_host::identity::Identity::provision(
             &volume,
@@ -485,7 +485,7 @@ fn serve_with(
                 permguard_transport::Surface::listener("authority-plane", "127.0.0.1:0", router)
                     .tls(Some(&settings))
                     .authenticator(Some(authenticator))
-                    // Tokens for the Authority Plane: its identifier, from its attestation.
+                    // Tokens for the Authority Plane: its identifier, from its credential.
                     .serving(vec![
                         permguard_core::identifier::Identifier::parse(AUTHORITY_PLANE)
                             .expect("an identifier"),
@@ -1681,7 +1681,7 @@ fn the_rights_commands_widen_cross_a_barrier_export_and_apply_over_both_transpor
 
 /// `authority rights bootstrap --volume`, offline (Manage the rights, `bootstrap`): the first
 /// administrator and the authority that attests him, inside the Authority Plane's own namespace
-/// read from its attestation, never another trust domain's identifier nor a service account, and
+/// read from its credential, never another trust domain's identifier nor a service account, and
 /// never a retired authority.
 #[test]
 fn rights_bootstrap_gives_the_first_administrator_offline_inside_its_namespace() {
@@ -1714,9 +1714,9 @@ fn rights_bootstrap_gives_the_first_administrator_offline_inside_its_namespace()
         .expect("provisioned");
         (identity.host_id(), volume.id())
     };
-    // The attestation provisioning left on the volume names the Authority Plane.
-    let (attested, _) = attestation(&dir);
-    let development = root.join(permguard_host::attestation::AUTHORITY_PLANE.development.0);
+    // The credential provisioning left on the volume names the Authority Plane.
+    let (attested, _) = credential(&dir);
+    let development = root.join(permguard_host::credential::AUTHORITY_PLANE.development.0);
     std::fs::create_dir_all(development.parent().expect("a directory")).expect("created");
     std::fs::copy(&attested, &development).expect("copied");
     let (ca, _, _) = pki(&dir);
@@ -1885,9 +1885,9 @@ fn acme_ca(dir: &Path) -> (PathBuf, PathBuf, PathBuf, Vec<u8>) {
     )
 }
 
-/// `req1-iam-community.md` Example 3 and CL CLI ("Use `tls.cert_file`, `tls.key_file` and
-/// `tls.key_ref` as the credential at the token endpoint"): with `--tls-cert-file` and
-/// `--tls-key-file` alone, the CLI obtains its token from the Authority Plane with the certificate,
+/// `req1-iam-community.md` Example 3 and CL CLI ("Use `credential.cert`, `credential.key` and
+/// `credential.key_ref` as the credential at the token endpoint"): with `--credential-cert` and
+/// `--credential-key` alone, the CLI obtains its token from the Authority Plane with the certificate,
 /// bound to it by `cnf.x5t#S256` on a listener that asks for a certificate, and the call made with
 /// it succeeds: `authority whoami` prints the operator, attested by `acme-ca` with
 /// `tls_client_auth`, and his roles, at the Authority Plane the Platform Plane names.
@@ -1976,9 +1976,9 @@ fn example_3_a_certificate_obtains_a_token_bound_to_it_and_the_call_succeeds() {
                 &endpoint,
                 "--tls-ca-file",
                 &ca,
-                "--tls-cert-file",
+                "--credential-cert",
                 mario.to_str().expect("a UTF-8 path"),
-                "--tls-key-file",
+                "--credential-key",
                 mario_key.to_str().expect("a UTF-8 path"),
             ];
             full.extend_from_slice(args);

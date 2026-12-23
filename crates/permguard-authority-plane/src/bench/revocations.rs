@@ -31,11 +31,11 @@ const HOST: &str =
 const OTHER_HOST: &str =
     "permguard://acme.com/global/eu-west-1/host/7d14c0e2-0000-7000-8000-0000000041b8";
 
-/// A key that signs DPoP proofs: a P-256 key, as a workload's attestation key is.
+/// A key that signs DPoP proofs: a P-256 key, as a workload's credential key is.
 struct Prover(EcdsaKeyPair);
 
 impl Prover {
-    /// The prover of `key`, the private key of an attestation.
+    /// The prover of `key`, the private key of a credential.
     fn of(key: &rcgen::KeyPair) -> Self {
         Self(
             EcdsaKeyPair::from_pkcs8(
@@ -101,7 +101,7 @@ impl Prover {
     }
 }
 
-/// A token request with the attestation `certificate` for `uri`, toward `resource`.
+/// A token request with the credential `certificate` for `uri`, toward `resource`.
 fn with_certificate(certificate: &[u8], uri: &str, resource: &str) -> TokenRequest {
     TokenRequest {
         grant_type: CLIENT_CREDENTIALS.to_owned(),
@@ -950,7 +950,7 @@ fn a_start_completes_the_tokens_a_revocation_left() {
 }
 
 /// A Host of its own volume, the keys it registers, and a registration of `DP` at a coordinator
-/// with the attestation `certificate`, `key` its private half, and the Host's enrollment there:
+/// with the credential `certificate`, `key` its private half, and the Host's enrollment there:
 /// what a coordinator reports once the Host is revoked.
 struct Registered {
     _root: std::path::PathBuf,
@@ -1034,7 +1034,7 @@ fn registered(tag: &str, certificate: &[u8], key: &rcgen::KeyPair) -> Registered
         plane_id: [2; 16],
         boot_id: identity.boot_id(),
         generation: Generation::Claim(identity.generation()),
-        attestation: thumbprint,
+        credential: thumbprint,
         keys: vec![registered_key],
         previous: None,
         challenge: challenge.clone(),
@@ -1060,7 +1060,7 @@ fn reporter() -> Actor {
     bearer(DP, &[(&["keys.report"], "plane/authority")])
 }
 
-fn report(registered: &Registered, attestation: serde_json::Value) -> crate::authority::ReportKeys {
+fn report(registered: &Registered, credential: serde_json::Value) -> crate::authority::ReportKeys {
     crate::authority::ReportKeys {
         idempotency: Idempotency::none(),
         host: registered.host.clone(),
@@ -1068,7 +1068,7 @@ fn report(registered: &Registered, attestation: serde_json::Value) -> crate::aut
         registrations: vec![
             permguard_host::membership::registration::report::ReportedRegistration {
                 registration: registered.registration.clone(),
-                attestation,
+                credential,
             },
         ],
     }
@@ -1162,7 +1162,7 @@ fn sec_003_a_reported_key_of_a_revoked_host_gets_no_token_and_its_tokens_are_rev
 /// D-WP21-6, D-WP88-3: the revocations are read under `tokens.read`, whole; under `keys.report`, a
 /// coordinator's, the Hosts revoked, which it refuses and whose keys it reports, and the keys
 /// denied, whose registrations it revokes (Revocation, Key of a replica revoked); by the Inventory
-/// Plane the platform record names, on a token bound to its attestation, the Hosts alone; a caller
+/// Plane the platform record names, on a token bound to its credential, the Hosts alone; a caller
 /// with none of these reads nothing.
 #[test]
 fn a_coordinator_reads_the_hosts_and_keys_revoked_and_the_named_inventory_plane_the_hosts_alone() {
@@ -1246,7 +1246,7 @@ fn a_coordinator_reads_the_hosts_and_keys_revoked_and_the_named_inventory_plane_
     assert_eq!(kinds(&first), ["host"]);
     assert!(!first.next_page_token.is_empty());
 
-    // The Inventory Plane the record names, on a token bound to its attestation: the Hosts alone.
+    // The Inventory Plane the record names, on a token bound to its credential: the Hosts alone.
     let attested = |subject: &str, confirmation: Confirmation| {
         let Actor::Authenticated(context) =
             bearer(subject, &[(&["members.join"], "plane/authority")])

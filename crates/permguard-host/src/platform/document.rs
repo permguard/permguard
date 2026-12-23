@@ -114,7 +114,7 @@ fn digest_of(body: &Body) -> Result<String, String> {
     Ok(format!("sha256:{hex}"))
 }
 
-/// The document the Platform Plane `own`, as its attestation states it, publishes from its
+/// The document the Platform Plane `own`, as its credential states it, publishes from its
 /// configuration: its Planes checked as every Host checks them, its digest computed.
 pub fn publish(config: &PlatformPlaneConfig, own: &Identifier) -> Result<PlatformRecord, String> {
     config

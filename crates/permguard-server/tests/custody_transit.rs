@@ -564,10 +564,10 @@ impl rcgen::PublicKeyData for HeldPublic {
     }
 }
 
-/// Signs the leaf of an attestation for `public`, a P-256 point the KMS holds the key of, under a
+/// Signs the leaf of a credential for `public`, a P-256 point the KMS holds the key of, under a
 /// test authority whose certificate is answered with it: the workload's certificate, issued to its
 /// public key alone, with its DNS name beside its URI SAN.
-fn attestation_for(public: &[u8], identifier: &str, name: &str) -> (String, String) {
+fn credential_for(public: &[u8], identifier: &str, name: &str) -> (String, String) {
     let mut authority_params = rcgen::CertificateParams::new(Vec::new()).expect("params");
     authority_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     let authority_key =
@@ -590,22 +590,22 @@ fn attestation_for(public: &[u8], identifier: &str, name: &str) -> (String, Stri
     (leaf.pem(), authority.pem())
 }
 
-/// An attestation key the `kms` custody holds (`req1-iam-community.md` The key is the identity, CL
+/// A credential key the `kms` custody holds (`req1-iam-community.md` The key is the identity, CL
 /// Host: "keep that key in the Host's custody when it is `pkcs11` or `kms`"): opened only as its
 /// certificate's key, it signs the Peer API's TLS handshake and a DPoP proof in Transit, and no
 /// key file exists anywhere.
 #[tokio::test(flavor = "multi_thread")]
-async fn sec_015_an_attestation_key_the_kms_holds_signs_the_handshake_and_the_proofs() {
-    use permguard_core::attestation::KeyCustodian;
-    use permguard_host::attestation::{
-        HELD, HeldKey, KeyAt, PeerApiSpaces, Source, SpaceAttestation,
+async fn sec_015_a_credential_key_the_kms_holds_signs_the_handshake_and_the_proofs() {
+    use permguard_core::credential::KeyCustodian;
+    use permguard_host::credential::{
+        HELD, HeldKey, KeyAt, PeerApiSpaces, Source, SpaceCredential,
     };
 
     let identifier = "permguard://acme.com/global/eu-west-1/control-plane/billing";
     let name = "cp.billing.acme.internal";
-    let dir = scratch("attestation");
+    let dir = scratch("credential");
     let mount = transit(TOKEN);
-    // The workload's key, made in the KMS as a ring's key is: `pg-attestation-<random>`.
+    // The workload's key, made in the KMS as a ring's key is: `pg-credential-<random>`.
     let keys = mount
         .provider(HELD, slots(Dir::open(dir.path()).expect("opens")))
         .expect("a provider");
@@ -614,8 +614,8 @@ async fn sec_015_an_attestation_key_the_kms_holds_signs_the_handshake_and_the_pr
         .expect("created in the KMS");
     let reference = std::fs::read_to_string(dir.path().join(format!("{slot}.ref")))
         .expect("the KMS key's name");
-    assert!(reference.starts_with("pg-attestation-"), "{reference}");
-    let (leaf, authority) = attestation_for(&public.bytes, identifier, name);
+    assert!(reference.starts_with("pg-credential-"), "{reference}");
+    let (leaf, authority) = credential_for(&public.bytes, identifier, name);
     let certificate = dir.path().join("control-plane.pem");
     std::fs::write(&certificate, leaf).expect("written");
 
@@ -627,10 +627,10 @@ async fn sec_015_an_attestation_key_the_kms_holds_signs_the_handshake_and_the_pr
     );
     assert_eq!(held.custody(), "kms");
 
-    // The Peer API shows the attestation, its handshake signed in Transit: a client that trusts
+    // The Peer API shows the credential, its handshake signed in Transit: a client that trusts
     // the authority completes it, so the signature verified under the certificate's key.
     let served =
-        permguard_server::host_api::peer_service::served(&PeerApiSpaces(vec![SpaceAttestation {
+        permguard_server::host_api::peer_service::served(&PeerApiSpaces(vec![SpaceCredential {
             space: Some(permguard_host::spaces::PlaneId::from_bytes([1; 16])),
             identifier: permguard_core::identifier::Identifier::parse(identifier)
                 .expect("an identifier"),
@@ -645,7 +645,7 @@ async fn sec_015_an_attestation_key_the_kms_holds_signs_the_handshake_and_the_pr
         "127.0.0.1:0",
         axum::Router::new().route("/", axum::routing::get(|| async { "ok" })),
     )
-    .attestations(Arc::new(served))
+    .credentials(Arc::new(served))
     .start()
     .await
     .expect("the listener binds");
@@ -687,7 +687,7 @@ async fn sec_015_an_attestation_key_the_kms_holds_signs_the_handshake_and_the_pr
     drop(stream);
     let _ = surface.stop(std::time::Duration::from_secs(5)).await;
 
-    // A DPoP proof of the attestation signed in Transit: its key is the certificate's, and its
+    // A DPoP proof of the credential signed in Transit: its key is the certificate's, and its
     // signature verifies under it.
     let proof_key = permguard_client::dpop::ProofKey::held(Arc::clone(&held)).expect("a proof key");
     let proof = proof_key

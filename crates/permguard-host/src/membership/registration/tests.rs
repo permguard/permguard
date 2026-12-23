@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Key registration end to end: the Host's real identity, rings and attestation, the coordinator's
+//! Key registration end to end: the Host's real identity, rings and credential, the coordinator's
 //! real registrar on a volume, and a coordinator link that hands each message over with the
 //! credential its call proves.
 
@@ -19,7 +19,7 @@ use permguard_core::codes;
 use permguard_core::identifier::Identifier;
 
 use super::host::{Coordinator, Registering, RegisteringKey, Registrant, RingKey, Space};
-use super::keys::AttestationKey;
+use super::keys::CredentialKey;
 use super::record::{Body, Countersigner, Enrollment, Generation, Registration};
 use super::registrar::{Caller, Registrar};
 use super::report::{self, KeyReport, KeyReports};
@@ -290,7 +290,7 @@ fn sec_019_a_space_registers_only_on_a_host_enrolled_with_its_own_credential() {
         .enroll(
             Caller {
                 principal: &principal(DATA_PLANE),
-                attestation: None,
+                credential: None,
                 stands: None,
             },
             enrollment.bytes(),
@@ -304,7 +304,7 @@ fn sec_019_a_space_registers_only_on_a_host_enrolled_with_its_own_credential() {
         .enroll(
             Caller {
                 principal: &principal(&format!("{ORG}/host/01a26437-4af8-7cdf-a862-9ef8d58f9abf")),
-                attestation: None,
+                credential: None,
                 stands: None,
             },
             enrollment.bytes(),
@@ -320,7 +320,7 @@ fn sec_019_a_space_registers_only_on_a_host_enrolled_with_its_own_credential() {
 }
 
 /// SEC-002 (`req1-iam-community.md` Key registration): no instance works without a registration its
-/// Host and its keys signed: every signature is checked, the identifier and the attestation are the
+/// Host and its keys signed: every signature is checked, the identifier and the credential are the
 /// call's, and a call proving a key no registration held here names is refused.
 #[test]
 fn sec_002_no_instance_works_without_a_registration_its_host_and_its_keys_signed() {
@@ -391,7 +391,7 @@ fn sec_002_no_instance_works_without_a_registration_its_host_and_its_keys_signed
         register(&coordinator, &space, &wrong_key, &live, NOW).expect_err("a key unsigned");
     assert_eq!(refused.code, codes::common::FORBIDDEN, "{refused}");
 
-    // An attestation other than the one the call proves, and a registration for another
+    // A credential other than the one the call proves, and a registration for another
     // workload than the token's `sub`.
     let challenge = coordinator
         .registrar
@@ -412,21 +412,21 @@ fn sec_002_no_instance_works_without_a_registration_its_host_and_its_keys_signed
         .register(
             Caller {
                 principal: &principal(DATA_PLANE),
-                attestation: Some(&other_key),
+                credential: Some(&other_key),
                 stands: None,
             },
             registration.bytes(),
             &live,
             NOW,
         )
-        .expect_err("another attestation");
+        .expect_err("another credential");
     assert_eq!(refused.code, codes::common::FORBIDDEN, "{refused}");
     let refused = coordinator
         .registrar
         .register(
             Caller {
                 principal: &principal(&format!("{ORG}/data-plane/billing-dp-02")),
-                attestation: Some(&space.key),
+                credential: Some(&space.key),
                 stands: None,
             },
             registration.bytes(),
@@ -804,7 +804,7 @@ fn a_new_host_key_for_a_known_host_is_refused() {
         .enroll(
             Caller {
                 principal: &principal(&host.host_identifier().to_string()),
-                attestation: None,
+                credential: None,
                 stands: None,
             },
             enrollment.bytes(),
@@ -847,7 +847,7 @@ impl KeyReports for AuthorityPlane {
 
 /// SEC-003 (`req1-iam-community.md` Revocation): a revoked Host, and every instance registered
 /// under it, can no longer register, join or ship: its enrollment and its registrations are
-/// refused, every call proving a key it registered too, and its attestation keys are reported to
+/// refused, every call proving a key it registered too, and its credential keys are reported to
 /// the Authority Plane until it acknowledges them, a report that verifies under the Host's identity
 /// and under each key.
 #[tokio::test]
@@ -904,7 +904,7 @@ async fn sec_003_a_revoked_host_and_its_instances_can_no_longer_register_join_or
         .enroll(
             Caller {
                 principal: &principal(&host.host_identifier().to_string()),
-                attestation: None,
+                credential: None,
                 stands: None,
             },
             enrollment.bytes(),
@@ -1023,12 +1023,12 @@ fn a_report_naming_another_workloads_key_is_refused() {
         .expect("enrolled")
         .enrollment
         .clone();
-    let report = |attestation: serde_json::Value, enrollment: String| KeyReport {
+    let report = |credential: serde_json::Value, enrollment: String| KeyReport {
         host: host.host_identifier().to_string(),
         enrollment,
         registrations: vec![report::ReportedRegistration {
             registration: URL_SAFE_NO_PAD.encode(first.bytes()),
-            attestation,
+            credential,
         }],
     };
     let (_, denied) = report::verify(&report(space.key.jwk().clone(), enrollment.clone()))
@@ -1196,7 +1196,7 @@ impl Coordinator for Link<'_> {
                 .enroll(
                     Caller {
                         principal: &principal(&self.host.to_string()),
-                        attestation: None,
+                        credential: None,
                         stands: None,
                     },
                     enrollment,
@@ -1220,7 +1220,7 @@ impl Coordinator for Link<'_> {
             let answer = self.coordinator.registrar.register(
                 Caller {
                     principal: &principal(&self.space.identifier.to_string()),
-                    attestation: Some(&self.space.key),
+                    credential: Some(&self.space.key),
                     stands: None,
                 },
                 registration,
@@ -1273,7 +1273,7 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
     let registered = Space {
         registrant: Registrant::Space(space.plane_id),
         identifier: space.identifier.clone(),
-        attestation: &space.attesting,
+        credential: &space.attesting,
         keys: vec![&data],
         earlier: Vec::new(),
     };
@@ -1300,7 +1300,7 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
     // A renewed certificate is the next in the chain, under the same generation.
     let (renewed, _) = host.attest("data-plane", DATA_PLANE);
     let rotated = Space {
-        attestation: &renewed,
+        credential: &renewed,
         ..registered
     };
     let renewed_space = TestSpace {
@@ -1310,7 +1310,7 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
             host.root.join("data-plane.pem"),
             host.root.join("data-plane.key"),
         ),
-        key: AttestationKey::of_certificate(
+        key: CredentialKey::of_certificate(
             &crate::x509::pem_certificates(
                 &std::fs::read_to_string(host.root.join("data-plane.pem")).expect("read"),
             )
@@ -1341,7 +1341,7 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
         coordinator.registrar.registry().expect("read").spaces[&space.plane_id.to_string()].digest,
         second
     );
-    // The Host's own space at the Audit Plane, its operations key with its own attestation, and
+    // The Host's own space at the Audit Plane, its operations key with its own credential, and
     // the Host enrolled at the Inventory Plane: both the Planes its record names.
     let (host_attesting, host_key) = host.attest("host", &host.host_identifier().to_string());
     let host_space = TestSpace {
@@ -1372,7 +1372,7 @@ async fn the_host_registers_at_first_join_and_at_every_rotation_continuing_its_c
     let own = Space {
         registrant: Registrant::Host,
         identifier: host.host_identifier(),
-        attestation: &host_space.attesting,
+        credential: &host_space.attesting,
         keys: vec![&operations],
         earlier: Vec::new(),
     };
@@ -1440,7 +1440,7 @@ async fn sec_007_sec_002_a_restarted_host_registers_again_and_rotates_and_a_live
         let registered = Space {
             registrant: Registrant::Space(space.plane_id),
             identifier: space.identifier.clone(),
-            attestation: &space.attesting,
+            credential: &space.attesting,
             keys: vec![&data],
             earlier: Vec::new(),
         };
@@ -1464,7 +1464,7 @@ async fn sec_007_sec_002_a_restarted_host_registers_again_and_rotates_and_a_live
     let registered = Space {
         registrant: Registrant::Space(space.plane_id),
         identifier: space.identifier.clone(),
-        attestation: &space.attesting,
+        credential: &space.attesting,
         keys: vec![&data],
         earlier: Vec::new(),
     };
@@ -1531,7 +1531,7 @@ async fn sec_007_sec_002_a_restarted_host_registers_again_and_rotates_and_a_live
         .register(
             &link,
             &Space {
-                attestation: &renewed,
+                credential: &renewed,
                 ..registered
             },
             NOW,
@@ -1658,7 +1658,7 @@ async fn sec_006_nothing_is_signed_or_acknowledged_before_the_registration_it_st
     let registered = Space {
         registrant: Registrant::Space(space.plane_id),
         identifier: space.identifier.clone(),
-        attestation: &space.attesting,
+        credential: &space.attesting,
         keys: vec![&data],
         earlier: Vec::new(),
     };
@@ -1743,7 +1743,7 @@ async fn sec_006_nothing_is_signed_or_acknowledged_before_the_registration_it_st
         .enroll(
             Caller {
                 principal: &principal(&host.host_identifier().to_string()),
-                attestation: None,
+                credential: None,
                 stands: None,
             },
             enrollment.bytes(),
@@ -1764,7 +1764,7 @@ async fn sec_006_nothing_is_signed_or_acknowledged_before_the_registration_it_st
         .register(
             Caller {
                 principal: &principal(DATA_PLANE),
-                attestation: Some(&space.key),
+                credential: Some(&space.key),
                 stands: None,
             },
             registration.bytes(),
@@ -2019,7 +2019,7 @@ fn a_caller_holds_at_most_its_share_of_challenges_and_drops_none_of_another() {
         .enroll(
             Caller {
                 principal: &host_caller,
-                attestation: None,
+                credential: None,
                 stands: None,
             },
             enrollment.bytes(),
@@ -2084,10 +2084,10 @@ fn a_space_attested_by_an_svid_registers_with_the_svid_and_its_key() {
         held: (chain, private),
         reads: std::sync::atomic::AtomicUsize::new(0),
     });
-    let attestation = |plane_id| crate::attestation::SpaceAttestation {
+    let credential = |plane_id| crate::credential::SpaceCredential {
         space: Some(plane_id),
         identifier: identifier(DATA_PLANE),
-        source: crate::attestation::Source::Svid {
+        source: crate::credential::Source::Svid {
             socket: "unix:///run/spire/sockets/agent.sock".to_owned(),
             id: "spiffe://localhost/data-plane/billing-dp-01".to_owned(),
         },
@@ -2097,13 +2097,13 @@ fn a_space_attested_by_an_svid_registers_with_the_svid_and_its_key() {
         identifier: identifier(DATA_PLANE),
         plane_id,
         attesting: Attesting::of(
-            &attestation(plane_id),
+            &credential(plane_id),
             Some(&crate::first_contact::SvidKeysOf(
                 Arc::clone(&workload) as Arc<dyn crate::first_contact::SvidKeys>
             )),
         )
         .expect("an SVID read through the Workload API"),
-        key: AttestationKey::of_certificate(&der).expect("its key"),
+        key: CredentialKey::of_certificate(&der).expect("its key"),
     };
     assert_eq!(
         space.attesting.thumbprint().expect("read"),
@@ -2135,7 +2135,7 @@ fn a_space_attested_by_an_svid_registers_with_the_svid_and_its_key() {
         "read from the Workload API"
     );
     assert!(
-        Attesting::of(&attestation(plane_id), None).is_none(),
+        Attesting::of(&credential(plane_id), None).is_none(),
         "no reader of the Workload API, no signature"
     );
     let _ = std::fs::remove_dir_all(root);

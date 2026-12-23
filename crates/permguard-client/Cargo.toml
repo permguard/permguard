@@ -30,7 +30,7 @@ grpc = [
     # A call's body kept for its one retry after a DPoP nonce refusal, and the service that sends it.
     "dep:http-body-util",
     "dep:tower",
-    # The TLS a connection showing an attestation makes itself, its key signing wherever it is held.
+    # The TLS a connection showing a credential makes itself, its key signing wherever it is held.
     "dep:tokio-rustls",
 ]
 # Surfaces.
@@ -53,7 +53,7 @@ documents = [
 inventory = ["http"]
 # The Platform Plane's document, read into the platform record, and the Authority Plane's key set
 # and status lists it names, fetched into the trust a Host verifies tokens with: tasks, never a
-# request, over https, each server proved by its attestation under `platform.anchor`.
+# request, over https, each server proved by its credential under `platform.anchor`.
 authority-refresh = [
     "http",
     "permguard-contracts?/authority-client",
@@ -69,11 +69,11 @@ authority-refresh = [
 ]
 # The Host's calls at the partition's Audit and Inventory Plane in another process
 # (`shared_planes::peers`): enrolment, key registration, the trail shipped and the report sent, on
-# their Peer API over REST, each with the caller's token from its attestation.
+# their Peer API over REST, each with the caller's token from its credential.
 shared-planes = ["authority", "http", "dep:anyhow"]
 # The membership session's member half: how a member space reaches the Control Plane it follows,
 # one TLS 1.3 connection and one session per exchange, each with the space's token from its
-# attestation. A Host that only dials out links this and no listener.
+# credential. A Host that only dials out links this and no listener.
 peer = [
     "grpc",
     "http",
@@ -124,7 +124,7 @@ http.workspace = true
 ring.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
-# An attestation's certificate: its identifier, its end and its public key (`credentials.rs`).
+# A credential's certificate: its identifier, its end and its public key (`credentials.rs`).
 x509-parser.workspace = true
 # The algorithms and the material a peer session's connection is built on (`peer`), and the
 # signer of a key the Host's custody holds (`credentials`).

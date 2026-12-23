@@ -107,7 +107,7 @@ When the Authority Plane binds every token, as its `regulated` profile does, an 
 ## Which Data Plane answered
 
 A client trusts a server by its DNS name, under the system's authorities or the PEM file you give it.
-Where a decision must be proved to come from that Data Plane, ask the SDK to check that the server's certificate names `resource` as its one URI SAN, the Data Plane's attestation.
+Where a decision must be proved to come from that Data Plane, ask the SDK to check that the server's certificate names `resource` as its one URI SAN, the Data Plane's credential.
 Any other server is refused in the handshake, class `conflict`, code `identity_mismatch`, before a token is asked or a request sent.
 The Python SDK checks it over `https://` only, since its gRPC library shows no client the peer certificate: over `grpcs://` the option is refused, `usage`.
 

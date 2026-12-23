@@ -21,7 +21,7 @@ use crate::first_contact::Attesting;
 use crate::identity::Identity;
 use crate::membership::registration::control::{ControlRegistrations, ENROLL};
 use crate::membership::registration::host::RegisteringKey;
-use crate::membership::registration::keys::AttestationKey;
+use crate::membership::registration::keys::CredentialKey;
 use crate::membership::registration::record::{
     Body, Countersigner, Enrollment, Generation, LIFETIME, Registration,
 };
@@ -192,7 +192,7 @@ pub fn register(
     identity: &Identity,
     space: &Space,
     attesting: &Attesting,
-    key: &AttestationKey,
+    key: &CredentialKey,
     keys: &[&dyn RegisteringKey],
     generation: Generation,
     previous: Option<permguard_objects::digest::Digest>,
@@ -215,7 +215,7 @@ pub fn register(
         plane_id: *space.plane_id().as_bytes(),
         boot_id: identity.boot_id(),
         generation,
-        attestation: key.thumbprint().to_owned(),
+        credential: key.thumbprint().to_owned(),
         keys,
         previous,
         challenge,

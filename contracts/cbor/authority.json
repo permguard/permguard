@@ -64,7 +64,7 @@
         { "label": 7, "name": "index", "type": "uint", "occurs": "optional", "note": "list.draw, token.issue, token.status: the entry, below 2^20" },
         { "label": 8, "name": "jti", "type": "bytes", "occurs": "optional", "note": "list.draw, token.issue, token.status: a UUIDv7" },
         { "label": 9, "name": "subject", "type": "text", "occurs": "optional", "note": "token.issue: its sub, the identifier it was issued to" },
-        { "label": 10, "name": "access_key", "type": "text", "occurs": "optional", "note": "token.issue: the access key it was obtained with; absent for an attestation" },
+        { "label": 10, "name": "access_key", "type": "text", "occurs": "optional", "note": "token.issue: the access key it was obtained with; absent for a certificate or an SVID" },
         { "label": 11, "name": "details", "type": "array<map:detail>", "occurs": "optional", "note": "token.issue: the authorization_details it carries, 1 to 64" },
         { "label": 12, "name": "expires_at", "type": "uint", "occurs": "optional", "note": "list.draw, token.issue: seconds UTC" },
         { "label": 13, "name": "status", "type": "uint", "occurs": "optional", "note": "token.status: 0 valid, 1 invalid, 2 suspended" },

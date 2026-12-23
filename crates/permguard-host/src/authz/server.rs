@@ -7,13 +7,13 @@
 //!
 //! | Server                                         | Proved by                                                   |
 //! | ---------------------------------------------- | ----------------------------------------------------------- |
-//! | the Platform Plane, and each Plane it names    | its attestation chained to `platform.anchor`, its one URI SAN the identifier expected ([`UnderAnchor`]) |
-//! | a peer: Host to Host, Plane to Plane           | its attestation chained to the authority the Authority Plane publishes for the identifier expected, the longest prefix that covers it, `active`, under a published document still in force ([`verify_peer`], [`UnderPublished`], on the authorities [`AuthorityTrust::authorities`] holds): its one URI SAN the identifier expected, or, under a SPIFFE trust domain's authority, its SPIFFE ID mapped to it by the authority's rules |
+//! | the Platform Plane, and each Plane it names    | its credential chained to `platform.anchor`, its one URI SAN the identifier expected ([`UnderAnchor`]) |
+//! | a peer: Host to Host, Plane to Plane           | its credential chained to the authority the Authority Plane publishes for the identifier expected, the longest prefix that covers it, `active`, under a published document still in force ([`verify_peer`], [`UnderPublished`], on the authorities [`AuthorityTrust::authorities`] holds): its one URI SAN the identifier expected, or, under a SPIFFE trust domain's authority, its SPIFFE ID mapped to it by the authority's rules |
 //!
 //! Every Host roots that trust in one setting, `platform.anchor`: the certificate of the authority
 //! that attests the Platform Plane and the Authority Plane ([`PlatformAnchor`]). The name the
 //! caller dialled is never what proves who answers: an address says where, never who. A server
-//! shows its attestation with `serverAuth` when its extended key usage is stated.
+//! shows its credential with `serverAuth` when its extended key usage is stated.
 //!
 //! [`AuthorityTrust::authorities`]: super::authority::AuthorityTrust::authorities
 
@@ -375,11 +375,11 @@ mod tests {
     }
 
     /// `req1-iam-community.md` Who the server is: the Platform Plane and the Authority Plane are
-    /// reached only when their attestation is the identifier expected under `platform.anchor`;
-    /// another identifier, a certificate of another CA, and a client-only attestation are refused.
+    /// reached only when their credential is the identifier expected under `platform.anchor`;
+    /// another identifier, a certificate of another CA, and a client-only credential are refused.
     #[test]
     fn a_server_under_the_platform_anchor_proves_the_identifier_expected() {
-        let ca = Ca::new("acme attestation CA", None);
+        let ca = Ca::new("acme credential CA", None);
         let anchor = Arc::new(PlatformAnchor::from_pem(&ca.pem()).expect("an anchor"));
         let (server, _) = ca.attest_server(AUTHORITY_PLANE, &["ap.acme.com"]);
         UnderAnchor::new(Arc::clone(&anchor), id(AUTHORITY_PLANE))
@@ -408,7 +408,7 @@ mod tests {
         );
         assert!(
             PlatformAnchor::from_pem(&pem).is_err(),
-            "an attestation is no anchor"
+            "a credential is no anchor"
         );
     }
 

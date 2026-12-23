@@ -11,7 +11,7 @@
       "get": {
         "operationId": "getPermguardPlatformDiscovery",
         "summary": "The Platform Plane's document",
-        "description": "Open, served without a token, as discovery documents are, so a Host or a client finds the Authority Plane before it holds a token. The Platform Plane proves who it is by its attestation, `…/platform-plane`, under `platform.anchor`. The same document at both paths. Discovery says where to go: it grants nothing and replaces no attestation.",
+        "description": "Open, served without a token, as discovery documents are, so a Host or a client finds the Authority Plane before it holds a token. The Platform Plane proves who it is by its credential, `…/platform-plane`, under `platform.anchor`. The same document at both paths. Discovery says where to go: it grants nothing and replaces no credential.",
         "responses": {
           "200": {
             "description": "The document.",
@@ -49,7 +49,7 @@
       "get": {
         "operationId": "getPermguardPlatform",
         "summary": "The Platform Plane's document",
-        "description": "Open, served without a token, as discovery documents are, so a Host or a client finds the Authority Plane before it holds a token. The Platform Plane proves who it is by its attestation, `…/platform-plane`, under `platform.anchor`. The same document at both paths. Discovery says where to go: it grants nothing and replaces no attestation.",
+        "description": "Open, served without a token, as discovery documents are, so a Host or a client finds the Authority Plane before it holds a token. The Platform Plane proves who it is by its credential, `…/platform-plane`, under `platform.anchor`. The same document at both paths. Discovery says where to go: it grants nothing and replaces no credential.",
         "responses": {
           "200": {
             "description": "The document.",
@@ -96,15 +96,15 @@
           },
           "platform": {
             "type": "string",
-            "description": "An identifier in canonical form, `permguard://{org}/{partition}/{region}/{kind}[/{name}]`: lower case, no `%`, no empty segment, no trailing `/`, at most 2 048 bytes. The Platform Plane, `…/platform-plane`, from its attestation."
+            "description": "An identifier in canonical form, `permguard://{org}/{partition}/{region}/{kind}[/{name}]`: lower case, no `%`, no empty segment, no trailing `/`, at most 2 048 bytes. The Platform Plane, `…/platform-plane`, from its credential."
           },
           "org": {
             "type": "string",
-            "description": "The trust domain, from the Platform Plane's attestation."
+            "description": "The trust domain, from the Platform Plane's credential."
           },
           "partition": {
             "type": "string",
-            "description": "`global`, or a UUID for a dedicated partition, from the Platform Plane's attestation."
+            "description": "`global`, or a UUID for a dedicated partition, from the Platform Plane's credential."
           },
           "authority": {
             "$ref": "#/components/schemas/PlatformAuthority"
@@ -239,7 +239,7 @@
           },
           "identifier": {
             "type": "string",
-            "description": "The identifier its attestation proves, `…/platform-plane`, the one every Host names in `platform.identifier`."
+            "description": "The identifier its credential proves, `…/platform-plane`, the one every Host names in `platform.identifier`."
           },
           "transports": {
             "type": "object",

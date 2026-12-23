@@ -24,8 +24,8 @@
 //! # Which proof of a key the connection carries
 //!
 //! Every request also carries the connection's [`ListenerProfile`] (`req1-iam-community.md` Token
-//! profiles, Accept or refuse): `Attestation` when the handshake proved the key of a client
-//! certificate, `Tls` otherwise. The listener decides it, never the token: an `attestation`
+//! profiles, Accept or refuse): `Credential` when the handshake proved the key of a client
+//! certificate, `Tls` otherwise. The listener decides it, never the token: a `credential`
 //! listener proves a key on every connection, a TLS listener on none, and the Authority Plane's own
 //! listener, which asks for a certificate without requiring one, on the connections that present
 //! one.
@@ -96,9 +96,9 @@ where
 #[derive(Clone)]
 pub struct PeerAcceptor {
     inner: RustlsAcceptor,
-    /// The spaces' attestations the handshake picked from, by server name: each request is told
+    /// The spaces' credentials the handshake picked from, by server name: each request is told
     /// which space the connection was shown.
-    attestations: Option<Arc<crate::attestations::Attestations>>,
+    credentials: Option<Arc<crate::credentials::Credentials>>,
 }
 
 impl PeerAcceptor {
@@ -106,16 +106,16 @@ impl PeerAcceptor {
     pub(crate) fn new(inner: RustlsAcceptor) -> Self {
         Self {
             inner,
-            attestations: None,
+            credentials: None,
         }
     }
 
-    /// Tells every request which of `attestations` its connection was shown.
+    /// Tells every request which of `credentials` its connection was shown.
     pub(crate) fn showing(
         mut self,
-        attestations: Option<Arc<crate::attestations::Attestations>>,
+        credentials: Option<Arc<crate::credentials::Credentials>>,
     ) -> Self {
-        self.attestations = attestations;
+        self.credentials = credentials;
         self
     }
 }
@@ -149,15 +149,15 @@ where
             },
             service,
         );
-        let attestations = self.attestations.clone();
+        let credentials = self.credentials.clone();
 
         Box::pin(async move {
             let (stream, service) = handshake.await?;
             established.store(true, Ordering::SeqCst);
-            // The space whose attestation the handshake showed, picked by the name the caller
+            // The space whose credential the handshake showed, picked by the name the caller
             // asked: the one audience its tokens may name.
-            let shown = attestations
-                .and_then(|attestations| attestations.shown(stream.get_ref().1.server_name()))
+            let shown = credentials
+                .and_then(|credentials| credentials.shown(stream.get_ref().1.server_name()))
                 .map(Arc::new);
 
             // `peer_certificates` is populated only when the verifier asked for one and one was
@@ -180,7 +180,7 @@ where
             let binding = channel_binding(stream.get_ref().1).map(Arc::new);
             // The handshake proved a client certificate's key, or proved none.
             let profile = if identity.is_some() {
-                ListenerProfile::Attestation
+                ListenerProfile::Credential
             } else {
                 ListenerProfile::Tls
             };
@@ -328,7 +328,7 @@ pub struct WithPeer<S> {
     identity: Option<Arc<PeerIdentity>>,
     binding: Option<Arc<ChannelBinding>>,
     profile: ListenerProfile,
-    shown: Option<Arc<crate::attestations::ShownSpace>>,
+    shown: Option<Arc<crate::credentials::ShownSpace>>,
 }
 
 impl<S, B> tower_service::Service<http::Request<B>> for WithPeer<S>
@@ -382,7 +382,7 @@ pub fn identity_of(certificate: &CertificateDer<'_>) -> Option<PeerIdentity> {
         _ => None,
     };
 
-    // The URI names, in certificate order: what an attestation names its workload by. A SAN
+    // The URI names, in certificate order: what a credential names its workload by. A SAN
     // extension that does not parse yields no names, and the certificate still has its
     // fingerprint and key.
     let san_uris: Vec<String> = parsed

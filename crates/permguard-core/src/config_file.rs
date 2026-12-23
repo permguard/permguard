@@ -63,7 +63,7 @@ use crate::config::{
     SETTING_TLS_RELOAD, SETTING_TLS_RELOAD_INTERVAL, SETTING_WORKING_DIR,
 };
 use crate::config::{
-    HOST_ATTESTATION, SETTING_AUDIT_CHECKPOINT_INTERVAL, SETTING_AUDIT_HOST_DEAD_AFTER,
+    HOST_CREDENTIAL, SETTING_AUDIT_CHECKPOINT_INTERVAL, SETTING_AUDIT_HOST_DEAD_AFTER,
     SETTING_AUDIT_QUARANTINE_HOST_QUOTA, SETTING_AUDIT_QUARANTINE_QUOTA,
     SETTING_AUDIT_QUARANTINE_RETENTION, SETTING_AUDIT_SHIP_INTERVAL, SETTING_DPOP_JTI_CACHE,
     SETTING_DPOP_JTI_PER_PRINCIPAL, SETTING_DPOP_NONCE_LIFETIME, SETTING_INVENTORY_HOST_DEAD_AFTER,
@@ -89,7 +89,7 @@ const KNOWN_SECTIONS: [&str; 21] = [
     "notp",
     "experimental",
     "platform",
-    "attestation",
+    "credential",
     "peer",
     "revocation",
     "dpop",
@@ -151,9 +151,9 @@ pub struct ConfigFile {
     /// The partition's Platform Plane, the one every space of this Host reads (target).
     #[serde(default)]
     platform: PlatformSection,
-    /// The Host's own attestation (target).
+    /// The Host's own credential (target).
     #[serde(default)]
-    attestation: crate::attestation::AttestationSection,
+    credential: crate::credential::CredentialSection,
     /// The Host's Peer API listener (target).
     #[serde(default)]
     peer: PeerSection,
@@ -421,7 +421,7 @@ impl EndpointValue {
 
 /// The certificate a surface presents, and whether it demands one back.
 ///
-/// `client_auth: attestation` is the line that turns TLS into mTLS (`req1-iam-community.md`
+/// `client_auth: credential` is the line that turns TLS into mTLS (`req1-iam-community.md`
 /// Configure a listener). It is offered on the surfaces where a client has a key to prove, and left
 /// out of the telemetry section entirely: a scrape and a kubelet probe have none.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
@@ -431,7 +431,7 @@ struct TlsSection {
     cert: Option<String>,
     #[serde(default)]
     key: Option<String>,
-    /// `none` (TLS, the default) or `attestation` (mTLS).
+    /// `none` (TLS, the default) or `credential` (mTLS).
     #[serde(default)]
     client_auth: Option<String>,
     #[serde(default)]
@@ -1071,7 +1071,7 @@ impl ConfigFile {
     pub fn parse(text: &str) -> Result<Self> {
         let value: Value = serde_norway::from_str(text)?;
         // No Host names its Authority Plane (`req1-iam-community.md` Run a Plane with its
-        // attestation): the Platform Plane names it for every space.
+        // credential): the Platform Plane names it for every space.
         if value.get("authority").is_some() {
             anyhow::bail!(
                 "`authority` is no setting of a Host: the Platform Plane names the partition's \
@@ -1696,7 +1696,7 @@ impl ConfigFile {
                 settings.push((key.to_owned(), value.as_setting_value()));
             }
         }
-        settings.extend(self.attestation.settings(HOST_ATTESTATION));
+        settings.extend(self.credential.settings(HOST_CREDENTIAL));
         for (key, value) in [
             (
                 crate::config::SETTING_STORAGE_POSTGRESQL_PORT,
@@ -2610,7 +2610,7 @@ mod tests {
     fn test_tls_material_is_read_from_the_section_of_the_surface_it_belongs_to() {
         let settings = settings_of(
             "public:\n  http: 0.0.0.0:5556\n  tls:\n    cert: /tls/public.pem\n    key: /tls/public.key\n\
-             admin:\n  addr: 127.0.0.1:5557\n  tls:\n    cert: /tls/admin.pem\n    key: /tls/admin.key\n    client_auth: attestation\n",
+             admin:\n  addr: 127.0.0.1:5557\n  tls:\n    cert: /tls/admin.pem\n    key: /tls/admin.key\n    client_auth: credential\n",
         );
 
         assert!(settings.contains(&(
@@ -2619,7 +2619,7 @@ mod tests {
         )));
         assert!(settings.contains(&(
             SETTING_ADMIN_TLS_CLIENT_AUTH.to_owned(),
-            "attestation".to_owned()
+            "credential".to_owned()
         )));
     }
 
@@ -2645,7 +2645,7 @@ mod tests {
             (
                 "public:\n  tls:\n    cert: c\n    key: k\n    client_ca: ca.pem\n",
                 "public.tls.client_ca",
-                "client_auth: attestation",
+                "client_auth: credential",
             ),
             (
                 "admin:\n  tls:\n    crl: ca.crl\n",

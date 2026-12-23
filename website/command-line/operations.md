@@ -85,7 +85,7 @@ permguard inspect
 ## platform
 
 Reads the Platform Plane's document: the Authority, Audit and Inventory Plane the partition uses, each with its identifier and address.
-Every Host and every client starts there; the document is served without a token, and the Platform Plane proves its identifier, `…/platform-plane`, by its attestation.
+Every Host and every client starts there; the document is served without a token, and the Platform Plane proves its identifier, `…/platform-plane`, by its credential.
 
 ```sh
 permguard platform show [OPTIONS]
@@ -213,7 +213,7 @@ Most subcommands reach the Host's Operations API at `--host-endpoint`; the ones 
 | `host backup`                          | Operations API | `--host`  | application-consistent backups                                     |
 | `host holds`                           | volume         |           | legal and incident holds that keep ledgers from garbage collection |
 | `host authority trust`                 | Operations API | `--host`  | the Authority Plane's Host identity this Host trusts               |
-| `host attestation show`                | Operations API | `--host`  | each space's attestation                                           |
+| `host credential show`                 | Operations API | `--host`  | each space's credential                                            |
 | `host spaces remove`                   | volume         |           | a space removed, every instance of the Host stopped                |
 
 Each section below names the operation its commands ask, on the Host or on the space the token is for.
@@ -223,10 +223,10 @@ Without it they are the `development` custody's plaintext files.
 
 A call through the Operations API carries a token for what it is about, named by an option of `host` given anywhere after it, one at most:
 
-| Option                 | Names                                                                    | Taken by                                                                                                    |
-| ---------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| `--host <IDENTIFIER>`  | the Host itself, `permguard://<org>/<partition>/<region>/host/<host_id>` | `identity`, `keys`, `streams list`, `config`, `status`, `plans`, `backup`, `authority trust`, `attestation` |
-| `--space <IDENTIFIER>` | a space, by its Plane's identifier                                       | `members`, `streams` but `list`, `audit`, `imports`, `keys` but `list`                                      |
+| Option                 | Names                                                                    | Taken by                                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `--host <IDENTIFIER>`  | the Host itself, `permguard://<org>/<partition>/<region>/host/<host_id>` | `identity`, `keys`, `streams list`, `config`, `status`, `plans`, `backup`, `authority trust`, `credential` |
+| `--space <IDENTIFIER>` | a space, by its Plane's identifier                                       | `members`, `streams` but `list`, `audit`, `imports`, `keys` but `list`                                     |
 
 The token is asked for that destination, and the operation's right is asked there; with neither, the Host's own material is used, the configured certificate of its recovery principal or a token file.
 A credential that obtains its tokens, an access key or an SVID, has no destination to ask one for there, and is refused before anything is sent, naming `--host` and `--space`.
@@ -365,7 +365,7 @@ permguard host identity provision --if-missing --server-config /etc/permguard/se
 ```
 
 `provision` prints the witness to keep outside the volume and give the server as `host.identity.witness`.
-`verify` opens a `prove` session to the address with this Host's own token: the server's attestation and its first-contact proof must name the identifier, under the authorities the Authority Plane publishes, and nothing is pinned.
+`verify` opens a `prove` session to the address with this Host's own token: the server's credential and its first-contact proof must name the identifier, under the authorities the Authority Plane publishes, and nothing is pinned.
 
 ## host grants
 
@@ -420,12 +420,12 @@ Removes a space of the Host by its plane id, with its files or rows: the only st
 permguard host --space <PLANE_ID> spaces remove [OPTIONS] [--confirm <IDENTIFIER>]
 ```
 
-| Flag                     | Meaning                                                                 |
-| ------------------------ | ----------------------------------------------------------------------- |
-| `--space <PLANE_ID>`     | the space removed, by its plane id, as `host attestation show` lists it |
-| `--confirm <IDENTIFIER>` | the space's identifier, the confirmation a terminal would ask for       |
-| `--volume <DIR>`         | the stopped Host's volume, held under its lock                          |
-| `--server-config <FILE>` | on `postgresql-s3`: the backend, held under the Host's lease            |
+| Flag                     | Meaning                                                                |
+| ------------------------ | ---------------------------------------------------------------------- |
+| `--space <PLANE_ID>`     | the space removed, by its plane id, as `host credential show` lists it |
+| `--confirm <IDENTIFIER>` | the space's identifier, the confirmation a terminal would ask for      |
+| `--volume <DIR>`         | the stopped Host's volume, held under its lock                         |
+| `--server-config <FILE>` | on `postgresql-s3`: the backend, held under the Host's lease           |
 
 ```sh
 permguard host spaces remove --volume /var/lib/permguard --space 0198f2aa-0000-7000-8000-000000000002
@@ -452,25 +452,25 @@ What it answers under `-o json`, from a captured run, and the refusal of a secon
 {"class":"validation","code":"usage","message":"the Host's registry holds no space 01a28323-9d18-7d1f-81a6-dd825575e0d1"}
 ```
 
-## host attestation show
+## host credential show
 
-Lists each space's attestation, the credential the Host and each Plane it runs prove who they are with: the Host's first, then each space by its plane id.
+Lists each space's credential, the credential the Host and each Plane it runs prove who they are with: the Host's first, then each space by its plane id.
 
 ```sh
-permguard host --host <IDENTIFIER> attestation show [OPTIONS]
+permguard host --host <IDENTIFIER> credential show [OPTIONS]
 ```
 
-For each it prints the identifier, the source, the authority, the expiry and the certificate's `x5t#S256`; the source is `files`, with the custody that holds the key when it is no file, or `svid`.
+For each it prints the identifier, the credential, the source, the expiry and the certificate's `x5t#S256`; the credential is `files`, with the custody that holds the key when it is no file, or `svid`, and the source is its certificate's issuer.
 It asks `identity.read` on the Host.
 
 ```sh
-permguard --host-endpoint https://localhost:5444 host attestation show -o json
+permguard --host-endpoint https://localhost:5444 host credential show -o json
 ```
 
 ## host members
 
 Grants and the memberships' lifecycle on the Operations API: a Control Plane's operator grants an identifier prefix, each Data Plane under it joins by itself, and the coordinator approves.
-A Data Plane's Host joins at start the Control Plane its `dataPlane.control` names: the session shows the Data Plane's attestation and carries its token, the Control Plane proves its identifier by its attestation and first-contact proof, and the space gets one membership under each grant there that admits it.
+A Data Plane's Host joins at start the Control Plane its `dataPlane.control` names: the session shows the Data Plane's credential and carries its token, the Control Plane proves its identifier by its credential and first-contact proof, and the space gets one membership under each grant there that admits it.
 There is nothing to run on the member: the join is asked again every minute, so a grant made after the start is joined without a restart.
 Who may join is the Authority Plane's: the role `data-plane-member` in the Data Plane's own entry, toward that Control Plane (see [Authority](./authority#rights)); a grant narrows it, never widens it.
 
@@ -1114,7 +1114,7 @@ permguard reclaim [--space <IDENTIFIER>] run [OPTIONS] --selector <SELECTOR> --j
 
 ```sh
 permguard --host-endpoint https://pg-permguard-control-plane-host:5444 \
-  --tls-cert-file reclaim.crt --tls-key-file reclaim.key \
+  --credential-cert reclaim.crt --credential-key reclaim.key \
   reclaim --space permguard://acme.com/global/eu-west-1/control-plane/main run \
   --selector app.kubernetes.io/instance=pg,app.kubernetes.io/component=data-plane,permguard.com/group=billing \
   --job-template /etc/permguard-reclaim/job.json

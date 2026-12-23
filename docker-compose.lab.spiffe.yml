@@ -67,7 +67,7 @@ services:
     command: ["-config", "/etc/spire/agent/agent.conf"]
     # The lab's group reads the join token.
     group_add: ["65532"]
-    # A join token attests once: a restart after its first attestation keeps the agent's own SVID.
+    # A join token attests once: a restart after its first credential keeps the agent's own SVID.
     restart: on-failure
     volumes:
       - ./lab/spire/agent.conf:/etc/spire/agent/agent.conf:ro

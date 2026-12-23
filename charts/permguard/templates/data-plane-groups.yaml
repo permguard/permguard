@@ -61,17 +61,17 @@ spec:
 {{- $_ := set $config "dataPlane" (dict "public" (dict "http" $http "grpc" $grpc)) }}
 {{- /*
 The Control Plane it follows: where each replica joins at start, and who must answer there
-(`req1-iam-community.md` Run a Plane with its attestation).
+(`req1-iam-community.md` Run a Plane with its credential).
 */ -}}
 {{- if $g.control.url }}
 {{- $_ := set $config.dataPlane "control" $g.control }}
 {{- end }}
 {{- /*
-Its attestations: in the file when its replicas share them, else each replica's by its ordinal, in
+Its credentials: in the file when its replicas share them, else each replica's by its ordinal, in
 its environment (`permguard.groupPodSpec`).
 */ -}}
 {{- if not $stateful }}
-{{- $config = mergeOverwrite $config (include "permguard.attestationConfig" (dict "attestations" $g.attestations "spaces" (list "host" "data")) | fromYaml) }}
+{{- $config = mergeOverwrite $config (include "permguard.credentialConfig" (dict "credentials" $g.credentials "spaces" (list "host" "data")) | fromYaml) }}
 {{- end }}
 {{- with $dp.tls.trustedProxies }}
 {{- $_ := set $config "public" (dict "trusted_proxies" .) }}

@@ -61,8 +61,8 @@ permguard config set auth.client.platform "$L/platform-plane"
 permguard config set auth.client.platform_endpoint https://localhost:11443
 permguard config set auth.client.platform_anchor "$T/ca.pem"
 permguard config set tls.ca_file "$T/ca.pem"
-permguard config set tls.cert_file "$T/administrator.pem"
-permguard config set tls.key_file "$T/administrator.key"
+permguard config set credential.cert "$T/administrator.pem"
+permguard config set credential.key "$T/administrator.key"
 permguard config set control-plane.identifier "$L/control-plane/local"
 permguard config set data-plane.identifier "$L/data-plane/local"
 ```

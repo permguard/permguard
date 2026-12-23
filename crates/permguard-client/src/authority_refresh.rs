@@ -186,7 +186,7 @@ pub fn drive(
 ) -> anyhow::Result<Refreshing> {
     if !source.url.starts_with("https://") {
         anyhow::bail!(
-            "`{}`: the Platform Plane is reached over https, where its attestation proves who \
+            "`{}`: the Platform Plane is reached over https, where its credential proves who \
              answers",
             source.url
         );
@@ -605,7 +605,7 @@ fn connector(
     .with_safe_default_protocol_versions()
     .map_err(|error| format!("the TLS versions: {error}"))?
     .dangerous()
-    .with_custom_certificate_verifier(permguard_tls::AttestedServer::new(trust))
+    .with_custom_certificate_verifier(permguard_tls::TrustedServer::new(trust))
     .with_no_client_auth();
     Ok(tokio_rustls::TlsConnector::from(Arc::new(config)))
 }
@@ -641,7 +641,7 @@ async fn fetch_published(
     use permguard_host::authz::published::{verify_document, verify_key_sets};
     if !url.starts_with("https://") {
         return Err(format!(
-            "`{url}`: the Authority Plane is reached over https, where its attestation proves who \
+            "`{url}`: the Authority Plane is reached over https, where its credential proves who \
              answers"
         ));
     }
@@ -794,7 +794,7 @@ mod tests {
         Presented::new(None, Some(token)).on(ListenerProfile::Tls, audiences)
     }
 
-    /// The TLS configuration of a server showing the attestation `der`, its key `key`.
+    /// The TLS configuration of a server showing the credential `der`, its key `key`.
     #[allow(deprecated)]
     fn attested_config(der: Vec<u8>, key: &rcgen::KeyPair) -> Arc<rustls::ServerConfig> {
         Arc::new(
@@ -808,7 +808,7 @@ mod tests {
                 vec![der.into()],
                 rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
             )
-            .expect("the server's attestation"),
+            .expect("the server's credential"),
         )
     }
 
@@ -850,7 +850,7 @@ mod tests {
         seen: Arc<std::sync::Mutex<Vec<(String, std::time::Instant)>>>,
     }
 
-    /// Serves `answers` over HTTPS on a loopback port, with the attestation `config` shows.
+    /// Serves `answers` over HTTPS on a loopback port, with the credential `config` shows.
     /// Dialled at `127.0.0.1`, where it listens: `localhost` resolves to `::1` first on Windows,
     /// whose refusal comes after two seconds of retries.
     async fn serve(answers: Answers, config: Arc<rustls::ServerConfig>) -> u16 {
@@ -940,7 +940,7 @@ mod tests {
             authority: Arc<TestAuthority>,
             seen: Arc<std::sync::Mutex<Vec<(String, std::time::Instant)>>>,
         ) -> Self {
-            let ca = Ca::new("acme attestation CA", None);
+            let ca = Ca::new("acme credential CA", None);
             let anchor = Arc::new(PlatformAnchor::from_pem(&ca.pem()).expect("the anchor"));
             let answers = Answers {
                 authority,
@@ -1240,7 +1240,7 @@ mod tests {
             .expect_err("a redirect");
         assert!(refused.contains("redirects are not followed"), "{refused}");
 
-        // Plain HTTP: no attestation proves who answers.
+        // Plain HTTP: no credential proves who answers.
         let clear = Reach {
             url: format!("http://127.0.0.1:{}", fixture.port),
             tls: reach.tls,
@@ -1282,7 +1282,7 @@ mod tests {
     /// new address of the same Authority Plane applies at the next round.
     #[tokio::test]
     async fn sec_047_the_authority_plane_is_reached_only_under_the_platform_anchor() {
-        let ca = Ca::new("acme attestation CA", None);
+        let ca = Ca::new("acme credential CA", None);
         let anchor = Arc::new(PlatformAnchor::from_pem(&ca.pem()).expect("the anchor"));
         let publisher = Arc::new(TestAuthority::new());
         let answers = || Answers {
@@ -1382,7 +1382,7 @@ mod tests {
             let refused = fetch_keys(&fresh, &reach, now).await.expect_err(why);
             assert!(refused.contains("TLS handshake"), "{why}: {refused}");
             assert!(
-                refused.contains("the server's attestation"),
+                refused.contains("the server's credential"),
                 "{why}: {refused}"
             );
             assert!(fresh.key_sets().is_none(), "{why}");
@@ -1406,7 +1406,7 @@ mod tests {
     /// it holds, reported unreachable, and stays ready.
     #[tokio::test]
     async fn sec_047_arch_009_the_platform_plane_is_read_proved_and_the_record_outlives_it() {
-        let ca = Ca::new("acme attestation CA", None);
+        let ca = Ca::new("acme credential CA", None);
         let anchor = Arc::new(PlatformAnchor::from_pem(&ca.pem()).expect("the anchor"));
         let platform = Identifier::parse(PLATFORM_PLANE).expect("an identifier");
         let published = record(AUTHORITY_PLANE, "https://ap.acme.com:8443");
@@ -1554,7 +1554,7 @@ mod tests {
     /// 0 once it publishes the one held again.
     #[tokio::test]
     async fn the_platform_gauges_read_unreachable_and_changed_while_they_last() {
-        let ca = Ca::new("acme attestation CA", None);
+        let ca = Ca::new("acme credential CA", None);
         let anchor = Arc::new(PlatformAnchor::from_pem(&ca.pem()).expect("the anchor"));
         let published = record(AUTHORITY_PLANE, "https://ap.acme.com:8443");
         let encoded = |record: &PlatformRecord| {

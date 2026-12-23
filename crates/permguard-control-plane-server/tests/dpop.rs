@@ -62,7 +62,7 @@ fn pki(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
     )
 }
 
-/// The workload's key: P-256, as an attestation key is in the specification's examples.
+/// The workload's key: P-256, as a credential key is in the specification's examples.
 struct Key(EcdsaKeyPair);
 
 impl Key {

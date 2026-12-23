@@ -175,9 +175,9 @@ spec:
                 - {{ include "permguard.platformAnchorPath" $ | quote }}
                 - "--platform"
                 - {{ $.Values.platform.identifier | quote }}
-                - "--tls-cert-file"
+                - "--credential-cert"
                 - "/etc/permguard-reclaim-credential/tls.crt"
-                - "--tls-key-file"
+                - "--credential-key"
                 - "/etc/permguard-reclaim-credential/tls.key"
                 - "reclaim"
                 - "--space"

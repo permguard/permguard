@@ -63,7 +63,7 @@ pub enum Revoked {
         /// When, in seconds.
         at: u64,
     },
-    /// An attestation key of a revoked Host, reported by a coordinator that held its
+    /// A credential key of a revoked Host, reported by a coordinator that held its
     /// registration (`keys.report`): no token in any certificate or proof of it.
     Reported {
         thumbprint: String,

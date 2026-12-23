@@ -158,8 +158,8 @@ permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/servic
 ```bash
 permguard config set auth.client.platform_endpoint https://platform.acme.com:11443
 permguard config set auth.client.platform_anchor ~/.permguard/acme-ca.pem
-permguard config set tls.cert_file ~/.permguard/mario.pem
-permguard config set tls.key_file ~/.permguard/mario.key
+permguard config set credential.cert ~/.permguard/mario.pem
+permguard config set credential.key ~/.permguard/mario.key
 permguard authority whoami
 permguard authority whoami --resource permguard://acme.com/global/eu-west-1/control-plane/billing
 ```
@@ -300,7 +300,7 @@ permguard authority attestations disable acme-spire
 | Listener                     | Token                          | Sent as                                                      |
 | ---------------------------- | ------------------------------ | ------------------------------------------------------------ |
 | TLS                          | `cnf.jkt`, `token_type` `DPoP` | `Authorization: DPoP <token>` and a DPoP proof per request   |
-| Mutual TLS (`attestation`)   | `cnf.x5t#S256`, `Bearer`       | `Authorization: Bearer <token>`, beside the same certificate |
+| Mutual TLS (`credential`)    | `cnf.x5t#S256`, `Bearer`       | `Authorization: Bearer <token>`, beside the same certificate |
 | TLS, a service account's key | no `cnf`, `Bearer`             | `Authorization: Bearer <token>`                              |
 
 ```json

@@ -44,7 +44,7 @@ spec:
       protocol: TCP
     {{- end }}
     {{- with $plane.ports.peer }}
-    # The Host's Peer API. TCP passes through: each connection shows the attestation of the space
+    # The Host's Peer API. TCP passes through: each connection shows the credential of the space
     # whose name the caller asks, and proves it end to end.
     - name: peer
       port: {{ . }}
@@ -141,7 +141,7 @@ spec:
 ---
 {{- /*
 The all-in-one's shared Planes, each under the name its own workload's Service takes: the Hosts of
-the partition reach each by that name, and the Peer API shows the attestation of the space the name
+the partition reach each by that name, and the Peer API shows the credential of the space the name
 picks, so each space is a name of its own beside the one process.
 */ -}}
 {{- range $space := list "platform" "audit" "inventory" }}

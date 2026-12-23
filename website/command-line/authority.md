@@ -21,18 +21,18 @@ A secret is never printed: it is written once, to a new file only its owner read
 
 ## Connecting
 
-| Flag                                 | Environment                                | Meaning                                                                 |
-| ------------------------------------ | ------------------------------------------ | ----------------------------------------------------------------------- |
-| `--platform-endpoint <URL>`          | `PERMGUARD_PLATFORM_ENDPOINT`              | where the Platform Plane is reached, which names the Authority Plane    |
-| `--platform <IDENTIFIER>`            | `PERMGUARD_PLATFORM`                       | the Platform Plane's identifier, `…/platform-plane`                     |
-| `--platform-anchor <FILE>`           | `PERMGUARD_PLATFORM_ANCHOR`                | the authority that attests the Platform Plane and the Authority Plane   |
-| `--authority-tls-ca-file <FILE>`     | `PERMGUARD_AUTHORITY_TLS_CA_FILE`          | the CA the Authority Plane's DNS certificate is checked against         |
-| `--authority-tls-server-name <NAME>` | `PERMGUARD_AUTHORITY_TLS_SERVER_NAME`      | the name its certificate is checked against, when it is not the host's  |
-| `--tls-cert-file`, `--tls-key-file`  | `PERMGUARD_TLS_CERT_FILE`, `…KEY_FILE`     | an attestation: the credential at `/token`, and the certificate on mTLS |
-| `--spiffe-socket <SOCKET>`           | `PERMGUARD_SPIFFE_SOCKET`                  | an X.509-SVID from the SPIFFE Workload API, used only when named        |
-| `--spiffe-id <SPIFFE_ID>`            | `PERMGUARD_SPIFFE_ID`                      | the SVID taken, when the socket gives more than one                     |
-| `--access-key`, `--secret-key-file`  | `PERMGUARD_ACCESS_KEY`, `…SECRET_KEY_FILE` | a service account's access key: TLS listeners only                      |
-| `--token-file <FILE>`                | `PERMGUARD_TOKEN_FILE`                     | a bearer token to use as it is, instead of obtaining one                |
+| Flag                                    | Environment                                | Meaning                                                                |
+| --------------------------------------- | ------------------------------------------ | ---------------------------------------------------------------------- |
+| `--platform-endpoint <URL>`             | `PERMGUARD_PLATFORM_ENDPOINT`              | where the Platform Plane is reached, which names the Authority Plane   |
+| `--platform <IDENTIFIER>`               | `PERMGUARD_PLATFORM`                       | the Platform Plane's identifier, `…/platform-plane`                    |
+| `--platform-anchor <FILE>`              | `PERMGUARD_PLATFORM_ANCHOR`                | the authority that attests the Platform Plane and the Authority Plane  |
+| `--authority-tls-ca-file <FILE>`        | `PERMGUARD_AUTHORITY_TLS_CA_FILE`          | the CA the Authority Plane's DNS certificate is checked against        |
+| `--authority-tls-server-name <NAME>`    | `PERMGUARD_AUTHORITY_TLS_SERVER_NAME`      | the name its certificate is checked against, when it is not the host's |
+| `--credential-cert`, `--credential-key` | `PERMGUARD_CREDENTIAL_CERT`, `…KEY_FILE`   | a credential: the credential at `/token`, and the certificate on mTLS  |
+| `--credential-spiffe-socket <SOCKET>`   | `PERMGUARD_CREDENTIAL_SPIFFE_SOCKET`       | an X.509-SVID from the SPIFFE Workload API, used only when named       |
+| `--credential-spiffe-id <SPIFFE_ID>`    | `PERMGUARD_CREDENTIAL_SPIFFE_ID`           | the SVID taken, when the socket gives more than one                    |
+| `--access-key`, `--secret-key-file`     | `PERMGUARD_ACCESS_KEY`, `…SECRET_KEY_FILE` | a service account's access key: TLS listeners only                     |
+| `--token-file <FILE>`                   | `PERMGUARD_TOKEN_FILE`                     | a bearer token to use as it is, instead of obtaining one               |
 
 One credential at a time: two configured together are refused.
 The CLI keeps the tokens it obtains in `tokens/` beside its configuration and renews them a minute before they expire; a token a Plane refuses, revoked by a rights change for instance, is dropped and asked again once, and the request sent once more.
@@ -155,7 +155,7 @@ permguard authority plans approve [OPTIONS] <PLAN>
 
 `get` prints the change the plan holds, its planner and its approvals; `approve` asks the operation of the change on its owner, `rights.write` or `attestations.write`, and is refused to the planner.
 
-## attestations
+## credentials
 
 The authorities trusted to attest identifiers, the platform's or one tenant's: a CA certificate or a SPIFFE trust domain, each with its prefixes.
 
@@ -193,7 +193,7 @@ permguard authority attestations apply [OPTIONS] --file <FILE>
 
 The file `set` reads names `id`, `format` and `prefixes`; an `x509` authority adds `anchor: { file }` and an optional `crl`, a `spiffe` one `trust_domain`, a `bundle` or a fixed root as `anchor`, and its `map`.
 The CLI reads the anchor file and sends its content, so the Authority Plane keeps the certificates, never a path.
-An anchor whose name constraints name a URI subtree is refused, `invalid_argument`: TLS clients that verify with rustls-webpki, the CLI among them, would refuse every listener serving an attestation under it.
+An anchor whose name constraints name a URI subtree is refused, `invalid_argument`: TLS clients that verify with rustls-webpki, the CLI among them, would refuse every listener serving a credential under it.
 Limit the CA to the organisation's domain with a DNS subtree, `nameConstraints=critical,permitted;DNS:acme.com`, and the identifiers it attests with its prefixes.
 
 ```yaml

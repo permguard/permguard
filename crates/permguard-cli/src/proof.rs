@@ -8,9 +8,9 @@
 //! | Step | Checked                                                                                  |
 //! | ---: | ---------------------------------------------------------------------------------------- |
 //! | 1    | a challenge of this run's, sent to whatever address the identifier resolved to, with no credential |
-//! | 2    | the proof's signature, under the end entity of the attestation it carries                |
+//! | 2    | the proof's signature, under the end entity of the credential it carries                |
 //! | 3    | the challenge it names is this run's, the identifier it names is the one named, the key ring's digest is the statement's, the Host identity's fingerprint is the presentation's |
-//! | 4    | the attestation chains to the authority the Authority Plane publishes for that identifier, the longest prefix, `active`, under a document in force, signed with its `trust` set |
+//! | 4    | the credential chains to the authority the Authority Plane publishes for that identifier, the longest prefix, `active`, under a document in force, signed with its `trust` set |
 //! | 5    | the Authority Plane the Platform Plane names, its document read under `auth.client.platform_anchor`, is reached proving that identifier under the anchor |
 //!
 //! Without `auth.client.platform_anchor` no proof can be checked, so every workspace remote is
@@ -42,7 +42,7 @@ pub struct Proved {
 /// The remote reached at `address` proved to be `expected`, the Control Plane a reference names.
 ///
 /// The first contact is sent on a connection of its own that carries no credential: `tls`'s
-/// certificate, or its attestation, is shown to a listener that asks for one, and no token is
+/// certificate, or its credential, is shown to a listener that asks for one, and no token is
 /// obtained or sent, no `Authorization` header and no DPoP proof, before the proof is checked
 /// (`req1-iam-community.md` CL CLI: "checks the Plane's proof before sending anything else").
 pub fn prove(
@@ -162,7 +162,7 @@ pub fn prove(
     .map_err(|why| refused(expected, &why))?;
     let proved = permguard_host::authz::server::verify_peer(Some(&document), &chain, expected, now)
         .map_err(|why| refused(expected, &why))?;
-    trace.say(format!("{expected} is proved by its attestation"));
+    trace.say(format!("{expected} is proved by its credential"));
     Ok(Proved {
         identifier: proved.identifier,
         presentation: answered.presentation,

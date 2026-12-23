@@ -148,28 +148,52 @@ pub const SETTINGS: &[Setting] = &[
         write: |file, value| file.tls.ca_file = value,
     },
     Setting {
-        key: "tls.cert_file",
-        description: "The attestation's certificate: the credential at the token endpoint, and the certificate on mutual-TLS listeners (PEM)",
-        env: "PERMGUARD_TLS_CERT_FILE",
+        key: "credential.cert",
+        description: "The credential's certificate: the credential at the token endpoint, and the certificate on mutual-TLS listeners (PEM)",
+        env: "PERMGUARD_CREDENTIAL_CERT",
         default: "",
-        read: |file| file.tls.cert_file.as_deref(),
-        write: |file, value| file.tls.cert_file = value,
+        read: |file| file.credential.cert.as_deref(),
+        write: |file, value| file.credential.cert = value,
     },
     Setting {
-        key: "tls.key_file",
-        description: "The attestation's private key (PEM)",
-        env: "PERMGUARD_TLS_KEY_FILE",
+        key: "credential.key",
+        description: "The credential's private key (PEM)",
+        env: "PERMGUARD_CREDENTIAL_KEY",
         default: "",
-        read: |file| file.tls.key_file.as_deref(),
-        write: |file, value| file.tls.key_file = value,
+        read: |file| file.credential.key.as_deref(),
+        write: |file, value| file.credential.key = value,
     },
     Setting {
-        key: "tls.key_ref",
+        key: "credential.chain",
+        description: "The intermediate certificates sent after the credential's certificate (PEM)",
+        env: "PERMGUARD_CREDENTIAL_CHAIN",
+        default: "",
+        read: |file| file.credential.chain.as_deref(),
+        write: |file, value| file.credential.chain = value,
+    },
+    Setting {
+        key: "credential.key_ref",
         description: "The private key by reference instead of a file: env:NAME or file:PATH",
-        env: "PERMGUARD_TLS_KEY_REF",
+        env: "PERMGUARD_CREDENTIAL_KEY_REF",
         default: "",
-        read: |file| file.tls.key_ref.as_deref(),
-        write: |file, value| file.tls.key_ref = value,
+        read: |file| file.credential.key_ref.as_deref(),
+        write: |file, value| file.credential.key_ref = value,
+    },
+    Setting {
+        key: "credential.spiffe.socket",
+        description: "The SPIFFE Workload API whose X.509-SVID is the credential: unix:///path or tcp://ip:port",
+        env: "PERMGUARD_CREDENTIAL_SPIFFE_SOCKET",
+        default: "",
+        read: |file| file.credential.spiffe.socket.as_deref(),
+        write: |file, value| file.credential.spiffe.socket = value,
+    },
+    Setting {
+        key: "credential.spiffe.id",
+        description: "The SPIFFE ID of the SVID taken, required when the socket gives more than one",
+        env: "PERMGUARD_CREDENTIAL_SPIFFE_ID",
+        default: "",
+        read: |file| file.credential.spiffe.id.as_deref(),
+        write: |file, value| file.credential.spiffe.id = value,
     },
     Setting {
         key: "tls.server_name",
@@ -210,22 +234,6 @@ pub const SETTINGS: &[Setting] = &[
         default: "",
         read: |file| file.auth.client.secret_file.as_deref(),
         write: |file, value| file.auth.client.secret_file = value,
-    },
-    Setting {
-        key: "auth.client.spiffe.socket",
-        description: "The SPIFFE Workload API whose X.509-SVID is the credential: unix:///path or tcp://ip:port",
-        env: "PERMGUARD_SPIFFE_SOCKET",
-        default: "",
-        read: |file| file.auth.client.spiffe.socket.as_deref(),
-        write: |file, value| file.auth.client.spiffe.socket = value,
-    },
-    Setting {
-        key: "auth.client.spiffe.id",
-        description: "The SPIFFE ID of the SVID taken, required when the socket gives more than one",
-        env: "PERMGUARD_SPIFFE_ID",
-        default: "",
-        read: |file| file.auth.client.spiffe.id.as_deref(),
-        write: |file, value| file.auth.client.spiffe.id = value,
     },
     Setting {
         key: "auth.client.platform",
@@ -356,6 +364,8 @@ pub struct ConfigFile {
     host: Section,
     #[serde(skip_serializing_if = "TlsSection::is_empty")]
     tls: TlsSection,
+    #[serde(skip_serializing_if = "CredentialSection::is_empty")]
+    credential: CredentialSection,
     #[serde(skip_serializing_if = "AuthSection::is_empty")]
     auth: AuthSection,
     #[serde(skip_serializing_if = "WorkspaceSection::is_empty")]
@@ -380,29 +390,47 @@ impl WorkspaceSection {
     }
 }
 
-/// The operator's TLS material, by path or, for the key, by reference (TC-1).
+/// How the endpoints' certificates are checked (TC-1).
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct TlsSection {
     #[serde(skip_serializing_if = "Option::is_none")]
     ca_file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    cert_file: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    key_file: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    key_ref: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     server_name: Option<String>,
 }
 
 impl TlsSection {
     fn is_empty(&self) -> bool {
-        self.ca_file.is_none()
-            && self.cert_file.is_none()
-            && self.key_file.is_none()
+        self.ca_file.is_none() && self.server_name.is_none()
+    }
+}
+
+/// What the command line proves itself with (TC-1): a certificate and its key, by path or, for
+/// the key, by reference, or the X.509-SVID a Workload API gives, used only when its socket is
+/// named.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct CredentialSection {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cert: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chain: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_ref: Option<String>,
+    #[serde(skip_serializing_if = "SpiffeSection::is_empty")]
+    spiffe: SpiffeSection,
+}
+
+impl CredentialSection {
+    fn is_empty(&self) -> bool {
+        self.cert.is_none()
+            && self.key.is_none()
+            && self.chain.is_none()
             && self.key_ref.is_none()
-            && self.server_name.is_none()
+            && self.spiffe.is_empty()
     }
 }
 
@@ -441,13 +469,11 @@ struct ClientSection {
     tls_server_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     scope: Option<String>,
-    #[serde(skip_serializing_if = "SpiffeSection::is_empty")]
-    spiffe: SpiffeSection,
     #[serde(skip_serializing_if = "Option::is_none")]
     platform_anchor: Option<String>,
 }
 
-/// The SVID the command line takes from the Workload API, used only when its socket is named.
+/// The Workload API the credential's X.509-SVID is taken from.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct SpiffeSection {
@@ -465,8 +491,7 @@ impl SpiffeSection {
 
 impl ClientSection {
     fn is_empty(&self) -> bool {
-        self.spiffe.is_empty()
-            && self.platform_anchor.is_none()
+        self.platform_anchor.is_none()
             && self.access_key.is_none()
             && self.secret_file.is_none()
             && self.platform.is_none()

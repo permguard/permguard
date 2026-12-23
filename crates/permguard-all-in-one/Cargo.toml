@@ -79,7 +79,7 @@ permguard-audit-plane.workspace = true
 permguard-inventory-plane.workspace = true
 rcgen.workspace = true
 ring.workspace = true
-# A handshake with the Peer API, and the attestation it shows (`tests/peer_api.rs`).
+# A handshake with the Peer API, and the credential it shows (`tests/peer_api.rs`).
 rustls.workspace = true
 x509-parser.workspace = true
 # A SPIFFE Workload API of the test's own, serving a Data Plane's X.509-SVID

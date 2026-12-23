@@ -2833,16 +2833,19 @@ fn a_host_command_naming_nothing_sends_no_token_its_credential_obtains() {
             "an access key asks its token for what a call is about",
         ),
         (
-            vec!["--spiffe-socket", "unix:///run/spire/sockets/agent.sock"],
+            vec![
+                "--credential-spiffe-socket",
+                "unix:///run/spire/sockets/agent.sock",
+            ],
             "an SVID asks its token for what a call is about",
         ),
         (
             vec![
                 "--secret-key-file",
                 key,
-                "--tls-cert-file",
+                "--credential-cert",
                 certificate.to_str().expect("a UTF-8 path"),
-                "--tls-key-file",
+                "--credential-key",
                 certificate_key.to_str().expect("a UTF-8 path"),
             ],
             "one credential per configuration",

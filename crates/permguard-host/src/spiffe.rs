@@ -41,7 +41,7 @@ pub struct SpiffeId(String);
 impl SpiffeId {
     /// The SPIFFE ID `text` writes, a workload's, with a path: refused in any other form.
     pub fn parse(text: &str) -> Result<Self, String> {
-        permguard_core::attestation::check_spiffe_id(text)?;
+        permguard_core::credential::check_spiffe_id(text)?;
         Ok(Self(text.to_owned()))
     }
 
@@ -75,7 +75,7 @@ impl std::fmt::Display for SpiffeId {
 
 /// Checks a trust domain as an authority names it: what a SPIFFE ID's trust domain may be.
 pub fn check_trust_domain(trust_domain: &str) -> Result<(), String> {
-    permguard_core::attestation::check_spiffe_id(&format!("{SCHEME}{trust_domain}/workload"))
+    permguard_core::credential::check_spiffe_id(&format!("{SCHEME}{trust_domain}/workload"))
         .map_err(|_| {
             format!(
                 "`{trust_domain}` is not a trust domain: lower-case letters, digits, `.`, `-` and \
@@ -135,7 +135,7 @@ pub fn check_rule(rule: &MapRule, trust_domain: &str, own: &Identifier) -> Resul
                 names.push(*name);
             }
             Pattern::Literal(literal) => {
-                permguard_core::attestation::check_spiffe_id(&format!(
+                permguard_core::credential::check_spiffe_id(&format!(
                     "{SCHEME}{trust_domain}/{literal}"
                 ))
                 .map_err(|_| {
@@ -537,8 +537,8 @@ mod tests {
         assert!(x509::verify_svid(std::slice::from_ref(&named), &[spire.der()], now).is_err());
         assert!(
             x509::verify(&[svid], &[spire.der()], None, now).is_err(),
-            "an SVID is no attestation of an identifier"
+            "an SVID is no credential of an identifier"
         );
-        x509::verify(&[named], &[spire.der()], None, now).expect("an attestation");
+        x509::verify(&[named], &[spire.der()], None, now).expect("a credential");
     }
 }

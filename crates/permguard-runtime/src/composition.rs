@@ -47,7 +47,7 @@ pub type ReloadHandler = Arc<dyn Fn() + Send + Sync>;
 type HangupListener = Box<dyn Fn(ReloadHandler) -> tokio::task::JoinHandle<()> + Send + Sync>;
 
 /// Builds how this Host, as a member, reaches the Control Planes its spaces follow, from its
-/// configuration and what its composition holds: its platform record, its spaces' attestations and
+/// configuration and what its composition holds: its platform record, its spaces' credentials and
 /// the authorities the Authority Plane publishes.
 /// How the Host reaches the Audit and Inventory Plane its platform record names when they run
 /// elsewhere, built from the composed context.
@@ -230,9 +230,9 @@ type ShutdownFactory = Box<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
 /// in the same words whether it was generated or supplied.
 type Provisioner = Box<dyn Fn(&Config) -> Result<()> + Send + Sync>;
 
-/// Writes the Host's own attestation once its identity is open, its name being the `host_id`: the
+/// Writes the Host's own credential once its identity is open, its name being the `host_id`: the
 /// development provisioning a build that serves registers, so the runtime links none itself.
-type HostAttestationProvisioner = Box<dyn Fn(&Config, &str) -> Result<()> + Send + Sync>;
+type HostCredentialProvisioner = Box<dyn Fn(&Config, &str) -> Result<()> + Send + Sync>;
 
 /// A composed Host: one identity, one set of collaborators, and the adapters that reach outside it.
 pub struct Composition {
@@ -266,7 +266,7 @@ pub struct Composition {
     plane_declarations: Vec<PlaneDeclarationFactory>,
     reload_handler: Option<ReloadHandler>,
     provisioner: Option<Provisioner>,
-    host_attestation: Option<HostAttestationProvisioner>,
+    host_credential: Option<HostCredentialProvisioner>,
     declared_settings: Vec<String>,
     claimed_sections: Vec<String>,
     section_readers: Vec<(String, SectionReader)>,
@@ -320,7 +320,7 @@ impl Composition {
             plane_declarations: Vec::new(),
             reload_handler: None,
             provisioner: None,
-            host_attestation: None,
+            host_credential: None,
             declared_settings: Vec::new(),
             claimed_sections: Vec::new(),
             section_readers: Vec::new(),
@@ -388,15 +388,15 @@ impl Composition {
         self
     }
 
-    /// Supplies the step that writes the Host's own attestation once its identity is open, before
-    /// the identifiers of the Host and its Planes are read from their attestations.
+    /// Supplies the step that writes the Host's own credential once its identity is open, before
+    /// the identifiers of the Host and its Planes are read from their credentials.
     ///
-    /// A build that registers none never writes one: its Host is given its attestation.
-    pub fn with_host_attestation_provisioner<F>(mut self, provisioner: F) -> Self
+    /// A build that registers none never writes one: its Host is given its credential.
+    pub fn with_host_credential_provisioner<F>(mut self, provisioner: F) -> Self
     where
         F: Fn(&Config, &str) -> Result<()> + Send + Sync + 'static,
     {
-        self.host_attestation = Some(Box::new(provisioner));
+        self.host_credential = Some(Box::new(provisioner));
 
         self
     }
@@ -571,7 +571,7 @@ impl Composition {
             .plane_declarations
             .iter()
             .filter_map(|declare| declare(config))
-            .filter(|(plane, _, _)| permguard_host::attestation::Space::of_plane(plane).is_none())
+            .filter(|(plane, _, _)| permguard_host::credential::Space::of_plane(plane).is_none())
             .flat_map(|(_, _, declaration)| declaration.own_rings())
             .collect();
         rings.sort();
@@ -1646,17 +1646,13 @@ impl Composition {
     }
 
     /// The Planes this Host runs under `config`, each with its configuration and its space's
-    /// attestation settings: one for a kind whose section is a mapping, one per entry of a kind
+    /// credential settings: one for a kind whose section is a mapping, one per entry of a kind
     /// whose section is a list (`req1-iam-community.md` Host, several Planes of one kind).
     fn plane_configs(
         &self,
         config: &Config,
-    ) -> Vec<(
-        &'static str,
-        permguard_host::attestation::Space,
-        Arc<Config>,
-    )> {
-        use permguard_host::attestation::Space;
+    ) -> Vec<(&'static str, permguard_host::credential::Space, Arc<Config>)> {
+        use permguard_host::credential::Space;
 
         let mut planes = Vec::new();
         for plane in [
@@ -1688,20 +1684,20 @@ impl Composition {
     }
 
     /// The identifier of the Host, `…/host/<host_id>`, and of each Plane this Host serves, each the
-    /// one URI SAN of its attestation, with the configuration it is read from; in development,
+    /// one URI SAN of its credential, with the configuration it is read from; in development,
     /// under `autogenerate`, the one provisioning wrote when none is configured. Every space needs
-    /// one at start (`req1-iam-community.md` Run a Plane with its attestation): a space without an
-    /// attestation, or a Host whose attestation names another `host_id`, stops the start.
+    /// one at start (`req1-iam-community.md` Run a Plane with its credential): a space without a
+    /// credential, or a Host whose credential names another `host_id`, stops the start.
     fn attested(
         &self,
         config: &Config,
         host_id: &str,
         svids: &SvidIdentities<'_>,
     ) -> Result<Vec<Attested>> {
-        use permguard_host::attestation::{HOST, attested_identifier, check_key, svid_of};
+        use permguard_host::credential::{HOST, attested_identifier, check_key, svid_of};
 
         // An unfederated Host (`req1-iam-community.md` Trust: federated or unfederated) holds no
-        // attestation and runs no space: its identifier is `<host.namespace>infrastructure-host/
+        // credential and runs no space: its identifier is `<host.namespace>infrastructure-host/
         // <host_id>`, which its identity states, and a Plane that needs a space stops the start.
         if !config.host_trust().is_federated() {
             self.refuse_spaces_unfederated(config)?;
@@ -1718,8 +1714,8 @@ impl Composition {
                 identifier,
             }]);
         }
-        if let Some(provisioner) = &self.host_attestation {
-            provisioner(config, host_id).context("preparing the Host's development attestation")?;
+        if let Some(provisioner) = &self.host_credential {
+            provisioner(config, host_id).context("preparing the Host's development credential")?;
         }
         let mut spaces = vec![(
             permguard_core::server::HOST_IDENTIFIER,
@@ -1738,7 +1734,7 @@ impl Composition {
             };
             let Some(identifier) = identifier else {
                 bail!(
-                    "{} has no attestation: every space starts with its own, its certificate and \
+                    "{} has no credential: every space starts with its own, its certificate and \
                      key in `{}.cert` and `{}.key` (or the development one `autogenerate` writes)",
                     space.what,
                     space.section,
@@ -1749,20 +1745,20 @@ impl Composition {
                 && identifier.name().map(|name| name.as_str()) != Some(host_id)
             {
                 bail!(
-                    "the Host's attestation names `{identifier}`, not this Host, whose \
-                     `host_id` is {host_id}: give it an attestation of its own \
-                     (attestation.cert and .key)"
+                    "the Host's credential names `{identifier}`, not this Host, whose \
+                     `host_id` is {host_id}: give it a credential of its own \
+                     (credential.cert and .key)"
                 );
             }
             // The Platform Plane of the Host's own org and partition, and the authority that
             // attests it and the Authority Plane, read now so a wrong one stops the start
-            // (`req1-iam-community.md` Run a Plane with its attestation, Who the server is): every
+            // (`req1-iam-community.md` Run a Plane with its credential, Who the server is): every
             // Host names it, the only Plane its configuration names.
             if space.kind == permguard_core::identifier::Kind::Host {
                 let platform = config.platform().context(
                     "`platform` names no Platform Plane: every Host reads the partition's \
                      Authority, Audit and Inventory Plane from its Platform Plane, named by its \
-                     `url`, its `identifier` and the `anchor` its attestation chains to",
+                     `url`, its `identifier` and the `anchor` its credential chains to",
                 )?;
                 platform.check_host(&identifier)?;
                 permguard_host::authz::server::PlatformAnchor::read(
@@ -1771,7 +1767,7 @@ impl Composition {
                 .map_err(anyhow::Error::msg)?;
             }
             // A Data Plane follows a Control Plane of its own org and partition, in any region
-            // (`req1-iam-community.md` Run a Plane with its attestation, Memberships).
+            // (`req1-iam-community.md` Run a Plane with its credential, Memberships).
             if space.kind == permguard_core::identifier::Kind::DataPlane
                 && let Some(control) = permguard_core::planes::settings::followed_control(&config)?
                 && (control.identifier.org() != identifier.org()
@@ -1789,7 +1785,7 @@ impl Composition {
                 .map_err(anyhow::Error::msg)?
             {
                 tracing::warn!(
-                    event.name = "host.attestation_key_mode",
+                    event.name = "host.credential_key_mode",
                     component = "server",
                     code = permguard_core::codes::storage::MODE,
                     "{report}"
@@ -1826,15 +1822,15 @@ impl Composition {
         Ok(())
     }
 
-    /// The attestations of this Host and of each Plane it runs, configured or provisioned, a
+    /// The credentials of this Host and of each Plane it runs, configured or provisioned, a
     /// certificate or an X.509-SVID, watched for their end (`req1-iam-community.md` Run a Plane with its
-    /// attestation).
-    fn attestations(&self, config: &Config) -> Result<crate::attestation::Attestations> {
-        use crate::attestation::Watched;
-        use permguard_host::attestation::{HOST, certificate_of, svid_of};
+    /// credential).
+    fn credentials(&self, config: &Config) -> Result<crate::credential::Credentials> {
+        use crate::credential::Watched;
+        use permguard_host::credential::{HOST, certificate_of, svid_of};
 
         if !config.host_trust().is_federated() {
-            return Ok(crate::attestation::Attestations::new(
+            return Ok(crate::credential::Credentials::new(
                 Vec::new(),
                 self.svid_client.clone(),
             ));
@@ -1855,7 +1851,7 @@ impl Composition {
                 watched.push((space.kind.as_str(), Watched::Certificate(path)));
             }
         }
-        Ok(crate::attestation::Attestations::new(
+        Ok(crate::credential::Credentials::new(
             watched,
             self.svid_client.clone(),
         ))
@@ -2225,9 +2221,9 @@ impl Composition {
         };
         let config = &config;
 
-        // Who this Host and each Plane it runs are, from their attestations, before any Plane's
+        // Who this Host and each Plane it runs are, from their credentials, before any Plane's
         // state opens: every space starts with its own (`req1-iam-community.md` Run a Plane with
-        // its attestation).
+        // its credential).
         let svids = SvidIdentities {
             client: self.svid_client.as_deref(),
             config,
@@ -2240,7 +2236,7 @@ impl Composition {
         let host_attested = attested
             .iter()
             .find(|attested| attested.plane == permguard_core::server::HOST_IDENTIFIER)
-            .context("the Host's own attestation is read first")?;
+            .context("the Host's own credential is read first")?;
         // The Host's spaces (`req1-iam-community.md` Host, Configuration and runtime state): the
         // registry, reconciled with the Planes this configuration runs, the one record every
         // component reads them from: `host/spaces.cbor` on the volume, a table of the Host's
@@ -2265,11 +2261,11 @@ impl Composition {
                 .map(|placed| (placed.key, placed.space.clone()))
                 .collect(),
         );
-        // Each space's attestation as the Host serves and shows it, a key the custody holds opened
+        // Each space's credential as the Host serves and shows it, a key the custody holds opened
         // and matched to its certificate now, so one the custody does not hold stops the start
         // (`req1-iam-community.md` The key is the identity).
-        let space_attestations = if config.host_trust().is_federated() {
-            space_attestations(host_attested, &placed, &custodian)?
+        let space_credentials = if config.host_trust().is_federated() {
+            space_credentials(host_attested, &placed, &custodian)?
         } else {
             Vec::new()
         };
@@ -3302,7 +3298,7 @@ impl Composition {
                 restored.generation,
             )));
         }
-        // Who this Host and each Plane it runs are, from their attestations: what a token's `aud`
+        // Who this Host and each Plane it runs are, from their credentials: what a token's `aud`
         // must name for their listeners to admit it (One audience a Plane).
         context = context.with_identifier(
             permguard_core::server::HOST_IDENTIFIER,
@@ -3344,13 +3340,13 @@ impl Composition {
             context = context
                 .with_extension(Arc::clone(&witness) as Arc<dyn std::any::Any + Send + Sync>);
         }
-        // The spaces the Peer API serves, each by its attestation.
-        context = context.with_extension(Arc::new(permguard_host::attestation::PeerApiSpaces::of(
-            &space_attestations,
+        // The spaces the Peer API serves, each by its credential.
+        context = context.with_extension(Arc::new(permguard_host::credential::PeerApiSpaces::of(
+            &space_credentials,
         )));
-        // Every space's attestation, what a Plane proves who it is with.
-        context = context.with_extension(Arc::new(permguard_host::attestation::SpaceAttestations(
-            space_attestations.clone(),
+        // Every space's credential, what a Plane proves who it is with.
+        context = context.with_extension(Arc::new(permguard_host::credential::SpaceCredentials(
+            space_credentials.clone(),
         )));
         // The coordinators of this process, each published by its Plane once composed: the Host
         // enrolls and registers at them in process (`registering`).
@@ -3506,7 +3502,7 @@ impl Composition {
         // A member opens every session, so it needs no listener to be one (`1-architecture/3`, A
         // member with no listener): a Host embedded in an application composes the same membership
         // side with no ingress when one of its Data Planes follows a Control Plane, each session
-        // showing that space's attestation. A served Host composes it beside its listener.
+        // showing that space's credential. A served Host composes it beside its listener.
         let dials_out = config.is_embedded()
             && placed.iter().try_fold(false, |follows, placed| {
                 followed_of(&placed.space).map(|followed| follows || followed.is_some())
@@ -3706,7 +3702,7 @@ impl Composition {
                         .map_err(anyhow::Error::msg)?;
                 }
                 // The space as its Peer API routes a session to it by the token's `aud`: its
-                // registrations, its side of the memberships, and its attestation, what signs the
+                // registrations, its side of the memberships, and its credential, what signs the
                 // first-contact proof each session opens with.
                 let registrations = registration_slots
                     .get(&plane_id)
@@ -3714,18 +3710,15 @@ impl Composition {
                     .with_context(|| {
                         format!("no registrations composed for {}", side.space.identifier())
                     })?;
-                let attesting = space_attestations
+                let attesting = space_credentials
                     .iter()
-                    .find(|attestation| attestation.space == Some(plane_id))
-                    .and_then(|attestation| {
-                        permguard_host::first_contact::Attesting::of(
-                            attestation,
-                            svid_keys.as_ref(),
-                        )
+                    .find(|credential| credential.space == Some(plane_id))
+                    .and_then(|credential| {
+                        permguard_host::first_contact::Attesting::of(credential, svid_keys.as_ref())
                     })
                     .with_context(|| {
                         format!(
-                            "{} has no attestation to prove its identifier with in its sessions",
+                            "{} has no credential to prove its identifier with in its sessions",
                             side.space.identifier()
                         )
                     })?;
@@ -3889,8 +3882,8 @@ impl Composition {
             );
             // The Authority Plane's Host identity an operator confirms (`host authority trust`).
             let api = api.with_authority(Arc::clone(&trust));
-            // Each space's attestation (`permguard host attestation show`).
-            let api = api.with_attestations(space_attestations.clone());
+            // Each space's credential (`permguard host credential show`).
+            let api = api.with_credentials(space_credentials.clone());
             // The application-consistent snapshot's barrier (WP-7.8), on either backend.
             let api = match &backups {
                 Some(backups) => api.with_backups(
@@ -3975,11 +3968,10 @@ impl Composition {
             Some(recorder.clone()),
         )));
         let _ticking = crate::time::tick(Arc::clone(&time));
-        // The Host's attestation and its spaces', warned of near their end and recorded, then
+        // The Host's credential and its spaces', warned of near their end and recorded, then
         // recorded once expired.
-        let _attesting = crate::attestation::watch(
-            self.attestations(config)?
-                .metered(context.metrics().clone()),
+        let _attesting = crate::credential::watch(
+            self.credentials(config)?.metered(context.metrics().clone()),
             recorder.clone(),
             Arc::clone(&time),
         );
@@ -4067,16 +4059,16 @@ impl Composition {
                         .cloned(),
                 }
             };
-            let spaces = space_attestations
+            let spaces = space_credentials
                 .iter()
-                .filter_map(|attestation| {
+                .filter_map(|credential| {
                     Registers::of(
-                        attestation
+                        credential
                             .space
                             .map_or(Registrant::Host, Registrant::Space),
-                        attestation.identifier.clone(),
+                        credential.identifier.clone(),
                         permguard_host::first_contact::Attesting::of(
-                            attestation,
+                            credential,
                             svid_keys.as_ref(),
                         ),
                         &ring,
@@ -4113,9 +4105,9 @@ impl Composition {
                     rollback: crate::audit_ship::Rollback::default(),
                 }),
                 nudged: Arc::clone(&ship_nudged),
-                reporting: space_attestations
+                reporting: space_credentials
                     .iter()
-                    .find(|attestation| attestation.space.is_none())
+                    .find(|credential| credential.space.is_none())
                     .filter(|_| ships)
                     .map(|host| {
                         crate::reporting::Reporting::new(
@@ -4802,12 +4794,12 @@ fn objectives_checked(
     })
 }
 
-/// A space this Host serves, the Host's own or a Plane's: what its attestation names, read from the
+/// A space this Host serves, the Host's own or a Plane's: what its credential names, read from the
 /// configuration of that space.
 struct Attested {
     /// The kind's Plane id (`control`), or [`permguard_core::server::HOST_IDENTIFIER`].
     plane: &'static str,
-    space: permguard_host::attestation::Space,
+    space: permguard_host::credential::Space,
     config: Arc<Config>,
     identifier: permguard_core::identifier::Identifier,
 }
@@ -4828,11 +4820,7 @@ fn is_trust_root(kind: permguard_core::identifier::Kind) -> bool {
 /// their expiry, an hour after they were signed. The two Planes' own spaces are refused an SVID by
 /// their own rule, as the start reads their identifiers ([`SvidIdentities::identifier`]).
 fn refuse_svid_on_trust_root(
-    spaces: &[(
-        &'static str,
-        permguard_host::attestation::Space,
-        Arc<Config>,
-    )],
+    spaces: &[(&'static str, permguard_host::credential::Space, Arc<Config>)],
 ) -> Result<()> {
     let Some(root) = spaces
         .iter()
@@ -4845,12 +4833,12 @@ fn refuse_svid_on_trust_root(
         if is_trust_root(space.kind) {
             continue;
         }
-        if permguard_host::attestation::svid_of(config, space)
+        if permguard_host::credential::svid_of(config, space)
             .map_err(anyhow::Error::msg)?
             .is_some()
         {
             bail!(
-                "{}'s attestation is an SVID, and this Host runs {}: an SVID's identifier is what \
+                "{}'s credential is an SVID, and this Host runs {}: an SVID's identifier is what \
                  the Authority Plane's published mapping gives it, which this Host would read from \
                  itself before it listens, and could not once the authorities it holds expire, an \
                  hour after they were signed. Every space of a Host that runs the Platform Plane or \
@@ -4884,7 +4872,7 @@ impl SvidIdentities<'_> {
     /// The identifier of `space`, attested by the SVID `id` the Workload API at `socket` gives.
     fn identifier(
         &self,
-        space: &permguard_host::attestation::Space,
+        space: &permguard_host::credential::Space,
         socket: &str,
         id: &str,
     ) -> Result<permguard_core::identifier::Identifier> {
@@ -4892,7 +4880,7 @@ impl SvidIdentities<'_> {
         // SAN of their own identifier, before any mapping can be read (Who the server is).
         if is_trust_root(space.kind) {
             bail!(
-                "{}'s attestation is an SVID: every Host and client proves it under \
+                "{}'s credential is an SVID: every Host and client proves it under \
                  `platform.anchor` by the identifier its certificate names, before any SPIFFE \
                  mapping is read; give it a certificate ({}.cert and .key)",
                 space.what,
@@ -5029,14 +5017,14 @@ fn placed<'a>(
         .collect()
 }
 
-/// Each space's attestation, the Host's first: `attested` read again with its source and key, in
+/// Each space's credential, the Host's first: `attested` read again with its source and key, in
 /// the space the registry holds for it, a key `custodian` holds opened and matched to its certificate.
-fn space_attestations(
+fn space_credentials(
     host: &Attested,
     planes: &[Placed<'_>],
     custodian: &permguard_host::keys::custody::Custodian,
-) -> Result<Vec<permguard_host::attestation::SpaceAttestation>> {
-    use permguard_host::attestation::SpaceAttestation;
+) -> Result<Vec<permguard_host::credential::SpaceCredential>> {
+    use permguard_host::credential::SpaceCredential;
 
     std::iter::once((host, None))
         .chain(
@@ -5045,7 +5033,7 @@ fn space_attestations(
                 .map(|placed| (placed.attested, Some(placed.space.plane_id()))),
         )
         .map(|(attested, plane_id)| {
-            SpaceAttestation::read(
+            SpaceCredential::read(
                 &attested.config,
                 &attested.space,
                 plane_id,
@@ -5740,7 +5728,7 @@ mod tests {
     fn attested(path: &str) -> Attested {
         Attested {
             plane: "control",
-            space: permguard_host::attestation::Space::of_plane("control").expect("a space"),
+            space: permguard_host::credential::Space::of_plane("control").expect("a space"),
             config: Arc::new(Config::default()),
             identifier: permguard_core::identifier::Identifier::parse(&format!(
                 "permguard://localhost/global/local/{path}"
@@ -5803,15 +5791,11 @@ mod tests {
     fn space_of(
         plane: &'static str,
         svid: Option<&str>,
-    ) -> (
-        &'static str,
-        permguard_host::attestation::Space,
-        Arc<Config>,
-    ) {
+    ) -> (&'static str, permguard_host::credential::Space, Arc<Config>) {
         let space = if plane == permguard_core::server::HOST_IDENTIFIER {
-            permguard_host::attestation::HOST
+            permguard_host::credential::HOST
         } else {
-            permguard_host::attestation::Space::of_plane(plane).expect("a Plane's space")
+            permguard_host::credential::Space::of_plane(plane).expect("a Plane's space")
         };
         let stated: Vec<(String, String)> = svid
             .map(|id| {
@@ -5848,12 +5832,12 @@ mod tests {
         .to_string();
         assert!(
             said.starts_with(
-                "the Host's attestation is an SVID, and this Host runs the Authority Plane"
+                "the Host's credential is an SVID, and this Host runs the Authority Plane"
             ),
             "{said}"
         );
         assert!(said.contains("`platform.anchor`"), "{said}");
-        assert!(said.contains("(`attestation.cert` and `.key`)"), "{said}");
+        assert!(said.contains("(`credential.cert` and `.key`)"), "{said}");
 
         let said = refuse_svid_on_trust_root(&[
             space_of(HOST, None),
@@ -5864,12 +5848,12 @@ mod tests {
         .to_string();
         assert!(
             said.starts_with(
-                "the Data Plane's attestation is an SVID, and this Host runs the Platform Plane"
+                "the Data Plane's credential is an SVID, and this Host runs the Platform Plane"
             ),
             "{said}"
         );
         assert!(
-            said.contains("(`dataPlane.attestation.cert` and `.key`)"),
+            said.contains("(`dataPlane.credential.cert` and `.key`)"),
             "{said}"
         );
     }

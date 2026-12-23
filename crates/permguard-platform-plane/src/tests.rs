@@ -15,10 +15,10 @@ fn scratch(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-/// The `platformPlane` section of the specification's example, its attestation in `dir`.
+/// The `platformPlane` section of the specification's example, its credential in `dir`.
 fn section(dir: &std::path::Path) -> permguard_core::Value {
     serde_norway::from_str(&format!(
-        "attestation:
+        "credential:
   cert: {cert}
   key: {key}
 public:
@@ -55,18 +55,18 @@ fn config(settings: Vec<(String, String)>) -> Config {
     .expect("the test configuration builds")
 }
 
-/// ARCH-009: the Platform Plane is configuration only. Its identifier comes from its attestation,
+/// ARCH-009: the Platform Plane is configuration only. Its identifier comes from its credential,
 /// what it publishes from its section, with no other Plane running; its listener serves that
-/// attestation, HTTP only, and the document holds nothing of the file but named fields.
+/// credential, HTTP only, and the document holds nothing of the file but named fields.
 #[test]
 fn arch_009_the_platform_plane_publishes_its_configuration_alone() {
     let dir = scratch("publishes");
-    permguard_host::attestation::testing::write_attestation(
+    permguard_host::credential::testing::write_credential(
         &dir.join("platform-plane.pem"),
         &dir.join("platform-plane.key"),
         &format!("{PLANES}/platform-plane"),
     )
-    .expect("the attestation");
+    .expect("the credential");
     let value = section(&dir);
     let settings = platform_plane_settings(&value).expect("the section's settings");
     let keys = PlaneSettingKeys::PLATFORM;
@@ -81,7 +81,7 @@ fn arch_009_the_platform_plane_publishes_its_configuration_alone() {
     assert_eq!(
         setting(keys.http().tls.cert),
         Some(dir.join("platform-plane.pem").display().to_string()),
-        "the listener serves the attestation"
+        "the listener serves the credential"
     );
     let config = config(settings);
     let parsed = PlatformPlaneConfig::parse(&value).expect("parsed");
@@ -101,12 +101,12 @@ fn arch_009_the_platform_plane_publishes_its_configuration_alone() {
     );
 
     // Attested as another org: every Plane it names is of another partition, refused.
-    permguard_host::attestation::testing::write_attestation(
+    permguard_host::credential::testing::write_credential(
         &dir.join("platform-plane.pem"),
         &dir.join("platform-plane.key"),
         "permguard://pluto.com/global/eu-west-1/platform-plane",
     )
-    .expect("the attestation");
+    .expect("the credential");
     let said = startup_check(&config, Some(&parsed)).expect_err("another partition");
     assert!(said.contains("another org or partition"), "{said}");
     // Without its section it is dormant, as every Plane given no address is.
@@ -115,13 +115,13 @@ fn arch_009_the_platform_plane_publishes_its_configuration_alone() {
 }
 
 /// ARCH-009, Configuration, the source: under `autogenerate`, before provisioning wrote its
-/// attestation, the Platform Plane's section is checked against the identifier the development
-/// attestation will carry, `permguard://localhost/global/local/platform-plane`: a section naming
+/// credential, the Platform Plane's section is checked against the identifier the development
+/// credential will carry, `permguard://localhost/global/local/platform-plane`: a section naming
 /// another org's Planes is refused at start, never left to serve no route.
 #[test]
 fn arch_009_under_autogenerate_the_section_is_checked_at_start() {
     let dir = scratch("autogenerate");
-    // The specification's section, its attestation left to provisioning.
+    // The specification's section, its credential left to provisioning.
     let value: permguard_core::Value = serde_norway::from_str(
         &serde_norway::to_string(&section(&dir))
             .expect("YAML")
@@ -143,7 +143,7 @@ fn arch_009_under_autogenerate_the_section_is_checked_at_start() {
     let config = config(settings);
     assert!(config.autogenerate());
     let parsed = PlatformPlaneConfig::parse(&value).expect("parsed");
-    assert!(parsed.attestation().is_none());
+    assert!(parsed.credential().is_none());
     let said = startup_check(&config, Some(&parsed)).expect_err("another org");
     assert!(said.contains("another org or partition"), "{said}");
 
@@ -169,18 +169,18 @@ inventory:
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// D-961: the Platform Plane's listener takes its attestation's key by reference, held by the
-/// Host's custody (`pkcs11:`, `kms:`), as every Plane's attestation does: its listener names the
+/// D-961: the Platform Plane's listener takes its credential's key by reference, held by the
+/// Host's custody (`pkcs11:`, `kms:`), as every Plane's credential does: its listener names the
 /// reference, which the server signs through, never a file; its SVID stays refused (D-507).
 #[test]
 fn the_platform_planes_listener_takes_its_key_from_the_custody() {
     let dir = scratch("custody");
-    permguard_host::attestation::testing::write_attestation(
+    permguard_host::credential::testing::write_credential(
         &dir.join("platform-plane.pem"),
         &dir.join("platform-plane.key"),
         &format!("{PLANES}/platform-plane"),
     )
-    .expect("the attestation");
+    .expect("the credential");
     let held = format!("{}", dir.join("platform-plane.key").display());
     let text = serde_norway::to_string(&section(&dir))
         .expect("YAML")
@@ -200,7 +200,7 @@ fn the_platform_planes_listener_takes_its_key_from_the_custody() {
         "the listener names the key the custody holds"
     );
     assert_eq!(
-        setting(keys.attestation().key).as_deref(),
+        setting(keys.credential().key).as_deref(),
         Some("pkcs11:platform-plane")
     );
     let listener = permguard_core::planes::settings::tls_for(&config(settings), keys.http().tls)
@@ -208,8 +208,8 @@ fn the_platform_planes_listener_takes_its_key_from_the_custody() {
         .expect("served over TLS");
     assert_eq!(listener.held_key(), Some("pkcs11:platform-plane"));
     let svid: permguard_core::Value = serde_norway::from_str(&text.replace(
-        "attestation:\n  cert:",
-        "attestation:\n  spiffe: { socket: unix:///run/spire.sock, id: spiffe://acme.com/platform }\n  x_cert:",
+        "credential:\n  cert:",
+        "credential:\n  spiffe: { socket: unix:///run/spire.sock, id: spiffe://acme.com/platform }\n  x_cert:",
     ))
     .expect("YAML");
     assert!(

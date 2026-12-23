@@ -81,8 +81,8 @@ pub(super) fn audit_planes(
             (Some(_), None) => {}
             (None, _) => {
                 return Err(Failure::usage(
-                    "no credential is configured: a certificate (--tls-cert-file and \
-                     --tls-key-file), an SVID (--spiffe-socket) or an access key \
+                    "no credential is configured: a certificate (--credential-cert and \
+                     --credential-key), an SVID (--credential-spiffe-socket) or an access key \
                      (--secret-key-file); or --token-file",
                 ));
             }

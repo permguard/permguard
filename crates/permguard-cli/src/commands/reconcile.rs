@@ -964,7 +964,7 @@ fn recovery_planes(
     globals: &Globals,
     trace: &Trace,
 ) -> Result<Vec<(String, permguard_client::audit::AuditClient)>, Failure> {
-    use permguard_client::tls::{Credential, ServerTrusted};
+    use permguard_client::tls::ServerTrusted;
     let store = crate::session::open_store(globals, trace)?;
     let (record, anchor) = crate::platform::read(globals, &store, trace)?.ok_or_else(|| {
         Failure::usage(
@@ -972,13 +972,12 @@ fn recovery_planes(
              --platform-endpoint or auth.client.platform_endpoint",
         )
     })?;
-    let (certificate, key) =
-        crate::target::attestation_files(globals, &store, trace)?.ok_or_else(|| {
-            Failure::usage(
-                "a restored Authority Plane is reconciled with the recovery principal's \
-                 certificate: --tls-cert-file and --tls-key-file",
-            )
-        })?;
+    let files = crate::target::credential_files(globals, &store, trace)?.ok_or_else(|| {
+        Failure::usage(
+            "a restored Authority Plane is reconciled with the recovery principal's \
+                 certificate: --credential-cert and --credential-key",
+        )
+    })?;
     let audit = record.audit();
     let mut planes = vec![(audit.identifier.clone(), audit.url.clone())];
     for before in &audit.history {
@@ -996,13 +995,7 @@ fn recovery_planes(
                 ),
             )));
         }
-        tls.cert_file = Some(certificate.clone());
-        match &key {
-            crate::client_token::KeyOf::File(file) => tls.key_file = Some(file.clone()),
-            crate::client_token::KeyOf::Pem(pem) => {
-                tls.key_pem = Some(Credential::new(pem.to_vec()));
-            }
-        }
+        files.shown_on(&mut tls);
         trace.say(format!(
             "the Audit Plane {identifier} at {url}, read by the recovery principal's certificate"
         ));

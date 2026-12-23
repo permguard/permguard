@@ -67,7 +67,7 @@ docker create --name "${NAME}" -v "${NAME}:/var/lib/permguard" "${ports[@]}" \
 docker cp "${WORK}/config/." "${NAME}:/etc/permguard"
 docker start "${NAME}" >/dev/null
 # The local authority the Host made as it started: the anchor of the Platform and Authority
-# Planes' attestations, and what every listener's certificate chains to.
+# Planes' credentials, and what every listener's certificate chains to.
 for _ in $(seq 1 60); do docker cp "${NAME}:/var/lib/permguard/tls/ca.pem" "${WORK}/ca.pem" 2>/dev/null && break; sleep 1; done
 for _ in $(seq 1 60); do "${PG}" --tls-ca-file "${WORK}/ca.pem" discover https://localhost:5443 >/dev/null 2>&1 && break; sleep 1; done
 "${PG}" --tls-ca-file "${WORK}/ca.pem" discover https://localhost:5443
@@ -85,8 +85,8 @@ for file in administrator.pem administrator.key; do
 done
 chmod 0600 "${WORK}/administrator.key"
 admin() {
-    "${PG}" "${PLATFORM_FLAGS[@]}" --tls-cert-file "${WORK}/administrator.pem" \
-        --tls-key-file "${WORK}/administrator.key" "$@"
+    "${PG}" "${PLATFORM_FLAGS[@]}" --credential-cert "${WORK}/administrator.pem" \
+        --credential-key "${WORK}/administrator.key" "$@"
 }
 admin authority whoami
 

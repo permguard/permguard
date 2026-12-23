@@ -15,7 +15,7 @@
 //! | mutates `authority.accounts`, `authority.tokens`, `authority.authorities` | `MutationHandle` | every change |
 //! | feeds the token trust              | `AuthorityTrust`                 | this Host's verification    |
 //!
-//! The Authority Plane knows who it is from its own attestation, `authorityPlane.attestation`:
+//! The Authority Plane knows who it is from its own credential, `authorityPlane.credential`:
 //! the one URI SAN of its certificate is its identifier, whose trust domain and partition are
 //! everything it governs. In development, with `autogenerate`, provisioning makes it one when none
 //! is configured.
@@ -38,14 +38,11 @@ use crate::rights::{self, Entry};
 use crate::state::{self, Table};
 use crate::{accounts, admin, tokens};
 
-/// The Authority Plane's own identifier: the one URI SAN of its attestation's certificate, of the
-/// kind `authority-plane` (`permguard_host::attestation`). Refused, naming the setting, when there
+/// The Authority Plane's own identifier: the one URI SAN of its credential's certificate, of the
+/// kind `authority-plane` (`permguard_host::credential`). Refused, naming the setting, when there
 /// is none, or it says something else.
 pub fn own_identifier(config: &permguard_core::Config) -> Result<Identifier, String> {
-    permguard_host::attestation::own_identifier(
-        config,
-        &permguard_host::attestation::AUTHORITY_PLANE,
-    )
+    permguard_host::credential::own_identifier(config, &permguard_host::credential::AUTHORITY_PLANE)
 }
 
 /// How often the lists are signed again and handed to this Host: well within their `ttl`.
@@ -745,7 +742,7 @@ fn compose(context: &PlaneContext<'_>) -> Option<Arc<Authority>> {
 
 /// Seeds the local authority and the two development identities (`req1-iam-community.md` What
 /// goes away), when this Authority Plane is development's: `autogenerate` under the `development`
-/// profile, its attestation the one provisioning made, naming the development identifier the two
+/// profile, its credential the one provisioning made, naming the development identifier the two
 /// people are under, the local CA on the volume. Any other Authority Plane seeds nothing: its
 /// authorities and rights come from its API and `authority rights bootstrap`.
 fn seed_development(
@@ -755,14 +752,14 @@ fn seed_development(
     authorities: &dyn Table<Trusted>,
     now: u64,
 ) -> Result<(), String> {
-    use permguard_core::planes::settings::{PlaneSettingKeys, plane_attestation};
+    use permguard_core::planes::settings::{PlaneSettingKeys, plane_credential};
 
     let development = config.autogenerate()
         && config.assurance().profile() == permguard_core::assurance::AssuranceProfile::Development
-        && plane_attestation(config, PlaneSettingKeys::AUTHORITY)
+        && plane_credential(config, PlaneSettingKeys::AUTHORITY)
             .map_err(|error| format!("{error:#}"))?
             .is_none()
-        && permguard_host::attestation::AUTHORITY_PLANE.development_identifier
+        && permguard_host::credential::AUTHORITY_PLANE.development_identifier
             == Some(own.to_string().as_str());
     let (anchor, crl) = (
         config.working_dir().join(crate::development::LOCAL_CA.0),
@@ -821,7 +818,7 @@ pub fn dormant(config: &permguard_core::Config) -> bool {
 }
 
 /// What the Authority Plane requires of a configuration before the process starts: an issuer, its
-/// own attestation, and TLS for every secret key outside `development`.
+/// own credential, and TLS for every secret key outside `development`.
 pub fn startup_check(config: &permguard_core::Config) -> anyhow::Result<()> {
     use permguard_core::assurance::AssuranceProfile;
     use permguard_core::planes::settings::{
@@ -834,7 +831,7 @@ pub fn startup_check(config: &permguard_core::Config) -> anyhow::Result<()> {
              (authorityPlane.public.http), reached at the `url` the Platform Plane publishes"
         );
     }
-    // Who it is, from its attestation: provisioning writes it after this check in development.
+    // Who it is, from its credential: provisioning writes it after this check in development.
     if !config.autogenerate()
         && let Err(error) = own_identifier(config)
     {
@@ -863,7 +860,7 @@ pub fn startup_check(config: &permguard_core::Config) -> anyhow::Result<()> {
 /// The Authority Plane's own listener asks for a client certificate without requiring one
 /// (`req1-iam-community.md` Who can use mTLS): certificates and SVIDs come with one, access keys
 /// without, and a Host verifying its tokens in another process fetches its key set and status
-/// lists with none (BUG-0487). `client_auth: attestation` would close all three to them, so it is
+/// lists with none (BUG-0487). `client_auth: credential` would close all three to them, so it is
 /// refused before anything binds, naming the setting.
 fn asks_without_requiring(config: &permguard_core::Config) -> anyhow::Result<()> {
     use permguard_core::planes::settings::{PlaneEndpointKeys, PlaneSettingKeys, tls_for};
@@ -889,7 +886,7 @@ fn asks_without_requiring(config: &permguard_core::Config) -> anyhow::Result<()>
         {
             anyhow::bail!(
                 "the Authority Plane listener {section} ({address}) is `client_auth: \
-                 attestation`: its own listener asks for a client certificate without requiring \
+                 credential`: its own listener asks for a client certificate without requiring \
                  one, so access keys reach the token endpoint and a Host verifying its tokens \
                  elsewhere fetches its key set and status lists; remove {} (or \
                  public.tls.client_auth for a listener that takes public.tls)",
@@ -1105,11 +1102,11 @@ mod verifier_tests {
     use super::dormancy_tests::config_with;
     use super::{own_identifier, startup_check};
 
-    /// An attestation of `uri` on disk, signed by a CA of the tests: the certificate's path and
+    /// A credential of `uri` on disk, signed by a CA of the tests: the certificate's path and
     /// its key's, as settings.
-    fn attestation(tag: &str, uri: &str) -> [(&'static str, String); 2] {
+    fn credential(tag: &str, uri: &str) -> [(&'static str, String); 2] {
         let root = std::env::temp_dir().join(format!(
-            "pg-authority-attestation-{tag}-{}",
+            "pg-authority-credential-{tag}-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&root);
@@ -1125,19 +1122,19 @@ mod verifier_tests {
         );
         std::fs::write(root.join("ap.pem"), pem).expect("written");
         std::fs::write(root.join("ap.key"), key.serialize_pem()).expect("written");
-        let keys = permguard_core::planes::settings::AUTHORITY_ATTESTATION;
+        let keys = permguard_core::planes::settings::AUTHORITY_CREDENTIAL;
         [
             (keys.cert, root.join("ap.pem").display().to_string()),
             (keys.key, root.join("ap.key").display().to_string()),
         ]
     }
 
-    /// The Authority Plane's identifier is the one URI SAN of its attestation, of its kind; with
+    /// The Authority Plane's identifier is the one URI SAN of its credential, of its kind; with
     /// none, or another kind's, it does not start.
     #[test]
-    fn the_authority_plane_knows_its_identifier_from_its_attestation() {
+    fn the_authority_plane_knows_its_identifier_from_its_credential() {
         const AP: &str = "permguard://acme.com/global/eu-west-1/authority-plane";
-        let own = attestation("own", AP);
+        let own = credential("own", AP);
         let pairs: Vec<(&str, &str)> = own
             .iter()
             .map(|(key, value)| (*key, value.as_str()))
@@ -1148,8 +1145,8 @@ mod verifier_tests {
                 .to_string(),
             AP
         );
-        assert!(own_identifier(&config_with(&[])).is_err(), "no attestation");
-        let other = attestation(
+        assert!(own_identifier(&config_with(&[])).is_err(), "no credential");
+        let other = credential(
             "other",
             "permguard://acme.com/global/eu-west-1/control-plane/billing",
         );
@@ -1173,19 +1170,19 @@ mod verifier_tests {
     ];
 
     /// `req1-iam-community.md` Who can use mTLS: the Authority Plane's own listener asks for a
-    /// certificate without requiring one, so `client_auth: attestation` on it is refused naming
+    /// certificate without requiring one, so `client_auth: credential` on it is refused naming
     /// the setting; `none` or nothing starts.
     #[test]
     fn a_listener_requiring_a_client_certificate_is_refused_naming_its_setting() {
-        let own = attestation(
+        let own = credential(
             "listener",
             "permguard://acme.com/global/eu-west-1/authority-plane",
         );
         let mut listeners = LISTENERS.to_vec();
         listeners.extend(own.iter().map(|(key, value)| (*key, value.as_str())));
         let mut pairs = listeners.clone();
-        pairs.push((SETTING_AUTHORITY_GRPC_TLS_CLIENT_AUTH, "attestation"));
-        let refused = startup_check(&config_with(&pairs)).expect_err("attestation refused");
+        pairs.push((SETTING_AUTHORITY_GRPC_TLS_CLIENT_AUTH, "credential"));
+        let refused = startup_check(&config_with(&pairs)).expect_err("credential refused");
         let message = format!("{refused:#}");
         assert!(message.contains("authorityPlane.public.grpc"), "{message}");
         assert!(

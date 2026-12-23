@@ -12,7 +12,7 @@
 //   BENCH_CERT=.volume/control-plane-mtls/tls/server.pem \
 //   BENCH_KEY=.volume/control-plane-mtls/tls/server.key
 //
-// The listener is `client_auth: attestation`: any certificate whose key the client holds and within
+// The listener is `client_auth: credential`: any certificate whose key the client holds and within
 // its dates is admitted, with no authority named, so this exercises the proof of a key on every
 // connection; who a caller is and what it may do is in its token.
 

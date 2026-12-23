@@ -22,7 +22,7 @@
 // <token>` on an mTLS listener or for an access key's token, `DPoP <token>` on a TLS listener with
 // the proof of its key as `dpop` metadata (`req1-iam-community.md`, Transport; `common.json`, the
 // `DPoP` scheme); the token endpoint carries the access key and secret key in the request, or the
-// attestation the connection's certificate presents, and the keys, the status lists, the metadata
+// credential the connection's certificate presents, and the keys, the status lists, the metadata
 // and the plane's info and health carry nothing.
 
 syntax = "proto3";
@@ -42,7 +42,7 @@ service TokenService {
   // The authorization server metadata (RFC 8414): `/.well-known/oauth-authorization-server`.
   rpc GetMetadata(GetMetadataRequest) returns (GetMetadataResponse);
   // `POST /authority/v1/token`: a token for one destination, for an access key and its secret
-  // key, or for the attestation the connection's client certificate presents (RFC 8705). With a
+  // key, or for the credential the connection's client certificate presents (RFC 8705). With a
   // DPoP proof as `dpop` metadata (RFC 9449, Permguard's gRPC profile: `POST`, its `htu` the
   // listener's public URL and `/permguard.authority.v1.TokenService/IssueToken`) the token is bound
   // to the proof's key, `cnf.jkt`, `token_type` `DPoP`; every answer to such a request carries
@@ -171,13 +171,13 @@ service AttestationService {
 service RevocationService {
   // `GET /authority/v1/revocations?page_size=…&page_token=…`: every revocation under `tokens.read`;
   // the Hosts revoked and the keys denied under `keys.report`, a coordinator's; the Hosts revoked
-  // alone to the Inventory Plane the platform record names, on a token bound to its attestation.
+  // alone to the Inventory Plane the platform record names, on a token bound to its credential.
   rpc ListRevocations(ListRevocationsRequest) returns (ListRevocationsResponse);
   // `POST /authority/v1/revocations/hosts`, body `identifier`: a compromised Host revoked, its
   // tokens marked revoked, and no token for it again.
   rpc RevokeHost(RevokeHostRequest) returns (RevokeHostResponse);
   // `POST /authority/v1/revocations/keys`, body `host`, `enrollment`, `registrations`, under
-  // `keys.report`: a revoked Host's attestation keys, reported by a coordinator that held its
+  // `keys.report`: a revoked Host's credential keys, reported by a coordinator that held its
   // registrations, each proved the Host's by a registration its identity key and the key itself
   // signed; denied, and no token for them again.
   rpc ReportKeys(ReportKeysRequest) returns (ReportKeysResponse);
@@ -240,10 +240,10 @@ message GetMetadataResponse {
 message IssueTokenRequest {
   // `client_credentials`, the only grant of the community edition.
   string grant_type = 1;
-  // The access key, `pgak_…`; or, for an attestation, the identifier its certificate attests,
+  // The access key, `pgak_…`; or, for a certificate or an SVID, the identifier it proves,
   // its one URI SAN (RFC 8705, `tls_client_auth`).
   string client_id = 2;
-  // The secret key, `pgsk_…`: never logged, never answered; empty for an attestation.
+  // The secret key, `pgsk_…`: never logged, never answered; empty for a certificate or an SVID.
   string client_secret = 3;
   // The operations asked, space separated, narrowing what the rights give; all of them when
   // empty.
@@ -317,7 +317,7 @@ message TokenSummary {
   string subject = 2;
   // The tenant its `sub` names; empty for a workload of no tenant.
   string tenant = 3;
-  // The access key it was obtained with; empty for an attestation.
+  // The access key it was obtained with; empty for a certificate or an SVID.
   string access_key = 4;
   // Its `aud`.
   string audience = 5;
@@ -960,8 +960,8 @@ message ReportedRegistration {
   // The key registration as it travelled, a COSE_Sign `permguard.host.key-registration.v1`,
   // base64url.
   string registration = 1;
-  // The attestation key the call that carried it proved: a JWK of its RFC 7638 members, as JSON.
-  string attestation = 2;
+  // The credential key the call that carried it proved: a JWK of its RFC 7638 members, as JSON.
+  string credential = 2;
 }
 
 message ReportKeysRequest {

@@ -6,14 +6,14 @@
 //!
 //! The Authority Plane's own listener asks for a client certificate without requiring one, verified
 //! against the authorities it registered; the Control Plane's listener is `client_auth:
-//! attestation`. A workload attested by its certificate obtains a token for the Control Plane that
+//! credential`. A workload attested by its certificate obtains a token for the Control Plane that
 //! carries the certificate's `x5t#S256`, and the Control Plane admits it only on a connection
 //! presenting the same certificate: another certificate is refused `401`, and a connection with
 //! none never completes its handshake, over REST and over gRPC alike. An access key's token is a
 //! bearer, never bound, whatever the connection presents: its holder never reaches the
-//! `attestation` listener (`req1-iam-community.md` Who can use mTLS), and on a connection whose
+//! `credential` listener (`req1-iam-community.md` Who can use mTLS), and on a connection whose
 //! certificate proves a key it is refused (SEC-004). The Control and Data Planes answer as the
-//! identifiers of their attestations, issued by the test's own authority.
+//! identifiers of their credentials, issued by the test's own authority.
 
 #![allow(clippy::expect_used)]
 
@@ -32,7 +32,7 @@ use permguard_client::narrate::Silent;
 use permguard_client::tls::{Credential, TlsOptions};
 use permguard_core::identifier::Identifier;
 
-/// The development Authority Plane's identifier, as the volume's attestation names it.
+/// The development Authority Plane's identifier, as the volume's credential names it.
 const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
 /// The Control Plane the tokens are asked for.
 const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/local";
@@ -95,8 +95,8 @@ fn pki(dir: &Path) -> Pki {
     let authority = params.self_signed(&authority_key).expect("self-signed");
     let issuer = rcgen::Issuer::from_params(&params, &authority_key);
     let ca = write("ca.pem", &authority.pem());
-    // Its key too: provisioning signs the Host's own attestation with it once the Host's
-    // identity is open, every space starting with its attestation.
+    // Its key too: provisioning signs the Host's own credential with it once the Host's
+    // identity is open, every space starting with its credential.
     write("ca.key", &authority_key.serialize_pem());
     let issue = |stem: &str, names: Vec<String>, uri: Option<String>| {
         let mut asked = rcgen::CertificateParams::new(names).expect("parameters");
@@ -121,7 +121,7 @@ fn pki(dir: &Path) -> Pki {
         )
     };
     let _ = issue("server", vec!["localhost".to_owned()], None);
-    // The Authority Plane's own attestation, under the test's authority: provisioning makes none
+    // The Authority Plane's own credential, under the test's authority: provisioning makes none
     // beside a PKI it did not make.
     let _ = issue(
         "authority-plane",
@@ -192,20 +192,20 @@ fn configure(dir: &Path) -> Ports {
              runtime:\n  planes: [platform, authority, control, data]\n\
              {}\
              authorityPlane:\n  public:\n    {}\n\
-             \x20 attestation: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }}\n\
+             \x20 credential: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }}\n\
              operations:\n\
              \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
              \x20 secrets: {{ provider: directory }}\n\
              \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
              controlPlane:\n  public:\n    {}\n\
-             \x20 attestation: {{ cert: tls/control-plane.pem, key: tls/control-plane.key }}\n\
+             \x20 credential: {{ cert: tls/control-plane.pem, key: tls/control-plane.key }}\n\
              dataPlane:\n  public:\n    {}\n\
-             \x20 attestation: {{ cert: tls/data-plane.pem, key: tls/data-plane.key }}\n",
+             \x20 credential: {{ cert: tls/data-plane.pem, key: tls/data-plane.key }}\n",
             ports.host,
             support::platform(free_port(), &format!("https://localhost:{}", ports.authority), &support::SHARED),
             public(ports.authority, "none"),
-            public(ports.control, "attestation"),
-            public(ports.data, "attestation"),
+            public(ports.control, "credential"),
+            public(ports.data, "credential"),
         ),
     )
     .expect("the config writes");
@@ -361,20 +361,20 @@ fn a_token_bound_to_a_certificate_is_refused_with_another_or_none() {
             .expect_err("a bound token replayed with another certificate is refused");
         assert!(refused.contains("unauthenticated"), "{secure}: {refused}");
         let refused = zones(&control, &none, &bound)
-            .expect_err("no certificate, no handshake on an `attestation` listener");
+            .expect_err("no certificate, no handshake on a `credential` listener");
         assert!(
             refused.contains("tls_client_certificate_required"),
             "{secure}: {refused}"
         );
 
         // An access key's token is a bearer, though the connection presented a certificate, and
-        // its holder, with no certificate, never reaches the `attestation` listener.
+        // its holder, with no certificate, never reaches the `credential` listener.
         let unbound = token(&authority, &one, &key.0, Some(&key.1));
         let claims =
             permguard_host::authz::access_tokens::claims_of(&unbound).expect("the claims read");
         assert!(claims.get("cnf").is_none(), "{secure}: {claims}");
         let refused = zones(&control, &none, &unbound)
-            .expect_err("an access key reaches no `attestation` listener");
+            .expect_err("an access key reaches no `credential` listener");
         assert!(
             refused.contains("tls_client_certificate_required"),
             "{secure}: {refused}"

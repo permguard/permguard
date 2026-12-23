@@ -147,7 +147,7 @@ fn a_fresh_host_makes_its_administrator_once_and_its_key_administers() {
             .expect("the Authority Plane's space")
             .join("admin.key");
     let base = format!("https://localhost:{port}");
-    // The Authority Plane serves its attestation, under the volume's local authority.
+    // The Authority Plane serves its credential, under the volume's local authority.
     let ca = dir
         .join("tls")
         .join("ca.pem")

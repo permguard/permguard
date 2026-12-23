@@ -9,7 +9,7 @@
 # Defaults `permguard/{data-plane,control-plane,cli,platform-plane}:e2e`, built from the
 # repository's Dockerfile with PACKAGE and BIN, and the operator's shell, `permguard/lab:local`
 # (`lab/compose/Dockerfile`). The partition's Platform Plane, a control plane running the Authority
-# Plane, its attestation signed by an authority this script mints (`scripts/chart-pki.sh`), and one
+# Plane, its credential signed by an authority this script mints (`scripts/chart-pki.sh`), and one
 # group of two replicas that keep evidence, each with its Host listener and its public listener
 # over TLS from Secrets this script mints, and the drain controller's CronJob every minute, acting
 # as the service account `reclaim`. Every CLI call starts at the Platform Plane, from a pod of the
@@ -74,7 +74,7 @@ for image in "${data_plane}" "${control_plane}" "${cli}" "${platform_image}" "${
 done
 k create namespace "${namespace}" >/dev/null 2>&1 || kubectl create namespace "${namespace}"
 
-step "a private authority, the Platform and Authority Planes' attestations, the listeners' certificates"
+step "a private authority, the Platform and Authority Planes' credentials, the listeners' certificates"
 pki="$(mktemp -d)"
 pki_init "${pki}"
 issue() { # name, subject (unused: the SANs say who), SANs, usage
@@ -117,15 +117,15 @@ platformPlane:
   enabled: true
   repository: "${platform_image%:*}"
   assurance: { profile: development }
-  attestations: { platform: { secretName: platform-plane } }
+  credentials: { platform: { secretName: platform-plane } }
   audit: { peer: "https://audit.permguard-e2e.invalid:5445", url: "https://audit.permguard-e2e.invalid:9443" }
   inventory: { peer: "https://inventory.permguard-e2e.invalid:5445", url: "https://inventory.permguard-e2e.invalid:10443" }
 controlPlane:
   repository: "${control_plane%:*}"
   identifier: ${partition}/control-plane/local
   assurance: { profile: development }
-  # Its Authority Plane's listener serves this attestation, proved under the anchor.
-  attestations: { authority: { secretName: authority-plane } }
+  # Its Authority Plane's listener serves this credential, proved under the anchor.
+  credentials: { authority: { secretName: authority-plane } }
   tls: { secretName: control-plane-tls }
   hostListener: { enabled: true, tls: { secretName: control-plane-host } }
 dataPlane:

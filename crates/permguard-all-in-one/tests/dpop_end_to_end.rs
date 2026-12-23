@@ -10,7 +10,7 @@
 //! Control Plane. Its first call on a connection is refused `use_dpop_nonce` with the replica's
 //! `DPoP-Nonce`, signed again and retried once on the same connection, and served; a gRPC channel's
 //! next call is served without a refusal. The same token sent as `Bearer` is refused, and so is a
-//! `jkt` token on an `attestation` listener, where the certificate-bound token of the same workload
+//! `jkt` token on a `credential` listener, where the certificate-bound token of the same workload
 //! is admitted; a proof sent twice is refused `dpop_proof_replayed`. A rotated certificate gives a
 //! token of the new key's thumbprint on a new connection. An access key's client that binds a key
 //! of its own gets a `DPoP` token bound to it and is served the same way.
@@ -28,18 +28,18 @@ use std::sync::{Arc, Mutex};
 use permguard_authority_plane::rights::{self, Entry, Rights};
 use permguard_authority_plane::state::files::FileTable;
 use permguard_client::authority::{Anchor, AuthorityTerms, TokenAsk, TrustedAuthority};
-use permguard_client::credentials::{AttestationFiles, Attested, Authorizer, Listener};
+use permguard_client::credentials::{Attested, Authorizer, CredentialFiles, Listener};
 use permguard_client::failure::Failure;
 use permguard_client::narrate::Silent;
 use permguard_client::tls::{Credential, TlsOptions};
 use permguard_client::token_source::{AuthorityPlane, Credentials, Profile, Renewal, TokenSource};
 use permguard_core::identifier::Identifier;
 
-/// The development Authority Plane's identifier, as its attestation names it.
+/// The development Authority Plane's identifier, as its credential names it.
 const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
 /// The Control Plane, on a TLS listener: DPoP.
 const CONTROL_PLANE: &str = "permguard://localhost/global/local/control-plane/local";
-/// The Data Plane, on an `attestation` listener: mTLS.
+/// The Data Plane, on a `credential` listener: mTLS.
 const DATA_PLANE: &str = "permguard://localhost/global/local/data-plane/local";
 /// The workloads the test's authority attests.
 const ATTESTED: &str = "permguard://localhost/global/local/application/";
@@ -82,7 +82,7 @@ impl Drop for Running {
 /// A certificate's files and its DER.
 type Issued = (PathBuf, PathBuf, Vec<u8>);
 
-/// An authority, the listeners' certificates, the Planes' attestations and the workload's two
+/// An authority, the listeners' certificates, the Planes' credentials and the workload's two
 /// certificates, the first and the one it rotates to, each on a key of its own.
 struct Pki {
     ca: PathBuf,
@@ -106,8 +106,8 @@ fn pki(dir: &Path) -> Pki {
     let authority = params.self_signed(&authority_key).expect("self-signed");
     let issuer = rcgen::Issuer::from_params(&params, &authority_key);
     let ca = write("ca.pem", &authority.pem());
-    // Its key too: provisioning signs the Host's own attestation with it once the Host's
-    // identity is open, every space starting with its attestation.
+    // Its key too: provisioning signs the Host's own credential with it once the Host's
+    // identity is open, every space starting with its credential.
     write("ca.key", &authority_key.serialize_pem());
     let issue = |stem: &str, names: Vec<String>, uri: Option<String>| {
         let mut asked = rcgen::CertificateParams::new(names).expect("parameters");
@@ -163,7 +163,7 @@ fn pki(dir: &Path) -> Pki {
     }
 }
 
-/// Puts `issued` in place of the workload's attestation, as a renewal does.
+/// Puts `issued` in place of the workload's credential, as a renewal does.
 fn rotate(pki: &Pki, issued: &Issued) {
     std::fs::copy(&issued.0, &pki.workload.0).expect("the certificate replaced");
     std::fs::copy(&issued.1, &pki.workload.1).expect("the key replaced");
@@ -210,20 +210,20 @@ fn configure(dir: &Path) -> Ports {
              runtime:\n  planes: [platform, authority, control, data]\n\
              {}\
              authorityPlane:\n  public:\n    {}\n\
-             \x20 attestation: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }}\n\
+             \x20 credential: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }}\n\
              operations:\n\
              \x20 keys: {{ enabled: \"true\", publish_ahead: 5m, rotate_every: 1h, retain: 1d }}\n\
              \x20 secrets: {{ provider: directory }}\n\
              \x20 audit: {{ pseudonym: {{ enabled: true, key_ref: audit-pseudonym, key_version: \"v1\" }} }}\n\
              controlPlane:\n  public:\n    {}\n\
-             \x20 attestation: {{ cert: tls/control-plane.pem, key: tls/control-plane.key }}\n\
+             \x20 credential: {{ cert: tls/control-plane.pem, key: tls/control-plane.key }}\n\
              dataPlane:\n  public:\n    {}\n\
-             \x20 attestation: {{ cert: tls/data-plane.pem, key: tls/data-plane.key }}\n",
+             \x20 credential: {{ cert: tls/data-plane.pem, key: tls/data-plane.key }}\n",
             ports.host,
             support::platform(free_port(), &format!("https://localhost:{}", ports.authority), &support::SHARED),
             public(ports.authority, "none", Some(ports.authority)),
             public(ports.control, "none", Some(ports.front)),
-            public(ports.data, "attestation", None),
+            public(ports.data, "credential", None),
         ),
     )
     .expect("the config writes");
@@ -513,7 +513,7 @@ fn sec_017_a_dpop_bound_token_from_token_end_to_end_on_both_protocols() {
         let source = Arc::new(
             TokenSource::new(
                 AuthorityPlane::at(&format!("{scheme}://localhost:{}", ports.authority)),
-                Credentials::Attestation(AttestationFiles::new(
+                Credentials::Certificate(CredentialFiles::new(
                     pki.workload.0.clone(),
                     pki.workload.1.clone(),
                 )),
@@ -527,7 +527,7 @@ fn sec_017_a_dpop_bound_token_from_token_end_to_end_on_both_protocols() {
             source
                 .attested()
                 .expect("read")
-                .expect("an attestation")
+                .expect("a credential")
                 .proof_key
                 .jkt()
                 .to_owned()
@@ -632,7 +632,7 @@ fn sec_017_a_dpop_bound_token_from_token_end_to_end_on_both_protocols() {
         let proof = source
             .attested()
             .expect("read")
-            .expect("an attestation")
+            .expect("a credential")
             .proof_key
             .proof(
                 method,
@@ -665,7 +665,7 @@ fn sec_017_a_dpop_bound_token_from_token_end_to_end_on_both_protocols() {
             again.detail
         );
 
-        // On the Data Plane's `attestation` listener, with the workload's certificate: its
+        // On the Data Plane's `credential` listener, with the workload's certificate: its
         // certificate-bound token is admitted, its `jkt` token refused.
         let data = format!("{scheme}://localhost:{}", ports.data);
         let with_certificate = |token: Credential| {

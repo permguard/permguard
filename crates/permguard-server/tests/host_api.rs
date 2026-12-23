@@ -336,7 +336,7 @@ fn facade(tag: &str) -> Arc<HostApi> {
                     permguard_core::ListenerClass::Host,
                     Some(
                         &permguard_core::TlsSettings::new("c", "k")
-                            .with_client_auth(permguard_core::ClientAuth::Attestation)
+                            .with_client_auth(permguard_core::ClientAuth::Credential)
                             .with_min_version(permguard_core::TlsVersion::V1_2),
                     ),
                     false,
@@ -3080,7 +3080,7 @@ async fn the_listener_is_a_no_op_without_an_address_and_refuses_to_start_without
         .await
         .expect_err("plain TLS is for loopback development only");
     assert!(
-        format!("{refused:#}").contains("client_auth: attestation"),
+        format!("{refused:#}").contains("client_auth: credential"),
         "{refused:#}"
     );
 }
@@ -3936,7 +3936,7 @@ async fn the_peer_channel_is_the_peer_apis_and_the_operations_are_not() {
         grpc_status(operations(), "PeerChannel").await,
         unimplemented
     );
-    for method in ["RotateIdentity", "ListRingBindings", "ListAttestations"] {
+    for method in ["RotateIdentity", "ListRingBindings", "ListCredentials"] {
         assert_eq!(grpc_status(peer(), method).await, unimplemented, "{method}");
         assert_ne!(
             grpc_status(operations(), method).await,
@@ -4103,10 +4103,10 @@ async fn sec_047_shipping_and_reports_are_served_on_the_peer_api_alone_to_a_call
 
 /// The Peer API listener: none without `peer.addr`; with it, refused at start when no Control,
 /// Audit or Inventory Plane of the Host serves there, or when a space's certificate names no DNS
-/// name, since a caller picks a space's attestation by its server name.
+/// name, since a caller picks a space's credential by its server name.
 #[tokio::test]
 async fn the_peer_api_binds_peer_addr_and_serves_the_spaces_that_coordinate() {
-    use permguard_host::attestation::{KeyAt, PeerApiSpaces, Source, SpaceAttestation};
+    use permguard_host::credential::{KeyAt, PeerApiSpaces, Source, SpaceCredential};
 
     let storage = MemoryStorage::new();
     let audit = RecordingAuditSink::new();
@@ -4164,7 +4164,7 @@ async fn the_peer_api_binds_peer_addr_and_serves_the_spaces_that_coordinate() {
         )
         .expect("written");
         std::fs::write(&key_path, key.serialize_pem()).expect("written");
-        PeerApiSpaces(vec![SpaceAttestation {
+        PeerApiSpaces(vec![SpaceCredential {
             space: Some(permguard_host::spaces::PlaneId::from_bytes([3; 16])),
             identifier: permguard_core::identifier::Identifier::parse(billing).expect("parsed"),
             source: Source::Files {

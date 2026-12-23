@@ -55,7 +55,7 @@ impl PlatformPlaneModule {
             .clone()
     }
 
-    /// The document, composed once from the section and the attestation: none, and nothing
+    /// The document, composed once from the section and the credential: none, and nothing
     /// served, without a section, the Plane dormant, or when it cannot be, as the log says why.
     fn served(&self, context: &PlaneContext<'_>) -> Option<Arc<Served>> {
         self.served
@@ -193,7 +193,7 @@ impl PlaneModule for PlatformPlaneModule {
         })
     }
 
-    /// The section is read whole: its listener and attestation as settings, what it publishes
+    /// The section is read whole: its listener and credential as settings, what it publishes
     /// kept by the module.
     fn section_settings(
         &self,

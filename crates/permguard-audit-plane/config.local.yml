@@ -3,7 +3,7 @@
 
 # The Audit Plane on its own, beside the Platform Plane `task run:platform` serves: it serves while
 # that Platform Plane names `…/local/audit-plane`. Its listener is HTTPS, served with the development
-# attestation `autogenerate` writes.
+# credential `autogenerate` writes.
 development_mode: true
 autogenerate: true
 

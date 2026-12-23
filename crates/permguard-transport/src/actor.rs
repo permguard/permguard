@@ -233,11 +233,11 @@ where
             path: request.uri().path().to_owned(),
             profile,
             // On a listener that serves several spaces, a token's `aud` must be the space whose
-            // attestation the connection showed, and nothing else: refused here, before any
+            // credential the connection showed, and nothing else: refused here, before any
             // space reads the request (`req1-iam-community.md` APIs).
             serving: match request
                 .extensions()
-                .get::<Arc<crate::attestations::ShownSpace>>()
+                .get::<Arc<crate::credentials::ShownSpace>>()
             {
                 Some(shown) => Arc::from([shown.0.clone()]),
                 None => Arc::clone(&self.serving),

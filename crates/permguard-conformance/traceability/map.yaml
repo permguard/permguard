@@ -4669,7 +4669,7 @@ sections:
       - contracts/proto/permguard/host/v1/host.proto
     tests:
       - crates/permguard-server/tests/peer_session.rs::a_proof_answers_only_the_challenge_of_the_session_it_was_given_on
-      - crates/permguard-server/tests/peer_session.rs::sec_047_a_member_refuses_a_coordinator_whose_attestation_or_proof_names_another_identifier
+      - crates/permguard-server/tests/peer_session.rs::sec_047_a_member_refuses_a_coordinator_whose_credential_or_proof_names_another_identifier
       - crates/permguard-server/tests/peer_session.rs::a_listener_that_serves_no_peer_sessions_refuses_the_channel
       - crates/permguard-host/src/membership/grants/tests.rs::sec_005_a_membership_never_outlives_or_exceeds_the_grants_above_it
       - crates/permguard-host/src/membership/appraisal/tests.rs::a_declaration_never_satisfies_what_the_policy_wants_appraised
@@ -4801,7 +4801,7 @@ sections:
       - crates/permguard-transport/src/actor.rs::a_bearer_on_a_clear_listener_is_refused_unread_and_certificates_still_pass
       - crates/permguard-transport/src/actor.rs::a_refused_bearer_is_challenged_with_the_bearer_scheme
       - crates/permguard-transport/tests/tls.rs::test_the_authority_listener_asks_a_certificate_and_follows_its_trust
-      - crates/permguard-transport/tests/tls.rs::test_an_attestation_listener_requires_a_certificate_and_names_no_authority
+      - crates/permguard-transport/tests/tls.rs::test_a_credential_listener_requires_a_certificate_and_names_no_authority
       - crates/permguard-core/src/config.rs::client_auth_needs_the_tls_it_is_carried_by
       - crates/permguard-host/src/authz/mapper.rs::the_bootstrap_fingerprint_maps_and_nothing_presented_is_anonymous
   "2-security/6-security-api-protection.md#surfaces":

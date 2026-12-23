@@ -98,17 +98,17 @@ Only that tenant's data is read or decided: a zone of another tenant is one the 
 
 ## Host identity
 
-| Command                         | Grant            | State   | Why |
-| ------------------------------- | ---------------- | ------- | --- |
-| `host identity provision`       | offline          | present |     |
-| `host identity show`            | transport        | present |     |
-| `host identity verify`          | transport        | present |     |
-| `host identity rotate`          | `identity.admin` | present |     |
-| `host identity reset plan`      | `identity.admin` | present |     |
-| `host identity reset run`       | `identity.admin` | present |     |
-| `host authority trust`          | `identity.admin` | present |     |
-| `host attestation show`         | `identity.read`  | present |     |
-| `host spaces remove`            | offline          | present |     |
+| Command                    | Grant            | State   | Why |
+| -------------------------- | ---------------- | ------- | --- |
+| `host identity provision`  | offline          | present |     |
+| `host identity show`       | transport        | present |     |
+| `host identity verify`     | transport        | present |     |
+| `host identity rotate`     | `identity.admin` | present |     |
+| `host identity reset plan` | `identity.admin` | present |     |
+| `host identity reset run`  | `identity.admin` | present |     |
+| `host authority trust`     | `identity.admin` | present |     |
+| `host credential show`     | `identity.read`  | present |     |
+| `host spaces remove`       | offline          | present |     |
 
 ## Membership
 

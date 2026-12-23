@@ -211,7 +211,7 @@ fn test_the_listener_serves_with_the_pinned_policy() {
     for settings in [
         TlsSettings::new(&certificate, &key),
         TlsSettings::new(&certificate, &key).with_min_version(TlsVersion::V1_2),
-        TlsSettings::new(&certificate, &key).with_client_auth(ClientAuth::Attestation),
+        TlsSettings::new(&certificate, &key).with_client_auth(ClientAuth::Credential),
     ] {
         let config = server_config(&settings, None, None).expect("it builds");
         let served: Vec<String> = config
@@ -340,20 +340,20 @@ fn client(roots: RootCertStore, identity: Option<(&Path, &Path)>) -> rustls::Cli
     }
 }
 
-/// `req1-iam-community.md` Configure a listener, Where the checks run: an `attestation` listener
+/// `req1-iam-community.md` Configure a listener, Where the checks run: a `credential` listener
 /// requires a client certificate and proves its key with no authority, so a certificate nobody
 /// registered is served and one no client presents never reaches the application; a certificate
 /// past its dates is refused at the handshake.
 #[tokio::test]
-async fn test_an_attestation_listener_requires_a_certificate_and_names_no_authority() {
-    let pki = Pki::new("attestation");
+async fn test_a_credential_listener_requires_a_certificate_and_names_no_authority() {
+    let pki = Pki::new("credential");
     let authority = pki.authority_pem();
     let (server_cert, server_key) = pki.issue("server", "localhost");
     // A certificate no authority of this listener knows: self-signed.
     let (client_cert, client_key) = self_signed(&pki, "client");
 
     let settings =
-        TlsSettings::new(&server_cert, &server_key).with_client_auth(ClientAuth::Attestation);
+        TlsSettings::new(&server_cert, &server_key).with_client_auth(ClientAuth::Credential);
     assert!(settings.is_mutual());
 
     let surface = Surface::listener("test", "127.0.0.1:0", router())
@@ -406,7 +406,7 @@ async fn test_an_attestation_listener_requires_a_certificate_and_names_no_author
 
 /// SEC-017 (the transport's part, `req1-iam-community.md` Token profiles, Accept or refuse): every
 /// request carries the profile of its connection, decided by the listener and never by a token:
-/// `Attestation` on an `attestation` listener, whose connections all prove a certificate's key, and
+/// `Credential` on a `credential` listener, whose connections all prove a certificate's key, and
 /// `Tls` on a TLS listener, which asks for none, whatever certificate a client holds. A token's
 /// `cnf` is checked against it: the authentication boundary, inside the connection's layer, is
 /// handed that profile with the identifiers the listener answers as, and the URL a DPoP proof's
@@ -425,8 +425,8 @@ async fn sec_017_every_request_carries_the_profile_of_the_listener_it_arrived_on
     for (client_auth, expected) in [
         (ClientAuth::None, "profile=Tls peer=none".to_owned()),
         (
-            ClientAuth::Attestation,
-            format!("profile=Attestation peer={fingerprint}"),
+            ClientAuth::Credential,
+            format!("profile=Credential peer={fingerprint}"),
         ),
     ] {
         let settings = TlsSettings::new(&server_cert, &server_key).with_client_auth(client_auth);
@@ -450,7 +450,7 @@ async fn sec_017_every_request_carries_the_profile_of_the_listener_it_arrived_on
         assert!(said.ends_with(&expected), "{client_auth:?}: {said}");
         let profile = match client_auth {
             ClientAuth::None => ListenerProfile::Tls,
-            ClientAuth::Attestation => ListenerProfile::Attestation,
+            ClientAuth::Credential => ListenerProfile::Credential,
         };
         assert_eq!(
             *recording.0.lock().expect("the record"),
@@ -512,25 +512,25 @@ async fn handshake_kind(
         .expect("the handshake completed")
 }
 
-/// `req1-iam-community.md` Configure a listener: an `attestation` listener resumes no TLS session
+/// `req1-iam-community.md` Configure a listener: a `credential` listener resumes no TLS session
 /// and takes no early data, so every connection proves the key in a full handshake; the same client
 /// resumes on a TLS listener, which shows it would have here.
 #[tokio::test]
-async fn test_an_attestation_listener_resumes_no_session_and_takes_no_early_data() {
+async fn test_a_credential_listener_resumes_no_session_and_takes_no_early_data() {
     let pki = Pki::new("resumption");
     let authority = pki.authority_pem();
     let (server_cert, server_key) = pki.issue("server", "localhost");
     let (client_cert, client_key) = pki.issue("client", "a-client");
 
-    let attestation =
-        TlsSettings::new(&server_cert, &server_key).with_client_auth(ClientAuth::Attestation);
-    let built = server_config(&attestation, None, None).expect("it builds");
+    let credential =
+        TlsSettings::new(&server_cert, &server_key).with_client_auth(ClientAuth::Credential);
+    let built = server_config(&credential, None, None).expect("it builds");
     assert_eq!(built.max_early_data_size, 0, "no early data");
     assert_eq!(built.send_tls13_tickets, 0, "no ticket");
 
     for (settings, resumes) in [
         (TlsSettings::new(&server_cert, &server_key), true),
-        (attestation, false),
+        (credential, false),
     ] {
         let surface = Surface::listener("test", "127.0.0.1:0", router())
             .tls(Some(&settings))
@@ -783,7 +783,7 @@ async fn test_the_authority_listener_asks_a_certificate_and_follows_its_trust() 
     )
     .await
     .expect("a trusted certificate is served");
-    assert!(said.contains("profile=Attestation peer="), "{said}");
+    assert!(said.contains("profile=Credential peer="), "{said}");
     let mut open = open;
     open.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
         .await

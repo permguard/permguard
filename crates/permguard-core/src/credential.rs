@@ -1,20 +1,20 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! A workload's own attestation: the credential the Host, and each space it runs, proves who it is
+//! A workload's own credential: the credential the Host, and each space it runs, proves who it is
 //! with, at the Authority Plane's `/token` and on mutual-TLS listeners (target).
 //!
 //! It is infrastructure configuration, the process's own credential, never governance: the
 //! authorities that attest workloads live in the Authority Plane's state (`permguard authority
-//! attestations`). Two sources, one at a time:
+//! credentials`). Two sources, one at a time:
 //!
 //! ```yaml
-//! attestation:                     # files: the certificate whose URI SAN is the identifier
-//!   cert: /etc/permguard/attestation/host.pem
-//!   key: /etc/permguard/attestation/host.key
-//!   chain: /etc/permguard/attestation/chain.pem
+//! credential:                     # files: the certificate whose URI SAN is the identifier
+//!   cert: /etc/permguard/credentials/host.pem
+//!   key: /etc/permguard/credentials/host.key
+//!   chain: /etc/permguard/credentials/chain.pem
 //! dataPlane:
-//!   attestation:                   # or the one X.509-SVID the SPIFFE Workload API gives the space
+//!   credential:                   # or the one X.509-SVID the SPIFFE Workload API gives the space
 //!     spiffe:
 //!       socket: unix:///run/spire/sockets/agent.sock
 //!       id: spiffe://acme.com/eu-west-1/data-plane/payments-dp-01
@@ -28,13 +28,13 @@
 //! reference, the one its key rings keep, behind the custody's name.
 //!
 //! ```yaml
-//! attestation:
-//!   cert: /etc/permguard/attestation/host.pem
-//!   key: pkcs11:attestation:9h6Z6GSYVx2LF6L1AsnH9iHhVVLIvFIuxof-18TMA4I   # the token's label
+//! credential:
+//!   cert: /etc/permguard/credentials/host.pem
+//!   key: pkcs11:credential:9h6Z6GSYVx2LF6L1AsnH9iHhVVLIvFIuxof-18TMA4I   # the token's label
 //! dataPlane:
-//!   attestation:
-//!     cert: /etc/permguard/attestation/data-plane.pem
-//!     key: kms:pg-attestation-4f1c…                                         # the KMS key's name
+//!   credential:
+//!     cert: /etc/permguard/credentials/data-plane.pem
+//!     key: kms:pg-credential-4f1c…                                         # the KMS key's name
 //! ```
 
 use std::net::SocketAddr;
@@ -49,9 +49,9 @@ const SPIFFE_ID_MAX_BYTES: usize = 2048;
 /// The longest SPIFFE trust domain, in bytes (SPIFFE ID standard, section 2.1).
 const TRUST_DOMAIN_MAX_BYTES: usize = 255;
 
-/// The settings that state one attestation: the Host's, or one space's.
+/// The settings that state one credential: the Host's, or one space's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AttestationKeys {
+pub struct CredentialKeys {
     pub cert: &'static str,
     pub key: &'static str,
     pub chain: &'static str,
@@ -59,7 +59,7 @@ pub struct AttestationKeys {
     pub spiffe_id: &'static str,
 }
 
-impl AttestationKeys {
+impl CredentialKeys {
     /// Every key, in the order a configuration writes them.
     pub const fn settings(self) -> [&'static str; 5] {
         [
@@ -72,7 +72,7 @@ impl AttestationKeys {
     }
 }
 
-/// The custody a held attestation key is named in: the PKCS#11 token or the KMS the Host's key
+/// The custody a held credential key is named in: the PKCS#11 token or the KMS the Host's key
 /// rings use (`keys.pkcs11`, `keys.kms`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyCustodian {
@@ -90,13 +90,13 @@ impl KeyCustodian {
     }
 }
 
-/// Where an attestation's private key is.
+/// Where a credential's private key is.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AttestationKey {
+pub enum CredentialKey {
     /// A PEM file, mounted owner-only.
     File(PathBuf),
     /// A key the Host's custody holds, named by the reference that custody keeps for a ring's key:
-    /// the token's label `attestation:<thumbprint>`, the KMS key's name `pg-attestation-<random>`.
+    /// the token's label `credential:<thumbprint>`, the KMS key's name `pg-credential-<random>`.
     Held {
         custody: KeyCustodian,
         reference: String,
@@ -106,13 +106,10 @@ pub enum AttestationKey {
 /// Whether `value` names a key the Host's custody holds, `pkcs11:<label>` or `kms:<name>`, rather
 /// than a file.
 pub fn is_held_reference(value: &str) -> bool {
-    matches!(
-        AttestationKey::parse(value),
-        Ok(AttestationKey::Held { .. })
-    )
+    matches!(CredentialKey::parse(value), Ok(CredentialKey::Held { .. }))
 }
 
-impl AttestationKey {
+impl CredentialKey {
     /// The key `value` names: `pkcs11:<label>` or `kms:<name>` for a held key, a path otherwise.
     fn parse(value: &str) -> Result<Self, String> {
         for custody in [KeyCustodian::Pkcs11, KeyCustodian::Kms] {
@@ -144,7 +141,7 @@ impl AttestationKey {
     }
 }
 
-impl std::fmt::Display for AttestationKey {
+impl std::fmt::Display for CredentialKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::File(path) => write!(f, "{}", path.display()),
@@ -153,25 +150,25 @@ impl std::fmt::Display for AttestationKey {
     }
 }
 
-/// Where a workload's attestation comes from.
+/// Where a workload's credential comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Attestation {
+pub enum Credential {
     /// An X.509 certificate whose URI SAN is the workload's identifier, its private key, and the
     /// chain sent with it, read at start and again when they change.
     Files {
         cert: PathBuf,
-        key: AttestationKey,
+        key: CredentialKey,
         chain: Option<PathBuf>,
     },
     /// The one X.509-SVID whose SPIFFE ID is `id`, from the Workload API at `socket`.
     Spiffe { socket: String, id: String },
 }
 
-impl Attestation {
-    /// The attestation `keys` state, each read through `setting`; `None` when none is stated.
+impl Credential {
+    /// The credential `keys` state, each read through `setting`; `None` when none is stated.
     /// A refusal names the settings.
     pub fn stated<'a>(
-        keys: AttestationKeys,
+        keys: CredentialKeys,
         setting: impl Fn(&str) -> Option<&'a str>,
     ) -> Result<Option<Self>> {
         let value = |key: &str| setting(key).map(str::trim).filter(|text| !text.is_empty());
@@ -187,7 +184,7 @@ impl Attestation {
         )
     }
 
-    /// The attestation of `parts` (certificate, key, chain, socket, SPIFFE ID), each refused by
+    /// The credential of `parts` (certificate, key, chain, socket, SPIFFE ID), each refused by
     /// the name in `names` at the same place.
     fn from_parts(parts: [Option<&str>; 5], names: [&str; 5]) -> Result<Option<Self>> {
         let [cert, key, chain, socket, id] = parts;
@@ -197,7 +194,7 @@ impl Attestation {
         if files && spiffe {
             bail!(
                 "{cert_name}, {key_name} and {chain_name} name files, and {socket_name} and \
-                 {id_name} the SPIFFE Workload API: an attestation comes from one of the two"
+                 {id_name} the SPIFFE Workload API: a credential comes from one of the two"
             );
         }
         if spiffe {
@@ -225,16 +222,16 @@ impl Attestation {
         };
         Ok(Some(Self::Files {
             cert: PathBuf::from(cert),
-            key: AttestationKey::parse(key).map_err(|why| anyhow::anyhow!("{key_name}: {why}"))?,
+            key: CredentialKey::parse(key).map_err(|why| anyhow::anyhow!("{key_name}: {why}"))?,
             chain: chain.map(PathBuf::from),
         }))
     }
 }
 
-/// An `attestation` block as the configuration file writes it.
+/// A `credential` block as the configuration file writes it.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct AttestationSection {
+pub(crate) struct CredentialSection {
     #[serde(default)]
     cert: Option<String>,
     #[serde(default)]
@@ -254,9 +251,9 @@ struct SpiffeSection {
     id: Option<String>,
 }
 
-impl AttestationSection {
+impl CredentialSection {
     /// What the block states, as the settings `keys` name.
-    pub(crate) fn settings(&self, keys: AttestationKeys) -> Vec<(String, String)> {
+    pub(crate) fn settings(&self, keys: CredentialKeys) -> Vec<(String, String)> {
         let spiffe = self.spiffe.clone().unwrap_or_default();
         [
             (keys.cert, self.cert.clone()),
@@ -270,9 +267,9 @@ impl AttestationSection {
         .collect()
     }
 
-    /// The attestation the block states, read whole from the file; a refusal names `block`'s
+    /// The credential the block states, read whole from the file; a refusal names `block`'s
     /// members.
-    pub(crate) fn attestation(&self, block: &str) -> Result<Option<Attestation>> {
+    pub(crate) fn credential(&self, block: &str) -> Result<Option<Credential>> {
         let spiffe = self.spiffe.clone().unwrap_or_default();
         let names = [
             format!("`{block}.cert`"),
@@ -295,7 +292,7 @@ impl AttestationSection {
             trimmed(&spiffe.socket),
             trimmed(&spiffe.id),
         ];
-        Attestation::from_parts(
+        Credential::from_parts(
             parts.each_ref().map(Option::as_deref),
             names.each_ref().map(String::as_str),
         )
@@ -376,7 +373,7 @@ pub fn check_spiffe_id(id: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    const KEYS: AttestationKeys = AttestationKeys {
+    const KEYS: CredentialKeys = CredentialKeys {
         cert: "CERT",
         key: "KEY",
         chain: "CHAIN",
@@ -384,8 +381,8 @@ mod tests {
         spiffe_id: "ID",
     };
 
-    fn stated(pairs: &[(&str, &str)]) -> Result<Option<Attestation>> {
-        Attestation::stated(KEYS, |key| {
+    fn stated(pairs: &[(&str, &str)]) -> Result<Option<Credential>> {
+        Credential::stated(KEYS, |key| {
             pairs
                 .iter()
                 .find(|(name, _)| *name == key)
@@ -398,7 +395,7 @@ mod tests {
     }
 
     #[test]
-    fn nothing_stated_is_no_attestation() {
+    fn nothing_stated_is_no_credential() {
         assert_eq!(stated(&[]).expect("read"), None);
         assert_eq!(stated(&[("CERT", "  ")]).expect("read"), None);
     }
@@ -407,17 +404,17 @@ mod tests {
     fn files_are_a_certificate_and_its_key_with_an_optional_chain() {
         assert_eq!(
             stated(&[("CERT", "host.pem"), ("KEY", "host.key")]).expect("read"),
-            Some(Attestation::Files {
+            Some(Credential::Files {
                 cert: PathBuf::from("host.pem"),
-                key: AttestationKey::File(PathBuf::from("host.key")),
+                key: CredentialKey::File(PathBuf::from("host.key")),
                 chain: None,
             })
         );
         assert_eq!(
             stated(&[("CERT", "a.pem"), ("KEY", "a.key"), ("CHAIN", "chain.pem")]).expect("read"),
-            Some(Attestation::Files {
+            Some(Credential::Files {
                 cert: PathBuf::from("a.pem"),
-                key: AttestationKey::File(PathBuf::from("a.key")),
+                key: CredentialKey::File(PathBuf::from("a.key")),
                 chain: Some(PathBuf::from("chain.pem")),
             })
         );
@@ -428,23 +425,23 @@ mod tests {
     #[test]
     fn a_held_key_is_named_by_its_custody_and_its_reference() {
         assert_eq!(
-            stated(&[("CERT", "a.pem"), ("KEY", "pkcs11:attestation:9h6Z")]).expect("read"),
-            Some(Attestation::Files {
+            stated(&[("CERT", "a.pem"), ("KEY", "pkcs11:credential:9h6Z")]).expect("read"),
+            Some(Credential::Files {
                 cert: PathBuf::from("a.pem"),
-                key: AttestationKey::Held {
+                key: CredentialKey::Held {
                     custody: KeyCustodian::Pkcs11,
-                    reference: "attestation:9h6Z".to_owned(),
+                    reference: "credential:9h6Z".to_owned(),
                 },
                 chain: None,
             })
         );
-        let held = AttestationKey::parse("kms:pg-attestation-4f1c").expect("a held key");
-        assert_eq!(held.to_string(), "kms:pg-attestation-4f1c");
+        let held = CredentialKey::parse("kms:pg-credential-4f1c").expect("a held key");
+        assert_eq!(held.to_string(), "kms:pg-credential-4f1c");
         assert_eq!(held.file(), None);
         assert!(refusal(&[("CERT", "a.pem"), ("KEY", "pkcs11: ")]).starts_with("KEY: "));
         assert_eq!(
-            AttestationKey::parse("/etc/permguard/a.key").expect("a file"),
-            AttestationKey::File(PathBuf::from("/etc/permguard/a.key"))
+            CredentialKey::parse("/etc/permguard/a.key").expect("a file"),
+            CredentialKey::File(PathBuf::from("/etc/permguard/a.key"))
         );
     }
 
@@ -471,7 +468,7 @@ mod tests {
                 ),
             ])
             .expect("read"),
-            Some(Attestation::Spiffe {
+            Some(Credential::Spiffe {
                 socket: "unix:///run/spire/sockets/agent.sock".to_owned(),
                 id: "spiffe://acme.com/eu-west-1/data-plane/payments-dp-01".to_owned(),
             })
@@ -539,19 +536,19 @@ mod tests {
 
     #[test]
     fn a_file_block_refuses_by_the_members_it_writes() {
-        let section: AttestationSection = serde_norway::from_str("cert: a.pem\n").expect("a block");
+        let section: CredentialSection = serde_norway::from_str("cert: a.pem\n").expect("a block");
         let said = format!(
             "{:#}",
             section
-                .attestation("platformPlane.attestation")
+                .credential("platformPlane.credential")
                 .expect_err("no key")
         );
         assert!(
-            said.contains("`platformPlane.attestation.cert` and `platformPlane.attestation.key`"),
+            said.contains("`platformPlane.credential.cert` and `platformPlane.credential.key`"),
             "{said}"
         );
         assert!(
-            serde_norway::from_str::<AttestationSection>("authorities: []\n").is_err(),
+            serde_norway::from_str::<CredentialSection>("authorities: []\n").is_err(),
             "a block holds only the workload's own credential"
         );
         assert_eq!(

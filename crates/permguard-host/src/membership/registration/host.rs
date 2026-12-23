@@ -10,13 +10,13 @@
 //!        ── enrollment: host_id ↔ identity key ───▶ (once, and again after an identity rotation)
 //! space  ── challenge, the space's token ─────────▶
 //!        ── registration: identifier, host_id, plane_id, boot_id, generation, keys, previous
-//!           signed by host/identity, attestation and each key ─▶ acknowledged: its digest
+//!           signed by host/identity, credential and each key ─▶ acknowledged: its digest
 //! ```
 //!
 //! | Rule                                   | Here                                                              |
 //! | -------------------------------------- | ----------------------------------------------------------------- |
 //! | toward                                 | the Audit and the Inventory Plane the platform record names ([`Destination`]); the Control Plane each space follows, its `control.identifier`, on its Peer API ([`Followed`]) |
-//! | a new registration                     | when the keys, the attestation key, the boot or the generation changed since the one acknowledged |
+//! | a new registration                     | when the keys, the credential key, the boot or the generation changed since the one acknowledged |
 //! | `previous`                             | the digest the coordinator acknowledged last, never one it did not |
 //! | kept before it is sent                 | a registration is kept as pending before it leaves, and sent again as it is until answered |
 //! | one generation                         | the claim generation on a volume, the lease generation of the lease a shared Host registers under |
@@ -109,7 +109,7 @@ pub trait Coordinator: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Made {
-    pub attestation: String,
+    pub credential: String,
     /// Each key, `<set>/<epoch>` and the digest of its public bytes.
     pub keys: Vec<String>,
     /// The earlier `host.operations` epochs carried (D-942).
@@ -258,23 +258,23 @@ impl Countersigner for RingSigner<'_> {
     }
 }
 
-/// The attestation key, as it was when the registration named it.
-struct AttestationSigner<'a> {
+/// The credential key, as it was when the registration named it.
+struct CredentialSigner<'a> {
     attesting: &'a Attesting,
     thumbprint: String,
 }
 
-impl Countersigner for AttestationSigner<'_> {
+impl Countersigner for CredentialSigner<'_> {
     fn countersign(&self, envelope: &mut Sign, kid: &[u8]) -> Result<(), String> {
         self.attesting.countersign(envelope, kid, &self.thumbprint)
     }
 }
 
-/// A space as it registers: who it calls as, its identifier, its attestation and its keys.
+/// A space as it registers: who it calls as, its identifier, its credential and its keys.
 pub struct Space<'a> {
     pub registrant: Registrant,
     pub identifier: Identifier,
-    pub attestation: &'a Attesting,
+    pub credential: &'a Attesting,
     pub keys: Vec<&'a dyn RegisteringKey>,
     /// The Host's own space at an Audit Plane only: the earlier `host.operations` epochs whose
     /// seals or records that Audit Plane receives past its predecessor's last checkpoint, carried
@@ -370,7 +370,7 @@ impl<'a> Registering<'a> {
     }
 
     /// Registers `space`'s keys at `coordinator`, the Host enrolled first, unless the registration
-    /// acknowledged there is of the same keys, attestation key, boot and generation: answers the
+    /// acknowledged there is of the same keys, credential key, boot and generation: answers the
     /// digest the coordinator holds now when it registered.
     pub async fn register(
         &self,
@@ -403,9 +403,9 @@ impl<'a> Registering<'a> {
             .map(|key| key.prepare())
             .collect::<Result<Vec<_>, _>>()
             .map_err(unavailable)?;
-        let thumbprint = space.attestation.thumbprint().map_err(unavailable)?;
+        let thumbprint = space.credential.thumbprint().map_err(unavailable)?;
         let made = Made {
-            attestation: thumbprint.clone(),
+            credential: thumbprint.clone(),
             keys: prepared
                 .iter()
                 .map(|(key, _)| format!("{} {}", key.kid(), key.digest()))
@@ -443,7 +443,7 @@ impl<'a> Registering<'a> {
             plane_id: *space.plane_id().as_bytes(),
             boot_id: self.identity.boot_id(),
             generation: self.generation,
-            attestation: thumbprint.clone(),
+            credential: thumbprint.clone(),
             keys: prepared.iter().map(|(key, _)| key.clone()).collect(),
             previous,
             challenge,
@@ -451,13 +451,13 @@ impl<'a> Registering<'a> {
             expires_at: now.saturating_add(LIFETIME),
             earlier: space.earlier.clone(),
         };
-        let attestation = AttestationSigner {
-            attesting: space.attestation,
+        let credential = CredentialSigner {
+            attesting: space.credential,
             thumbprint,
         };
         let signers: Vec<&dyn Countersigner> =
             prepared.iter().map(|(_, signer)| signer.as_ref()).collect();
-        let registration = Registration::sign(body, self.identity, &attestation, &signers)
+        let registration = Registration::sign(body, self.identity, &credential, &signers)
             .map_err(|error| unavailable(error.0))?;
         // Kept before it leaves: a Host that crashes once it is sent sends it again as it is.
         let mut registered = self.load()?;

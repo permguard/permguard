@@ -147,7 +147,7 @@ The listener `peer`, port `5445`.
 
 ## Who calls Permguard
 
-### Attestation {#attestation}
+### Credential {#credential}
 
 What proves who a workload or a person is: a certificate whose URI is its identifier, or a SPIFFE SVID, signed by an authority the Authority Plane trusts.
 It says who, never what it may do.

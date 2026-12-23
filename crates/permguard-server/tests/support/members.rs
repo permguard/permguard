@@ -3,15 +3,15 @@
 
 //! What the tests of membership sessions over the wire share (`req1-iam-community.md`
 //! Memberships, Transport, Who the server is, Key registration): a test Authority Plane with the
-//! CA it publishes and the tokens it signs, the attestations of a Host's spaces, a Control Plane's
+//! CA it publishes and the tokens it signs, the credentials of a Host's spaces, a Control Plane's
 //! coordinating space with its registrations, the Peer API listener that serves it, the member's
 //! connector, and the registration a member space makes before any session.
 //!
 //! | Piece          | Here                                                                       |
 //! | -------------- | -------------------------------------------------------------------------- |
-//! | who answers    | a Control Plane's attestation, `…/control-plane/<stem>`, under the CA the test Authority Plane publishes |
-//! | who calls      | a Data Plane's attestation, `…/data-plane/<stem>`, its token toward the Control Plane bound to it |
-//! | the listener   | mutual TLS 1.3, the attestation shown, the token verified as every listener verifies it |
+//! | who answers    | a Control Plane's credential, `…/control-plane/<stem>`, under the CA the test Authority Plane publishes |
+//! | who calls      | a Data Plane's credential, `…/data-plane/<stem>`, its token toward the Control Plane bound to it |
+//! | the listener   | mutual TLS 1.3, the credential shown, the token verified as every listener verifies it |
 
 #![allow(clippy::expect_used, dead_code)]
 
@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use permguard_client::credentials::{AttestationFiles, Attested};
+use permguard_client::credentials::{Attested, CredentialFiles};
 use permguard_client::tls::{Credential, TlsOptions};
 use permguard_client::token_source::{
     AuthorityPlane, Credentials, Issued, Profile, Renewal, TokenSource,
@@ -35,7 +35,7 @@ use permguard_host::first_contact::Attesting;
 use permguard_host::identity::Identity;
 use permguard_host::keys::ring::Ring;
 use permguard_host::membership::registration::control::ControlRegistrations;
-use permguard_host::membership::registration::keys::AttestationKey;
+use permguard_host::membership::registration::keys::CredentialKey;
 use permguard_host::membership::registration::record::Generation;
 use permguard_host::membership::registration::registrar::{Registrar, Sessions};
 use permguard_host::session::CoordinatingSpace;
@@ -43,7 +43,7 @@ use permguard_host::spaces::{PlaneId, Space};
 use permguard_host::storage::volume::Volume;
 use permguard_host::time::TimeGuard;
 use permguard_server::host_api::peer::PeerConnector;
-use permguard_transport::{Attestations, Served, ServedAttestation, ServedKey, Surface};
+use permguard_transport::{Served, ServedCredential, ServedKey, Surface};
 
 /// The partition every test workload is named under.
 pub const PARTITION: &str = "permguard://localhost/global/local";
@@ -69,15 +69,15 @@ pub fn host_identifier(identity: &Identity) -> Identifier {
         .expect("an identifier")
 }
 
-/// A workload's attestation, as its files hold it.
+/// A workload's credential, as its files hold it.
 #[derive(Debug, Clone)]
-pub struct Attestation {
+pub struct WorkloadCredential {
     pub identifier: Identifier,
     pub certificate: PathBuf,
     pub key: PathBuf,
 }
 
-impl Attestation {
+impl WorkloadCredential {
     /// The certificate, DER.
     pub fn der(&self) -> Vec<u8> {
         let pem = std::fs::read_to_string(&self.certificate).expect("the certificate reads");
@@ -87,8 +87,8 @@ impl Attestation {
     }
 
     /// The key its certificate proves, as a registration names it.
-    pub fn key(&self) -> AttestationKey {
-        AttestationKey::of_certificate(&self.der()).expect("its key")
+    pub fn key(&self) -> CredentialKey {
+        CredentialKey::of_certificate(&self.der()).expect("its key")
     }
 
     /// What signs with it: a registration's countersignature, a first-contact proof.
@@ -143,7 +143,7 @@ impl Trusted {
         )
     }
 
-    /// Writes the attestation of `identifier` at `dir/stem.{pem,key}`: a server's, naming
+    /// Writes the credential of `identifier` at `dir/stem.{pem,key}`: a server's, naming
     /// `localhost`, when `serves`.
     pub fn attest(
         &self,
@@ -151,7 +151,7 @@ impl Trusted {
         stem: &str,
         identifier: &Identifier,
         serves: bool,
-    ) -> Attestation {
+    ) -> WorkloadCredential {
         std::fs::create_dir_all(dir).expect("the directory");
         let (der, key) = if serves {
             self.ca
@@ -167,7 +167,7 @@ impl Trusted {
         )
         .expect("written");
         std::fs::write(&key_path, key.serialize_pem()).expect("written");
-        Attestation {
+        WorkloadCredential {
             identifier: identifier.clone(),
             certificate,
             key: key_path,
@@ -185,10 +185,15 @@ impl Trusted {
         }
     }
 
-    /// The token the Authority Plane issues `attestation`'s workload toward `audience`, bound to
+    /// The token the Authority Plane issues `credential`'s workload toward `audience`, bound to
     /// its certificate, living `lifetime` seconds: a Host's holds `hosts.enroll`, a Plane's
     /// `members.join` and every task's operation, as their rights give them.
-    pub fn token(&self, attestation: &Attestation, audience: &Identifier, lifetime: u64) -> String {
+    pub fn token(
+        &self,
+        credential: &WorkloadCredential,
+        audience: &Identifier,
+        lifetime: u64,
+    ) -> String {
         let host = [operations::HOSTS_ENROLL];
         let member = [
             operations::MEMBERS_JOIN,
@@ -198,28 +203,28 @@ impl Trusted {
             "decisions.ship",
             "events.ship",
         ];
-        let actions: &[&str] = if attestation.identifier.kind() == Kind::Host {
+        let actions: &[&str] = if credential.identifier.kind() == Kind::Host {
             &host
         } else {
             &member
         };
         self.authority.workload_token(
-            &attestation.identifier.to_string(),
+            &credential.identifier.to_string(),
             &audience.to_string(),
-            serde_json::json!({ "x5t#S256": attestation.x5t() }),
+            serde_json::json!({ "x5t#S256": credential.x5t() }),
             &[(actions, "plane/control/*"), (actions, "plane/data/*")],
             lifetime,
         )
     }
 
-    /// The tokens of `attestation`, one toward every Control Plane named, held as obtained
+    /// The tokens of `credential`, one toward every Control Plane named, held as obtained
     /// before: the session takes them as it would from `/token`.
-    pub fn source(&self, attestation: &Attestation) -> Arc<TokenSource> {
+    pub fn source(&self, credential: &WorkloadCredential) -> Arc<TokenSource> {
         let source = TokenSource::new(
             AuthorityPlane::at(permguard_host::authz::testing::ISSUER),
-            Credentials::Attestation(AttestationFiles::new(
-                attestation.certificate.clone(),
-                attestation.key.clone(),
+            Credentials::Certificate(CredentialFiles::new(
+                credential.certificate.clone(),
+                credential.key.clone(),
             )),
             None,
             Renewal::Workload,
@@ -231,9 +236,9 @@ impl Trusted {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        // An attestation that does not read was never shown at `/token`: it holds no token, and
+        // A credential that does not read was never shown at `/token`: it holds no token, and
         // the session says so itself, before any connection.
-        let Ok(attested) = Attested::read(&attestation.certificate, &attestation.key) else {
+        let Ok(attested) = Attested::read(&credential.certificate, &credential.key) else {
             return Arc::new(source);
         };
         // As `/token` issues it: never past the certificate's `notAfter`.
@@ -246,7 +251,7 @@ impl Trusted {
                     Some(&coordinator.to_string()),
                     Issued {
                         token: Credential::new(
-                            self.token(attestation, &coordinator, TOKEN_LIFETIME)
+                            self.token(credential, &coordinator, TOKEN_LIFETIME)
                                 .into_bytes(),
                         ),
                         profile: Profile::Certificate,
@@ -262,7 +267,11 @@ impl Trusted {
     /// How the Host attested by `host`, running the Data Plane attested by `data`, reaches the
     /// Control Planes named: each session with the Data Plane's token, or the Host's own for
     /// `prove`.
-    pub fn connector(self: &Arc<Self>, host: &Attestation, data: &Attestation) -> PeerConnector {
+    pub fn connector(
+        self: &Arc<Self>,
+        host: &WorkloadCredential,
+        data: &WorkloadCredential,
+    ) -> PeerConnector {
         let (trusted, host, data) = (Arc::clone(self), host.clone(), data.clone());
         PeerConnector::new(
             Arc::new(move |space: Option<PlaneId>| {
@@ -278,7 +287,7 @@ impl Trusted {
 pub struct Coordinator<'a> {
     pub volume: &'a Volume,
     pub space: &'a Space,
-    pub attestation: &'a Attestation,
+    pub credential: &'a WorkloadCredential,
     pub service: Arc<dyn permguard_host::session::Service>,
     pub sessions: Arc<dyn Sessions>,
     pub mutations: Arc<permguard_host::operations::mutation::Mutations>,
@@ -343,35 +352,35 @@ pub fn coordinating(
             plane_id,
             registrations: slot,
             service: coordinator.service,
-            attesting: coordinator.attestation.attesting(),
+            attesting: coordinator.credential.attesting(),
         },
         registrations,
     )
 }
 
-/// The Peer API of `api` at `address`, showing `attestation`, its tokens verified at `trusted`.
+/// The Peer API of `api` at `address`, showing `credential`, its tokens verified at `trusted`.
 pub async fn peer_api(
     api: Arc<HostApi>,
     trusted: &Trusted,
-    attestation: &Attestation,
+    credential: &WorkloadCredential,
     address: &str,
 ) -> Surface {
-    let attestations = Arc::new(
-        Attestations::new(vec![ServedAttestation {
-            identifier: attestation.identifier.clone(),
+    let credentials = Arc::new(
+        permguard_transport::Credentials::new(vec![ServedCredential {
+            identifier: credential.identifier.clone(),
             source: Served::Files {
-                certificate: attestation.certificate.clone(),
-                key: ServedKey::File(attestation.key.clone()),
+                certificate: credential.certificate.clone(),
+                key: ServedKey::File(credential.key.clone()),
             },
         }])
-        .expect("the attestation is served"),
+        .expect("the credential is served"),
     );
     Surface::listener(
         "peer-api",
         address,
         permguard_server::host_api::peer_routes(api, Disclosure::Full),
     )
-    .attestations(attestations)
+    .credentials(credentials)
     .authenticator(Some(trusted.authenticator()))
     .streaming([permguard_server::host_api::peer::channel_path()])
     .start()
@@ -380,14 +389,14 @@ pub async fn peer_api(
 }
 
 /// Enrolls the Host of `identity` at `registrations`, again once its identity rotated, and
-/// registers its Data Plane `space` there, attested by `attestation`, its `data.attest` set
+/// registers its Data Plane `space` there, attested by `credential`, its `data.attest` set
 /// `ring`: what a member space does before any session, once per boot. A boot already registered
 /// is left as it is.
 pub fn register(
     registrations: &ControlRegistrations,
     identity: &Identity,
     space: &Space,
-    attestation: &Attestation,
+    credential: &WorkloadCredential,
     ring: &Arc<Ring>,
 ) -> Result<(), permguard_host::api::Refusal> {
     let now = permguard_core::time::unix_now();
@@ -427,8 +436,8 @@ pub fn register(
         registrations,
         identity,
         space,
-        &attestation.attesting(),
-        &attestation.key(),
+        &credential.attesting(),
+        &credential.key(),
         &[&data],
         Generation::Claim(held.as_ref().map_or(0, |held| held.generation + 1)),
         held.as_ref()

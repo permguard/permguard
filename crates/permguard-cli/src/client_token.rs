@@ -7,8 +7,8 @@
 //! | Credential   | Configured by                                                         | Toward             |
 //! | ------------ | --------------------------------------------------------------------- | ------------------ |
 //! | access key   | `--access-key`, `--secret-key-file`, `auth.client.access_key`, `auth.client.secret_file` | TLS listeners only, a bearer |
-//! | certificate  | `--tls-cert-file`, `--tls-key-file`, `tls.cert_file`, `tls.key_file`, `tls.key_ref` | the token endpoint, and the certificate on mTLS listeners |
-//! | SVID         | `--spiffe-socket`, `--spiffe-id`, `auth.client.spiffe.socket`, `auth.client.spiffe.id`, never `SPIFFE_ENDPOINT_SOCKET` alone | as a certificate |
+//! | certificate  | `--credential-cert`, `--credential-key`, `credential.cert`, `credential.key`, `credential.key_ref` | the token endpoint, and the certificate on mTLS listeners |
+//! | SVID         | `--credential-spiffe-socket`, `--credential-spiffe-id`, `credential.spiffe.socket`, `credential.spiffe.id`, never `SPIFFE_ENDPOINT_SOCKET` alone | as a certificate |
 //! | token file   | `--token-file`, `auth.token_file`                                     | TLS listeners only, as given |
 //!
 //! One credential per configuration: two configured together are refused. Every token is asked
@@ -25,7 +25,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use permguard_client::credentials::{AttestationFiles, Attested, Authorizer, Listener};
+use permguard_client::credentials::{Attested, Authorizer, CredentialFiles, Listener};
 use permguard_client::failure::Failure as ClientFailure;
 use permguard_client::tls::{Credential, TlsOptions};
 use permguard_client::token_source::{
@@ -48,15 +48,37 @@ pub enum Configured {
         access_key: String,
         secret: Zeroizing<String>,
     },
-    /// An attestation: a certificate and its key.
-    Certificate { certificate: PathBuf, key: KeyOf },
+    /// A credential: a certificate, its intermediates and its key.
+    Certificate(CertificateFiles),
     /// The X.509-SVID of a Workload API.
     Svid { socket: String, id: Option<String> },
     /// A token given, sent as it is.
     TokenFile(PathBuf),
 }
 
-/// Where an attestation's key is: a file, or the PEM a `tls.key_ref` variable holds.
+/// A credential kept in files: `credential.cert`, `credential.chain` when the intermediates are
+/// in a file of their own, and the key `credential.key` or `credential.key_ref` names.
+pub struct CertificateFiles {
+    pub certificate: PathBuf,
+    pub chain: Option<PathBuf>,
+    pub key: KeyOf,
+}
+
+impl CertificateFiles {
+    /// Shows this credential on every TLS handshake `tls` makes.
+    pub fn shown_on(&self, tls: &mut permguard_client::tls::TlsOptions) {
+        tls.cert_file = Some(self.certificate.clone());
+        tls.chain_file.clone_from(&self.chain);
+        match &self.key {
+            KeyOf::File(key) => tls.key_file = Some(key.clone()),
+            KeyOf::Pem(pem) => {
+                tls.key_pem = Some(permguard_client::tls::Credential::new(pem.to_vec()));
+            }
+        }
+    }
+}
+
+/// Where a credential's key is: a file, or the PEM a `credential.key_ref` variable holds.
 pub enum KeyOf {
     File(PathBuf),
     Pem(Zeroizing<Vec<u8>>),
@@ -106,29 +128,29 @@ pub fn configured(
     if let Some((access_key, secret)) = credentials(globals, store)? {
         found.push(Configured::AccessKey { access_key, secret });
     }
-    if let Some((certificate, key)) = crate::target::attestation_files(globals, store, trace)? {
-        found.push(Configured::Certificate { certificate, key });
+    if let Some(files) = crate::target::credential_files(globals, store, trace)? {
+        found.push(Configured::Certificate(files));
     }
     let socket = globals
-        .spiffe_socket
+        .credential_spiffe_socket
         .clone()
         .or_else(|| {
-            crate::target::setting_value("auth.client.spiffe.socket", store).map(|(value, _)| value)
+            crate::target::setting_value("credential.spiffe.socket", store).map(|(value, _)| value)
         })
         .filter(|socket| !socket.trim().is_empty());
     let id = globals
-        .spiffe_id
+        .credential_spiffe_id
         .clone()
         .or_else(|| {
-            crate::target::setting_value("auth.client.spiffe.id", store).map(|(value, _)| value)
+            crate::target::setting_value("credential.spiffe.id", store).map(|(value, _)| value)
         })
         .filter(|id| !id.trim().is_empty());
     match (socket, id) {
         (Some(socket), id) => found.push(Configured::Svid { socket, id }),
         (None, Some(_)) => {
             return Err(Failure::usage(
-                "auth.client.spiffe.id names an SVID, and no Workload API is named: set \
-                 auth.client.spiffe.socket (--spiffe-socket), or drop the id",
+                "credential.spiffe.id names an SVID, and no Workload API is named: set \
+                 credential.spiffe.socket (--credential-spiffe-socket), or drop the id",
             ));
         }
         (None, None) => {}
@@ -272,7 +294,7 @@ pub struct Client {
     source: Arc<TokenSource>,
     /// The Authority Plane's address.
     authority: String,
-    /// What a kept token's name is keyed by: an access key's secret, an attestation's nothing.
+    /// What a kept token's name is keyed by: an access key's secret, a credential's nothing.
     secret: Zeroizing<String>,
     scope: Option<String>,
     /// `tokens/` beside the configuration file.
@@ -303,21 +325,29 @@ pub fn client(globals: &Globals, store: &Store, trace: &Trace) -> Result<Option<
                 secret,
             )
         }
-        Some(Configured::Certificate { certificate, key }) => {
+        Some(Configured::Certificate(CertificateFiles {
+            certificate,
+            chain,
+            key,
+        })) => {
             trace.say(format!(
                 "credential: the certificate {}",
                 certificate.display()
             ));
             let files = match key {
-                KeyOf::File(key) => AttestationFiles::new(certificate, key),
-                KeyOf::Pem(pem) => AttestationFiles::with_key_pem(certificate, pem),
+                KeyOf::File(key) => CredentialFiles::new(certificate, key),
+                KeyOf::Pem(pem) => CredentialFiles::with_key_pem(certificate, pem),
+            };
+            let files = match chain {
+                Some(chain) => files.with_chain(chain).map_err(Failure::usage)?,
+                None => files,
             };
             // The certificate and its key are read before anything is asked of the Platform
             // Plane or the Authority Plane: a key that does not read is the operator's to fix.
             let attested = files.current().map_err(Failure::usage)?;
             if attested.not_after <= permguard_core::time::unix_now() {
                 return Err(Failure::usage(format!(
-                    "the attestation of {} expired at {}: no new token is asked with it; renew \
+                    "the credential of {} expired at {}: no new token is asked with it; renew \
                      the certificate",
                     attested.identifier,
                     permguard_core::time::to_rfc3339(
@@ -326,7 +356,7 @@ pub fn client(globals: &Globals, store: &Store, trace: &Trace) -> Result<Option<
                 )));
             }
             (
-                Credentials::Attestation(files),
+                Credentials::Certificate(files),
                 Zeroizing::new(String::new()),
             )
         }
@@ -335,8 +365,8 @@ pub fn client(globals: &Globals, store: &Store, trace: &Trace) -> Result<Option<
                 "credential: the SVID of the Workload API at {socket}"
             ));
             (
-                Credentials::Attestation(
-                    AttestationFiles::svid(&socket, id.as_deref()).map_err(Failure::usage)?,
+                Credentials::Certificate(
+                    CredentialFiles::svid(&socket, id.as_deref()).map_err(Failure::usage)?,
                 ),
                 Zeroizing::new(String::new()),
             )
@@ -412,8 +442,8 @@ impl Client {
             .map_err(|failure| Failure::from_client(&failure))
     }
 
-    /// The listener a token is shown for when no connection tells: an access key's TLS, an
-    /// attestation's mTLS, where its certificate travels beside it.
+    /// The listener a token is shown for when no connection tells: an access key's TLS, a
+    /// credential's mTLS, where its certificate travels beside it.
     pub fn listener(&self) -> Listener {
         if self.source.access_key().is_some() {
             Listener::Tls

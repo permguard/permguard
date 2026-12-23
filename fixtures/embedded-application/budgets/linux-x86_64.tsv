@@ -6,7 +6,7 @@
 # on `c8dde537`, 2026-11-17, one run on a GitHub-hosted runner: the stripped size with a tenth to
 # spare, the resident memory with a half, the threads of the one-worker profile at the gate's
 # bound, an idle shutdown within a second. The sizes settled again, the same way, from the run
-# 50320081822 on `4f1b6d9f`, 2026-12-18: IAM Community's attestations (`x509-parser`) in every
+# 50320081822 on `4f1b6d9f`, 2026-12-18: IAM Community's credentials (`x509-parser`) in every
 # profile and jsonschema 0.66 under Rego took Rego past its tenth; every other measure held.
 # Held by `scripts/measure-embedded-fixture.sh --check` in the profiles job.
 none	-	size_bytes	10541616

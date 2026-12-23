@@ -17,7 +17,7 @@
 //! 2. the administrator revokes the Host at the Authority Plane;
 //! 3. the Audit Plane learns it from the Authority Plane's revocations, refuses the Host, and
 //!    reports its keys, which the Authority Plane lists as reported and denies: no token is issued
-//!    to the attestation of the Host or of a space it registered;
+//!    to the credential of the Host or of a space it registered;
 //! 4. the Inventory Plane learns it from the same revocations, read with its own token, and
 //!    refuses the Host.
 
@@ -32,7 +32,7 @@ use std::process::{Child, Command};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use permguard_client::credentials::{AttestationFiles, Listener};
+use permguard_client::credentials::{CredentialFiles, Listener};
 use permguard_client::tls::{ServerTrusted, TlsOptions};
 use permguard_client::token_source::{AuthorityPlane, Credentials, Renewal, TokenSource};
 use permguard_core::identifier::{Identifier, Kind};
@@ -185,9 +185,9 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) -> serde_json::Value {
         "json",
         "--tls-ca-file",
         &path("ca.pem"),
-        "--tls-cert-file",
+        "--credential-cert",
         &path("administrator.pem"),
-        "--tls-key-file",
+        "--credential-key",
         &path("administrator.key"),
         "--platform-endpoint",
         &platform,
@@ -211,9 +211,9 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) -> serde_json::Value {
     serde_json::from_slice(&captured.stdout).unwrap_or(serde_json::Value::Null)
 }
 
-/// The attestation files of the development certificate `stem`, under `tls/`.
-fn attestation(dir: &Path, stem: &str) -> AttestationFiles {
-    AttestationFiles::new(
+/// The credential files of the development certificate `stem`, under `tls/`.
+fn credential(dir: &Path, stem: &str) -> CredentialFiles {
+    CredentialFiles::new(
         dir.join(format!("tls/{stem}.pem")),
         dir.join(format!("tls/{stem}.key")),
     )
@@ -230,12 +230,12 @@ fn anchored(dir: &Path) -> TlsOptions {
     }
 }
 
-/// The tokens of the attestation `stem` at the Authority Plane.
+/// The tokens of the credential `stem` at the Authority Plane.
 fn source(dir: &Path, ports: Ports, stem: &str) -> Arc<TokenSource> {
     Arc::new(
         TokenSource::new(
             AuthorityPlane::at(&format!("https://localhost:{}", ports.authority)),
-            Credentials::Attestation(attestation(dir, stem)),
+            Credentials::Certificate(credential(dir, stem)),
             None,
             Renewal::Cli,
             anchored(dir),
@@ -349,8 +349,8 @@ fn give_rights(dir: &Path, ports: Ports) {
 /// The Host, and the spaces that register at the Audit Plane: every one but the Audit and the
 /// Platform Plane's, each under its own plane id, the Host's own among them.
 fn registering(dir: &Path) -> (Identifier, Vec<(PlaneId, Identifier)>) {
-    let host = permguard_host::attestation::identifier_of(&dir.join("tls/host.pem"))
-        .expect("the Host's attestation");
+    let host = permguard_host::credential::identifier_of(&dir.join("tls/host.pem"))
+        .expect("the Host's credential");
     let spaces = [
         Kind::AuthorityPlane,
         Kind::ControlPlane,
@@ -366,8 +366,8 @@ fn registering(dir: &Path) -> (Identifier, Vec<(PlaneId, Identifier)>) {
 
 /// The key the Audit Plane's registry holds the space `plane_id` of this test's Host under.
 fn held_key(dir: &Path, plane_id: &PlaneId) -> String {
-    let host = permguard_host::attestation::identifier_of(&dir.join("tls/host.pem"))
-        .expect("the Host's attestation");
+    let host = permguard_host::credential::identifier_of(&dir.join("tls/host.pem"))
+        .expect("the Host's credential");
     space_key(
         host.name().expect("a Host's name").as_str(),
         &plane_id.to_string(),
@@ -548,7 +548,7 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
     );
 
     // SEC-003: the Audit Plane learns it, refuses the Host from then on, and reports every
-    // attestation key a registration of it proved, until the Authority Plane acknowledges them.
+    // credential key a registration of it proved, until the Authority Plane acknowledges them.
     wait_until(&dir, "the revoked Host's keys reported", || {
         registry(&dir, Kind::AuditPlane)
             .hosts
@@ -556,13 +556,13 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
             .is_some_and(|held| held.revoked_at.is_some() && held.reported)
     });
     let reported: BTreeSet<String> = registry(&dir, Kind::AuditPlane)
-        .attestations
+        .credentials
         .into_keys()
         .collect();
     assert_eq!(
         reported.len(),
         registering.len(),
-        "one attestation key a space"
+        "one credential key a space"
     );
     let listed = client
         .get(&endpoint, "/authority/v1/revocations?page_size=1000")
@@ -587,7 +587,7 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
         .collect();
     assert_eq!(keys, reported, "every key reported, by the revoked Host");
 
-    // The keys reported are denied: no token for the Host's attestation or a space's it
+    // The keys reported are denied: no token for the Host's credential or a space's it
     // registered, toward any destination.
     for stem in ["host", "data-plane", "control-plane"] {
         let refused = source(&dir, ports, stem).token(Some(AUDIT_PLANE), Listener::Mtls, None);
@@ -621,8 +621,8 @@ fn sec_007_sec_019_a_host_started_again_while_its_last_boot_ships_is_a_clone_unt
         acknowledged(&dir, &registering)
     });
     // The boot before ships: its stream is a live session at the Audit Plane.
-    let host = permguard_host::attestation::identifier_of(&dir.join("tls/host.pem"))
-        .expect("the Host's attestation");
+    let host = permguard_host::credential::identifier_of(&dir.join("tls/host.pem"))
+        .expect("the Host's credential");
     let host_id = permguard_host::secrets::parse_uuid(host.name().expect("a Host's name").as_str())
         .expect("a host_id");
     wait_until(&dir, "the Host's trails shipped", || {
@@ -720,8 +720,8 @@ fn a_host_stopped_gracefully_registers_its_next_boot_at_once() {
         acknowledged(&dir, &registering)
     });
     let own = held_key(&dir, &PlaneId::HOST);
-    let host = permguard_host::attestation::identifier_of(&dir.join("tls/host.pem"))
-        .expect("the Host's attestation");
+    let host = permguard_host::credential::identifier_of(&dir.join("tls/host.pem"))
+        .expect("the Host's credential");
     let host_id = permguard_host::secrets::parse_uuid(host.name().expect("a Host's name").as_str())
         .expect("a host_id");
     wait_until(&dir, "the Host's trails shipped", || {

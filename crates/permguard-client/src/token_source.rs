@@ -11,14 +11,14 @@
 //! | Access key   | TLS      | A bearer, no `cnf`                               | `Authorization: Bearer`          |
 //! | Access key, a key bound | TLS | `token_type` `DPoP`, `cnf.jkt` of the source's own key, a proof at `/token` | `Authorization: DPoP` and `DPoP` |
 //! | Access key   | mTLS     | None: its holder has no certificate to show       | Refused                          |
-//! | Attestation  | TLS      | `token_type` `DPoP`, `cnf.jkt`, a proof at `/token` | `Authorization: DPoP` and `DPoP` |
-//! | Attestation  | mTLS     | `cnf.x5t#S256`, the certificate at `/token`       | `Authorization: Bearer`, the same certificate |
+//! | Credential  | TLS      | `token_type` `DPoP`, `cnf.jkt`, a proof at `/token` | `Authorization: DPoP` and `DPoP` |
+//! | Credential  | mTLS     | `cnf.x5t#S256`, the certificate at `/token`       | `Authorization: Bearer`, the same certificate |
 //!
 //! Tokens are held by issuer, subject, `resource`, scope, profile and confirmation, the
 //! certificate's or the key's thumbprint: a token is never sent toward another destination, on a
 //! listener of another profile, or beside a certificate it does not name. A workload's token is
 //! obtained again when a third of its lifetime is left, the CLI's a minute before it expires, and
-//! none outlives its attestation's `notAfter`: once the certificate has expired no new token is
+//! none outlives its credential's `notAfter`: once the certificate has expired no new token is
 //! asked, and the tokens held serve until they end. Nothing here prints, traces or logs a token or
 //! a secret: `Debug` of every type that holds one masks it.
 //!
@@ -36,7 +36,7 @@ use permguard_core::platform::PlatformRecord;
 use zeroize::Zeroizing;
 
 use crate::authority::TokenAsk;
-use crate::credentials::{AttestationFiles, Attested, Authorizer, Listener};
+use crate::credentials::{Attested, Authorizer, CredentialFiles, Listener};
 use crate::dpop::ProofKey;
 use crate::endpoint::Endpoint;
 use crate::failure::Failure;
@@ -45,7 +45,7 @@ use crate::tls::{Credential, TlsOptions};
 /// Why an access key reaches no listener that asks for a client certificate, after the address
 /// the transport names (`req1-iam-community.md` Example 4).
 pub const CERTIFICATE_ASKED: &str = "asks for a client certificate, and this client signs in \
-     with an access key. Use a certificate (tls.cert_file, tls.key_file) or a listener without \
+     with an access key. Use a certificate (credential.cert, credential.key) or a listener without \
      mutual TLS.";
 
 /// How long before its `exp` the CLI obtains a token again.
@@ -117,7 +117,7 @@ pub enum Credentials {
         secret_key: Zeroizing<String>,
     },
     /// A certificate and its key, attesting the client's identifier, read again on change.
-    Attestation(AttestationFiles),
+    Certificate(CredentialFiles),
 }
 
 impl std::fmt::Debug for Credentials {
@@ -127,7 +127,7 @@ impl std::fmt::Debug for Credentials {
                 .debug_struct("AccessKey")
                 .field("access_key", access_key)
                 .finish_non_exhaustive(),
-            Self::Attestation(files) => f.debug_tuple("Attestation").field(files).finish(),
+            Self::Certificate(files) => f.debug_tuple("Certificate").field(files).finish(),
         }
     }
 }
@@ -291,9 +291,9 @@ impl TokenSource {
     /// (Token profiles, DPoP: "an access key whose client bound a key"): every token toward a TLS
     /// listener a `DPoP` one. A certificate's tokens are bound to its own key already.
     pub fn binding_access_key(self) -> Result<Self, Failure> {
-        if matches!(self.credentials, Credentials::Attestation(_)) {
+        if matches!(self.credentials, Credentials::Certificate(_)) {
             return Err(usage(
-                "an attestation's tokens are bound to its certificate's key: only an access key \
+                "a credential's tokens are bound to its certificate's key: only an access key \
                  binds a key of its own",
             ));
         }
@@ -316,7 +316,7 @@ impl TokenSource {
         ))
     }
 
-    /// The key a `DPoP` token of this source is proved with: the attestation's, or the one the
+    /// The key a `DPoP` token of this source is proved with: the credential's, or the one the
     /// access key bound.
     fn proof_key<'a>(&'a self, attested: Option<&'a Arc<Attested>>) -> Option<&'a ProofKey> {
         match attested {
@@ -329,16 +329,16 @@ impl TokenSource {
     pub fn access_key(&self) -> Option<&str> {
         match &self.credentials {
             Credentials::AccessKey { access_key, .. } => Some(access_key.trim()),
-            Credentials::Attestation(_) => None,
+            Credentials::Certificate(_) => None,
         }
     }
 
-    /// The attestation as its files hold it now, re-read: the one a connection shows and a token
+    /// The credential as its files hold it now, re-read: the one a connection shows and a token
     /// is bound to. `None` for an access key.
     pub fn attested(&self) -> Result<Option<Arc<Attested>>, Failure> {
         match &self.credentials {
             Credentials::AccessKey { .. } => Ok(None),
-            Credentials::Attestation(files) => files.current().map(Some).map_err(usage),
+            Credentials::Certificate(files) => files.current().map(Some).map_err(usage),
         }
     }
 
@@ -354,14 +354,14 @@ impl TokenSource {
                 reason: permguard_core::codes::client::TLS_CLIENT_CERTIFICATE_REQUIRED.to_owned(),
                 ..usage(CERTIFICATE_ASKED)
             }),
-            (Credentials::Attestation(_), Listener::Tls) => Ok(Profile::Dpop),
-            (Credentials::Attestation(_), Listener::Mtls) => Ok(Profile::Certificate),
+            (Credentials::Certificate(_), Listener::Tls) => Ok(Profile::Dpop),
+            (Credentials::Certificate(_), Listener::Mtls) => Ok(Profile::Certificate),
         }
     }
 
     /// The token toward `resource`, the Authority Plane itself when `None`, for a connection to
     /// `listener` showing `attested`: the one held while it serves, otherwise a new one. Once the
-    /// attestation has expired no new token is asked, and the one held serves until it ends; so
+    /// credential has expired no new token is asked, and the one held serves until it ends; so
     /// does it while the Authority Plane cannot give another.
     pub fn token(
         &self,
@@ -373,8 +373,8 @@ impl TokenSource {
         let current;
         let attested = match (&self.credentials, attested) {
             (Credentials::AccessKey { .. }, _) => None,
-            (Credentials::Attestation(_), Some(attested)) => Some(attested),
-            (Credentials::Attestation(_), None) => {
+            (Credentials::Certificate(_), Some(attested)) => Some(attested),
+            (Credentials::Certificate(_), None) => {
                 current = self.attested()?;
                 current.as_ref()
             }
@@ -513,14 +513,14 @@ impl TokenSource {
             (Credentials::AccessKey { access_key, .. }, _, _) => {
                 (access_key.trim().to_owned(), String::new())
             }
-            (Credentials::Attestation(_), Some(attested), Profile::Dpop) => (
+            (Credentials::Certificate(_), Some(attested), Profile::Dpop) => (
                 attested.identifier.clone(),
                 attested.proof_key.jkt().to_owned(),
             ),
-            (Credentials::Attestation(_), Some(attested), _) => {
+            (Credentials::Certificate(_), Some(attested), _) => {
                 (attested.identifier.clone(), attested.x5t.clone())
             }
-            (Credentials::Attestation(_), None, _) => (String::new(), String::new()),
+            (Credentials::Certificate(_), None, _) => (String::new(), String::new()),
         };
         Held {
             issuer: self
@@ -567,15 +567,15 @@ impl TokenSource {
                 }
                 (access_key.trim().to_owned(), secret_key.clone())
             }
-            (Credentials::Attestation(_), Some(attested)) => {
+            (Credentials::Certificate(_), Some(attested)) => {
                 tls.authorizer = Some(Arc::new(AtTokenEndpoint {
                     attested: Some(Arc::clone(attested)),
-                    proof: (profile == Profile::Dpop).then_some(Proving::Attestation),
+                    proof: (profile == Profile::Dpop).then_some(Proving::Credential),
                 }));
                 (attested.identifier.clone(), Zeroizing::new(String::new()))
             }
-            (Credentials::Attestation(_), None) => {
-                return Err(usage("no attestation is read: nothing to ask a token with"));
+            (Credentials::Certificate(_), None) => {
+                return Err(usage("no credential is read: nothing to ask a token with"));
             }
         };
         let authority =
@@ -704,8 +704,8 @@ impl Authorizer for Toward {
     }
 }
 
-/// What a request to the token endpoint shows: an attestation's certificate, on its connection,
-/// and, when a token bound to a key is asked, a proof by that key, the attestation's or the one an
+/// What a request to the token endpoint shows: a credential's certificate, on its connection,
+/// and, when a token bound to a key is asked, a proof by that key, the credential's or the one an
 /// access key bound.
 #[derive(Debug)]
 struct AtTokenEndpoint {
@@ -716,8 +716,8 @@ struct AtTokenEndpoint {
 /// The key a proof at the token endpoint is signed with.
 #[derive(Debug)]
 enum Proving {
-    /// The attestation's own key.
-    Attestation,
+    /// The credential's own key.
+    Credential,
     /// The key an access key bound.
     Bound(Arc<ProofKey>),
 }
@@ -742,9 +742,9 @@ impl Authorizer for AtTokenEndpoint {
         let key = match (&self.proof, &self.attested) {
             (None, _) => return Ok(Vec::new()),
             (Some(Proving::Bound(key)), _) => &**key,
-            (Some(Proving::Attestation), Some(attested)) => &attested.proof_key,
-            (Some(Proving::Attestation), None) => {
-                return Err(usage("no attestation is read: nothing to prove with"));
+            (Some(Proving::Credential), Some(attested)) => &attested.proof_key,
+            (Some(Proving::Credential), None) => {
+                return Err(usage("no credential is read: nothing to prove with"));
             }
         };
         let proof = key
@@ -848,7 +848,7 @@ mod tests {
             bound.profile(Listener::Mtls).is_err(),
             "still no certificate"
         );
-        let attested = source(Credentials::Attestation(AttestationFiles::new(
+        let attested = source(Credentials::Certificate(CredentialFiles::new(
             "cert.pem".into(),
             "key.pem".into(),
         )));

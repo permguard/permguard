@@ -24,7 +24,7 @@
 //!
 //! | Rule                 | Here                                                                 |
 //! | -------------------- | -------------------------------------------------------------------- |
-//! | only what changed    | a space registers again only when its keys, attestation key, boot or generation changed: a ring rotation registers it again |
+//! | only what changed    | a space registers again only when its keys, credential key, boot or generation changed: a ring rotation registers it again |
 //! | one generation       | on a volume the claim generation; on a shared Host the generation of the job's lease it registers under, one instance at a time |
 //! | kept before it leaves| `host/registered` on a volume, a row of the Host's shared state on `postgresql-s3` |
 //! | which spaces, which keys | [`key_sets`]: the Host's own with `host.operations`, every Plane's but the Audit and the Platform Plane's |
@@ -65,7 +65,7 @@ pub const CLONE_WINDOW: permguard_core::metrics::Metric = permguard_core::metric
     "Spaces the last registering pass found refused as a clone of the boot before (registration_clone): their records wait in the spool until that boot's session ends.",
 );
 
-/// One space as it registers: who it calls as, its identifier, its attestation and its keys.
+/// One space as it registers: who it calls as, its identifier, its credential and its keys.
 pub struct Registers {
     pub registrant: Registrant,
     pub identifier: Identifier,
@@ -76,7 +76,7 @@ pub struct Registers {
 impl Registers {
     /// The space of `kind` attested as `identifier`, registering `rings`, signing with `attesting`,
     /// its files or its X.509-SVID: `None` when it registers nowhere ([`key_sets`]), or when a key
-    /// set it registers is not held or its attestation cannot be read, said in the log.
+    /// set it registers is not held or its credential cannot be read, said in the log.
     pub fn of(
         registrant: Registrant,
         identifier: Identifier,
@@ -92,7 +92,7 @@ impl Registers {
                 event.name = "host.registration_unattested",
                 component = "host",
                 identifier = %identifier,
-                "the space's attestation is an SVID and this binary reads no Workload API: it \
+                "the space's credential is an SVID and this binary reads no Workload API: it \
                  registers nowhere"
             );
             return None;
@@ -355,7 +355,7 @@ fn register(
         .map(|space| Space {
             registrant: space.registrant,
             identifier: space.identifier.clone(),
-            attestation: &space.attesting,
+            credential: &space.attesting,
             keys: space
                 .keys
                 .iter()

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! An unfederated Host (`req1-iam-community.md` Trust: federated or unfederated; SEC-049): it
-//! starts with no Platform Plane, no attestation and no Authority Plane client, answers as
+//! starts with no Platform Plane, no credential and no Authority Plane client, answers as
 //! `<host.namespace>infrastructure-host/<host_id>`, holds nothing of a partition, keeps and seals
 //! its own trail, and refuses a Plane that needs a space.
 
@@ -65,7 +65,7 @@ impl ServerHost for Recording {
     }
 }
 
-/// A composition with no attestation provisioner and no client to read a Platform Plane with:
+/// A composition with no credential provisioner and no client to read a Platform Plane with:
 /// what an unfederated build composes. It still supplies how a Host reaches its Audit and Inventory
 /// Plane, as every `PlaneServer` does, and that reach refuses to be built: an unfederated Host
 /// never asks for it.
@@ -120,7 +120,7 @@ async fn sec_049_an_unfederated_host_starts_alone_as_an_infrastructure_host() {
 
     start(&composition, &file)
         .await
-        .expect("an unfederated Host needs no Platform Plane, attestation or Authority client");
+        .expect("an unfederated Host needs no Platform Plane, credential or Authority client");
 
     let seen = seen.lock().expect("not poisoned").clone();
     assert_eq!(seen.runs, 1, "the server host ran once");
@@ -156,7 +156,7 @@ async fn sec_049_an_unfederated_host_starts_alone_as_an_infrastructure_host() {
         "{:?}",
         seen.degraded
     );
-    // It holds no platform record and no attestation of its own.
+    // It holds no platform record and no credential of its own.
     assert!(!volume.join("host/platform.cbor").exists());
     // Its own trail is kept on its volume.
     assert!(volume.join("host/audit").exists(), "the Host's trail");

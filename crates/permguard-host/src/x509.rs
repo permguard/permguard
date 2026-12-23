@@ -1,8 +1,8 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! An X.509 attestation checked against the anchors of an authority (`req1-iam-community.md`
-//! Attestation, Exchange it for a token, Who the server is): the certificate chains to an anchor,
+//! An X.509 credential checked against the anchors of an authority (`req1-iam-community.md`
+//! Credential, Exchange it for a token, Who the server is): the certificate chains to an anchor,
 //! within every validity, its name constraints holding, not revoked by the authority's CRL, and its
 //! one URI SAN the workload's identifier. The Authority Plane checks a client's at `/token`
 //! ([`verify`]); a Host checks a server's, the Platform Plane's and the Authority Plane's under
@@ -19,11 +19,11 @@
 //! | the identity              | exactly one URI SAN, an identifier in its canonical form; for an X.509-SVID ([`verify_svid`]), a SPIFFE ID, which its authority's mapping turns into the identifier |
 //!
 //! The verifier is Permguard's own, not `webpki`'s: it reads the chain a client presents at `/token`
-//! and the attestation a server shows, and names the identifier it proves. A CA configured as an
+//! and the credential a server shows, and names the identifier it proves. A CA configured as an
 //! anchor states no URI subtree ([`check_anchor`]): `rustls-webpki`, which every TLS client built on
 //! rustls verifies a server with, implements none and refuses every certificate with a URI SAN
-//! under one, so a listener serving an attestation under such a CA could be reached by no such
-//! client (`req1-iam-community.md` Attestation, 1. Create the CA). The domain's CA is limited to
+//! under one, so a listener serving a credential under such a CA could be reached by no such
+//! client (`req1-iam-community.md` Credentials, 1. Create the CA). The domain's CA is limited to
 //! the organisation's domain by a DNS subtree, and the identifiers it attests by its authority's
 //! prefixes.
 
@@ -147,7 +147,7 @@ pub fn check_anchor(der: &[u8]) -> Result<(), String> {
     if !is_ca(&certificate) {
         return Err(format!(
             "`{}` is not a CA certificate: an anchor is the certificate of the authority that \
-             signs the attestations",
+             signs the credentials",
             certificate.subject()
         ));
     }
@@ -155,9 +155,9 @@ pub fn check_anchor(der: &[u8]) -> Result<(), String> {
 }
 
 /// Checks that the certificate `der` states no URI subtree in its name constraints, permitted or
-/// excluded (`req1-iam-community.md` Attestation, 1. Create the CA): every TLS client that verifies
+/// excluded (`req1-iam-community.md` Credentials, 1. Create the CA): every TLS client that verifies
 /// a server with `rustls-webpki`, the CLI among them, refuses each certificate with a URI SAN under
-/// one (`NameConstraintViolation`), so no listener serving an attestation under that CA could be
+/// one (`NameConstraintViolation`), so no listener serving a credential under that CA could be
 /// reached. Refused where a CA is configured, naming the DNS form to use; never stripped.
 pub fn check_no_uri_subtree(der: &[u8]) -> Result<(), String> {
     let (_, certificate) = X509Certificate::from_der(der)
@@ -181,7 +181,7 @@ pub fn check_no_uri_subtree(der: &[u8]) -> Result<(), String> {
         return Err(format!(
             "`{}` constrains URI names: TLS clients that verify with rustls-webpki, the CLI \
              among them, refuse every certificate with a URI SAN under it \
-             (NameConstraintViolation), so no listener serving an attestation could be reached; \
+             (NameConstraintViolation), so no listener serving a credential could be reached; \
              limit the CA to the organisation's domain with a DNS subtree, \
              `nameConstraints=critical,permitted;DNS:<domain>`, and the identifiers it attests \
              with its authority's prefixes",
@@ -220,7 +220,7 @@ pub fn revoked_serials(crl: &[u8], anchor: &[u8]) -> Option<std::collections::BT
 }
 
 /// The URI SAN a certificate names, when it names exactly one: what the Authority Plane's own
-/// attestation says it is.
+/// credential says it is.
 pub fn uri_of(der: &[u8]) -> Result<String, String> {
     let (_, certificate) = X509Certificate::from_der(der)
         .map_err(|error| format!("the certificate does not read: {error}"))?;
@@ -228,7 +228,7 @@ pub fn uri_of(der: &[u8]) -> Result<String, String> {
     match uris.as_slice() {
         [one] => Ok(one.clone()),
         _ => Err(format!(
-            "the certificate holds {} URI SANs: an attestation holds exactly one, the workload's \
+            "the certificate holds {} URI SANs: a credential holds exactly one, the workload's \
              identifier",
             uris.len()
         )),
@@ -257,7 +257,7 @@ pub fn verify(
 // conformance: boundary
 /// Verifies `chain`, a server's, as [`verify`] does a client's: its end entity's extended key
 /// usage, when it states one, allows server authentication (`req1-iam-community.md` Who the
-/// server is: a Peer API listener serves the space's attestation with `serverAuth`).
+/// server is: a Peer API listener serves the space's credential with `serverAuth`).
 pub fn verify_server(
     chain: &[Vec<u8>],
     anchors: &[Vec<u8>],
@@ -377,7 +377,7 @@ fn verify_end(
     let uris = uris(&leaf)?;
     let [uri] = uris.as_slice() else {
         return Err(refused(format!(
-            "{} URI SANs: an attestation holds exactly one",
+            "{} URI SANs: a credential holds exactly one",
             uris.len()
         )));
     };
@@ -727,7 +727,7 @@ fn jwk_members(certificate: &X509Certificate<'_>) -> Option<String> {
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing {
-    //! Certificates made for the tests: a CA, and attestations it signs.
+    //! Certificates made for the tests: a CA, and credentials it signs.
     #![allow(clippy::expect_used)]
 
     /// A CA, its key and its certificate.
@@ -739,7 +739,7 @@ pub mod testing {
 
     impl Ca {
         /// A CA named `name`, constrained to the DNS subtree `permitted` when given: the domain's
-        /// CA of `req1-iam-community.md` Attestation, 1. Create the CA.
+        /// CA of `req1-iam-community.md` Credentials, 1. Create the CA.
         pub fn new(name: &str, permitted: Option<&str>) -> Self {
             let mut params = Self::params(name);
             if let Some(host) = permitted {
@@ -845,18 +845,18 @@ pub mod testing {
                 .expect("PEM")
         }
 
-        /// An attestation for `uri`, signed by this CA, for client authentication.
+        /// A credential for `uri`, signed by this CA, for client authentication.
         pub fn attest(&self, uri: &str) -> (Vec<u8>, rcgen::KeyPair) {
             self.attest_for(uri, &[], &[rcgen::ExtendedKeyUsagePurpose::ClientAuth])
         }
 
-        /// An attestation for `uri` of `key`, signed by this CA, for client authentication: a new
+        /// A credential for `uri` of `key`, signed by this CA, for client authentication: a new
         /// certificate for a key.
         pub fn attest_key(&self, uri: &str, key: &rcgen::KeyPair) -> Vec<u8> {
             self.certify(uri, &[], &[rcgen::ExtendedKeyUsagePurpose::ClientAuth], key)
         }
 
-        /// An attestation a server shows: `uri` and the DNS names `dns`, for client and server
+        /// A credential a server shows: `uri` and the DNS names `dns`, for client and server
         /// authentication, as a space that serves with it holds.
         pub fn attest_server(&self, uri: &str, dns: &[&str]) -> (Vec<u8>, rcgen::KeyPair) {
             self.attest_for(
@@ -869,7 +869,7 @@ pub mod testing {
             )
         }
 
-        /// An attestation for `uri` and `dns` of a new key, signed by this CA, its extended key
+        /// A credential for `uri` and `dns` of a new key, signed by this CA, its extended key
         /// usage `usage`.
         pub fn attest_for(
             &self,
@@ -939,7 +939,7 @@ mod tests {
     }
 
     /// A server's chain proves its identifier as a client's does, and its extended key usage
-    /// allows server authentication: a client-only attestation serves nobody.
+    /// allows server authentication: a client-only credential serves nobody.
     #[test]
     fn a_server_s_chain_allows_server_authentication() {
         let ca = Ca::new("acme CA", None);
@@ -1050,7 +1050,7 @@ mod tests {
         assert_eq!(anchors, vec![ca.der()]);
         check_anchor(&anchors[0]).expect("a CA");
         let (leaf, _) = ca.attest(DP);
-        assert!(check_anchor(&leaf).is_err(), "an attestation is no anchor");
+        assert!(check_anchor(&leaf).is_err(), "a credential is no anchor");
         assert!(pem_certificates("nothing").is_err());
         assert_eq!(uri_of(&leaf).expect("one URI"), DP);
     }

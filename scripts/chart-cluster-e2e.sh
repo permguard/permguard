@@ -20,7 +20,7 @@
 #
 #   scripts/chart-cluster-e2e.sh
 #
-# Every Host runs `development`: from `production` an attestation's key is refused as a file a
+# Every Host runs `development`: from `production` a credential's key is refused as a file a
 # Secret mounts, readable by the Pod's group, and is kept in an HSM or a KMS this cluster has none
 # of. The images are `permguard/{control-plane,data-plane,platform-plane,audit-plane,inventory-plane}:e2e`,
 # built from the lab image (`docker build -f lab/compose/Dockerfile -t permguard/lab:local .`), whose
@@ -94,7 +94,7 @@ done
 kubectl create namespace "${namespace}"
 k() { kubectl --namespace "${namespace}" "$@"; }
 
-step "the run's authority, and each Plane's attestation"
+step "the run's authority, and each Plane's credential"
 pki_init "${work}"
 attest() { # name, identifier, DNS name
     pki_issue "${work}" "$1" "URI:$2,DNS:$3,DNS:localhost,IP:127.0.0.1" serverAuth,clientAuth
@@ -126,7 +126,7 @@ pki_issue "${work}" data-plane-host "${dp_names}" serverAuth,clientAuth
 pki_secret "${namespace}" data-plane-host "${work}" data-plane-host
 log "secrets platform-plane, authority-plane, control-plane, audit-plane, inventory-plane, data-eu, data-us, public, data-plane-host"
 
-# The Hosts' own attestations name their host_id, made at their first start: none before it.
+# The Hosts' own credentials name their host_id, made at their first start: none before it.
 hosts_attested=false
 groups_attested=false
 values() { # acme zone id, beta zone id
@@ -157,26 +157,26 @@ platformPlane:
   enabled: true
   repository: permguard/platform-plane
   assurance: { profile: development }
-  attestations: $(shared platform-plane platform)
+  credentials: $(shared platform-plane platform)
 auditPlane:
   enabled: true
   repository: permguard/audit-plane
   assurance: { profile: development }
   tls: { secretName: public }
-  attestations: $(shared audit-plane audit)
+  credentials: $(shared audit-plane audit)
 inventoryPlane:
   enabled: true
   repository: permguard/inventory-plane
   assurance: { profile: development }
   tls: { secretName: public }
-  attestations: $(shared inventory-plane inventory)
+  credentials: $(shared inventory-plane inventory)
 controlPlane:
   repository: permguard/control-plane
   identifier: ${control_plane}
   assurance: { profile: development }
-  # Its public listener presents its attestation: a client proves the Control Plane it names by it.
+  # Its public listener presents its credential: a client proves the Control Plane it names by it.
   tls: { secretName: control-plane }
-  attestations: { ${host_control}control: { secretName: control-plane }, authority: { secretName: authority-plane } }
+  credentials: { ${host_control}control: { secretName: control-plane }, authority: { secretName: authority-plane } }
   hostListener: { enabled: true, tls: { secretName: public } }
   extraConfig:
     operations:
@@ -205,7 +205,7 @@ dataPlane:
       assurance: { profile: development }
       evidence: { mode: disabled }
       persistence: { enabled: true, size: 64Mi }
-      attestations: { ${host_data//GROUP/eu}data: { secretName: data-eu } }
+      credentials: { ${host_data//GROUP/eu}data: { secretName: data-eu } }
     - name: us
       identifier: ${partition}/data-plane/us
       selector: plane/data/tenant/application/profile/native/zone/${2:-none}/*
@@ -213,7 +213,7 @@ dataPlane:
       assurance: { profile: development }
       evidence: { mode: disabled }
       persistence: { enabled: true, size: 64Mi }
-      attestations: { ${host_data//GROUP/us}data: { secretName: data-us } }
+      credentials: { ${host_data//GROUP/us}data: { secretName: data-us } }
 EOF
 }
 values >"${work}/values.yaml"
@@ -244,7 +244,7 @@ host_id_of() { # a pod or a service
 }
 
 step "the operator: the administrator, by a certificate the run's authority issues, working from a pod of the cluster"
-# The Authority Plane runs the run's attestation, not the development one, so its local authority
+# The Authority Plane runs the run's credential, not the development one, so its local authority
 # attests no people: the development `admin` it makes at its first start, by the key it leaves on its
 # volume (the chart's notes), registers the run's authority for the administrator and gives the
 # administrator what `authority rights bootstrap` gives; every later step acts as the administrator.
@@ -267,7 +267,7 @@ base() {
         --platform-endpoint "https://${release}-permguard-platform-plane:11443" --platform "${platform}" \
         --platform-anchor /anchor/ca.crt "$@"
 }
-pg() { base --tls-cert-file /tmp/work/administrator.pem --tls-key-file /tmp/work/administrator.key "$@"; }
+pg() { base --credential-cert /tmp/work/administrator.pem --credential-key /tmp/work/administrator.key "$@"; }
 as_admin() {
     base --access-key "$(sed -n 's/^access_key: //p' "${work}/admin.key")" \
         --secret-key-file /tmp/work/admin.key "$@"
@@ -387,8 +387,8 @@ k get configmap "${release}-permguard-member-rights" -o jsonpath='{.data.rights\
 k cp "${work}/rights.sh" operator:/tmp/work/rights.sh >/dev/null
 k exec operator -- sh /tmp/work/rights.sh -o json -w /tmp/work --tls-ca-file /anchor/ca.crt \
     --platform-endpoint "https://${release}-permguard-platform-plane:11443" --platform "${platform}" \
-    --platform-anchor /anchor/ca.crt --tls-cert-file /tmp/work/administrator.pem \
-    --tls-key-file /tmp/work/administrator.key >/dev/null
+    --platform-anchor /anchor/ca.crt --credential-cert /tmp/work/administrator.pem \
+    --credential-key /tmp/work/administrator.key >/dev/null
 log "$(grep -c 'rights set' "${work}/rights.sh") member rows given"
 
 step "each group granted by the membership its ConfigMap states; each replica joins at start"

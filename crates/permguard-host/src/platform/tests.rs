@@ -22,9 +22,9 @@ fn published(audit: &str, history: &[&str], authority_url: &str) -> PlatformReco
         })
         .collect();
     let text = format!(
-        "attestation:
-  cert: /etc/permguard/attestation/platform-plane.pem
-  key: /etc/permguard/attestation/platform-plane.key
+        "credential:
+  cert: /etc/permguard/credentials/platform-plane.pem
+  key: /etc/permguard/credentials/platform-plane.key
 authority:
   identifier: {PLANES}/authority-plane
   url: {authority_url}
@@ -103,7 +103,7 @@ fn arch_009_the_document_is_a_projection_of_named_fields_its_digest_checked() {
     );
     let text = String::from_utf8(bytes.clone()).expect("text");
     assert!(
-        !text.contains("platform-plane.key") && !text.contains("attestation"),
+        !text.contains("platform-plane.key") && !text.contains("credential"),
         "{text}"
     );
     assert_eq!(value["authority"]["issuer"], "https://ap.acme.com:8443");

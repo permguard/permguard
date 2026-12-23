@@ -275,7 +275,7 @@ fn trust_hint(detail: &str) -> Option<&'static str> {
             "the coordinator closed the connection during the join, as it does when it refuses \
              this Host's certificate: check that admin.tls.cert is within its dates and allows \
              client authentication, and that the coordinator's listener is `client_auth: \
-             attestation`",
+             credential`",
         );
     }
     None
@@ -299,7 +299,7 @@ mod trust {
         );
         assert!(
             trust_hint("the peer channel never reconnects")
-                .is_some_and(|hint| hint.contains("client_auth: attestation"))
+                .is_some_and(|hint| hint.contains("client_auth: credential"))
         );
         // The detail the I-49 retest logged with no hint.
         assert!(

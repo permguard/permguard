@@ -82,7 +82,7 @@ struct Ports {
 }
 
 /// Writes the configuration: the Authority Plane in TLS, its listener asking for a certificate by
-/// itself; the Control and Data Planes in mTLS, `client_auth: attestation`.
+/// itself; the Control and Data Planes in mTLS, `client_auth: credential`.
 fn configure(dir: &Path) -> Ports {
     let ports = Ports {
         authority: free_port(),
@@ -117,8 +117,8 @@ fn configure(dir: &Path) -> Ports {
             free_port(),
             support::platform(free_port(), &format!("https://localhost:{}", ports.authority), &support::SHARED),
             public(ports.authority, "none"),
-            public(ports.control, "attestation"),
-            public(ports.data, "attestation"),
+            public(ports.control, "credential"),
+            public(ports.data, "credential"),
         ),
     )
     .expect("the config writes");

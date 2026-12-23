@@ -163,12 +163,12 @@ spec:
             runbook_url: "https://docs.permguard.com/authority-plane"
     - name: permguard.iam
       rules:
-        - alert: PermguardAttestationExpiringSoon
-          expr: (permguard_attestation_expiry_timestamp_seconds - time()) / 86400 < {{ int $rules.attestation.expiryDays }}
+        - alert: PermguardCredentialExpiringSoon
+          expr: (permguard_credential_expiry_timestamp_seconds - time()) / 86400 < {{ int $rules.credential.expiryDays }}
           labels:
             severity: warning
           annotations:
-            summary: "{{`{{ $labels.component }}`}}: the attestation of its {{`{{ $labels.space }}`}} space expires soon; past it no new token is asked with it"
+            summary: "{{`{{ $labels.component }}`}}: the credential of its {{`{{ $labels.space }}`}} space expires soon; past it no new token is asked with it"
             runbook_url: "https://docs.permguard.com/authority-plane"
         - alert: PermguardTokenRenewalFailing
           expr: increase(permguard_token_renewals_total{outcome="failed"}[15m]) > 3

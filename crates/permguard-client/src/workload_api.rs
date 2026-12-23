@@ -10,8 +10,8 @@
 //! | ask      | `SpiffeWorkloadAPI/FetchX509SVID`, with the `workload.spiffe.io: true` metadata every request carries (SPIFFE Workload API, section 5.1) |
 //! | answer   | the first message of the stream: every SVID the workload is entitled to        |
 //! | choose   | the one whose SPIFFE ID `id` names; without `id`, the only one, and when the socket gives several, refused: `id` is required then |
-//! | read     | the SVID's certificates, DER one after the other, and its key, PKCS#8 DER: the chain and the key an attestation holds |
-//! | again    | an SVID is held until half its validity has passed, as SPIRE rotates it, then read anew: a new SVID is a new attestation, so a new token and a new connection |
+//! | read     | the SVID's certificates, DER one after the other, and its key, PKCS#8 DER: the chain and the key a credential holds |
+//! | again    | an SVID is held until half its validity has passed, as SPIRE rotates it, then read anew: a new SVID is a new credential, so a new token and a new connection |
 //!
 //! Only the X.509-SVID is read: a JWT-SVID is a bearer, refused for workloads. Nothing here
 //! prints or logs a key.
@@ -95,9 +95,9 @@ impl WorkloadApi {
     /// checked as the configuration checks them: a socket of the two forms, a SPIFFE ID with a
     /// path.
     pub fn new(socket: &str, id: Option<&str>) -> Result<Self, String> {
-        permguard_core::attestation::check_workload_socket(socket)?;
+        permguard_core::credential::check_workload_socket(socket)?;
         if let Some(id) = id {
-            permguard_core::attestation::check_spiffe_id(id)?;
+            permguard_core::credential::check_spiffe_id(id)?;
         }
         Ok(Self {
             socket: socket.to_owned(),
@@ -142,7 +142,7 @@ impl WorkloadApi {
                     (None, _) => Err(format!("the Workload API at {} gives no SVID", self.socket)),
                     (Some(_), Some(_)) => Err(format!(
                         "the Workload API at {} gives {given} SVIDs: name the one to take \
-                         (auth.client.spiffe.id)",
+                         (credential.spiffe.id)",
                         self.socket
                     )),
                 }

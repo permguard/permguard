@@ -181,7 +181,7 @@ message GetRingStatementResponse {
   // its suite, its keys and their identity-signed binding.
   bytes statement = 2;
   // With a challenge, the first-contact proof: a compact JWS of type
-  // `permguard-first-contact+jwt`, the Control Plane's attestation in `x5c`,
+  // `permguard-first-contact+jwt`, the Control Plane's credential in `x5c`,
   // signed by its key over the challenge, the identifier, the Host identity's
   // fingerprint and the ring statement's digest.
   string proof = 3;

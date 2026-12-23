@@ -90,7 +90,7 @@ impl Deletion {
         self.cli.toward(BILLING, self.billing, args)
     }
 
-    /// The same, as the identity whose attestation is `tls/<stem>.pem` of the first volume.
+    /// The same, as the identity whose credential is `tls/<stem>.pem` of the first volume.
     fn toward_as(&self, stem: &str, args: &[&str]) -> hosts::Answered {
         let endpoint = format!("https://localhost:{}", self.billing);
         let mut line = vec!["--control-plane", BILLING, "--control-endpoint", &endpoint];

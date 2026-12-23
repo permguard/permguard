@@ -89,7 +89,7 @@ pub trait PlaneModule: Send + Sync + 'static {
     }
 
     /// The settings its section gives, as the file wrote it: its listeners, their TLS and its
-    /// attestation under `keys`, read by the generic reader unless the section is a shape of its
+    /// credential under `keys`, read by the generic reader unless the section is a shape of its
     /// own, as the Platform Plane's is.
     fn section_settings(
         &self,
@@ -629,7 +629,7 @@ impl PlaneService {
         // without requiring it: the Authority Plane's own.
         let client_trust = module.client_trust(context);
         // A listener whose key the Host's custody holds signs through it: the key of the Plane's
-        // own attestation, which the Host opened at start (D-961).
+        // own credential, which the Host opened at start (D-961).
         let held_key = secured
             .as_ref()
             .and_then(TlsSettings::held_key)
@@ -658,7 +658,7 @@ impl PlaneService {
             .limits(module.limits(config))
             .metrics(server.metrics().clone())
             .authenticator(server.authenticator())
-            // A token for this Plane alone: its `aud` the identifier of the Plane's attestation.
+            // A token for this Plane alone: its `aud` the identifier of the Plane's credential.
             .serving(context.identifier().cloned().into_iter().collect())
             .public_url(public_url)
             .client_authentication(module.client_authentication_paths())
@@ -800,7 +800,7 @@ impl PlaneServer {
         )
         .with_metrics(Metrics::new(Arc::new(Registry::new())))
         .with_provisioner(permguard_std::provision::prepare)
-        .with_host_attestation_provisioner(permguard_std::provision::prepare_host_attestation)
+        .with_host_credential_provisioner(permguard_std::provision::prepare_host_credential)
         .with_secrets_factory(secret_store_for);
         let app = match self.shared_backend {
             Some(open) => app.with_shared_backend(open),
@@ -847,7 +847,7 @@ impl PlaneServer {
             .with_service(Box::new(crate::host_api::PeerApiService::new()));
 
         // A Plane of another product takes an id of its own: Permguard's Plane ids are Permguard's,
-        // and the runtime treats a Plane under one as that Plane, a space with its attestation
+        // and the runtime treats a Plane under one as that Plane, a space with its credential
         // (Trust: federated or unfederated). Refused before anything binds.
         let borrowed: Vec<String> = self
             .planes
@@ -887,7 +887,7 @@ impl PlaneServer {
                 .with_structured_section(section.name, move |config, value| {
                     module.structured(config, value)
                 })
-                // The plane's own attestation and the Authority Plane's egress rules, as every
+                // The plane's own credential and the Authority Plane's egress rules, as every
                 // layer states them, refused before anything binds (target).
                 .with_startup_check(move |config| {
                     settings::check_plane_settings(config, section.keys)
@@ -1318,23 +1318,23 @@ async fn unmatched(headers: HeaderMap) -> Response {
         .into_response()
 }
 
-/// The key the Host's custody holds for the Plane of `context`'s own attestation, which its
-/// listener names by `reference`: the attestation the Host opened at start, the certificate the
+/// The key the Host's custody holds for the Plane of `context`'s own credential, which its
+/// listener names by `reference`: the credential the Host opened at start, the certificate the
 /// listener serves its own. A listener whose key is held serves nothing else (D-961).
 fn held_listener_key(
     context: &PlaneContext<'_>,
     secured: Option<&TlsSettings>,
     reference: &str,
 ) -> Result<std::sync::Arc<dyn rustls::sign::SigningKey>> {
-    use permguard_host::attestation::{KeyAt, Source, SpaceAttestations};
+    use permguard_host::credential::{KeyAt, Source, SpaceCredentials};
     let identifier = context.identifier().ok_or_else(|| {
-        anyhow!("`{reference}` is held by the custody, and the Plane has no attestation of its own")
+        anyhow!("`{reference}` is held by the custody, and the Plane has no credential of its own")
     })?;
-    let attestation = context
-        .extension::<SpaceAttestations>()
+    let credential = context
+        .extension::<SpaceCredentials>()
         .and_then(|held| held.of(identifier).cloned())
-        .ok_or_else(|| anyhow!("`{reference}` is held by the custody, and the Host opened no attestation of {identifier}"))?;
-    match &attestation.source {
+        .ok_or_else(|| anyhow!("`{reference}` is held by the custody, and the Host opened no credential of {identifier}"))?;
+    match &credential.source {
         Source::Files {
             certificate,
             key: KeyAt::Held(held),
@@ -1342,7 +1342,7 @@ fn held_listener_key(
             permguard_client::credentials::held_signing_key(held).map_err(anyhow::Error::msg)
         }
         _ => bail!(
-            "`{reference}` is held by the custody: the listener serves the attestation of \
+            "`{reference}` is held by the custody: the listener serves the credential of \
              {identifier}, its certificate and its key held there, and nothing else"
         ),
     }

@@ -134,7 +134,7 @@ pub mod protected {
     /// A Host's enrollment at a coordinator: its identity key, bound to its `host_id`, and the
     /// coordinator's challenge, signed by that key (`req1-iam-community.md` Key registration).
     pub const HOST_ENROLLMENT: &str = "permguard.host.enrollment.v1";
-    /// A space's key registration: one COSE_Sign by the Host's identity key, the attestation key
+    /// A space's key registration: one COSE_Sign by the Host's identity key, the credential key
     /// and every key it registers (`req1-iam-community.md` Key registration).
     pub const HOST_KEY_REGISTRATION: &str = "permguard.host.key-registration.v1";
     /// The manifest of a verification bundle, under `host.operations` (WP-3.4).

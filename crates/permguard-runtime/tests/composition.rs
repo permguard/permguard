@@ -55,10 +55,10 @@ fn composition(runs: &Arc<AtomicUsize>) -> Composition {
         Box::new(MemoryStorage::new()),
         Box::new(RecordingAuditSink::new()),
     )
-    // Every space starts with its attestation, the Host's included: written once its identity
+    // Every space starts with its credential, the Host's included: written once its identity
     // is open, where the fixture's configuration names it.
-    .with_host_attestation_provisioner(|config, host_id| {
-        permguard_host::attestation::testing::provision_host(config, host_id)
+    .with_host_credential_provisioner(|config, host_id| {
+        permguard_host::credential::testing::provision_host(config, host_id)
             .map_err(anyhow::Error::msg)
     })
 }
@@ -97,7 +97,7 @@ fn fixture_with(name: &str, platform: bool) -> (PathBuf, PathBuf) {
         &file,
         format!(
             "assurance:\n  profile: development\nworking_dir: {}\npublic:\n  http: 127.0.0.1:0\n\
-             attestation:\n  cert: {}\n  key: {}\n{named}",
+             credential:\n  cert: {}\n  key: {}\n{named}",
             volume.to_str().expect("a UTF-8 path"),
             dir.join("host.pem").to_str().expect("a UTF-8 path"),
             dir.join("host.key").to_str().expect("a UTF-8 path")
@@ -209,18 +209,18 @@ async fn test_sec_047_a_host_names_its_platform_plane_and_reads_it() {
     assert_eq!(runs.load(Ordering::SeqCst), 0, "the server host never ran");
 }
 
-/// `req1-iam-community.md` Run a Plane with its attestation (Start): every space starts with its
-/// attestation, the Host's included; a configuration that gives the Host none stops the start,
+/// `req1-iam-community.md` Run a Plane with its credential (Start): every space starts with its
+/// credential, the Host's included; a configuration that gives the Host none stops the start,
 /// naming the settings to give, and the server host never runs.
 #[tokio::test]
-async fn a_start_whose_host_has_no_attestation_stops_naming_the_setting() {
+async fn a_start_whose_host_has_no_credential_stops_naming_the_setting() {
     let runs = Arc::new(AtomicUsize::new(0));
     let composition = reading_nothing(composition(&runs))
         .with_shutdown_signal(|| Box::pin(std::future::ready(())));
     let (file, _) = fixture("unattested");
-    // The fixture's configuration with its `attestation` section left out.
+    // The fixture's configuration with its `credential` section left out.
     let text = std::fs::read_to_string(&file).expect("the configuration");
-    let (before, after) = text.split_once("attestation:\n").expect("its attestation");
+    let (before, after) = text.split_once("credential:\n").expect("its credential");
     let after = after
         .split_once("platform:")
         .map(|(_, platform)| format!("platform:{platform}"))
@@ -229,12 +229,12 @@ async fn a_start_whose_host_has_no_attestation_stops_naming_the_setting() {
 
     let refused = start(&composition, &file, &[])
         .await
-        .expect_err("a Host without its attestation");
+        .expect_err("a Host without its credential");
 
     let said = format!("{refused:#}");
     assert!(
-        said.contains("the Host has no attestation")
-            && said.contains("`attestation.cert` and `attestation.key`"),
+        said.contains("the Host has no credential")
+            && said.contains("`credential.cert` and `credential.key`"),
         "{said}"
     );
     assert_eq!(runs.load(Ordering::SeqCst), 0, "the server host never ran");
