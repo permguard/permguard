@@ -1334,6 +1334,7 @@ fn held_listener_key(
         Source::Files {
             certificate,
             key: KeyAt::Held(held),
+            ..
         } if secured.is_some_and(|settings| settings.certificate() == certificate.as_path()) => {
             permguard_client::credentials::held_signing_key(held).map_err(anyhow::Error::msg)
         }

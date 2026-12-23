@@ -138,12 +138,20 @@ impl SpaceSources {
         let files = match &credential.source {
             Source::Files {
                 certificate,
-                key: KeyAt::File(key),
-            } => CredentialFiles::new(certificate.clone(), key.clone()),
-            Source::Files {
-                certificate,
-                key: KeyAt::Held(key),
-            } => CredentialFiles::held(certificate.clone(), Arc::clone(key)),
+                chain,
+                key,
+            } => {
+                let files = match key {
+                    KeyAt::File(key) => CredentialFiles::new(certificate.clone(), key.clone()),
+                    KeyAt::Held(key) => CredentialFiles::held(certificate.clone(), Arc::clone(key)),
+                };
+                // The intermediates up to the source's CA, sent after the certificate on every
+                // handshake and at `/token` (`req1-iam-community.md` An external PKI, The chain).
+                match chain {
+                    Some(chain) => files.with_chain(chain.clone())?,
+                    None => files,
+                }
+            }
             #[cfg(feature = "grpc")]
             Source::Svid { socket, id } => CredentialFiles::svid(socket, Some(id))?,
             // The Workload API answers over gRPC: a build without that transport refuses the

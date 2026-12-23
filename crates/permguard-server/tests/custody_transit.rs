@@ -636,6 +636,7 @@ async fn sec_015_a_credential_key_the_kms_holds_signs_the_handshake_and_the_proo
                 .expect("an identifier"),
             source: Source::Files {
                 certificate: certificate.clone(),
+                chain: None,
                 key: KeyAt::Held(Arc::clone(&held)),
             },
         }]))

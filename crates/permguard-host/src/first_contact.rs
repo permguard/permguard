@@ -233,6 +233,7 @@ pub struct Attesting {
 enum Material {
     Files {
         certificate: PathBuf,
+        chain: Option<PathBuf>,
         key: KeyAt,
     },
     Svid {
@@ -268,8 +269,13 @@ impl Attesting {
     /// when `svids` reads its key from the Workload API: `None` without it.
     pub fn of(credential: &SpaceCredential, svids: Option<&SvidKeysOf>) -> Option<Self> {
         let material = match &credential.source {
-            Source::Files { certificate, key } => Material::Files {
+            Source::Files {
+                certificate,
+                chain,
+                key,
+            } => Material::Files {
                 certificate: certificate.clone(),
+                chain: chain.clone(),
                 key: key.clone(),
             },
             Source::Svid { socket, id } => Material::Svid {
@@ -291,17 +297,29 @@ impl Attesting {
             identifier: None,
             material: Material::Files {
                 certificate,
+                chain: None,
                 key: KeyAt::File(key),
             },
         }
     }
 
-    /// The chain, PEM, and the key, as they are now.
+    /// The chain, PEM, the certificate then its intermediates, and the key, as they are now.
     fn read(&self) -> Result<(Vec<u8>, KeyRead), String> {
         match &self.material {
-            Material::Files { certificate, key } => {
-                let chain = std::fs::read(certificate)
-                    .map_err(|error| format!("reading {}: {error}", certificate.display()))?;
+            Material::Files {
+                certificate,
+                chain: intermediates,
+                key,
+            } => {
+                let read = |path: &PathBuf| {
+                    std::fs::read(path)
+                        .map_err(|error| format!("reading {}: {error}", path.display()))
+                };
+                let mut chain = read(certificate)?;
+                if let Some(intermediates) = intermediates {
+                    chain.push(b'\n');
+                    chain.extend(read(intermediates)?);
+                }
                 let key = match key {
                     KeyAt::File(path) => KeyRead::Pem(Zeroizing::new(
                         std::fs::read(path)

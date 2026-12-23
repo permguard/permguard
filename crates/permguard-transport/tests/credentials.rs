@@ -70,6 +70,7 @@ fn served(identifier: &str, (cert, key): (PathBuf, PathBuf)) -> ServedCredential
         identifier: Identifier::parse(identifier).expect("an identifier"),
         source: Served::Files {
             certificate: cert,
+            chain: None,
             key: ServedKey::File(key),
         },
     }
@@ -98,21 +99,27 @@ impl Authenticator for AudienceIsTheToken {
     }
 }
 
-/// A client that accepts whatever server certificate it is shown and keeps it, and shows its
-/// own: a peer proving its key on the listener.
+/// A client that accepts whatever server certificate it is shown and keeps it, its end entity
+/// first and the intermediates after it, and shows its own: a peer proving its key on the
+/// listener.
 #[derive(Debug, Default)]
-struct Shown(std::sync::Mutex<Option<Vec<u8>>>);
+struct Shown(std::sync::Mutex<Option<Vec<Vec<u8>>>>);
 
 impl rustls::client::danger::ServerCertVerifier for Shown {
     fn verify_server_cert(
         &self,
         end_entity: &CertificateDer<'_>,
-        _: &[CertificateDer<'_>],
+        intermediates: &[CertificateDer<'_>],
         _: &ServerName<'_>,
         _: &[u8],
         _: rustls::pki_types::UnixTime,
     ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        *self.0.lock().unwrap() = Some(end_entity.as_ref().to_vec());
+        *self.0.lock().unwrap() = Some(
+            std::iter::once(end_entity)
+                .chain(intermediates)
+                .map(|der| der.as_ref().to_vec())
+                .collect(),
+        );
         Ok(rustls::client::danger::ServerCertVerified::assertion())
     }
 
@@ -195,7 +202,8 @@ async fn ask(
         .0
         .lock()
         .unwrap()
-        .clone()
+        .as_ref()
+        .and_then(|chain| chain.first().cloned())
         .expect("a certificate was shown");
     let (_, parsed) = X509Certificate::from_der(&shown).expect("parses");
     let uri = parsed
@@ -339,18 +347,19 @@ async fn sec_020_a_replaced_certificate_is_shown_by_the_next_connection() {
         "permguard://acme.com/global/eu-west-1/host/h",
         &["h"],
     );
-    let first = shown_der(&surface, &client).await;
+    let first = shown_chain(&surface, &client).await.remove(0);
     // The modification time moves forward even on a coarse file system clock.
     std::thread::sleep(std::time::Duration::from_millis(1100));
     let replaced = credential(&dir, "billing", BILLING, &["cp.billing.acme.internal"]);
     assert_eq!(replaced, files);
-    let second = shown_der(&surface, &client).await;
+    let second = shown_chain(&surface, &client).await.remove(0);
     assert_ne!(first, second, "the new certificate is shown");
     let _ = surface.stop(std::time::Duration::from_secs(5)).await;
     let _ = std::fs::remove_dir_all(dir);
 }
 
-async fn shown_der(surface: &Surface, client: &(PathBuf, PathBuf)) -> Vec<u8> {
+/// The chain the listener shows a client asking `cp.billing.acme.internal`, its end entity first.
+async fn shown_chain(surface: &Surface, client: &(PathBuf, PathBuf)) -> Vec<Vec<u8>> {
     let verifier = Arc::new(Shown::default());
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -375,6 +384,80 @@ async fn shown_der(surface: &Surface, client: &(PathBuf, PathBuf)) -> Vec<u8> {
         .await
         .expect("the handshake completes");
     verifier.0.lock().unwrap().clone().expect("shown")
+}
+
+/// An external PKI, The chain: a space whose credential names a chain shows its certificate
+/// followed by the intermediates of its chain file, so a peer that holds only the PKI's offline
+/// root verifies it; replaced, the chain alone is what the next connection shows.
+#[tokio::test]
+async fn a_credential_with_a_chain_shows_its_intermediates_after_its_certificate() {
+    let dir = scratch("chain");
+    let ca = |name: &str| {
+        let mut params = rcgen::CertificateParams::new(Vec::new()).expect("params");
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, name);
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+        (params, key)
+    };
+    let (root_params, root_key) = ca("offline root");
+    let root = rcgen::Issuer::new(root_params, root_key);
+    let issuing = |name: &str| {
+        let (params, key) = ca(name);
+        let certificate = params.signed_by(&key, &root).expect("signed");
+        (certificate, rcgen::Issuer::new(params, key))
+    };
+    let (first_issuing, first) = issuing("issuing 1");
+    let mut params =
+        rcgen::CertificateParams::new(vec!["cp.billing.acme.internal".to_owned()]).expect("params");
+    params.subject_alt_names.push(rcgen::SanType::URI(
+        rcgen::string::Ia5String::try_from(BILLING).expect("a URI"),
+    ));
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+    let leaf = params.signed_by(&key, &first).expect("signed");
+    let (cert, key_path, chain) = (
+        dir.join("billing.pem"),
+        dir.join("billing.key"),
+        dir.join("chain.pem"),
+    );
+    std::fs::write(&cert, leaf.pem()).expect("written");
+    std::fs::write(&key_path, key.serialize_pem()).expect("written");
+    std::fs::write(&chain, first_issuing.pem()).expect("written");
+    let surface = listener(
+        Credentials::new(vec![ServedCredential {
+            identifier: Identifier::parse(BILLING).expect("an identifier"),
+            source: Served::Files {
+                certificate: cert,
+                chain: Some(chain.clone()),
+                key: ServedKey::File(key_path),
+            },
+        }])
+        .expect("one space"),
+    )
+    .await;
+    let client = credential(
+        &dir,
+        "member",
+        "permguard://acme.com/global/eu-west-1/host/h",
+        &["h"],
+    );
+    assert_eq!(
+        shown_chain(&surface, &client).await,
+        vec![leaf.der().to_vec(), first_issuing.der().to_vec()],
+        "the certificate, then its intermediate"
+    );
+    // The PKI's second issuing CA in the chain file: read again, as a replaced certificate is.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let (second_issuing, _) = issuing("issuing 2");
+    std::fs::write(&chain, second_issuing.pem()).expect("written");
+    assert_eq!(
+        shown_chain(&surface, &client).await[1],
+        second_issuing.der().to_vec(),
+        "the chain read again"
+    );
+    let _ = surface.stop(std::time::Duration::from_secs(5)).await;
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// Authority Plane and SPIFFE (One SVID per space) and SEC-020: a space attested by an X.509-SVID
@@ -432,9 +515,9 @@ async fn sec_020_a_space_attested_by_an_svid_shows_the_one_its_workload_api_give
     .expect("served");
     assert_eq!(shown, spiffe_id, "the SVID, by its SPIFFE ID");
     assert!(status.contains("200"), "the space it maps to: {status}");
-    let first = shown_der(&surface, &client).await;
+    let first = shown_chain(&surface, &client).await.remove(0);
     *rotated.lock().unwrap() = Some(issue("svid-2"));
-    let second = shown_der(&surface, &client).await;
+    let second = shown_chain(&surface, &client).await.remove(0);
     assert_ne!(first, second, "the rotated SVID is shown");
     let _ = surface.stop(std::time::Duration::from_secs(5)).await;
     let _ = std::fs::remove_dir_all(dir);

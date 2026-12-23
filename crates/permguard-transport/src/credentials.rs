@@ -58,10 +58,11 @@ pub type SvidRead = Arc<dyn Fn() -> std::result::Result<(Vec<u8>, Vec<u8>), Stri
 
 /// Where one space's credential is.
 pub enum Served {
-    /// A certificate file, then its chain, in PEM, whose one URI SAN is the space's identifier;
-    /// and its key.
+    /// A certificate file, in PEM, whose one URI SAN is the space's identifier, the file of the
+    /// intermediates sent after it when the credential names one, and its key.
     Files {
         certificate: PathBuf,
+        chain: Option<PathBuf>,
         key: ServedKey,
     },
     /// The X.509-SVID `spiffe_id` names, its one URI SAN, which the authority's published mapping
@@ -72,9 +73,14 @@ pub enum Served {
 impl std::fmt::Debug for Served {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Files { certificate, key } => f
+            Self::Files {
+                certificate,
+                chain,
+                key,
+            } => f
                 .debug_struct("Files")
                 .field("certificate", certificate)
+                .field("chain", chain)
                 .field("key", key)
                 .finish(),
             Self::Svid { spiffe_id, .. } => write!(f, "Svid({spiffe_id})"),
@@ -99,10 +105,11 @@ pub struct ServedCredential {
     pub source: Served,
 }
 
-/// What tells a new credential from the one read: its file's last change, or the SVID's chain.
+/// What tells a new credential from the one read: its files' last change, the certificate's and
+/// the chain's, or the SVID's chain.
 #[derive(Debug, PartialEq, Eq)]
 enum Stamp {
-    Modified(Option<SystemTime>),
+    Modified(Option<SystemTime>, Option<SystemTime>),
     Chain(Vec<u8>),
 }
 
@@ -259,7 +266,12 @@ fn modified(path: &Path) -> Option<SystemTime> {
 /// What `served` stands at now: `None` when an SVID cannot be read, which keeps the one held.
 fn stamp(served: &ServedCredential) -> Option<Stamp> {
     match &served.source {
-        Served::Files { certificate, .. } => Some(Stamp::Modified(modified(certificate))),
+        Served::Files {
+            certificate, chain, ..
+        } => Some(Stamp::Modified(
+            modified(certificate),
+            chain.as_deref().and_then(modified),
+        )),
         Served::Svid { read, .. } => read().ok().map(|(chain, _)| Stamp::Chain(chain)),
     }
 }
@@ -271,9 +283,23 @@ fn load(served: &ServedCredential) -> Result<Read> {
 
     // The chain, the key and its one URI SAN as each source states them.
     let (stamp, chain, key, uri) = match &served.source {
-        Served::Files { certificate, key } => {
-            let stamp = Stamp::Modified(modified(certificate));
-            let chain = crate::material::load_certificates(certificate)?;
+        Served::Files {
+            certificate,
+            chain: intermediates,
+            key,
+        } => {
+            let stamp = Stamp::Modified(
+                modified(certificate),
+                intermediates.as_deref().and_then(modified),
+            );
+            let mut chain = crate::material::load_certificates(certificate)?;
+            if let Some(intermediates) = intermediates {
+                chain.extend(
+                    crate::material::load_certificates(intermediates).with_context(|| {
+                        format!("the chain {} of {}", intermediates.display(), served.source)
+                    })?,
+                );
+            }
             let key = match key {
                 ServedKey::File(path) => Key::Der(
                     crate::material::load_key(path)

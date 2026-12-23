@@ -475,6 +475,7 @@ fn launch_host(
                     .expect("the Host's identifier"),
                     source: permguard_host::credential::Source::Files {
                         certificate: certificate.clone(),
+                        chain: None,
                         key: permguard_host::credential::KeyAt::File(key.clone()),
                     },
                 }])

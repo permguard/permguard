@@ -4180,6 +4180,7 @@ fn embedded_credentials(
         let Source::Files {
             certificate,
             key: KeyAt::File(key),
+            ..
         } = &credential.source
         else {
             panic!("a credential of files");

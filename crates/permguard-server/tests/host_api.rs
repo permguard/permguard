@@ -4169,6 +4169,7 @@ async fn the_peer_api_binds_peer_addr_and_serves_the_spaces_that_coordinate() {
             identifier: permguard_core::identifier::Identifier::parse(billing).expect("parsed"),
             source: Source::Files {
                 certificate,
+                chain: None,
                 key: KeyAt::File(key_path),
             },
         }])

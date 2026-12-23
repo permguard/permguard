@@ -1592,6 +1592,7 @@ mod tests {
                 identifier: Identifier::parse(identifier).expect("the Data Plane"),
                 source: Source::Files {
                     certificate: path.clone(),
+                    chain: None,
                     key: KeyAt::File(dir.join("data-plane.key")),
                 },
             },

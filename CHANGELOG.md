@@ -144,6 +144,11 @@ is cut.
   The principal segment of a tenant's identifier is `identity` or `workload`, `…/authority-plane/tenants/<tenant>/workload/<name>`; `service-account` and any other segment are refused, and `contracts/vectors/identifiers.json` says so.
   A workload's token carries its tenant, stays inside it and follows its fences and its suspension as a person's does.
 
+### Fixed
+
+- A Host's credential `chain`, its own or a space's, is sent after its certificate wherever the credential is shown: at `/token`, on every TLS handshake of registration, membership, shipping to the Audit Plane, reports to the Inventory Plane and ledger sync, by the Peer API, which serves the Control, Audit and Inventory Planes' credentials, and in a Control Plane's first-contact proof.
+  It was read and never sent, so a certificate an external PKI issued through an intermediate was refused at `/token` and by every peer.
+
 ## [0.1.40] - 2026-12-20
 
 **A first setup.**

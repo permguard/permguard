@@ -274,6 +274,17 @@ pub fn key_of(config: &Config, space: &Space) -> Result<Option<PathBuf>, String>
     }
 }
 
+/// Where the intermediates of `space`'s credential certificate are, when its `chain` names a
+/// file; `None` for a credential without one, an SVID, or none.
+pub fn chain_of(config: &Config, space: &Space) -> Result<Option<PathBuf>, String> {
+    Ok(match stated(config, space)? {
+        Some(Credential::Files {
+            chain: Some(chain), ..
+        }) => Some(config.resolve(&chain)),
+        _ => None,
+    })
+}
+
 /// The key `space`'s credential names in the Host's custody, `pkcs11` or `kms`: `None` for a key
 /// file, an SVID or no credential.
 pub fn held_key_of(
@@ -495,8 +506,14 @@ pub struct SpaceCredential {
 /// Where a space's credential comes from.
 #[derive(Debug, Clone)]
 pub enum Source {
-    /// A certificate file, and its key: a file, or held by the Host's custody.
-    Files { certificate: PathBuf, key: KeyAt },
+    /// A certificate file, the file of the intermediates between it and its source's CA when it
+    /// names one, sent after it on every handshake and at `/token` (`req1-iam-community.md` An
+    /// external PKI, The chain), and its key: a file, or held by the Host's custody.
+    Files {
+        certificate: PathBuf,
+        chain: Option<PathBuf>,
+        key: KeyAt,
+    },
     /// The X.509-SVID whose SPIFFE ID the space names, from the Workload API at `socket`.
     Svid { socket: String, id: String },
 }
@@ -533,7 +550,11 @@ impl SpaceCredential {
                             .ok_or_else(|| format!("{} has no credential key", space.what))?,
                     ),
                 };
-                Source::Files { certificate, key }
+                Source::Files {
+                    certificate,
+                    chain: chain_of(config, space)?,
+                    key,
+                }
             }
         };
         Ok(Self {
@@ -1126,6 +1147,7 @@ mod tests {
             identifier: Identifier::parse(BILLING).expect("an identifier"),
             source: Source::Files {
                 certificate,
+                chain: None,
                 key: KeyAt::Held(std::sync::Arc::clone(&key)),
             },
         };
@@ -1212,6 +1234,60 @@ mod tests {
             })
             .collect();
         assert_eq!(tenants, ["administration", "application"]);
+    }
+
+    /// An external PKI, The chain: a space's credential keeps the chain file its `chain` names,
+    /// which every handshake and `/token` send after the certificate; one without names none.
+    #[test]
+    fn a_spaces_credential_keeps_the_chain_its_setting_names() {
+        let dir = scratch("chain");
+        let path = certificate(
+            &dir,
+            &["permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01"],
+        );
+        let chain = dir.join("chain.pem");
+        let with_chain = |chain: Option<&Path>| {
+            let mut file = vec![
+                (DATA_CREDENTIAL.cert.to_owned(), path.display().to_string()),
+                (DATA_CREDENTIAL.key.to_owned(), path.display().to_string()),
+            ];
+            file.extend(chain.map(|chain| {
+                (
+                    DATA_CREDENTIAL.chain.to_owned(),
+                    chain.display().to_string(),
+                )
+            }));
+            Config::from_layers(
+                permguard_core::BuildSettings::new("0.0.0-test", "2026", "Test Holder"),
+                DATA_CREDENTIAL.settings().to_vec(),
+                permguard_core::config::Layers {
+                    file: file.into_iter().collect(),
+                    ..Default::default()
+                },
+            )
+            .expect("the test configuration builds")
+        };
+        let read = |config: &Config| {
+            let identifier = own_identifier(config, &DATA_PLANE).expect("its identifier");
+            let credential = SpaceCredential::read(
+                config,
+                &DATA_PLANE,
+                None,
+                identifier,
+                &crate::keys::custody::Custodian::development(),
+            )
+            .expect("read");
+            match credential.source {
+                Source::Files { chain, .. } => chain,
+                Source::Svid { .. } => panic!("a certificate"),
+            }
+        };
+        assert_eq!(read(&with_chain(Some(&chain))), Some(chain.clone()));
+        assert_eq!(
+            chain_of(&with_chain(Some(&chain)), &DATA_PLANE).expect("read"),
+            Some(chain)
+        );
+        assert_eq!(read(&with_chain(None)), None);
     }
 
     #[test]

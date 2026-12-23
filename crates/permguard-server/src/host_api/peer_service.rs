@@ -46,8 +46,13 @@ pub fn served(spaces: &PeerApiSpaces) -> Result<Credentials> {
     let mut served = Vec::with_capacity(spaces.0.len());
     for space in &spaces.0 {
         let source = match &space.source {
-            Source::Files { certificate, key } => Served::Files {
+            Source::Files {
+                certificate,
+                chain,
+                key,
+            } => Served::Files {
                 certificate: certificate.clone(),
+                chain: chain.clone(),
                 key: match key {
                     KeyAt::File(path) => ServedKey::File(path.clone()),
                     KeyAt::Held(held) => ServedKey::Held(

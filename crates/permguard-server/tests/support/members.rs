@@ -370,6 +370,7 @@ pub async fn peer_api(
             identifier: credential.identifier.clone(),
             source: Served::Files {
                 certificate: credential.certificate.clone(),
+                chain: None,
                 key: ServedKey::File(credential.key.clone()),
             },
         }])
