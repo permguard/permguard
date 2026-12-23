@@ -334,9 +334,9 @@ fn each_host_serves_under_its_own_service_name() {
 }
 
 /// `req1-iam-community.md` CL Elsewhere (Lab), Platform Plane (Starts alone): the lab's authority
-/// first, then the Platform Plane, the Authority Plane and the rights every Host enrolls under, the
+/// first, then the Platform Plane, the Authority Plane and the permissions every Host enrolls under, the
 /// Audit and Inventory Planes, and the Control Plane's Host after them, each waiting on the one
-/// before it; the Data Planes after the catalog, which gives their own rights.
+/// before it; the Data Planes after the catalog, which gives their own permissions.
 #[test]
 fn the_partitions_planes_start_in_order_the_platform_plane_first() {
     let all = services(&compose());
@@ -368,7 +368,7 @@ fn the_partitions_planes_start_in_order_the_platform_plane_first() {
         let before: BTreeSet<String> = before.iter().map(|name| (*name).to_owned()).collect();
         assert_eq!(waits(service), before, "{service}");
         for name in &before {
-            // The rights are given once, by a job; every Plane before it is waited on serving.
+            // The permissions are attached once, by a job; every Plane before it is waited on serving.
             let condition = if name == "lab-permissions" {
                 "service_completed_successfully"
             } else {

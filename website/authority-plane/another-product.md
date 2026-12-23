@@ -292,11 +292,42 @@ curl --cert lucia.pem --key lucia.key -d grant_type=client_credentials -d client
 
 An Authority Plane that leaves the management level out says so in discovery, `contract.levels` without `management` and `contract.managed_at` the `https` link where your identities are managed: Permguard Admin then shows each entry of its Authority Plane section as *Managed in* that link and writes nothing, and the CLI answers each management command `management_external`, naming the link, and sends nothing.
 
-In your own CI, the external Authority Plane profile of `permguard-conformance` checks the runtime contract against your URL, with Permguard's DPoP vectors, given a credential your Authority Plane admits and an identity with one assignment toward a destination of the profile:
+In your own CI, the external Authority Plane profile of `permguard-conformance` checks the runtime contract against your URL, with Permguard's DPoP vectors, given a credential your Authority Plane admits and an identity with one assignment toward a destination of the profile.
+The command is built from Permguard's repository, and carries the vectors in itself:
 
 ```bash
-permguard-conformance authority-plane --url https://ap.acme.com:8443
+cargo install --locked --git https://github.com/permguard/permguard permguard-conformance
+permguard-conformance authority-plane --url https://ap.acme.com:8443 \
+  --credential-cert lucia.pem --credential-key lucia.key \
+  --resource permguard://acme.com/global/eu-west-1/authority-plane \
+  --tls-ca-file acme-ca.pem
 ```
+
+| Option              | What it is                                                                                     |
+| ------------------- | ---------------------------------------------------------------------------------------------- |
+| `--url`             | your Authority Plane's origin, `https://host[:port]`                                           |
+| `--credential-cert` | a certificate a source of your Authority Plane vouches for; `--credential-chain` for its chain |
+| `--credential-key`  | its private key, PEM                                                                           |
+| `--client-id`       | the identity it proves, when its one URI SAN does not name it                                  |
+| `--resource`        | the destination of that identity's assignment: the profile asks a token for it                 |
+| `--tls-ca-file`     | the CA your certificate is checked under, when it is not one of the system's                   |
+| `--tls-server-name` | the name your certificate is checked against, when it is not the URL's host                    |
+
+Each check prints one line, `ok` or `FAILED`, with what it found or why:
+
+| Check                          | What it asks                                                                                                    |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| discovery, metadata            | the documents of the contract's version, the same issuer and token endpoint, the DPoP algorithms of the vectors |
+| keys                           | the `tokens` and `trust` key sets, each bound by the Host identity your Authority Plane presents                |
+| token, the nonce               | a proof without a nonce refused `use_dpop_nonce`, with the nonce                                                |
+| token, bound to a proof        | a `DPoP` token for the destination, `cnf.jkt` the proof's key, signed by a key of `tokens`                      |
+| token, bound to a certificate  | without a proof, a `Bearer` token bound to the certificate, `cnf.x5t#S256`                                      |
+| status list, published sources | the token's status list and the published sources, verified as a Plane verifies them                            |
+| revocations                    | `/revocations`, `…/hosts` and `…/keys` served, `401` without a token                                            |
+| admission                      | `invalid_client` without a certificate, under another identity's name, with a client secret or a header         |
+| DPoP vector `<name>`           | each vector a token request can carry, sent now, answered as the vector says                                    |
+
+It exits `0` when every check passes, `1` when one fails, and `2` when it cannot run.
 
 ## Go deeper
 

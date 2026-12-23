@@ -120,6 +120,7 @@ tasks:
       - task: check:core-deps
       - task: check:systems
       - task: check:headers
+      - task: check:vocabulary
       - task: check:notices
       - task: check:boundaries
       - task: check:durability
@@ -188,6 +189,11 @@ tasks:
     cmds:
       - ./scripts/check-license-headers.sh
 
+  check:vocabulary:
+    desc: Check that no file names what iteration 2 replaced, outside the CHANGELOG; `crates/permguard-conformance/vocabulary.json` allows the words that keep another meaning, each with its reason.
+    cmds:
+      - cargo test -p permguard-conformance --test vocabulary --locked
+
   check:vectors:
     desc: Check that the golden vectors are what their independent generator prints (needs Python 3 and the `cryptography` package).
     cmds:
@@ -207,6 +213,7 @@ tasks:
       - python3 contracts/vectors/identifiers.py | diff - contracts/vectors/identifiers.json
       - python3 contracts/vectors/selectors.py | diff - contracts/vectors/selectors.json
       - python3 contracts/vectors/dpop.py | diff - contracts/vectors/dpop.json
+      - python3 contracts/vectors/status_list.py | diff - contracts/vectors/status-list.json
 
   check:traceability:
     desc: Check that every section and finding of the blueprint is traced to code and tests (WP-7.13); the report is target/traceability.json.
@@ -214,11 +221,13 @@ tasks:
       - cargo test -p permguard-conformance --test traceability {{.CLI_ARGS}}
 
   traceability:index:
-    desc: Regenerate the blueprint index the traceability check reads, from the knowledge base (KNOWLEDGE=<workspace>/.agents/knowledge/permguard).
+    desc: Regenerate the blueprint index and the Release gate's the traceability check reads, from the knowledge base (KNOWLEDGE=<workspace>/.agents/knowledge/permguard, SPECIFICATION=<the specification's req1-iam-community.md>).
     vars:
       KNOWLEDGE: '{{.KNOWLEDGE | default "../../.agents/knowledge/permguard"}}'
+      SPECIFICATION: '{{.SPECIFICATION | default "../permguard-knowledge/knowledge/req1-iam-community.md"}}'
     cmds:
       - python3 scripts/blueprint-index.py {{.KNOWLEDGE}}
+      - python3 scripts/gate-index.py {{.SPECIFICATION}}
 
   check:systems:
     desc: Check that the Makefile and the Taskfile offer the same commands.

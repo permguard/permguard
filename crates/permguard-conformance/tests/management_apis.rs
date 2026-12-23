@@ -741,7 +741,7 @@ fn every_code_of_the_specification_travels_as_its_table_says() {
             Some((400, GrpcCode::InvalidArgument)),
         ),
         // The OAuth words the specification names: `invalid_client` at `/token`, reused (CL
-        // Contracts), `invalid_scope` beyond the rights (Roles), `invalid_token` a token a Plane
+        // Contracts), `invalid_scope` beyond the identity's permissions (Permissions), `invalid_token` a token a Plane
         // refuses (Tenants, Token verification).
         (
             "INVALID_CLIENT",

@@ -733,6 +733,87 @@ fn a_giver_manages_its_tenants_and_gives_under_its_ceiling() {
     );
 }
 
+/// SEC-036 (Manage identities and permissions, Management identities): the exact identity of
+/// `…/tenant-plane` is given the operations of its allowlist on the tenants other than
+/// `administration`, a selector of every tenant among them, and `gc.manage` for `gc tenant`; never
+/// another Host operation, never on `administration` nor above the tenants; and no other identity
+/// is given a selector of every tenant.
+#[test]
+fn sec_036_the_management_identity_is_given_its_allowlist_on_the_tenants_alone() {
+    let bench = bench("identities-management");
+    let admin = bench.administrator();
+    let tenant_plane = "permguard://acme.com/global/eu-west-1/tenant-plane";
+    bench
+        .authority
+        .create_identity(
+            &admin,
+            Tenant::Administration,
+            create("tenant-plane", &["acme-ca"], Some(tenant_plane), None),
+        )
+        .expect("the management identity");
+    for (resource, given) in [
+        (CP, "zone-manager@plane/control/tenant/*"),
+        (CP, "gc.manage@plane/control/tenant/application"),
+        (AP, "authority-admin@plane/authority/tenant/*"),
+    ] {
+        bench
+            .authority
+            .attach_permission(
+                &admin,
+                Tenant::Administration,
+                "tenant-plane",
+                attach(resource, &[given]),
+            )
+            .unwrap_or_else(|refused| panic!("{given}: {refused:?}"));
+    }
+    for (resource, given, why) in [
+        (
+            CP,
+            "zone-manager@plane/control/tenant/administration",
+            "never on `administration`",
+        ),
+        (
+            CP,
+            "keys.admin@plane/control/tenant/application",
+            "no Host operation but `gc.manage`",
+        ),
+        (
+            AP,
+            "authority-admin@plane/authority",
+            "nothing above the tenants",
+        ),
+    ] {
+        assert_eq!(
+            code(bench.authority.attach_permission(
+                &admin,
+                Tenant::Administration,
+                "tenant-plane",
+                attach(resource, &[given]),
+            )),
+            codes::iam::PERMISSION_FORBIDDEN,
+            "{why}"
+        );
+    }
+    bench
+        .authority
+        .create_identity(
+            &admin,
+            Tenant::Administration,
+            create("mario", &["acme-ca"], Some(MARIO), None),
+        )
+        .expect("mario");
+    assert_eq!(
+        code(bench.authority.attach_permission(
+            &admin,
+            Tenant::Administration,
+            "mario",
+            attach(CP, &["zone-manager@plane/control/tenant/*"]),
+        )),
+        codes::host::INVALID_SELECTOR,
+        "a selector of every tenant is the management identity's alone"
+    );
+}
+
 /// Never locked out (D-062): a change that leaves no person of `administration` with
 /// `identities.write` on `plane/authority`, `active` and admitting an `active` source of kind
 /// `x509`, is refused `admin_lockout` (D-260): a person proved by a source of another kind does not

@@ -51,6 +51,10 @@ is cut.
 - **A management command reads the Authority Plane's discovery first.**
   Toward one that declares no management it sends nothing, its token included, and answers `management_external`, exit `64`, naming where its identities, Identity Sources and permissions are managed; a contract of another major version is refused naming both.
 - The command line's extension point withholds a command, `Extensions::withhold("authority identities")`, gone from the help, the completion and the parser, and replaces one, `Extensions::replace(path, command, handler)`, which keeps its path; a path the command line does not have, one named twice or a replacement named otherwise stops the program before it parses, exit `70`.
+- **The external Authority Plane profile, `permguard-conformance authority-plane --url <url>`: the runtime contract checked against an Authority Plane by its URL, from outside Permguard, in another product's CI.**
+  Given a certificate the Authority Plane admits and the destination of its identity's assignment, it reads discovery and the OAuth metadata, verifies the key sets, the token's status list and the published sources as a Plane does, asks tokens bound to a proof's key and to the certificate, checks the revocations are served and the admission refuses `invalid_client`, and sends every DPoP vector a token request can carry, each answered as the vector says.
+  It prints a line a check and exits `0` when all pass, `1` when one fails; it passes against Permguard's own Authority Plane by its URL.
+- `task check:vocabulary` (`make check-vocabulary`), in `task check` and in CI: no tracked file names what iteration 2 replaced, outside this file, but where `crates/permguard-conformance/vocabulary.json` allows a word that keeps another meaning, each with its reason.
 
 ### Changed
 

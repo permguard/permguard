@@ -54,7 +54,7 @@ fn the_authority_plane_discovery_matches_its_schema() {
         discovery
     );
     // The members of the management level are not discovery's: `contract` says what is served.
-    written["capabilities"] = json!(["service_accounts"]);
+    written["capabilities"] = json!(["identities"]);
     assert!(!doc.accepts_json("AuthorityPlaneConfiguration", &written));
     let mut unversioned = serde_json::to_value(&discovery).expect("written");
     unversioned["contract"]

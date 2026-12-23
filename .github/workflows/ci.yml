@@ -81,6 +81,8 @@ jobs:
         run: ./scripts/check-build-systems.sh
       - name: every source file carries the licence header
         run: ./scripts/check-license-headers.sh
+      - name: no file names what iteration 2 replaced, outside the CHANGELOG
+        run: cargo test -p permguard-conformance --test vocabulary --locked
       - name: every untrusted decoder is registered, bounded and fuzzed
         run: cargo test -p permguard-conformance --test boundaries --locked
       # The fuzz targets are their own crate, outside the workspace: nothing above compiles them,

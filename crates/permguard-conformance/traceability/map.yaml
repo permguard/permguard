@@ -1,8 +1,8 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 
-# Every section and finding of the blueprint traced to this repository (WP-7.13): see
-# tests/traceability.rs for the shape and the rules.
+# Every section and finding of the blueprint, and every row of the Release gate, traced to this
+# repository (WP-7.13): see tests/traceability.rs for the shape and the rules.
 
 sections:
   "1-architecture/1-architecture-server.md#definition":
@@ -5843,3 +5843,693 @@ legacy:
     tests:
       - crates/permguard-languages/src/registry.rs::the_interfaces_former_name_still_loads_and_means_the_same_thing
       - crates/permguard-cli/tests/engine_e2e.rs::nested_folders_and_schemas
+
+gate:
+  "SEC-001":
+    tests:
+      - crates/permguard-authority-plane/src/authority/token.rs::a_request_narrows_by_operation_or_by_element_and_never_widens
+      - crates/permguard-authority-plane/src/bench.rs::an_administrator_gets_platform_admin_toward_the_plane_it_asks
+      - crates/permguard-authority-plane/src/bench/identities_api.rs::the_longest_identity_applies_alone_and_its_longest_destination
+  "SEC-002":
+    tests:
+      - crates/permguard-audit-plane/src/tests.rs::sec_002_a_trail_ships_only_under_the_key_its_registration_proved_and_unsealed_records_name_a_registered_key
+      - crates/permguard-audit-plane/src/tests.rs::sec_002_a_trail_ships_only_under_the_key_its_registration_proved_and_unsealed_records_name_a_registered_key_on_postgresql
+      - crates/permguard-host-postgres/tests/registrations.rs::sec_002_sec_018_sec_042_a_members_batches_verify_under_the_keys_its_registrations_registered_on_postgresql
+      - crates/permguard-host/src/membership/registration/control.rs::sec_002_no_space_registers_at_its_control_plane_without_its_host_and_its_keys_signing
+      - crates/permguard-host/src/membership/registration/tests.rs::sec_002_no_instance_works_without_a_registration_its_host_and_its_keys_signed
+      - crates/permguard-host/src/membership/registration/tests.rs::sec_002_sec_018_sec_042_a_members_batches_verify_under_the_keys_its_registrations_registered
+      - crates/permguard-host/src/membership/registration/tests.rs::sec_007_sec_002_a_restarted_host_registers_again_and_rotates_and_a_live_clone_is_refused
+      - crates/permguard-host/src/session/tests.rs::sec_002_a_space_without_a_registration_here_opens_no_session_but_prove
+  "SEC-003":
+    tests:
+      - crates/permguard-all-in-one/tests/control_plane_registrations.rs::sec_019_sec_003_sec_047_data_planes_register_at_their_control_plane_over_the_peer_api
+      - crates/permguard-all-in-one/tests/shared_planes_in_process.rs::sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_reported_once_revoked
+      - crates/permguard-audit-plane/src/tests.rs::sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_keys_are_reported
+      - crates/permguard-audit-plane/src/tests.rs::sec_003_a_host_the_authority_plane_revoked_registers_nothing_more_and_its_keys_are_reported_on_postgresql
+      - crates/permguard-audit-plane/src/tests.rs::sec_003_a_revoked_host_and_its_spaces_ship_nothing_more
+      - crates/permguard-audit-plane/src/tests.rs::sec_003_a_revoked_host_and_its_spaces_ship_nothing_more_on_postgresql
+      - crates/permguard-audit-plane/src/tests.rs::sec_003_an_audit_plane_past_max_staleness_without_the_revocations_accepts_no_write
+      - crates/permguard-audit-plane/src/tests.rs::sec_003_an_audit_plane_past_max_staleness_without_the_revocations_accepts_no_write_on_postgresql
+      - crates/permguard-authority-plane/src/bench/revocations.rs::sec_003_a_reported_key_of_a_revoked_host_gets_no_token_and_its_tokens_are_revoked
+      - crates/permguard-authority-plane/src/bench/revocations.rs::sec_003_a_reported_key_of_a_revoked_host_gets_no_token_and_its_tokens_are_revoked_on_postgresql
+      - crates/permguard-host-postgres/tests/host_stores.rs::sec_003_a_revoked_host_stays_recorded_across_a_restart_on_postgresql
+      - crates/permguard-host/src/membership/dormancy/tests.rs::sec_003_a_revoked_host_stays_revoked_across_a_restart_and_is_never_resumed
+      - crates/permguard-host/src/membership/dormancy/tests.rs::sec_003_a_revoked_hosts_memberships_are_suspended_and_get_no_lease
+      - crates/permguard-host/src/membership/dormancy/tests.rs::sec_003_revocations_older_than_max_staleness_admit_no_lease
+      - crates/permguard-host/src/membership/registration/control.rs::sec_003_a_revoked_host_registers_no_more_at_the_control_plane_and_its_keys_are_reported
+      - crates/permguard-host/src/membership/registration/tests.rs::sec_003_a_revoked_host_and_its_instances_can_no_longer_register_join_or_ship
+      - crates/permguard-host/src/membership/tests.rs::sec_003_a_revoked_host_enrolls_nowhere
+      - crates/permguard-host/src/membership/tests.rs::sec_003_a_revoked_host_stays_recorded_across_a_restart_on_a_volume
+      - crates/permguard-inventory-plane/src/tests.rs::sec_003_an_inventory_plane_past_max_staleness_without_the_revocations_takes_no_report
+      - crates/permguard-inventory-plane/src/tests.rs::sec_003_an_inventory_plane_past_max_staleness_without_the_revocations_takes_no_report_on_postgresql
+      - crates/permguard-inventory-plane/src/tests.rs::sec_003_the_inventory_plane_learns_a_revoked_host_and_refuses_its_reports_and_enrollments
+      - crates/permguard-inventory-plane/src/tests.rs::sec_003_the_inventory_plane_learns_a_revoked_host_and_refuses_its_reports_and_enrollments_on_postgresql
+  "SEC-004":
+    tests:
+      - crates/permguard-all-in-one/tests/plane_resources.rs::sec_004_a_bound_token_is_no_bearer_at_any_plane_server_on_either_protocol
+      - crates/permguard-authority-plane/src/bench/revocations.rs::sec_004_a_token_has_one_confirmation_the_key_its_proof_proves
+      - crates/permguard-authority-plane/src/bench/revocations.rs::sec_004_a_token_has_one_confirmation_the_key_its_proof_proves_on_postgresql
+      - crates/permguard-authority-plane/src/bench/revocations.rs::sec_004_under_regulated_every_token_is_bound_to_its_caller_s_key
+      - crates/permguard-authority-plane/src/bench/revocations.rs::sec_004_under_regulated_every_token_is_bound_to_its_caller_s_key_on_postgresql
+      - crates/permguard-client/tests/dpop_wire.rs::sec_004_a_jwt_binds_a_key_of_its_own_and_sends_its_proofs
+      - crates/permguard-host/src/authz/access_tokens.rs::sec_004_no_path_turns_a_key_bound_token_into_a_bearer
+  "SEC-005":
+    tests:
+      - crates/permguard-host/src/membership/grants/tests.rs::sec_005_a_grant_under_another_keeps_within_it_on_every_dimension
+      - crates/permguard-host/src/membership/grants/tests.rs::sec_005_a_membership_never_outlives_or_exceeds_the_grants_above_it
+      - crates/permguard-host/src/membership/grants/tests.rs::sec_005_no_grant_of_a_grant_beyond_max_depth
+      - crates/permguard-host/src/membership/grants/tests.rs::sec_005_the_grants_under_a_parent_share_its_limits
+      - crates/permguard-host/src/membership/task/tests.rs::sec_005_a_lease_never_outlives_the_token_it_is_issued_under
+  "SEC-006":
+    tests:
+      - crates/permguard-authority-plane/src/bench/committed.rs::sec_006_a_status_list_states_only_what_the_store_committed
+      - crates/permguard-authority-plane/src/bench/committed.rs::sec_006_a_status_list_states_only_what_the_store_committed_on_postgresql
+      - crates/permguard-authority-plane/src/bench/committed.rs::sec_006_a_token_whose_record_does_not_commit_is_never_signed_nor_returned
+      - crates/permguard-authority-plane/src/bench/committed.rs::sec_006_a_token_whose_record_does_not_commit_is_never_signed_nor_returned_on_postgresql
+      - crates/permguard-authority-plane/src/instances.rs::sec_006_nothing_is_signed_for_a_token_or_a_list_the_store_did_not_commit_on_postgresql
+      - crates/permguard-control-plane/tests/push_crash.rs::sec_006_a_head_statement_is_signed_only_once_its_ref_update_commits
+      - crates/permguard-control-plane/tests/push_crash.rs::sec_006_a_head_statement_is_signed_only_once_its_ref_update_commits_on_postgresql_and_s3
+      - crates/permguard-host/src/membership/registration/tests.rs::sec_006_nothing_is_signed_or_acknowledged_before_the_registration_it_states_is_committed
+      - crates/permguard-host/src/membership/task/tests.rs::sec_006_a_lease_whose_session_does_not_persist_is_not_signed
+  "SEC-007":
+    tests:
+      - crates/permguard-all-in-one/tests/shared_planes_in_process.rs::sec_007_sec_019_a_host_started_again_while_its_last_boot_ships_is_a_clone_until_that_session_ends
+      - crates/permguard-audit-plane/src/tests.rs::sec_007_a_live_session_kept_in_the_store_refuses_a_clone_on_a_volume
+      - crates/permguard-audit-plane/src/tests.rs::sec_007_sec_042_a_live_session_kept_in_the_store_refuses_a_clone_on_postgresql
+      - crates/permguard-cli/tests/backup_shared.rs::sec_007_a_restore_of_a_backup_checks_its_recovery_key_and_lowers_its_barrier_on_postgresql_and_s3
+      - crates/permguard-cli/tests/restore.rs::sec_007_a_clone_retires_every_copied_space
+      - crates/permguard-cli/tests/restore.rs::sec_007_a_dr_keeps_every_space_and_leaves_the_authority_and_control_planes_awaiting_reconcile
+      - crates/permguard-cli/tests/restore_shared.rs::sec_007_a_clone_retires_every_copied_space_on_postgresql_and_s3
+      - crates/permguard-cli/tests/restore_shared.rs::sec_007_a_dr_keeps_every_space_and_leaves_the_authority_and_control_planes_awaiting_reconcile_on_postgresql_and_s3
+      - crates/permguard-cli/tests/restore_shared.rs::sec_007_a_restore_runs_only_with_every_instance_stopped_on_postgresql_and_s3
+      - crates/permguard-host-postgres/tests/registrations.rs::sec_042_sec_007_a_live_clone_is_refused_by_every_instance_of_the_coordinator
+      - crates/permguard-host-postgres/tests/registrations.rs::sec_042_sec_007_a_restarted_shared_host_registers_again_under_its_lease_and_a_clone_is_refused
+      - crates/permguard-host/src/membership/registration/control.rs::sec_007_at_the_control_plane_a_restart_continues_the_chain_and_a_stale_copy_is_refused
+      - crates/permguard-host/src/membership/registration/tests.rs::sec_007_a_live_clone_is_refused_at_registration
+      - crates/permguard-host/src/membership/registration/tests.rs::sec_007_sec_002_a_restarted_host_registers_again_and_rotates_and_a_live_clone_is_refused
+      - crates/permguard-host/src/membership/task/tests.rs::sec_007_another_boot_than_the_registrations_is_refused_as_a_clone
+      - crates/permguard-host/src/restore.rs::sec_007_a_clone_starts_no_copied_space
+  "SEC-008":
+    tests:
+      - crates/permguard-all-in-one/tests/control_plane_revocations.rs::sec_008_a_control_plane_reads_its_revocations_under_the_development_configuration
+      - crates/permguard-audit-plane/src/tests.rs::sec_008_each_batch_on_a_stream_stands_on_the_token_of_its_own_call
+      - crates/permguard-audit-plane/src/tests.rs::sec_008_each_batch_on_a_stream_stands_on_the_token_of_its_own_call_on_postgresql
+      - crates/permguard-authority-plane/src/bench/revocations.rs::sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_key
+      - crates/permguard-authority-plane/src/bench/revocations.rs::sec_008_a_crl_ends_every_token_of_the_certificate_and_its_key_and_denies_the_key_on_postgresql
+      - crates/permguard-authority-plane/src/bench/revocations.rs::sec_008_a_revoked_host_gets_no_token_and_its_tokens_are_revoked
+      - crates/permguard-authority-plane/src/bench/revocations.rs::sec_008_a_revoked_host_gets_no_token_and_its_tokens_are_revoked_on_postgresql
+      - crates/permguard-authority-plane/src/bench/revocations.rs::sec_008_a_source_taken_away_ends_every_token_it_proved
+      - crates/permguard-authority-plane/src/bench/revocations.rs::sec_008_a_source_taken_away_ends_every_token_it_proved_on_postgresql
+      - crates/permguard-authority-plane/src/instances.rs::sec_008_a_suspended_identity_ends_every_token_it_got_on_postgresql
+      - crates/permguard-host/src/authz/access_tokens.rs::sec_008_a_revoked_token_survives_at_most_max_staleness_or_its_life_for_decisions
+      - crates/permguard-host/src/authz/authority.rs::sec_008_a_plane_whose_list_is_past_max_staleness_runs_degraded
+      - crates/permguard-host/src/membership/registration/control.rs::sec_008_past_max_staleness_without_a_read_the_control_plane_registers_nothing
+      - crates/permguard-host/src/membership/registration/tests.rs::sec_008_a_coordinator_admits_nothing_before_its_first_read_or_past_max_staleness
+      - crates/permguard-host/src/membership/task/tests.rs::sec_008_no_lease_is_signed_under_a_token_that_stopped_standing
+      - crates/permguard-host/src/session/tests.rs::sec_008_a_revoked_expired_or_stale_token_is_refused_at_open_and_at_the_next_frame
+      - crates/permguard-server/src/plane/revocations.rs::sec_008_a_coordinator_past_max_staleness_is_degraded_in_its_health_and_its_gauge
+      - crates/permguard-server/src/plane/revocations.rs::sec_008_the_gauge_follows_the_revocations_read_and_their_staleness
+      - crates/permguard-server/tests/peer_session.rs::sec_008_a_session_whose_token_is_revoked_is_ended_at_its_next_frame
+  "SEC-009":
+    tests:
+      - crates/permguard-host/src/api/sessions/tests.rs::sec_009_a_principal_holds_at_most_its_share_of_the_sessions
+      - crates/permguard-host/src/authz/dpop/tests.rs::sec_009_a_principal_holds_at_most_its_share_of_the_jti_cache
+  "SEC-010":
+    tests:
+      - crates/permguard-all-in-one/tests/reconcile_end_to_end.rs::sec_010_a_restore_against_a_lost_audit_plane_is_recovery_uncertain_and_never_reconciled
+      - crates/permguard-all-in-one/tests/reconcile_end_to_end.rs::sec_027_sec_010_a_space_restored_dr_is_reconciled_from_the_audit_plane_end_to_end
+      - crates/permguard-host-postgres/tests/reanchor.rs::sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_after_its_snapshot_on_postgresql
+      - crates/permguard-host/src/audit/tests.rs::sec_010_an_audit_plane_restored_or_gone_leaves_the_restore_uncertain
+      - crates/permguard-host/src/membership/tests.rs::sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_after_its_snapshot_on_a_volume
+      - crates/permguard-host/src/restore.rs::sec_010_a_settled_space_serves_and_risk_accepted_is_recorded_apart
+  "SEC-011":
+    tests:
+      - crates/permguard-authority-plane/src/bench.rs::arch_005_and_sec_011_a_source_changes_at_runtime_and_stays_changed
+      - crates/permguard-host/src/restore/host/tests.rs::sec_011_sec_027_a_key_revoked_and_a_fingerprint_trusted_after_the_snapshot_replay
+  "SEC-012":
+    tests:
+      - crates/permguard-data-plane-server/tests/authz_decision.rs::sec_012_a_mirror_whose_freshness_cannot_be_dated_is_past_its_expiry
+      - crates/permguard-data-plane-server/tests/authz_decision.rs::sec_012_no_decision_is_made_on_a_mirror_older_than_its_expire_after
+      - crates/permguard-data-plane/src/authz/gate.rs::sec_012_a_mirror_whose_freshness_cannot_be_dated_is_expired
+  "SEC-013":
+    tests:
+      - crates/permguard-authority-plane/src/bench.rs::sec_013_sources_never_go_back_to_an_older_revision
+      - crates/permguard-authority-plane/src/bench.rs::sec_013_sources_never_go_back_to_an_older_revision_on_postgresql
+      - crates/permguard-authority-plane/src/bench.rs::sec_013_the_identity_sources_are_published_signed_with_trust_and_never_go_back
+      - crates/permguard-authority-plane/src/bench.rs::sec_013_the_identity_sources_are_published_signed_with_trust_and_never_go_back_on_postgresql
+      - crates/permguard-authority-plane/src/bench/spiffe.rs::sec_013_a_bundle_never_goes_back_and_a_root_it_drops_revokes_its_tokens
+      - crates/permguard-authority-plane/src/bench/spiffe.rs::sec_013_a_bundle_never_goes_back_and_a_root_it_drops_revokes_its_tokens_on_postgresql
+      - crates/permguard-authority-plane/src/bench/spiffe.rs::sec_013_a_crl_never_goes_back_and_revokes_what_it_lists
+      - crates/permguard-authority-plane/src/bench/spiffe.rs::sec_013_a_crl_never_goes_back_and_revokes_what_it_lists_on_postgresql
+      - crates/permguard-client/src/authority_refresh.rs::sec_013_the_published_identity_sources_and_key_sets_are_fetched_and_never_go_back
+      - crates/permguard-host/src/api/authority/tests.rs::sec_013_host_authority_trust_confirms_a_host_identity_under_identity_admin
+      - crates/permguard-host/src/authz/authority.rs::sec_013_key_sets_never_go_back_nor_change_at_the_same_epoch
+      - crates/permguard-host/src/authz/authority.rs::sec_013_published_identity_sources_never_go_back_nor_change_at_the_same_revision
+      - crates/permguard-host/src/authz/authority.rs::sec_013_the_authority_plane_s_host_identity_changes_only_by_a_succession_or_an_operator
+  "SEC-014":
+    tests:
+      - crates/permguard-host/src/api/sessions/tests.rs::sec_014_one_principal_never_spends_anothers_share_of_sessions_and_saturation_is_counted
+      - crates/permguard-host/src/authz/dpop/tests.rs::sec_014_one_principal_never_spends_anothers_share_and_saturation_is_counted
+  "SEC-015":
+    tests:
+      - crates/permguard-host/src/credential.rs::sec_015_a_credential_key_others_may_read_is_refused_from_production
+      - crates/permguard-host/src/credential.rs::sec_015_a_held_credential_key_signs_in_the_custody_never_as_a_file
+      - crates/permguard-host/src/credential.rs::sec_015_a_held_credential_key_signs_the_first_contact_proof_in_the_custody
+      - crates/permguard-server/tests/custody_transit.rs::sec_015_a_credential_key_the_kms_holds_signs_the_handshake_and_the_proofs
+      - crates/permguard-std/tests/provision_volume.rs::sec_015_every_key_provisioning_writes_is_readable_by_its_owner_alone
+  "SEC-016":
+    retired_by: "SEC-062"
+  "SEC-017":
+    tests:
+      - crates/permguard-all-in-one/tests/dpop_end_to_end.rs::sec_017_a_dpop_bound_token_from_token_end_to_end_on_both_protocols
+      - crates/permguard-all-in-one/tests/dpop_end_to_end.rs::sec_017_a_jwt_s_token_is_bound_to_its_own_key_end_to_end_on_both_protocols
+      - crates/permguard-control-plane-server/tests/dpop.rs::sec_017_a_dpop_bound_token_is_served_with_its_proof_once_on_both_protocols
+      - crates/permguard-host/src/authz/access_tokens.rs::sec_017_a_jkt_token_is_accepted_only_on_tls_with_its_proof
+      - crates/permguard-transport/tests/tls.rs::sec_017_every_request_carries_the_profile_of_the_listener_it_arrived_on
+  "SEC-018":
+    tests:
+      - crates/permguard-all-in-one/tests/operations_api_tls.rs::sec_018_each_space_keeps_its_own_streams_on_a_host_running_a_control_plane_beside_a_data_plane
+      - crates/permguard-all-in-one/tests/several_control_planes.rs::sec_018_a_list_is_refused_where_a_host_runs_one_plane_of_the_kind
+      - crates/permguard-all-in-one/tests/several_control_planes.rs::sec_018_two_control_planes_of_one_host_each_serve_their_own_state
+      - crates/permguard-all-in-one/tests/several_control_planes.rs::sec_018_two_control_planes_of_one_host_each_serve_their_own_state_on_postgresql_and_s3
+      - crates/permguard-all-in-one/tests/several_control_planes.rs::sec_018_two_data_planes_beside_two_control_planes_each_keep_their_own_side
+      - crates/permguard-all-in-one/tests/several_control_planes.rs::sec_018_two_data_planes_of_one_host_each_decide_in_their_own_space
+      - crates/permguard-all-in-one/tests/two_data_planes_end_to_end.rs::sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_end_to_end
+      - crates/permguard-data-plane/src/spaced.rs::sec_018_each_data_plane_of_a_host_has_its_own_and_builds_it_once
+      - crates/permguard-host-postgres/src/sessions.rs::sec_018_each_space_keeps_its_own_task_sessions_on_postgresql
+      - crates/permguard-host-postgres/tests/host_state.rs::sec_018_every_instance_of_a_shared_host_reads_one_space_registry
+      - crates/permguard-host-postgres/tests/host_stores.rs::sec_018_each_space_keeps_its_own_side_of_its_memberships_on_postgresql
+      - crates/permguard-host-postgres/tests/host_stores.rs::sec_018_each_space_keeps_its_own_zone_roots_on_postgresql
+      - crates/permguard-host-postgres/tests/host_stores.rs::sec_018_each_space_keeps_the_key_slots_of_its_own_ring_on_postgresql
+      - crates/permguard-host-postgres/tests/registrations.rs::sec_002_sec_018_sec_042_a_members_batches_verify_under_the_keys_its_registrations_registered_on_postgresql
+      - crates/permguard-host/src/api/keys/tests.rs::sec_018_a_token_for_one_space_reaches_no_other_spaces_key_set
+      - crates/permguard-host/src/api/members/tests.rs::sec_018_a_membership_call_is_served_by_the_side_its_token_is_for
+      - crates/permguard-host/src/audit/tests.rs::sec_018_two_planes_of_one_kind_keep_their_own_trails_by_plane_id
+      - crates/permguard-host/src/audit/tests.rs::sec_018_two_planes_of_one_kind_ship_each_its_own_trail_by_its_space
+      - crates/permguard-host/src/composition.rs::sec_018_each_control_plane_holds_its_side_to_its_own_fences_and_revoked_hosts
+      - crates/permguard-host/src/composition.rs::sec_018_each_plane_of_a_kind_journals_its_domain_in_its_space
+      - crates/permguard-host/src/composition.rs::sec_018_each_space_is_given_its_own_side_of_its_memberships
+      - crates/permguard-host/src/composition.rs::sec_018_several_planes_of_one_kind_register_each_in_its_space
+      - crates/permguard-host/src/gc.rs::sec_018_each_space_provides_its_own_jobs
+      - crates/permguard-host/src/keys/ring/tests.rs::sec_018_two_planes_of_one_kind_sign_under_their_own_spaces_sets
+      - crates/permguard-host/src/membership/registration/tests.rs::sec_002_sec_018_sec_042_a_members_batches_verify_under_the_keys_its_registrations_registered
+      - crates/permguard-host/src/membership/tests.rs::sec_018_each_space_keeps_its_own_side_of_its_memberships_on_a_volume
+      - crates/permguard-host/src/session/tests.rs::sec_018_sec_025_each_space_of_a_host_opens_its_own_session_and_reaches_its_own_memberships
+      - crates/permguard-host/src/spaces/tests.rs::sec_018_an_instance_without_the_lease_never_adds_a_space
+      - crates/permguard-host/src/spaces/tests.rs::sec_018_the_lease_holder_adds_a_space_and_every_instance_reads_the_same_record
+      - crates/permguard-runtime/src/composition.rs::sec_018_several_planes_of_one_kind_are_each_kept_under_its_plane_id
+      - crates/permguard-s3/tests/audit.rs::sec_018_two_spaces_of_one_kind_keep_their_own_trails_on_postgresql_and_s3
+  "SEC-019":
+    tests:
+      - crates/permguard-all-in-one/tests/control_plane_registrations.rs::sec_019_sec_003_sec_047_data_planes_register_at_their_control_plane_over_the_peer_api
+      - crates/permguard-all-in-one/tests/shared_planes_in_process.rs::sec_007_sec_019_a_host_started_again_while_its_last_boot_ships_is_a_clone_until_that_session_ends
+      - crates/permguard-all-in-one/tests/shared_planes_in_process.rs::sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_reported_once_revoked
+      - crates/permguard-audit-plane/src/tests.rs::sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its_own_credential
+      - crates/permguard-audit-plane/src/tests.rs::sec_019_a_space_registers_at_the_audit_plane_only_on_a_host_enrolled_with_its_own_credential_on_postgresql
+      - crates/permguard-host/src/membership/registration/control.rs::sec_019_a_space_registers_at_its_control_plane_only_on_a_host_enrolled_with_its_own_token
+      - crates/permguard-host/src/membership/registration/tests.rs::sec_019_a_space_registers_only_on_a_host_enrolled_with_its_own_credential
+  "SEC-020":
+    tests:
+      - crates/permguard-all-in-one/tests/credential_rotation.rs::sec_020_a_certificate_its_token_and_its_connection_rotate_together
+      - crates/permguard-transport/tests/credentials.rs::sec_020_a_replaced_certificate_is_shown_by_the_next_connection
+      - crates/permguard-transport/tests/credentials.rs::sec_020_a_space_attested_by_an_svid_shows_the_one_its_workload_api_gives
+  "SEC-021":
+    tests:
+      - crates/permguard-cli/tests/authority.rs::sec_021_under_the_anchor_the_authority_plane_is_proved_before_any_credential
+      - crates/permguard-cli/tests/remotes.rs::sec_021_a_proof_outside_the_published_authorities_or_without_the_anchor_is_refused
+      - crates/permguard-cli/tests/remotes.rs::sec_021_a_remote_is_remembered_once_it_proves_the_identifier_named
+      - crates/permguard-cli/tests/remotes.rs::sec_021_a_remote_whose_proof_names_another_identifier_is_refused
+      - crates/permguard-cli/tests/remotes.rs::sec_021_an_unproved_remote_receives_no_credential_and_no_token_is_asked_before_its_proof
+      - crates/permguard-cli/tests/transports.rs::sec_021_a_plane_whose_uri_san_is_another_identifier_is_refused_before_anything_is_sent
+  "SEC-022":
+    tests:
+      - crates/permguard-control-plane/src/catalog/tenants.rs::sec_022_a_zone_belongs_to_the_tenant_it_is_created_under
+      - crates/permguard-control-plane/src/catalog/tenants.rs::sec_022_sec_048_a_zone_of_another_tenant_answers_as_one_that_does_not_exist
+      - crates/permguard-control-plane/src/evidence.rs::sec_022_a_read_names_its_tenant_and_reaches_no_other
+      - crates/permguard-core/tests/iam_core.rs::sec_022_a_tenant_of_type_application_holds_only_zone_operations_inside_its_own_tenant
+      - crates/permguard-core/tests/iam_core.rs::sec_022_the_tenant_directory_holds_the_two_fixed_tenants_and_no_other
+      - crates/permguard-data-plane/src/authz/gate.rs::sec_022_a_decision_request_finds_its_zone_in_the_tenant_it_names
+      - crates/permguard-data-plane/src/authz/gate.rs::sec_022_a_submission_finds_its_zone_in_the_tenant_it_names
+  "SEC-023":
+    tests:
+      - crates/permguard-authority-plane/src/tokens/files.rs::sec_023_and_arch_010_each_tenants_tokens_are_filed_apart_and_the_lists_stay_the_spaces
+      - crates/permguard-control-plane/src/catalog/gate.rs::sec_023_a_call_opens_only_the_tenants_its_caller_reaches
+      - crates/permguard-control-plane/src/decisions/read.rs::sec_023_a_tenant_read_takes_the_runs_of_its_zones_tenant_alone
+      - crates/permguard-control-plane/src/events/read/host_reads.rs::sec_023_a_typed_read_keeps_its_index_in_its_own_tenants_directory
+      - crates/permguard-control-plane/tests/catalog_postgresql.rs::sec_023_each_space_and_tenant_reads_only_its_own_catalog_rows_on_postgresql
+      - crates/permguard-host-postgres/tests/host_stores.rs::sec_023_a_spaces_secrets_keep_their_contract_by_tenant_sealed_on_postgresql
+      - crates/permguard-host/src/audit/tests.rs::sec_023_each_space_keeps_its_own_trails_and_every_record_names_its_space
+      - crates/permguard-host/src/secrets/tests.rs::sec_023_each_tenant_keys_its_zones_under_a_root_of_its_own_kept_in_its_own_secrets
+      - crates/permguard-s3/tests/control_plane.rs::sec_023_each_space_and_tenant_keeps_its_ledgers_archives_and_fences_apart_on_postgresql_and_s3
+      - crates/permguard-s3/tests/control_plane.rs::sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgresql
+      - crates/permguard-s3/tests/streams.rs::sec_023_each_space_and_tenant_keeps_its_runs_apart_on_postgresql_and_s3
+      - crates/permguard-std/tests/catalog.rs::sec_023_a_tenants_reads_open_only_its_own_directory
+      - crates/permguard-stream/src/engine/tests.rs::sec_023_a_resources_runs_are_read_from_its_own_directory_alone
+  "SEC-024":
+    tests:
+      - crates/permguard-control-plane/src/catalog/tenants.rs::sec_024_a_deleted_tenant_answers_tenant_deleted_and_its_fence_says_so
+      - crates/permguard-control-plane/src/receipt.rs::sec_024_a_run_is_kept_only_for_what_the_catalog_holds_under_a_fence_that_takes_it
+      - crates/permguard-data-plane/src/mirrors/mod.rs::sec_024_the_imported_history_is_kept_only_for_a_mirrored_ledger
+      - crates/permguard-host/src/membership/member/import/tests.rs::sec_024_a_ledger_the_data_plane_does_not_hold_is_imported_nowhere
+      - crates/permguard-host/src/membership/tests.rs::sec_024_a_run_dropped_on_ledger_not_held_is_recorded_in_the_hosts_trail
+      - crates/permguard-runtime/src/shipping.rs::sec_024_the_batches_dropped_on_ledger_not_held_are_counted
+      - crates/permguard-stream/src/engine/tests.rs::sec_024_a_batch_the_receiving_plane_does_not_hold_is_refused_and_kept_nowhere
+  "SEC-025":
+    tests:
+      - crates/permguard-core/tests/iam_core.rs::sec_025_the_same_elements_give_every_kind_of_caller_the_same_answer
+      - crates/permguard-host/src/authz/access_tokens.rs::sec_025_the_same_elements_give_every_caller_the_same_answer
+      - crates/permguard-host/src/membership/task/tests.rs::sec_025_a_member_runs_no_task_its_token_does_not_hold
+      - crates/permguard-host/src/membership/tests.rs::sec_025_a_membership_is_answered_to_its_own_member_space_only
+      - crates/permguard-host/src/session/tests.rs::sec_018_sec_025_each_space_of_a_host_opens_its_own_session_and_reaches_its_own_memberships
+      - crates/permguard-host/src/session/tests.rs::sec_025_sec_047_a_task_session_opens_only_under_a_token_holding_its_operation_here
+  "SEC-026":
+    tests:
+      - crates/permguard-host/src/authz/access_tokens.rs::sec_026_a_tenant_s_token_carries_the_tenant_its_sub_names
+  "SEC-027":
+    tests:
+      - crates/permguard-all-in-one/tests/reconcile_end_to_end.rs::sec_027_sec_010_a_space_restored_dr_is_reconciled_from_the_audit_plane_end_to_end
+      - crates/permguard-all-in-one/tests/reconcile_end_to_end.rs::sec_027_sec_047_a_space_restored_dr_is_reconciled_through_a_handover_end_to_end
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_sec_027_a_trail_is_handed_over_from_the_last_checkpoint_the_old_one_acknowledged
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_sec_027_a_trail_is_handed_over_from_the_last_checkpoint_the_old_one_acknowledged_on_postgresql
+      - crates/permguard-authority-plane/src/bench/revocations.rs::sec_027_every_change_of_the_identities_takes_the_next_security_seq_in_its_record
+      - crates/permguard-authority-plane/src/bench/revocations.rs::sec_027_every_change_of_the_identities_takes_the_next_security_seq_in_its_record_on_postgresql
+      - crates/permguard-authority-plane/src/bench/revocations.rs::sec_027_every_revocation_takes_the_next_security_seq_in_its_record
+      - crates/permguard-authority-plane/src/bench/revocations.rs::sec_027_every_revocation_takes_the_next_security_seq_in_its_record_on_postgresql
+      - crates/permguard-cli/src/commands/reconcile.rs::sec_027_a_record_no_registered_type_decodes_is_the_gap_of_its_space_alone
+      - crates/permguard-control-plane/src/catalog/tenants.rs::sec_027_zone_changes_and_fence_sets_are_recorded_whole_in_order_and_replay
+      - crates/permguard-control-plane/src/security/tests.rs::sec_027_a_record_the_control_plane_never_writes_is_a_gap
+      - crates/permguard-control-plane/src/security/tests.rs::sec_027_a_zone_deleted_after_the_snapshot_replays_as_a_deletion_its_ledgers_with_it
+      - crates/permguard-host-postgres/tests/host_state.rs::sec_027_reconcile_continues_the_counter_from_its_watermark_on_postgresql
+      - crates/permguard-host-postgres/tests/reanchor.rs::sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_after_its_snapshot_on_postgresql
+      - crates/permguard-host/src/api/authority/tests.rs::sec_027_the_hosts_trust_key_and_identity_mutations_take_its_security_seq_in_order
+      - crates/permguard-host/src/audit/order.rs::sec_027_a_batch_is_cut_before_a_security_record_whose_lower_numbers_are_not_acknowledged
+      - crates/permguard-host/src/audit/order.rs::sec_027_a_record_of_a_new_epoch_waits_for_the_numbers_of_the_epoch_before_it
+      - crates/permguard-host/src/audit/tests.rs::sec_027_a_forged_record_or_seal_is_not_ready
+      - crates/permguard-host/src/audit/tests.rs::sec_027_a_missing_number_a_missing_trail_or_checkpoint_is_not_ready
+      - crates/permguard-host/src/audit/tests.rs::sec_027_a_security_record_leaves_only_after_every_lower_number_of_its_space
+      - crates/permguard-host/src/audit/tests.rs::sec_027_an_old_audit_plane_that_does_not_answer_leaves_the_space_recovery_uncertain
+      - crates/permguard-host/src/audit/tests.rs::sec_027_reconcile_crosses_an_epoch_only_where_its_first_record_says
+      - crates/permguard-host/src/audit/tests.rs::sec_027_reconcile_reads_before_a_handover_at_the_old_audit_plane
+      - crates/permguard-host/src/audit/tests.rs::sec_027_reconcile_takes_every_number_past_the_snapshot_in_order_across_trails
+      - crates/permguard-host/src/keys/ring/tests.rs::sec_027_a_key_document_counts_only_the_keys_the_hosts_identity_attests
+      - crates/permguard-host/src/membership/registration/tests.rs::sec_027_every_registration_change_takes_the_next_security_seq_of_the_coordinating_space
+      - crates/permguard-host/src/membership/tests.rs::sec_027_and_sec_010_a_restored_coordinator_gets_back_the_membership_changes_after_its_snapshot_on_a_volume
+      - crates/permguard-host/src/operations/mutation/tests.rs::sec_027_a_number_taken_by_an_operation_left_open_is_the_space_s_only_once_it_commits
+      - crates/permguard-host/src/operations/mutation/tests.rs::sec_027_a_space_numbers_its_security_mutations_once_each_and_a_failed_one_takes_none
+      - crates/permguard-host/src/restore/host/tests.rs::sec_011_sec_027_a_key_revoked_and_a_fingerprint_trusted_after_the_snapshot_replay
+      - crates/permguard-host/src/restore/host/tests.rs::sec_027_a_space_removed_after_the_snapshot_is_removed_again_by_the_replay
+  "SEC-028":
+    tests:
+      - crates/permguard-authority-plane/src/instances.rs::sec_028_two_writers_racing_leave_one_control_plane_on_postgresql
+  "SEC-029":
+    tests:
+      - crates/permguard-authority-plane/src/bench/identities_api.rs::a_removal_that_widens_is_refused_unless_allowed
+      - crates/permguard-cli/tests/authority.rs::the_identities_commands_widen_cross_a_barrier_export_and_apply
+  "SEC-030":
+    tests:
+      - crates/permguard-host/src/authz/server.rs::sec_030_an_svid_space_takes_the_identifier_its_source_maps
+  "SEC-031":
+    tests:
+      - crates/permguard-authority-plane/src/bench.rs::sec_046_a_tenant_manages_only_its_own_sources_inside_its_tenant
+  "SEC-032":
+    tests:
+      - crates/permguard-authority-plane/src/bench.rs::sec_032_no_token_on_a_credential_the_sources_in_force_refuse
+      - crates/permguard-authority-plane/src/bench.rs::sec_032_no_token_on_a_credential_the_sources_in_force_refuse_on_postgresql
+      - crates/permguard-authority-plane/src/bench/spiffe.rs::sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewhere
+      - crates/permguard-authority-plane/src/bench/spiffe.rs::sec_032_a_change_of_rules_revokes_only_the_tokens_whose_spiffe_id_maps_elsewhere_on_postgresql
+  "SEC-033":
+    tests:
+      - crates/permguard-authority-plane/src/bench.rs::a_certificate_is_proved_by_an_active_source_and_a_workload_only_while_it_is_held
+      - crates/permguard-authority-plane/src/bench/identities_api.rs::a_removal_that_widens_is_refused_unless_allowed
+      - crates/permguard-authority-plane/src/bench/identities_api.rs::sec_053_token_refuses_a_credential_its_identity_does_not_admit
+  "SEC-034":
+    tests:
+      - crates/permguard-authority-plane-server/src/fetch/tests.rs::sec_034_a_failing_endpoint_fails_its_own_fetch_only
+      - crates/permguard-authority-plane-server/src/fetch/tests.rs::sec_034_a_fetch_ends_within_ten_seconds
+      - crates/permguard-authority-plane-server/src/fetch/tests.rs::sec_034_a_fetch_never_reaches_a_destination_the_egress_rules_refuse
+      - crates/permguard-authority-plane-server/src/fetch/tests.rs::sec_034_a_fetch_sends_no_credential
+      - crates/permguard-authority-plane/src/bench/spiffe.rs::sec_034_a_bundle_past_its_max_age_stops_only_its_own_source
+      - crates/permguard-authority-plane/src/bench/spiffe.rs::sec_034_a_bundle_past_its_max_age_stops_only_its_own_source_on_postgresql
+      - crates/permguard-authority-plane/src/bench/spiffe.rs::sec_034_a_failing_endpoint_stops_only_its_own_source
+      - crates/permguard-authority-plane/src/bench/spiffe.rs::sec_034_a_failing_endpoint_stops_only_its_own_source_on_postgresql
+      - crates/permguard-authority-plane/src/fetcher/tests.rs::sec_034_a_failing_endpoint_waits_on_its_own_source_only
+      - crates/permguard-authority-plane/src/fetcher/tests.rs::sec_034_four_fetches_a_tenant_and_thirty_two_an_authority_plane
+      - crates/permguard-authority-plane/src/fetcher/tests.rs::sec_034_the_egress_rules_refuse_what_the_specification_names
+  "SEC-035":
+    tests:
+      - crates/permguard-authority-plane/src/bench/identities_api.rs::a_giver_manages_its_tenants_and_gives_under_its_ceiling
+  "SEC-036":
+    tests:
+      - crates/permguard-authority-plane/src/bench/identities_api.rs::sec_036_the_management_identity_is_given_its_allowlist_on_the_tenants_alone
+  "SEC-037":
+    tests:
+      - crates/permguard-authority-plane/src/bench.rs::sec_046_a_tenant_manages_only_its_own_sources_inside_its_tenant
+      - crates/permguard-authority-plane/src/identities/check.rs::an_identity_admits_the_sources_its_kind_and_its_tenant_allow
+  "SEC-038":
+    tests:
+      - crates/permguard-all-in-one/tests/tenant_deletion_end_to_end.rs::sec_038_sec_039_a_stopped_exclusion_under_dual_control_takes_a_second_principal_end_to_end
+      - crates/permguard-control-plane-server/src/catalog/fences.rs::arch_005_sec_038_a_fence_set_through_the_api_takes_effect_at_the_next_call
+      - crates/permguard-control-plane/src/catalog/tenants.rs::sec_038_arch_005_a_fence_takes_effect_at_the_next_call_on_its_zones
+      - crates/permguard-control-plane/src/events/import/tests.rs::sec_038_an_import_session_serves_no_history_of_a_fenced_tenant
+      - crates/permguard-control-plane/src/fences/files.rs::sec_038_a_write_holds_its_fence_on_a_volume_from_its_read_to_its_commit
+      - crates/permguard-control-plane/src/fences/tests.rs::sec_038_a_fence_moves_only_between_its_states_and_its_generation_rises
+      - crates/permguard-control-plane/src/fences/tests.rs::sec_038_a_fence_serves_a_call_by_what_it_is_never_by_the_selector
+      - crates/permguard-control-plane/src/fences/tests.rs::sec_038_a_replica_is_excluded_only_on_its_own_barrier
+      - crates/permguard-control-plane/src/fences/tests.rs::sec_038_a_replica_late_past_ack_timeout_is_listed_counted_and_recorded_once
+      - crates/permguard-control-plane/src/fences/tests.rs::sec_038_a_stopped_barrier_under_dual_control_takes_a_second_principal
+      - crates/permguard-control-plane/src/fences/tests.rs::sec_038_each_replica_acknowledges_for_itself_and_stays_a_participant
+      - crates/permguard-data-plane/src/authz/gate.rs::sec_038_a_data_plane_serves_a_fenced_tenant_only_as_its_fence_serves
+      - crates/permguard-data-plane/src/authz/gate.rs::sec_038_a_partitioned_data_plane_serves_until_its_mirrors_expire
+      - crates/permguard-data-plane/src/authz/gate.rs::sec_038_past_expire_after_every_call_on_the_zone_is_refused
+      - crates/permguard-host/src/membership/zone/tests.rs::sec_038_a_zone_secrets_session_delivers_no_key_of_a_fenced_tenant
+      - crates/permguard-mirror/src/fences.rs::sec_038_a_partitioned_plane_serves_under_its_fences_however_late_its_rounds
+      - crates/permguard-mirror/src/fences.rs::sec_038_a_plane_back_from_an_absence_serves_none_of_a_tenants_zones
+      - crates/permguard-s3/tests/control_plane.rs::sec_038_a_catalog_write_reads_its_fence_in_its_own_transaction_on_postgresql
+      - crates/permguard-s3/tests/control_plane.rs::sec_038_a_push_reads_its_fence_in_the_ref_updates_own_transaction_on_postgresql
+      - crates/permguard-stream/src/engine/tests.rs::sec_038_a_run_refused_ledger_not_held_is_dropped_and_one_refused_tenant_fenced_waits
+  "SEC-039":
+    tests:
+      - crates/permguard-all-in-one/tests/gc_tenant.rs::sec_039_a_restore_older_than_a_tenants_tombstone_never_brings_it_back
+      - crates/permguard-all-in-one/tests/gc_tenant.rs::sec_039_a_tenant_is_deleted_through_the_operations_api_over_both_transports
+      - crates/permguard-all-in-one/tests/tenant_deletion_end_to_end.rs::sec_038_sec_039_a_stopped_exclusion_under_dual_control_takes_a_second_principal_end_to_end
+      - crates/permguard-all-in-one/tests/tenant_deletion_end_to_end.rs::sec_039_a_tenant_is_deleted_through_its_memberships_end_to_end
+      - crates/permguard-authority-plane/src/bench.rs::sec_039_a_deleted_tenants_tokens_are_revoked_and_its_identities_removed
+      - crates/permguard-control-plane/src/deletion.rs::sec_039_a_tenant_is_deleted_only_when_complete_and_never_comes_back_by_a_zone
+      - crates/permguard-control-plane/src/security/tests.rs::sec_039_a_replayed_fence_drops_no_participant_and_a_replayed_tombstone_refuses_the_tenant
+      - crates/permguard-data-plane/src/mirrors/mod.rs::sec_039_a_replica_removes_every_directory_of_a_deleted_tenant_and_keeps_anothers
+      - crates/permguard-host/src/gc.rs::sec_039_a_call_naming_no_space_reaches_the_job_of_its_scopes_plane
+      - crates/permguard-host/src/membership/tests.rs::sec_039_no_new_grant_join_or_approval_names_a_fenced_tenant
+      - crates/permguard-s3/tests/control_plane.rs::sec_039_sec_023_a_deleted_tenants_zone_roots_and_delivered_keys_leave_postgresql
+      - crates/permguard-sync/src/fenced.rs::sec_039_a_replica_acknowledges_its_cleanup_only_once_its_spool_is_drained
+  "SEC-040":
+    tests:
+      - crates/permguard-all-in-one/tests/move_data_plane_end_to_end.rs::sec_040_a_data_plane_moves_to_another_cluster_only_through_its_barrier
+      - crates/permguard-host/src/api/members/tests.rs::sec_040_a_space_whose_control_plane_changed_drops_the_old_cluster_before_it_joins
+  "SEC-041":
+    tests:
+      - crates/permguard-conformance/tests/management_apis.rs::sec_041_a_retried_change_carries_an_idempotency_key_bound_to_its_caller_and_request
+      - crates/permguard-host/src/api/keys/tests.rs::sec_041_a_repeat_is_authorized_again_before_its_first_answer
+      - crates/permguard-host/src/operations/mutation/tests.rs::sec_041_a_change_retried_with_its_key_applies_once_bound_to_its_caller_and_request
+  "SEC-042":
+    tests:
+      - crates/permguard-audit-plane/src/tests.rs::sec_007_sec_042_a_live_session_kept_in_the_store_refuses_a_clone_on_postgresql
+      - crates/permguard-authority-plane/src/instances.rs::sec_042_two_spaces_of_one_database_keep_the_authority_state_apart_on_postgresql
+      - crates/permguard-cli/tests/backup_shared.rs::sec_042_a_backup_holds_every_mutation_of_every_instance_until_it_ends_on_postgresql_and_s3
+      - crates/permguard-cli/tests/backup_shared.rs::sec_042_a_restored_database_and_bucket_verify_against_the_backup_on_postgresql_and_s3
+      - crates/permguard-cli/tests/restore_shared.rs::sec_042_restore_reconcile_runs_on_postgresql_and_s3_under_the_hosts_lease
+      - crates/permguard-control-plane/src/events/read/host_reads.rs::sec_042_a_typed_read_without_an_index_is_bounded_and_reads_only_its_tenants_runs
+      - crates/permguard-control-plane/tests/holdings.rs::sec_042_a_control_planes_holdings_by_tenant_on_a_volume
+      - crates/permguard-control-plane/tests/holdings.rs::sec_042_a_control_planes_holdings_by_tenant_on_postgresql_and_s3
+      - crates/permguard-host-postgres/tests/host_state.rs::sec_042_each_spaces_security_seq_is_a_row_raised_in_the_mutations_transaction
+      - crates/permguard-host-postgres/tests/host_stores.rs::sec_042_the_audit_ship_acknowledgements_keep_their_contract_on_postgresql
+      - crates/permguard-host-postgres/tests/registrations.rs::sec_002_sec_018_sec_042_a_members_batches_verify_under_the_keys_its_registrations_registered_on_postgresql
+      - crates/permguard-host-postgres/tests/registrations.rs::sec_042_a_control_planes_registrations_hold_across_its_instances_on_postgresql
+      - crates/permguard-host-postgres/tests/registrations.rs::sec_042_a_stale_registration_is_refused_by_every_instance_of_the_coordinator
+      - crates/permguard-host-postgres/tests/registrations.rs::sec_042_sec_007_a_live_clone_is_refused_by_every_instance_of_the_coordinator
+      - crates/permguard-host-postgres/tests/registrations.rs::sec_042_sec_007_a_restarted_shared_host_registers_again_under_its_lease_and_a_clone_is_refused
+      - crates/permguard-host/src/audit/tests.rs::sec_042_the_acknowledgements_keep_their_contract_on_a_volume
+      - crates/permguard-host/src/membership/registration/tests.rs::sec_002_sec_018_sec_042_a_members_batches_verify_under_the_keys_its_registrations_registered
+  "SEC-043":
+    tests:
+      - crates/permguard-core/tests/iam_core.rs::sec_043_permguard_crit_naming_a_claim_the_plane_does_not_enforce_refuses_the_token
+      - crates/permguard-host/src/authz/access_tokens.rs::sec_043_a_token_naming_in_permguard_crit_a_claim_the_plane_does_not_know_is_refused
+  "SEC-044":
+    tests:
+      - crates/permguard-authority-plane/src/bench.rs::sec_044_a_token_issued_across_a_suspension_does_not_stay_valid
+      - crates/permguard-authority-plane/src/bench.rs::sec_044_a_token_issued_across_a_suspension_does_not_stay_valid_on_postgresql
+      - crates/permguard-authority-plane/src/bench.rs::sec_044_tokens_are_issued_side_by_side
+      - crates/permguard-authority-plane/src/bench.rs::sec_044_tokens_are_issued_side_by_side_on_postgresql
+      - crates/permguard-authority-plane/src/instances.rs::sec_044_two_replicas_issue_side_by_side_and_a_change_orders_against_them_on_postgresql
+      - crates/permguard-authority-plane/src/issuing.rs::sec_044_issues_run_side_by_side_and_a_change_orders_against_them
+      - crates/permguard-authority-plane/src/tokens/postgres.rs::sec_044_a_token_issued_while_its_identity_is_suspended_is_never_left_valid_on_postgresql
+  "SEC-045":
+    tests:
+      - crates/permguard-authority-plane/src/bench/identities_api.rs::a_giver_manages_its_tenants_and_gives_under_its_ceiling
+      - crates/permguard-authority-plane/src/key.rs::a_key_belongs_to_a_tenant_only_inside_its_branches
+  "SEC-046":
+    tests:
+      - crates/permguard-authority-plane/src/bench.rs::sec_046_a_tenant_manages_only_its_own_sources_inside_its_tenant
+      - crates/permguard-authority-plane/src/bench.rs::sec_046_a_tenant_manages_only_its_own_sources_inside_its_tenant_on_postgresql
+      - crates/permguard-authority-plane/src/bench.rs::sec_046_an_element_outside_the_tenant_refuses_the_token
+      - crates/permguard-authority-plane/src/bench.rs::sec_046_an_element_outside_the_tenant_refuses_the_token_on_postgresql
+  "SEC-047":
+    tests:
+      - crates/permguard-all-in-one/tests/control_plane_registrations.rs::sec_019_sec_003_sec_047_data_planes_register_at_their_control_plane_over_the_peer_api
+      - crates/permguard-all-in-one/tests/reconcile_end_to_end.rs::sec_027_sec_047_a_space_restored_dr_is_reconciled_through_a_handover_end_to_end
+      - crates/permguard-all-in-one/tests/shared_planes_elsewhere.rs::arch_009_sec_047_a_host_ships_and_reports_to_its_shared_planes_elsewhere_with_the_platform_plane_stopped
+      - crates/permguard-all-in-one/tests/shared_planes_in_process.rs::sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_reported_once_revoked
+      - crates/permguard-all-in-one/tests/shared_planes_peer_api.rs::sec_047_the_audit_and_inventory_plane_take_shipping_and_reports_on_the_peer_api
+      - crates/permguard-all-in-one/tests/two_data_planes_end_to_end.rs::sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_end_to_end
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_a_handover_across_a_rotation_carries_the_earlier_epoch_to_verify_what_it_sealed
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_a_heartbeat_is_the_hosts_own_for_the_active_audit_plane_under_its_registration
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_a_heartbeat_is_the_hosts_own_for_the_active_audit_plane_under_its_registration_on_postgresql
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_a_heartbeat_keeps_a_host_live_and_shows_a_trail_that_stopped
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_a_heartbeat_keeps_a_host_live_and_shows_a_trail_that_stopped_on_postgresql
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_a_host_that_missed_two_successions_hands_over_to_the_active_one
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_a_host_that_missed_two_successions_hands_over_to_the_active_one_on_postgresql
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_a_trail_handed_over_with_several_batches_past_the_checkpoint
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_a_trail_handed_over_with_several_batches_past_the_checkpoint_on_postgresql
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_a_trail_starts_at_the_new_audit_plane_with_its_handover
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_a_trail_starts_at_the_new_audit_plane_with_its_handover_on_postgresql
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_no_batch_is_kept_past_the_expiry_of_its_token_and_the_stream_closes
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_no_batch_is_kept_past_the_expiry_of_its_token_and_the_stream_closes_on_postgresql
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_no_registration_or_enrollment_commits_past_the_expiry_of_its_token
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_no_registration_or_enrollment_commits_past_the_expiry_of_its_token_on_postgresql
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_one_in_history_serves_reads_only_and_one_not_named_serves_nothing
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_one_in_history_serves_reads_only_and_one_not_named_serves_nothing_on_postgresql
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_sec_027_a_trail_is_handed_over_from_the_last_checkpoint_the_old_one_acknowledged
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_sec_027_a_trail_is_handed_over_from_the_last_checkpoint_the_old_one_acknowledged_on_postgresql
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_the_active_audit_plane_keeps_every_trail_and_answers_it_by_tenant
+      - crates/permguard-audit-plane/src/tests.rs::sec_047_the_active_audit_plane_keeps_every_trail_and_answers_it_by_tenant_on_postgresql
+      - crates/permguard-authority-plane/src/bench.rs::sec_047_a_succession_is_recorded_once_and_its_barrier_holds_writes
+      - crates/permguard-authority-plane/src/bench.rs::sec_047_a_succession_is_recorded_once_and_its_barrier_holds_writes_on_postgresql
+      - crates/permguard-authority-plane/src/bench.rs::sec_047_a_write_token_toward_a_shared_plane_lives_ten_minutes_at_most
+      - crates/permguard-authority-plane/src/bench.rs::sec_047_a_write_token_toward_a_shared_plane_lives_ten_minutes_at_most_on_postgresql
+      - crates/permguard-authority-plane/src/bench.rs::sec_047_no_token_toward_a_shared_plane_without_the_platform_record
+      - crates/permguard-authority-plane/src/bench.rs::sec_047_no_token_toward_a_shared_plane_without_the_platform_record_on_postgresql
+      - crates/permguard-authority-plane/src/successions/tests.rs::sec_047_a_document_several_successions_on_records_one_row
+      - crates/permguard-authority-plane/src/successions/tests.rs::sec_047_a_record_that_is_no_succession_stops_write_tokens_toward_its_kind
+      - crates/permguard-authority-plane/src/successions/tests.rs::sec_047_a_restored_authority_plane_waits_for_the_document
+      - crates/permguard-authority-plane/src/successions/tests.rs::sec_047_one_audit_plane_accepts_writes_through_the_cutover_barrier
+      - crates/permguard-client/src/authority_refresh.rs::sec_047_arch_009_the_platform_plane_is_read_proved_and_the_record_outlives_it
+      - crates/permguard-client/src/authority_refresh.rs::sec_047_the_authority_plane_is_reached_only_under_the_platform_anchor
+      - crates/permguard-core/src/platform/record.rs::sec_047_a_host_follows_only_the_succession_a_record_declares
+      - crates/permguard-core/tests/iam_configuration.rs::sec_047_a_host_naming_its_authority_plane_is_refused_naming_platform
+      - crates/permguard-host/src/api/replay/tests.rs::sec_047_every_caller_has_an_identifier_a_plan_is_its_planners_under_its_issuer
+      - crates/permguard-host/src/api/sessions/tests.rs::sec_047_a_session_reaches_only_the_coordinating_space_its_token_is_for
+      - crates/permguard-host/src/audit/tests.rs::sec_047_nothing_more_goes_to_an_audit_plane_in_the_history_and_its_trails_are_handed_over
+      - crates/permguard-host/src/membership/registration/control.rs::sec_047_a_control_plane_takes_registrations_only_under_a_token_for_itself
+      - crates/permguard-host/src/operations/mutation/tests.rs::sec_047_every_caller_has_an_identifier_a_retry_is_kept_under_its_issuer
+      - crates/permguard-host/src/platform/tests.rs::sec_047_the_host_holds_and_follows_only_what_the_platform_plane_declares
+      - crates/permguard-host/src/session/tests.rs::sec_025_sec_047_a_task_session_opens_only_under_a_token_holding_its_operation_here
+      - crates/permguard-host/src/session/tests.rs::sec_047_a_member_refuses_a_coordinator_that_proves_another_identifier
+      - crates/permguard-inventory-plane/src/tests.rs::sec_047_a_report_is_bound_to_the_host_enrolled_here_not_only_to_its_tokens_sub
+      - crates/permguard-inventory-plane/src/tests.rs::sec_047_a_report_is_bound_to_the_host_enrolled_here_not_only_to_its_tokens_sub_on_postgresql
+      - crates/permguard-inventory-plane/src/tests.rs::sec_047_a_report_is_checked_against_its_token_at_commit
+      - crates/permguard-inventory-plane/src/tests.rs::sec_047_a_report_is_checked_against_its_token_at_commit_on_postgresql
+      - crates/permguard-inventory-plane/src/tests.rs::sec_047_a_report_is_the_hosts_its_token_names
+      - crates/permguard-inventory-plane/src/tests.rs::sec_047_a_report_is_the_hosts_its_token_names_on_postgresql
+      - crates/permguard-inventory-plane/src/tests.rs::sec_047_an_inventory_plane_in_history_serves_reads_only
+      - crates/permguard-inventory-plane/src/tests.rs::sec_047_an_inventory_plane_in_history_serves_reads_only_on_postgresql
+      - crates/permguard-inventory-plane/src/tests.rs::sec_047_an_inventory_plane_the_record_does_not_name_serves_nothing
+      - crates/permguard-inventory-plane/src/tests.rs::sec_047_an_inventory_plane_the_record_does_not_name_serves_nothing_on_postgresql
+      - crates/permguard-inventory-plane/src/tests.rs::sec_047_no_enrollment_commits_past_the_expiry_of_its_token
+      - crates/permguard-inventory-plane/src/tests.rs::sec_047_no_enrollment_commits_past_the_expiry_of_its_token_on_postgresql
+      - crates/permguard-runtime/tests/composition.rs::test_sec_047_a_host_names_its_platform_plane_and_reads_it
+      - crates/permguard-server/tests/host_api.rs::sec_047_key_registration_is_served_on_the_peer_api_alone_to_a_caller_with_a_token
+      - crates/permguard-server/tests/host_api.rs::sec_047_shipping_and_reports_are_served_on_the_peer_api_alone_to_a_caller_with_a_token
+      - crates/permguard-server/tests/peer_session.rs::sec_047_a_member_refuses_a_coordinator_whose_credential_or_proof_names_another_identifier
+  "SEC-048":
+    tests:
+      - crates/permguard-all-in-one/tests/plane_resources.rs::sec_048_each_call_reaches_its_zone_and_ledger_in_the_native_form_on_both_protocols
+      - crates/permguard-audit-plane/src/tests.rs::sec_048_a_batch_whose_tenant_or_zone_is_not_its_trails_is_refused
+      - crates/permguard-audit-plane/src/tests.rs::sec_048_a_batch_whose_tenant_or_zone_is_not_its_trails_is_refused_on_postgresql
+      - crates/permguard-authority-plane/src/bench.rs::arch_008_and_sec_048_no_role_travels_and_elements_are_native
+      - crates/permguard-authority-plane/src/bench.rs::arch_008_and_sec_048_no_role_travels_and_elements_are_native_on_postgresql
+      - crates/permguard-cli/tests/remotes.rs::sec_048_a_reference_in_another_profile_or_none_is_refused
+      - crates/permguard-conformance/tests/identifier_vectors.rs::sec_048_the_refused_references_are_refused_invalid_argument
+      - crates/permguard-conformance/tests/selector_vectors.rs::sec_048_the_accepted_resources_read_in_the_native_form_and_write_back_unchanged
+      - crates/permguard-conformance/tests/selector_vectors.rs::sec_048_the_accepted_selectors_cover_exactly_what_the_generator_says_and_write_back_unchanged
+      - crates/permguard-conformance/tests/selector_vectors.rs::sec_048_the_refused_resources_are_refused_invalid_argument
+      - crates/permguard-conformance/tests/selector_vectors.rs::sec_048_the_refused_selectors_are_refused_invalid_selector
+      - crates/permguard-control-plane/src/catalog/gate.rs::sec_048_a_call_names_its_zone_and_ledger_in_the_native_form
+      - crates/permguard-control-plane/src/catalog/gate.rs::sec_048_an_id_is_authorized_before_the_zone_is_read
+      - crates/permguard-control-plane/src/catalog/tenants.rs::sec_022_sec_048_a_zone_of_another_tenant_answers_as_one_that_does_not_exist
+      - crates/permguard-core/src/identifier/tests.rs::sec_048_a_profile_below_a_plane_without_zones_is_refused
+      - crates/permguard-core/src/identifier/tests.rs::sec_048_a_reference_has_one_canonical_form_written_and_read_the_same
+      - crates/permguard-core/src/identifier/tests.rs::sec_048_a_reference_with_another_profile_is_refused
+      - crates/permguard-core/src/identifier/tests.rs::sec_048_a_reference_with_profile_wildcard_is_refused
+      - crates/permguard-core/src/identifier/tests.rs::sec_048_a_reference_without_a_profile_where_a_zone_follows_is_refused
+      - crates/permguard-core/src/identifier/tests.rs::sec_048_an_identifier_carries_no_profile
+      - crates/permguard-core/tests/iam_core.rs::sec_048_another_profile_none_or_a_wildcard_is_refused_and_never_read_as_native
+      - crates/permguard-data-plane/src/authz/gate.rs::sec_048_a_call_is_authorized_under_its_mirrors_tenant_and_ids
+      - crates/permguard-host/src/api/members/tests.rs::sec_048_a_task_selector_is_read_in_the_native_form_alone
+      - crates/permguard-host/src/authz/access_tokens.rs::sec_048_an_element_covers_the_native_resource_segment_by_segment
+      - crates/permguard-host/src/holds/tests.rs::sec_048_arch_010_a_persisted_resource_keeps_profile_native_and_no_path_is_a_profile_on_a_volume
+      - crates/permguard-s3/tests/profile.rs::sec_048_arch_010_every_persisted_resource_keeps_profile_native_on_postgresql_and_s3
+  "SEC-049":
+    tests:
+      - crates/permguard-core/tests/host_trust.rs::sec_049_a_federated_host_never_states_a_namespace
+      - crates/permguard-core/tests/host_trust.rs::sec_049_an_unfederated_host_naming_a_partition_or_an_api_is_refused_naming_it
+      - crates/permguard-core/tests/host_trust.rs::sec_049_an_unfederated_host_without_a_namespace_is_refused
+      - crates/permguard-runtime/tests/host_trust.rs::sec_049_an_unfederated_host_naming_a_platform_never_starts
+      - crates/permguard-runtime/tests/host_trust.rs::sec_049_an_unfederated_host_runs_no_space
+      - crates/permguard-runtime/tests/host_trust.rs::sec_049_an_unfederated_host_starts_alone_as_an_infrastructure_host
+  "SEC-050":
+    tests:
+      - crates/permguard-all-in-one/tests/svid_spaces.rs::sec_050_the_trust_root_starts_on_certificates_and_a_host_elsewhere_on_its_svid
+      - crates/permguard-conformance/tests/chart.rs::sec_050_no_svid_on_a_workload_of_the_trust_root
+      - crates/permguard-runtime/src/composition.rs::sec_050_an_svid_on_a_space_of_the_trust_root_is_refused
+      - crates/permguard-runtime/src/composition.rs::sec_050_svids_are_taken_wherever_the_trust_root_does_not_run
+  "SEC-051":
+    retired_by: "SEC-059"
+  "SEC-052":
+    retired_by: "SEC-060"
+  "SEC-053":
+    tests:
+      - crates/permguard-authority-plane/src/bench/identities_api.rs::sec_053_token_refuses_a_credential_its_identity_does_not_admit
+    gaps:
+      - "the clusters by infrastructure source, SPIFFE only, a private CA only, an external PKI with an intermediate and a CRL by `url`, and SPIFFE beside a CA, each refusing a Host proved by another source at `/token` (WP-09, part A): their tests are named here when part A is merged"
+  "SEC-054":
+    tests:
+      - crates/permguard-authority-plane/src/identities/check.rs::sec_054_the_infrastructure_s_identities_admit_only_the_platform_s_sources
+      - crates/permguard-host/src/platform/tests.rs::sec_054_a_credential_of_a_kind_no_infrastructure_source_has_is_refused_naming_its_setting
+      - crates/permguard-host/src/platform/tests.rs::sec_054_the_first_document_without_a_source_of_a_held_credential_stops_the_host
+      - crates/permguard-runtime/src/composition.rs::sec_054_the_start_checks_each_spaces_credential_by_its_kind_outside_the_trust_root
+    gaps:
+      - "the clusters by infrastructure source, SPIFFE only, a private CA only, an external PKI with an intermediate and a CRL by `url`, and SPIFFE beside a CA, each refusing a Host proved by another source (WP-09, part A): their tests are named here when part A is merged"
+  "SEC-055":
+    tests:
+      - crates/permguard-authority-plane-server/tests/binary.rs::sec_055_a_volume_of_another_release_is_refused_at_start
+      - crates/permguard-authority-plane/src/layout.rs::sec_055_a_volume_of_another_release_is_refused
+      - crates/permguard-authority-plane/src/layout.rs::sec_055_another_version_is_refused
+      - crates/permguard-s3/tests/authority_layout.rs::sec_055_a_bucket_of_another_layout_is_refused_and_s3
+      - crates/permguard-s3/tests/authority_layout.rs::sec_055_a_database_of_another_release_is_refused_at_start_and_s3
+  "SEC-056":
+    tests:
+      - crates/permguard-cli/tests/authority.rs::sec_056_a_management_command_toward_an_authority_plane_managed_elsewhere_sends_nothing
+  "SEC-057":
+    tests:
+      - crates/permguard-cli/src/shell.rs::sec_057_a_path_the_cli_does_not_have_stops_the_program_with_70
+      - crates/permguard-cli/src/shell.rs::sec_057_a_withheld_command_is_gone_from_help_completion_and_parsing
+      - crates/permguard-cli/src/shell.rs::sec_057_the_completion_names_no_withheld_command
+  "SEC-058":
+    tests:
+      - crates/permguard-cli/tests/cli.rs::the_credential_is_named_only_as_the_credential
+      - crates/permguard-core/src/planes/settings.rs::a_credential_named_otherwise_in_a_section_is_refused
+      - crates/permguard-core/tests/refusals.rs::test_a_credential_named_otherwise_is_refused_naming_the_name
+  "SEC-059":
+    tests:
+      - crates/permguard-authority-plane/src/bench.rs::sec_059_a_request_without_a_certificate_is_refused_invalid_client
+      - crates/permguard-authority-plane/src/bench/identities_api.rs::sec_059_and_sec_060_one_way_to_create_an_identity_by_the_kind_of_its_source
+  "SEC-060":
+    tests:
+      - crates/permguard-authority-plane/src/bench/identities_api.rs::sec_059_and_sec_060_one_way_to_create_an_identity_by_the_kind_of_its_source
+      - crates/permguard-authority-plane/src/bench/identities_api.rs::sec_060_a_subject_outside_its_source_is_refused
+      - crates/permguard-authority-plane/src/bench/oidc.rs::sec_060_an_oidc_identity_names_a_claim_its_rules_map_and_never_a_host_or_plane
+  "SEC-061":
+    tests:
+      - crates/permguard-all-in-one/tests/first_administrator.rs::a_fresh_host_makes_no_administrator_of_its_own_and_the_certificate_administers
+      - crates/permguard-authority-plane/src/bench/identities_api.rs::the_bootstrap_bundle_gives_the_first_administrator_and_its_source
+      - crates/permguard-authority-plane/src/bench/identities_api.rs::the_bootstrap_bundle_gives_the_first_administrator_and_its_source_on_postgresql
+      - crates/permguard-cli/tests/authority.rs::bootstrap_applies_the_bundle_offline_inside_its_namespace
+  "SEC-062":
+    tests:
+      - crates/permguard-authority-plane/src/bench/oidc.rs::sec_062_a_prefix_covering_workloads_is_refused_privileged_operations
+      - crates/permguard-authority-plane/src/bench/oidc.rs::sec_062_in_production_a_jwt_holds_no_privileged_operation
+  "SEC-063":
+    tests:
+      - crates/permguard-authority-plane/src/bench/oidc.rs::sec_063_a_jwt_gets_a_token_bound_to_the_proofs_key_on_a_volume
+      - crates/permguard-authority-plane/src/bench/oidc.rs::sec_063_a_jwt_gets_a_token_bound_to_the_proofs_key_on_postgresql
+      - crates/permguard-authority-plane/src/bench/oidc.rs::sec_063_every_refusal_is_invalid_client_with_its_reason_on_a_volume
+      - crates/permguard-authority-plane/src/bench/oidc.rs::sec_063_every_refusal_is_invalid_client_with_its_reason_on_postgresql
+  "SEC-064":
+    tests:
+      - crates/permguard-authority-plane/src/bench/oidc.rs::sec_064_a_full_source_is_refused_rate_limited_and_another_served_on_postgresql
+      - crates/permguard-authority-plane/src/bench/oidc.rs::sec_064_one_jwt_presented_twice_at_once_gets_one_token
+      - crates/permguard-authority-plane/src/tokens/files.rs::sec_064_a_spent_jti_survives_a_restart_and_a_full_source_is_refused
+      - crates/permguard-authority-plane/src/tokens/postgres.rs::sec_064_a_jti_is_spent_once_across_replicas_and_a_full_source_is_refused_on_postgresql
+  "SEC-065":
+    tests:
+      - crates/permguard-authority-plane/src/bench/oidc.rs::sec_065_a_stale_jwks_closes_its_source_and_a_key_removed_revokes_its_tokens_on_a_volume
+      - crates/permguard-authority-plane/src/bench/oidc.rs::sec_065_a_stale_jwks_closes_its_source_and_a_key_removed_revokes_its_tokens_on_postgresql
+  "SEC-066":
+    tests:
+      - crates/permguard-authority-plane/src/bench.rs::sec_066_a_suspended_tenant_s_workload_gets_no_token_as_its_people_get_none
+      - crates/permguard-authority-plane/src/bench.rs::sec_066_a_tenant_s_workload_gets_a_token_of_its_identifier_carrying_its_tenant
+  "ARCH-001":
+    tests:
+      - crates/permguard-core/tests/iam_core.rs::arch_001_community_s_extension_points_decide_with_nothing_outside_community
+  "ARCH-002":
+    tests:
+      - crates/permguard-core/tests/iam_core.rs::arch_002_enterprise_implementations_compose_in_place_of_community_s
+  "ARCH-003":
+    tests:
+      - crates/permguard-control-plane/src/catalog/tenants.rs::arch_003_zones_ledgers_and_fences_are_state_another_composition_reads_the_same
+      - crates/permguard-control-plane/src/fences/tests.rs::arch_003_arch_005_a_fence_is_state_read_the_same_by_another_composition
+      - crates/permguard-host/src/platform/tests.rs::arch_003_another_platform_plane_serving_the_same_document_changes_nothing
+  "ARCH-004":
+    tests:
+      - crates/permguard-authority-plane/src/bench/spiffe.rs::arch_004_a_jwt_svid_is_never_exchanged
+      - crates/permguard-authority-plane/src/bench/spiffe.rs::arch_004_a_jwt_svid_is_never_exchanged_on_postgresql
+      - crates/permguard-client/src/dpop.rs::arch_004_a_client_proof_verifies_at_the_planes_and_follows_the_nonce
+      - crates/permguard-host/src/authz/dpop/tests.rs::arch_004_a_proof_follows_rfc_9449_and_the_grpc_profile
+      - crates/permguard-host/src/spiffe.rs::arch_004_a_bundle_is_read_in_the_spiffe_trust_bundle_format
+  "ARCH-005":
+    tests:
+      - crates/permguard-authority-plane/src/bench.rs::arch_005_and_sec_011_a_source_changes_at_runtime_and_stays_changed
+      - crates/permguard-control-plane-server/src/catalog/fences.rs::arch_005_sec_038_a_fence_set_through_the_api_takes_effect_at_the_next_call
+      - crates/permguard-control-plane/src/catalog/tenants.rs::sec_038_arch_005_a_fence_takes_effect_at_the_next_call_on_its_zones
+      - crates/permguard-control-plane/src/fences/tests.rs::arch_003_arch_005_a_fence_is_state_read_the_same_by_another_composition
+  "ARCH-006":
+    tests:
+      - crates/permguard-conformance/tests/management_apis.rs::arch_006_an_export_is_a_versioned_document_apply_reads_back
+      - crates/permguard-conformance/tests/management_apis.rs::arch_006_every_management_change_takes_expected_revision_and_answers_how_far_it_went
+      - crates/permguard-conformance/tests/management_apis.rs::arch_006_every_management_list_is_paginated_within_bounds
+      - crates/permguard-conformance/tests/management_apis.rs::arch_006_propagation_claims_no_reach_it_has_not_proved
+      - crates/permguard-control-plane/src/catalog/mod.rs::arch_006_a_list_is_paged_by_key_100_by_default_and_1000_at_most
+      - crates/permguard-host/src/api/members/tests.rs::arch_006_the_grants_keep_the_management_api_contract
+      - crates/permguard-host/src/api/members/tests.rs::arch_006_the_memberships_keep_the_management_api_contract
+  "ARCH-007":
+    tests:
+      - crates/permguard-inventory-plane/src/tests.rs::arch_007_no_crate_but_its_server_and_composition_reads_the_inventory
+      - crates/permguard-inventory-plane/src/tests.rs::arch_007_no_usage_allows_or_refuses_a_report
+  "ARCH-008":
+    tests:
+      - crates/permguard-authority-plane/src/bench.rs::arch_008_and_sec_048_no_role_travels_and_elements_are_native
+      - crates/permguard-authority-plane/src/bench.rs::arch_008_and_sec_048_no_role_travels_and_elements_are_native_on_postgresql
+      - crates/permguard-host/src/authz/access_tokens.rs::arch_008_a_plane_authorizes_from_authorization_details_alone
+  "ARCH-009":
+    tests:
+      - crates/permguard-all-in-one/tests/platform_routes.rs::arch_009_the_platform_plane_serves_its_document_read_only_and_no_grpc
+      - crates/permguard-all-in-one/tests/shared_planes_elsewhere.rs::arch_009_sec_047_a_host_ships_and_reports_to_its_shared_planes_elsewhere_with_the_platform_plane_stopped
+      - crates/permguard-client/src/authority_refresh.rs::sec_047_arch_009_the_platform_plane_is_read_proved_and_the_record_outlives_it
+      - crates/permguard-host/src/platform/tests.rs::arch_009_the_document_is_a_projection_of_named_fields_its_digest_checked
+      - crates/permguard-platform-plane/src/tests.rs::arch_009_the_platform_plane_publishes_its_configuration_alone
+      - crates/permguard-platform-plane/src/tests.rs::arch_009_under_autogenerate_the_section_is_checked_at_start
+  "ARCH-010":
+    tests:
+      - crates/permguard-authority-plane/src/tokens/files.rs::sec_023_and_arch_010_each_tenants_tokens_are_filed_apart_and_the_lists_stay_the_spaces
+      - crates/permguard-core/tests/iam_core.rs::arch_010_the_profile_is_written_in_resources_and_selectors_and_kept_in_no_type
+      - crates/permguard-host/src/holds/tests.rs::sec_048_arch_010_a_persisted_resource_keeps_profile_native_and_no_path_is_a_profile_on_a_volume
+      - crates/permguard-host/src/keys/ring/tests.rs::arch_010_a_key_sets_name_kid_and_directory_carry_no_profile
+      - crates/permguard-s3/tests/profile.rs::arch_010_no_table_or_column_of_the_shared_backend_is_a_profile
+      - crates/permguard-s3/tests/profile.rs::sec_048_arch_010_every_persisted_resource_keeps_profile_native_on_postgresql_and_s3
+      - crates/permguard-std/tests/catalog.rs::arch_010_no_directory_is_a_profile
+      - crates/permguard-stream/src/engine/tests.rs::arch_010_a_consumer_files_by_tenant_and_no_directory_is_a_profile
+  "ARCH-011":
+    tests:
+      - crates/permguard-core/src/assurance.rs::arch_011_each_control_stands_on_each_trust_and_the_report_says_which_is_not_in_force
+      - crates/permguard-core/tests/host_trust.rs::arch_011_the_trust_is_listed_in_force_as_a_startup_setting
+      - crates/permguard-server/src/plane/discovery.rs::arch_011_an_unfederated_host_publishes_its_trust_and_what_is_not_in_force
+  "ARCH-012":
+    tests:
+      - crates/permguard-authority-plane-server/tests/composition.rs::arch_012_a_composition_of_backends_and_a_kind_of_its_own_serves
+      - crates/permguard-authority-plane/src/bench.rs::arch_012_a_kind_of_source_composes_beside_community_s
+      - crates/permguard-authority-plane/src/bench.rs::arch_012_a_kind_of_source_composes_beside_community_s_on_postgresql
+  "ARCH-013":
+    tests:
+      - crates/permguard-authority-contract/tests/dependency_tree.rs::arch_013_the_contract_reaches_no_crate_of_permguard_but_itself
+  "ARCH-014":
+    tests:
+      - crates/permguard-conformance/tests/authority_plane.rs::arch_014_the_external_profile_passes_against_the_managed_authority_plane_by_its_url

@@ -1,0 +1,255 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The external Authority Plane profile against the managed Authority Plane, by its URL
+//! (`req1-iam-community.md` An Authority Plane of another product; D22, ARCH-014).
+//!
+//! A development Authority Plane is served as its binary composes it, on a listener of its own;
+//! `permguard-conformance authority-plane` is then run as a command, from a directory outside the
+//! repository, with the development administrator's certificate, which the volume's `local`
+//! source vouches for, and the administrator's one destination, the Authority Plane. Every check
+//! passes, each DPoP vector the token endpoint can receive among them. Asked for a destination the
+//! identity is given nothing toward, the same command fails, naming the check and the refusal.
+
+#![allow(clippy::expect_used)]
+
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use permguard_core::{ProductIdentity, brand, build};
+use permguard_server::plane::{PlaneServer, addresses_for_plane, build_settings};
+
+/// The development Authority Plane, as its credential names it: the administrator's destination.
+const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plane";
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .map(|address| address.port())
+        .expect("a free port")
+}
+
+/// A development Authority Plane alone in `dir`, its listener on `port`, beside the platform
+/// record that names it.
+fn configure(dir: &Path, port: u16) -> PathBuf {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).expect("the scratch directory is created");
+    permguard_host::platform::testing::record(&format!("https://localhost:{port}"))
+        .and_then(|record| permguard_host::platform::testing::keep(dir, &record))
+        .expect("the platform record");
+    let path = dir.join("config.yml");
+    std::fs::write(
+        &path,
+        format!(
+            "development_mode: true\nautogenerate: true\nassurance:\n  profile: development\n\
+             working_dir: {}\n\
+             host:\n  addr: 127.0.0.1:{}\n\
+             runtime:\n  planes: [authority]\n\
+             platform:\n  url: https://localhost:{}\n  \
+             identifier: permguard://localhost/global/local/platform-plane\n  anchor: tls/ca.pem\n\
+             authorityPlane:\n  public:\n    http: {{ addr: 127.0.0.1:{port}, \
+             public_url: \"https://localhost:{port}\", \
+             tls: {{ cert: tls/authority-plane.pem, key: tls/authority-plane.key }} }}\n",
+            dir.display(),
+            free_port(),
+            free_port(),
+        ),
+    )
+    .expect("the config writes");
+    path
+}
+
+/// Serves the managed Authority Plane until `stop` is sent, as its binary composes it.
+async fn serve(path: &Path, stop: tokio::sync::oneshot::Receiver<()>) {
+    let app = PlaneServer::new(
+        ProductIdentity::new(
+            "permguard-authority-plane",
+            "Permguard Authority Plane",
+            brand::PERMGUARD_TAGLINE,
+            "Permguard authority plane",
+            brand::PERMGUARD_ART,
+        ),
+        build_settings(build::VERSION),
+    )
+    .with_plane(
+        permguard_authority_plane_server::module(),
+        addresses_for_plane("authority").expect("authority plane addresses are known"),
+    )
+    .compose()
+    .with_authority_client();
+    let config = app.config(path).expect("the configuration reads");
+    app.serve_until(&config, path, async move {
+        let _ = stop.await;
+    })
+    .await
+    .expect("the Authority Plane serves and stops cleanly");
+}
+
+/// Waits until the listener on `port` answers its discovery document `serving`, over the TLS of
+/// the volume in `dir`.
+async fn serving(dir: &Path, port: u16) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
+        let ca = dir.join("tls").join("ca.pem");
+        let answered = tokio::task::spawn_blocking(move || {
+            std::process::Command::new("curl")
+                .args([
+                    "-sS",
+                    "--max-time",
+                    "5",
+                    "--ssl-revoke-best-effort",
+                    "--cacert",
+                ])
+                .arg(ca)
+                .arg(format!(
+                    "https://localhost:{port}/.well-known/server-configuration"
+                ))
+                .output()
+                .expect("curl runs")
+        })
+        .await
+        .expect("curl's task");
+        if serde_json::from_slice::<serde_json::Value>(&answered.stdout)
+            .is_ok_and(|document| document["state"] == "serving")
+        {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    false
+}
+
+/// `permguard-conformance authority-plane` against the listener on `port`, for `resource`, run
+/// from `outside`, with the development administrator's credential of the volume in `dir`.
+async fn profile(dir: &Path, outside: &Path, port: u16, resource: &str) -> Output {
+    let tls = dir.join("tls");
+    let outside = outside.to_owned();
+    let resource = resource.to_owned();
+    tokio::task::spawn_blocking(move || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_permguard-conformance"))
+            .current_dir(&outside)
+            .args(["authority-plane", "--url"])
+            .arg(format!("https://localhost:{port}"))
+            .arg("--credential-cert")
+            .arg(tls.join("administrator.pem"))
+            .arg("--credential-key")
+            .arg(tls.join("administrator.key"))
+            .arg("--tls-ca-file")
+            .arg(tls.join("ca.pem"))
+            .args(["--resource", &resource])
+            .output()
+            .expect("the command runs")
+    })
+    .await
+    .expect("the command's task")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn arch_014_the_external_profile_passes_against_the_managed_authority_plane_by_its_url() {
+    let dir = std::env::temp_dir().join(format!(
+        "permguard-authority-profile-{}",
+        std::process::id()
+    ));
+    // Outside the repository: the command reads nothing of it.
+    let outside = std::env::temp_dir().join(format!(
+        "permguard-authority-profile-ci-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).expect("the directory the command runs in");
+    let port = free_port();
+    let path = configure(&dir, port);
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let ((), (ready, passed, failed)) = tokio::join!(serve(&path, stopped), async {
+        let ready = serving(&dir, port).await;
+        let passed = profile(&dir, &outside, port, AUTHORITY_PLANE).await;
+        let failed = profile(
+            &dir,
+            &outside,
+            port,
+            "permguard://localhost/global/local/control-plane/nowhere",
+        )
+        .await;
+        let _ = stop.send(());
+        (ready, passed, failed)
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&outside);
+    assert!(ready, "the Authority Plane never served");
+
+    let said = String::from_utf8_lossy(&passed.stdout).into_owned();
+    // What the profile printed, in the test's output: the report a product's CI keeps.
+    println!("{said}");
+    assert!(
+        passed.status.success(),
+        "{said}{}",
+        String::from_utf8_lossy(&passed.stderr)
+    );
+    for check in [
+        "discovery",
+        "metadata",
+        "keys",
+        "token, the nonce",
+        "token, bound to a proof",
+        "token, bound to a certificate",
+        "status list",
+        "published sources",
+        "revocations",
+        "admission",
+    ] {
+        assert!(
+            said.contains(&format!("ok      {check}: ")),
+            "{check}: {said}"
+        );
+    }
+    // Every vector a token request can carry, its answer the vector's: the accepted ones bound to
+    // the credential's key, a replayed proof refused, and each refusal by its code.
+    let vectors: serde_json::Value =
+        serde_json::from_str(permguard_conformance::authority_plane::DPOP_VECTORS)
+            .expect("the vectors");
+    let sent: Vec<&str> = vectors["proofs"]
+        .as_array()
+        .expect("proofs")
+        .iter()
+        .filter(|vector| {
+            !vector["outcomes"]
+                .as_array()
+                .expect("outcomes")
+                .iter()
+                .any(|outcome| matches!(outcome["check"].as_str(), Some("ath" | "jkt")))
+        })
+        .map(|vector| vector["name"].as_str().expect("a name"))
+        .collect();
+    assert_eq!(sent.len(), 35, "{sent:?}");
+    for name in &sent {
+        assert!(
+            said.contains(&format!("ok      DPoP vector {name}: ")),
+            "{name}: {said}"
+        );
+    }
+    assert!(
+        said.contains("ok      DPoP vector replayed_jti: accepted, then `dpop_proof_replayed`"),
+        "{said}"
+    );
+    assert!(
+        said.contains("ok      DPoP vector token_endpoint_no_nonce: `use_dpop_nonce`"),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!("{} checks, 0 failed", 10 + sent.len())),
+        "{said}"
+    );
+
+    // A destination the identity is given nothing toward: the profile fails, naming the check and
+    // the Authority Plane's refusal.
+    let said = String::from_utf8_lossy(&failed.stdout).into_owned();
+    assert_eq!(failed.status.code(), Some(1), "{said}");
+    assert!(
+        said.lines().any(
+            |line| line.starts_with("FAILED  token, bound to a proof: answered 400")
+                && line.contains("invalid_target")
+        ),
+        "{said}"
+    );
+    assert!(said.contains("ok      discovery: "), "{said}");
+}

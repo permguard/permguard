@@ -111,8 +111,8 @@ Signatures use the RFC 8032 section 7.1 test 1 key, so they are deterministic, a
 ## Rules
 
 A vector changes only with a protocol version: a codec that stops reproducing one is a codec that changed a format.
-Running a generator again must print its file unchanged, and no file is ever edited to make a test pass: `task check:vectors` (or `make check-vectors`) compares each file with its generator, from `generate.py` and `evidence.json` to `selectors.py` and `selectors.json`.
-The generator needs Python 3 and the `cryptography` package (`pip install cryptography`; the vectors were computed with version 50).
+Running a generator again must print its file unchanged, and no file is ever edited to make a test pass: `task check:vectors` (or `make check-vectors`) compares each file with its generator, from `generate.py` and `evidence.json` to `status_list.py` and `status-list.json`.
+The generator needs Python 3 and the `cryptography` package (`pip install cryptography`, in a virtual environment; the vectors were computed with version 50, and version 51 prints them unchanged).
 A format joins this directory with the package that designs it, in the same change, never before.
 
 `stream.json` freezes the Host stream engine's records (WP-5.1).

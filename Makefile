@@ -21,7 +21,7 @@ REPO_DIR := $(patsubst %/,%,$(dir $(realpath $(firstword $(MAKEFILE_LIST)))))
 profile = $(if $(RELEASE),--release)
 scope = $(if $(PKG),-p $(PKG),--workspace)
 
-.PHONY: check-boundaries check-traceability traceability-index check-chart check-durability check-dal check-mutations fuzz clean coverage coverage-html coverage-lcov bench-release bench-decide bench-grafana bench-temporal bench-grpc bench-hold lab-clean bench-ladder bench-peak bench-server bench-server-shed bench-tokens bench-shed bench-tls build check check-core-deps check-headers check-notices check-seams check-systems check-vectors notices cli cp-basics cp-dogwood cp-rspipe help lab-all lab-down lab-logs lab-observability lab-test lab-up lab-where lint plane-run prepare-release run-all run-as-mtls-all run-as-mtls-control run-as-mtls-data run-as-tls-all run-as-tls-control run-as-tls-data run-audit run-control run-data run-inventory run-experimental run-experimental-control run-experimental-data test version-control llm-init
+.PHONY: check-boundaries check-traceability traceability-index check-chart check-durability check-dal check-mutations fuzz clean coverage coverage-html coverage-lcov bench-release bench-decide bench-grafana bench-temporal bench-grpc bench-hold lab-clean bench-ladder bench-peak bench-server bench-server-shed bench-tokens bench-shed bench-tls build check check-core-deps check-headers check-notices check-seams check-systems check-vectors check-vocabulary notices cli cp-basics cp-dogwood cp-rspipe help lab-all lab-down lab-logs lab-observability lab-test lab-up lab-where lint plane-run prepare-release run-all run-as-mtls-all run-as-mtls-control run-as-mtls-data run-as-tls-all run-as-tls-control run-as-tls-data run-audit run-control run-data run-inventory run-experimental run-experimental-control run-experimental-data test version-control llm-init
 
 build: ## Build every Permguard crate.
 	cargo build $(scope) $(profile) $(ARGS)
@@ -32,6 +32,7 @@ check: ## Run lint, structural checks, and tests.
 	$(MAKE) check-core-deps
 	$(MAKE) check-systems
 	$(MAKE) check-headers
+	$(MAKE) check-vocabulary
 	$(MAKE) check-notices
 	$(MAKE) check-boundaries
 	$(MAKE) check-durability
@@ -242,11 +243,15 @@ fuzz: ## Run every fuzz target for SECONDS each (nightly toolchain and cargo-fuz
 check-headers: ## Check that every source file carries the licence header.
 	./scripts/check-license-headers.sh
 
+check-vocabulary: ## Check that no file names what iteration 2 replaced, outside the CHANGELOG; vocabulary.json allows the words that keep another meaning.
+	cargo test -p permguard-conformance --test vocabulary --locked
+
 check-traceability: ## Check that every section and finding of the blueprint is traced to code and tests (WP-7.13).
 	cargo test -p permguard-conformance --test traceability
 
-traceability-index: ## Regenerate the blueprint index from the knowledge base (KNOWLEDGE=<workspace>/.agents/knowledge/permguard).
+traceability-index: ## Regenerate the blueprint index and the Release gate's from the knowledge base (KNOWLEDGE=<workspace>/.agents/knowledge/permguard, SPECIFICATION=<req1-iam-community.md>).
 	python3 scripts/blueprint-index.py $(or $(KNOWLEDGE),../../.agents/knowledge/permguard)
+	python3 scripts/gate-index.py $(or $(SPECIFICATION),../permguard-knowledge/knowledge/req1-iam-community.md)
 
 check-vectors: ## Check that the golden vectors are what their independent generator prints (Python 3, `cryptography`).
 	python3 contracts/vectors/generate.py | diff - contracts/vectors/evidence.json
@@ -265,6 +270,7 @@ check-vectors: ## Check that the golden vectors are what their independent gener
 	python3 contracts/vectors/identifiers.py | diff - contracts/vectors/identifiers.json
 	python3 contracts/vectors/selectors.py | diff - contracts/vectors/selectors.json
 	python3 contracts/vectors/dpop.py | diff - contracts/vectors/dpop.json
+	python3 contracts/vectors/status_list.py | diff - contracts/vectors/status-list.json
 
 notices: ## Regenerate THIRD_PARTY_NOTICES.md from the resolved dependency graph.
 	./scripts/third-party-notices.sh
