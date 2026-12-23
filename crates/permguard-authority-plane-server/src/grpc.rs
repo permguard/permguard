@@ -60,6 +60,9 @@ pub(crate) struct Served {
     pub(crate) authority: Arc<Authority>,
     pub(crate) disclosure: Disclosure,
     pub(crate) plane: Arc<crate::module::PlaneInfo>,
+    /// The composition, whose trust fetcher reads an `oidc` source's JWKS after its create or
+    /// its update.
+    pub(crate) composition: Arc<permguard_authority_plane::plane::Composition>,
 }
 
 impl Served {
@@ -93,6 +96,18 @@ impl Served {
                 "the call did not finish: {error}"
             ))),
         }
+    }
+
+    /// `answer`, a create or an update of a source of `tenant`, with the JWKS of an `oidc` source
+    /// after one fetch ([`permguard_authority_plane::fetcher::answer_jwks`]).
+    async fn with_jwks(&self, tenant: String, answer: SourceAnswer) -> SourceAnswer {
+        permguard_authority_plane::fetcher::answer_jwks(
+            Arc::clone(&self.authority),
+            self.composition.fetcher(),
+            tenant,
+            answer,
+        )
+        .await
     }
 
     /// A read, answered as the facade answers it.
@@ -234,6 +249,7 @@ fn source_answer(answer: SourceAnswer) -> v1::IdentitySourceResponse {
     v1::IdentitySourceResponse {
         answer: Some(answer_out(answer.answer)),
         identity_source: Some(source_out(answer.identity_source)),
+        jwks: answer.jwks.map(jwks_out),
     }
 }
 
@@ -254,6 +270,7 @@ fn jwks_out(jwks: JwksView) -> v1::Jwks {
         fetched_at: jwks.fetched_at,
         serves_until: jwks.serves_until,
         fresh: jwks.fresh,
+        not_fetched: jwks.not_fetched,
     }
 }
 
@@ -829,9 +846,13 @@ impl v1::identity_source_service_server::IdentitySourceService for Served {
             idempotency,
         };
         let tenant = asked.tenant;
-        self.blocking(move |authority| authority.create_identity_source(&actor, &tenant, write))
-            .await
-            .map(|answer| Response::new(source_answer(answer)))
+        let of = tenant.clone();
+        let created = self
+            .blocking(move |authority| authority.create_identity_source(&actor, &of, write))
+            .await?;
+        Ok(Response::new(source_answer(
+            self.with_jwks(tenant, created).await,
+        )))
     }
 
     async fn update_identity_source(
@@ -847,11 +868,13 @@ impl v1::identity_source_service_server::IdentitySourceService for Served {
             idempotency,
         };
         let (tenant, name) = (asked.tenant, asked.name);
-        self.blocking(move |authority| {
-            authority.update_identity_source(&actor, &tenant, &name, write)
-        })
-        .await
-        .map(|answer| Response::new(source_answer(answer)))
+        let of = tenant.clone();
+        let updated = self
+            .blocking(move |authority| authority.update_identity_source(&actor, &of, &name, write))
+            .await?;
+        Ok(Response::new(source_answer(
+            self.with_jwks(tenant, updated).await,
+        )))
     }
 
     async fn delete_identity_source(

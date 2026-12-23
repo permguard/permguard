@@ -522,6 +522,9 @@ message Jwks {
   optional uint64 serves_until = 5;
   // Whether it serves now; else no token is issued under the source.
   bool fresh = 6;
+  // Why the one fetch a create or an update tried read no JWKS, which the fetcher then reads on
+  // its schedule: none on `get`, and none once one is read.
+  optional string not_fetched = 7;
 }
 
 // One key of a JWKS in force.
@@ -567,6 +570,9 @@ message IdentitySourceActionRequest {
 message IdentitySourceResponse {
   ManagementAnswer answer = 1;
   IdentitySource identity_source = 2;
+  // An `oidc` source's JWKS after its create or its update: what the one fetch tried after the
+  // commit read, or why it read none; none for another kind and another change.
+  Jwks jwks = 3;
 }
 
 // The source emptied, its name kept by its tenant.

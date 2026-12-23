@@ -68,6 +68,9 @@ pub struct Composition {
     /// What `module_with` composes the Authority Plane over (`req1-iam-community.md` An Authority
     /// Plane of another product); `None` for Permguard's own, over its local store.
     backends: Option<Backends>,
+    /// The trust fetcher's network, once the fetcher runs: what the fetch a create or an update
+    /// of an `oidc` source tries reads through too.
+    fetcher: OnceLock<Arc<dyn crate::fetcher::Fetch>>,
 }
 
 impl Composition {
@@ -97,6 +100,11 @@ impl Composition {
                 }
             })
             .clone()
+    }
+
+    /// The trust fetcher's network, once the fetcher runs.
+    pub fn fetcher(&self) -> Option<Arc<dyn crate::fetcher::Fetch>> {
+        self.fetcher.get().cloned()
     }
 
     /// Why the composition was refused, when it was: the start fails with it.
@@ -987,6 +995,7 @@ impl PlaneTask for FetcherService {
                 return Ok(());
             };
             let fetcher = (self.fetch)(crate::fetcher::Egress::of(context.config())?)?;
+            let _ = self.composition.fetcher.set(Arc::clone(&fetcher));
             let task = tokio::spawn(crate::fetcher::run(authority, fetcher));
             *self
                 .task

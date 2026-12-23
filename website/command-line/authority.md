@@ -134,12 +134,16 @@ permguard authority identity-sources retire legacy-ca --tenant administration
 
 In the terminal each command prints the form shown on this page; `-o json` prints the Authority Plane's answer itself, and `-o yaml` the same as YAML.
 A change prints one line, with the revision it left and the tokens it revoked; an `export` prints nothing, its file being the answer.
+A create or an update of an `oidc` source that holds no JWKS yet reads its JWKS once, after the change is committed, and its line says what it read, or why it read nothing yet; a failing read never fails the change, and the Authority Plane reads the JWKS again on its schedule.
+A create revokes no token, so its line names the JWKS in their place.
 
 ```text
-$ permguard authority identity-sources update --file acme-ca.yml --tenant administration --expected-revision 6
-identity source acme-ca updated; revision 7; tokens revoked: 0
+$ permguard authority identity-sources create --file corp-idp.yml --tenant administration
+identity source corp-idp created; revision 8; jwks fresh: 2 keys, fetched 2026-12-23T10:00:00Z, serves until 2026-12-24T10:00:00Z
+$ permguard authority identity-sources update --file acme-ca.yml --tenant administration --expected-revision 8
+identity source acme-ca updated; revision 9; tokens revoked: 0
 $ permguard authority identity-sources list
-TENANT administration  REVISION 7
+TENANT administration  REVISION 9
 NAME        KIND    STATE    TRUST                        RULES  IDENTITIES
 corp-idp    oidc    active   https://idp.acme.com         2      1
 acme-ca     x509    active   sha256:4f1c…                 -      3

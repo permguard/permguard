@@ -5873,6 +5873,11 @@
           "identity_source": {
             "$ref": "#/components/schemas/IdentitySource",
             "x-grpc-field": "identity_source"
+          },
+          "jwks": {
+            "$ref": "#/components/schemas/Jwks",
+            "description": "An `oidc` source's JWKS after its create or its update: what the one fetch tried after the commit read, or why it read none; absent for another kind and another change.",
+            "x-grpc-field": "jwks"
           }
         },
         "required": [
@@ -6090,6 +6095,11 @@
             "type": "boolean",
             "description": "Whether it serves now; else no token is issued under the source.",
             "x-grpc-field": "fresh"
+          },
+          "not_fetched": {
+            "type": "string",
+            "description": "Why the one fetch a create or an update tried read no JWKS, which the fetcher then reads on its schedule; absent on `get`, and once one is read.",
+            "x-grpc-field": "not_fetched"
           }
         },
         "required": [

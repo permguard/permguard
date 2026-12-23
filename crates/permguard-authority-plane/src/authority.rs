@@ -31,7 +31,7 @@ mod token;
 
 pub use answers::ManagementAnswer;
 pub use deletion::TenantRemoved;
-pub use fetched::{Kept, merged};
+pub use fetched::{FirstJwks, Kept, merged};
 pub use identities::{
     ApplyIdentities, AssignmentList, AssignmentView, AttachAnswer, AttachPermission, Bootstrapped,
     ChangeView, CreateIdentity, DEFAULT_MAX_SESSION, DestinationDocument, DestinationView,

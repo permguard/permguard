@@ -1028,3 +1028,192 @@ fn get_shows_the_jwks_in_force_fresh_or_stale() {
         .expect("got");
     assert_eq!(x509.jwks, None);
 }
+
+/// Register an `oidc` issuer as an Identity Source (`create`): a create of an `oidc` source is
+/// followed, after its commit, by one fetch of its JWKS, kept as the fetcher keeps one, and
+/// answers it `fresh` with its keys; a fetch that fails answers why and never the create, the
+/// source committed and holding no JWKS; an update that keeps where the JWKS is read reads
+/// nothing and answers the JWKS in force, one of its JWKS URL reads it again; a disabled source
+/// reads nothing; a source of another kind answers none.
+#[test]
+fn a_create_of_an_oidc_source_reads_its_jwks_once_and_answers_what_it_found() {
+    use crate::authority::{FirstJwks, JwksView, SourceAnswer};
+    use crate::fetcher::read_once;
+    use crate::fetcher::tests::Answers;
+    use crate::identity_sources::OIDC;
+    use crate::identity_sources::oidc::tests::jwks as jwks_of;
+
+    const KEYS: &str = "https://idp.acme.com/keys";
+    let ec = IssuerKey::new("k-2026-12", "ES256");
+    let ed = IssuerKey::new("k-2026-11", "EdDSA");
+    let bench = bench("oidc-create-jwks");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("a runtime");
+    let body = |name: &str, url: &str| {
+        let mut source = source(Tenant::Administration, name, rules(), None);
+        source.settings.remove("issuer");
+        source.settings.insert(
+            "issuer".to_owned(),
+            serde_json::json!(format!("https://{name}.acme.com")),
+        );
+        source
+            .settings
+            .insert("jwks".to_owned(), serde_json::json!({ "url": url }));
+        write(source_body(
+            name,
+            OIDC,
+            serde_json::Value::Object(source.settings),
+        ))
+    };
+    // What the route does after the commit: the step the source asks, its one fetch through
+    // `answers`, and what is kept.
+    let after = |answer: &SourceAnswer, answers: &Answers| -> (bool, Option<JwksView>) {
+        match bench.authority.first_jwks("administration", answer) {
+            FirstJwks::Answered(jwks) => (false, jwks),
+            FirstJwks::Read(due) => {
+                let read = runtime.block_on(read_once(&due, answers));
+                (true, bench.authority.kept_first_jwks(&due, read))
+            }
+        }
+    };
+    let mut answers = Answers::default();
+    answers.0.insert(KEYS.to_owned(), Ok(jwks_of(&[&ec, &ed])));
+
+    let created = bench
+        .authority
+        .create_identity_source(&operator(), "administration", body("corp-idp", KEYS))
+        .expect("created");
+    assert_eq!(created.jwks, None, "the commit answers no JWKS by itself");
+    let (fetched, jwks) = after(&created, &answers);
+    let jwks = jwks.expect("an oidc source's JWKS");
+    assert!(fetched, "one fetch after the commit");
+    assert!(jwks.fresh, "{jwks:?}");
+    assert_eq!(jwks.not_fetched, None);
+    assert_eq!(jwks.url.as_deref(), Some(KEYS));
+    assert_eq!(
+        jwks.keys
+            .iter()
+            .map(|key| (key.kid.as_str(), key.thumbprint.clone()))
+            .collect::<Vec<_>>(),
+        [
+            ("k-2026-12", ec.thumbprint()),
+            ("k-2026-11", ed.thumbprint())
+        ]
+    );
+    let at = jwks.fetched_at.expect("when it was read");
+    assert_eq!(jwks.serves_until, Some(at + 86_400), "24 hours by default");
+    let got = bench
+        .authority
+        .get_identity_source(&operator(), "administration", "corp-idp")
+        .expect("got")
+        .jwks
+        .expect("its JWKS");
+    assert_eq!(got.keys, jwks.keys, "kept as the fetcher keeps one");
+
+    // The JWKS's address unreachable: the create stands, the source holds no JWKS, and the
+    // answer says why.
+    let created = bench
+        .authority
+        .create_identity_source(
+            &operator(),
+            "administration",
+            body("other-idp", "https://other-idp.acme.com/keys"),
+        )
+        .expect("created whatever the network");
+    let (fetched, jwks) = after(&created, &answers);
+    let jwks = jwks.expect("an oidc source's JWKS");
+    assert!(fetched);
+    assert!(!jwks.fresh && jwks.keys.is_empty() && jwks.fetched_at.is_none());
+    assert_eq!(
+        jwks.not_fetched.as_deref(),
+        Some("https://other-idp.acme.com/keys: no endpoint")
+    );
+    let held = bench
+        .authority
+        .get_identity_source(&operator(), "administration", "other-idp")
+        .expect("committed");
+    assert_eq!(held.identity_source.state.as_deref(), Some("active"));
+    assert!(held.jwks.expect("its JWKS").keys.is_empty());
+
+    // An update that keeps the JWKS's address reads nothing and answers the one in force.
+    let mut kept = body("corp-idp", KEYS);
+    kept.identity_source
+        .settings
+        .insert("max_lifetime".to_owned(), serde_json::json!("5m"));
+    let updated = bench
+        .authority
+        .update_identity_source(&operator(), "administration", "corp-idp", kept)
+        .expect("updated");
+    let (fetched, in_force) = after(&updated, &Answers::default());
+    assert!(!fetched, "the JWKS in force answers");
+    assert_eq!(in_force.expect("its JWKS").fetched_at, Some(at));
+    // One of its JWKS URL reads the new address once.
+    answers.0.insert(
+        "https://idp.acme.com/keys-2".to_owned(),
+        Ok(jwks_of(&[&ec])),
+    );
+    let updated = bench
+        .authority
+        .update_identity_source(
+            &operator(),
+            "administration",
+            "corp-idp",
+            body("corp-idp", "https://idp.acme.com/keys-2"),
+        )
+        .expect("updated");
+    let (fetched, jwks) = after(&updated, &answers);
+    let jwks = jwks.expect("its JWKS");
+    assert!(fetched && jwks.fresh);
+    assert_eq!(jwks.url.as_deref(), Some("https://idp.acme.com/keys-2"));
+    assert_eq!(jwks.keys.len(), 1);
+
+    // Disabled, it reads nothing until enabled.
+    bench
+        .authority
+        .set_identity_source_state(
+            &operator(),
+            "administration",
+            "other-idp",
+            false,
+            crate::authority::SourceAction::default(),
+        )
+        .expect("disabled");
+    let updated = bench
+        .authority
+        .update_identity_source(
+            &operator(),
+            "administration",
+            "other-idp",
+            body("other-idp", KEYS),
+        )
+        .expect("updated");
+    let (fetched, jwks) = after(&updated, &answers);
+    assert!(!fetched);
+    assert_eq!(
+        jwks.expect("its JWKS").not_fetched.as_deref(),
+        Some("the source is disabled: its JWKS is read once it is enabled")
+    );
+
+    // Another kind: no JWKS at all.
+    let x509 = bench
+        .authority
+        .update_identity_source(
+            &operator(),
+            "administration",
+            "acme-ca",
+            write(
+                bench
+                    .authority
+                    .get_identity_source(&operator(), "administration", "acme-ca")
+                    .expect("acme-ca")
+                    .identity_source,
+            ),
+        )
+        .expect("updated");
+    assert!(matches!(
+        bench.authority.first_jwks("administration", &x509),
+        FirstJwks::Answered(None)
+    ));
+}

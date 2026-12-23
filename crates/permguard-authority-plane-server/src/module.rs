@@ -225,6 +225,7 @@ impl PlaneModule for AuthorityPlaneModule {
             .merge(crate::http::routes(crate::http::Served {
                 authority,
                 disclosure: context.config().error_detail(),
+                composition: Arc::clone(&self.composition),
             }))
     }
 
@@ -236,6 +237,7 @@ impl PlaneModule for AuthorityPlaneModule {
             authority,
             disclosure: context.config().error_detail(),
             plane,
+            composition: Arc::clone(&self.composition),
         };
         let mut grpc = RoutesBuilder::default();
         // The gRPC Health Checking Protocol, beside the plane's own services.

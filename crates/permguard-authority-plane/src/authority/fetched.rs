@@ -12,18 +12,22 @@
 //! | bundle   | a lower `spiffe_sequence` refused; the same one with other roots refused, the held bundle kept; the same bundle read again only refreshes it once half its `max_age` has passed |
 //! | CRL      | a full CRL, never a delta or an indirect one; signed by an anchor when its issuer is one; issued before the held one refused; another one issued at the same time refused; the same one read again changes nothing |
 //! | JWKS     | the keys that count, whole; the same keys read again only refresh it once half its `jwks.max_age` has passed; a key no longer in it revokes every token its JWTs obtained (SEC-065) |
+//!
+//! A create or an update of an `oidc` source that leaves it `active` with no JWKS held, its issuer,
+//! JWKS URL or algorithms new, is followed by one fetch of its JWKS, kept the same way, and its
+//! answer says what was read or why nothing was ([`FirstJwks`], `crate::fetcher::answer_jwks`).
 
 use permguard_core::idempotency::Idempotency;
 use permguard_host::operations::mutation::{Applied, Failure};
 
 use super::Authority;
 use super::ChangeError;
-use super::identity_sources::backend_failure;
+use super::identity_sources::{JwksView, SourceAnswer, backend_failure};
 use crate::fetcher::{Due, Read};
 use crate::identity_sources::settings::{
     self, Material, OidcSettings, SpiffeSettings, X509Settings, crl_pem, pem_of,
 };
-use crate::identity_sources::{DOMAIN, IdentitySource, SourceState, actions};
+use crate::identity_sources::{DOMAIN, IdentitySource, OIDC, SourceState, actions};
 use crate::ports::SourcesChange;
 use permguard_host::x509;
 
@@ -36,6 +40,16 @@ pub enum Kept {
     Unchanged,
     /// The source changed meanwhile, or is gone: what was read is of no use.
     Stale,
+}
+
+/// What follows a create or an update of a source for its JWKS (`req1-iam-community.md` Register
+/// an `oidc` issuer as an Identity Source, `create`).
+#[derive(Debug)]
+pub enum FirstJwks {
+    /// Nothing to read: the JWKS in force answers, or why none is read; none for another kind.
+    Answered(Option<JwksView>),
+    /// An `active` `oidc` source that holds no JWKS: its one fetch.
+    Read(Box<Due>),
 }
 
 /// Checks a CRL read for `source`: a full CRL, neither a delta nor an indirect one; one whose
@@ -151,6 +165,95 @@ pub fn merged(
 }
 
 impl Authority {
+    /// What follows `answer`, a create or an update of a source of `tenant` committed, for its
+    /// JWKS: an `active` `oidc` source holding none, as a create leaves it and an update of its
+    /// issuer, JWKS URL or algorithms, is read once now; one holding a JWKS answers it, and a
+    /// disabled one why none is read until it is enabled.
+    pub fn first_jwks(&self, tenant: &str, answer: &SourceAnswer) -> FirstJwks {
+        let body = &answer.identity_source;
+        if body.kind != OIDC {
+            return FirstJwks::Answered(None);
+        }
+        let now = self.now();
+        let held = self
+            .tenant(tenant)
+            .and_then(|tenant| self.source_of(tenant, &body.name));
+        let source = match held {
+            Ok(Some(source)) => source,
+            Ok(None) => return FirstJwks::Answered(None),
+            Err(refusal) => {
+                let code = match &refusal {
+                    super::Refusal::Api(error) => error.code(),
+                    super::Refusal::Denied(denial) => denial.code(),
+                };
+                let unread = self.tenant(tenant).ok().and_then(|tenant| {
+                    body.read(tenant, SourceState::Active, now)
+                        .ok()
+                        .and_then(|source| JwksView::of(&source, now))
+                });
+                return FirstJwks::Answered(unread.map(|view| JwksView {
+                    not_fetched: Some(format!(
+                        "the source is committed and could not be read back ({code}): the \
+                         fetcher reads its JWKS"
+                    )),
+                    ..view
+                }));
+            }
+        };
+        if source.state != SourceState::Active {
+            return FirstJwks::Answered(JwksView::of(&source, now).map(|view| JwksView {
+                not_fetched: Some(format!(
+                    "the source is {}: its JWKS is read once it is enabled",
+                    source.state.as_str()
+                )),
+                ..view
+            }));
+        }
+        let holds = Material::of(&source).is_ok_and(|material| material.jwks_at.is_some());
+        if holds {
+            return FirstJwks::Answered(JwksView::of(&source, now));
+        }
+        match Due::of(&source) {
+            Ok(due) => match <[Due; 1]>::try_from(due) {
+                Ok([due]) => FirstJwks::Read(Box::new(due)),
+                Err(_) => FirstJwks::Answered(JwksView::of(&source, now)),
+            },
+            Err(why) => FirstJwks::Answered(JwksView::of(&source, now).map(|view| JwksView {
+                not_fetched: Some(why),
+                ..view
+            })),
+        }
+    }
+
+    /// Keeps what the one fetch of `due` read, as the fetcher keeps it, and answers the JWKS in
+    /// force; when it read nothing, or what it read is refused, why, the source committed all the
+    /// same.
+    pub fn kept_first_jwks(&self, due: &Due, read: Result<Read, String>) -> Option<JwksView> {
+        let now = self.now();
+        let unread = |why: String| {
+            JwksView::of(&due.source, now).map(|view| JwksView {
+                not_fetched: Some(why),
+                ..view
+            })
+        };
+        let read = match read {
+            Ok(read) => read,
+            Err(why) => return unread(why),
+        };
+        match self.keep_fetched(&due.source, &due.url, read) {
+            Ok(Kept::Stale) => unread(
+                "the source changed while its JWKS was read: the fetcher reads it".to_owned(),
+            ),
+            Ok(Kept::Stored { .. } | Kept::Unchanged) => {
+                match self.source_of(due.source.tenant, &due.source.name) {
+                    Ok(Some(source)) => JwksView::of(&source, now),
+                    _ => unread("the JWKS is kept and could not be read back".to_owned()),
+                }
+            }
+            Err(why) => unread(why),
+        }
+    }
+
     /// The fetches of every `active` source that reads its material from an address, as each
     /// stands now.
     pub fn fetch_due(&self) -> Result<Vec<Due>, String> {

@@ -10,6 +10,7 @@
 //! | a list by tenant            | `TENANT <tenant>  REVISION <n>`, then a table, `NAME` first              |
 //! | one identity or source      | `label:  value` lines, a list continued under its value                  |
 //! | a change of one             | `<what> <name> <verb>; revision <n>; tokens revoked: <m>`                |
+//! | an `oidc` source's create or update | the same, then `jwks fresh: <n> keys, fetched …, serves until …` or why none was read; a create names no tokens revoked |
 //! | an attach                   | `identity:`, `resource:`, `assignments:`, `operations:`, `revision:`, `revoked:` |
 //! | a removal or an apply       | one line a change, `+`, `~` or `-`, then the outcome, or `nothing applied (--dry-run)` |
 //! | an export                   | nothing: the file is the answer                                          |
@@ -23,7 +24,7 @@ use std::io::{self, Write};
 use permguard_client::authority::{
     AssignmentList, AttachAnswer, Destination, Explained, Holder, IdentitiesAnswer, Identity,
     IdentityAnswer, IdentitySource, IdentitySourceAnswer, IdentitySourceGot,
-    IdentitySourcesApplied, ManagementAnswer, Permission, Plan, TenantIdentities,
+    IdentitySourcesApplied, Jwks, ManagementAnswer, Permission, Plan, TenantIdentities,
     TenantIdentitySource, Token, TokenRevoked,
 };
 use serde::Serialize;
@@ -455,15 +456,51 @@ pub(crate) struct SourceChanged {
 
 impl Terminal for SourceChanged {
     fn terminal(&self, out: &mut dyn Write) -> io::Result<()> {
-        outcome(
+        let what = format!(
+            "identity source {} {}",
+            self.answer.identity_source.name, self.verb
+        );
+        let Some(jwks) = &self.answer.jwks else {
+            return outcome(out, &what, &self.answer.answer);
+        };
+        // An `oidc` source's create or update: the JWKS its one fetch read, or why it read none
+        // (`req1-iam-community.md` Register an `oidc` issuer as an Identity Source). A create
+        // revokes no token, so its line names its JWKS in their place.
+        let revoked = if self.verb == "created" {
+            String::new()
+        } else {
+            format!("; tokens revoked: {}", self.answer.answer.tokens_revoked)
+        };
+        writeln!(
             out,
-            &format!(
-                "identity source {} {}",
-                self.answer.identity_source.name, self.verb
-            ),
-            &self.answer.answer,
+            "{}; revision {}{revoked}; {}",
+            printable(&what),
+            self.answer.answer.revision,
+            jwks_read(jwks)
         )
     }
+}
+
+/// What a create or an update of an `oidc` source says of its JWKS: `jwks fresh: <n> keys,
+/// fetched …, serves until …`, `stale` once it no longer serves, or `jwks not fetched yet` with
+/// the reason.
+fn jwks_read(jwks: &Jwks) -> String {
+    if let Some(why) = &jwks.not_fetched {
+        return format!("jwks not fetched yet: {}", printable(why));
+    }
+    let (Some(at), Some(until)) = (jwks.fetched_at, jwks.serves_until) else {
+        return "jwks not fetched yet".to_owned();
+    };
+    let keys = match jwks.keys.len() {
+        1 => "1 key".to_owned(),
+        count => format!("{count} keys"),
+    };
+    format!(
+        "jwks {}: {keys}, fetched {}, serves until {}",
+        if jwks.fresh { "fresh" } else { "stale" },
+        time(at),
+        time(until)
+    )
 }
 
 /// `identity-sources apply`: a line a source it adds, changes or retires, then its outcome.
@@ -1254,6 +1291,7 @@ mod tests {
                 fetched_at: Some(fetched),
                 serves_until: Some(fetched + 86_400),
                 fresh: true,
+                not_fetched: None,
             }),
         }));
         assert_eq!(
@@ -1294,11 +1332,94 @@ mod tests {
                     state: Some("active".to_owned()),
                     settings: serde_json::Map::new(),
                 },
+                jwks: None,
             },
         });
         assert_eq!(
             printed,
             "identity source acme-ca updated; revision 7; tokens revoked: 0\n"
+        );
+    }
+
+    /// `req1-iam-community.md` Register an `oidc` issuer as an Identity Source: a create prints
+    /// the JWKS its one fetch read, as the specification's example does, or why it read none;
+    /// an update names the tokens it revoked beside it.
+    #[test]
+    fn an_oidc_source_change_prints_its_jwks_or_why_none_was_read() {
+        use permguard_client::authority::JwksKey;
+        let fetched = 1_798_020_000;
+        let key = |kid: &str| JwksKey {
+            kid: kid.to_owned(),
+            kty: "EC".to_owned(),
+            crv: Some("P-256".to_owned()),
+            thumbprint: "0f3a".to_owned(),
+        };
+        let changed = |verb: &'static str, revoked: u64, jwks: Jwks| {
+            terminal_of(&SourceChanged {
+                verb,
+                answer: IdentitySourceAnswer {
+                    answer: answer(8, revoked),
+                    identity_source: IdentitySource {
+                        name: "corp-idp".to_owned(),
+                        kind: "oidc".to_owned(),
+                        state: Some("active".to_owned()),
+                        settings: serde_json::Map::new(),
+                    },
+                    jwks: Some(jwks),
+                },
+            })
+        };
+        let fresh = Jwks {
+            url: Some("https://idp.acme.com/keys".to_owned()),
+            from_discovery: false,
+            keys: vec![key("k-2026-12"), key("k-2026-11")],
+            fetched_at: Some(fetched),
+            serves_until: Some(fetched + 86_400),
+            fresh: true,
+            not_fetched: None,
+        };
+        assert_eq!(
+            changed("created", 0, fresh.clone()),
+            format!(
+                "identity source corp-idp created; revision 8; jwks fresh: 2 keys, fetched {}, \
+                 serves until {}\n",
+                time(fetched),
+                time(fetched + 86_400)
+            )
+        );
+        assert_eq!(
+            changed(
+                "updated",
+                3,
+                Jwks {
+                    keys: vec![key("k-2027-01")],
+                    ..fresh.clone()
+                }
+            ),
+            format!(
+                "identity source corp-idp updated; revision 8; tokens revoked: 3; jwks fresh: \
+                 1 key, fetched {}, serves until {}\n",
+                time(fetched),
+                time(fetched + 86_400)
+            )
+        );
+        assert_eq!(
+            changed(
+                "created",
+                0,
+                Jwks {
+                    keys: Vec::new(),
+                    fetched_at: None,
+                    serves_until: None,
+                    fresh: false,
+                    not_fetched: Some(
+                        "https://idp.acme.com/keys: no complete answer within 10s".to_owned()
+                    ),
+                    ..fresh
+                }
+            ),
+            "identity source corp-idp created; revision 8; jwks not fetched yet: \
+             https://idp.acme.com/keys: no complete answer within 10s\n"
         );
     }
 

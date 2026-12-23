@@ -24,7 +24,7 @@ use zeroize::Zeroizing;
 use crate::authority::{
     ApplyIdentities, ApplySources, AttachPermission, Authority, CreateIdentity, DetachPermission,
     DpopProof, IdentityChange, Refusal, ReportKeys, RevokeHost, RevokeToken, SourceAction,
-    TokenRefusal, TokenRequest, UpdateIdentity, WriteSource,
+    SourceAnswer, TokenRefusal, TokenRequest, UpdateIdentity, WriteSource,
 };
 use crate::wire;
 use permguard_authority_plane::identities::IdentityState;
@@ -60,6 +60,23 @@ pub const EVERY_TENANT: &str = "-";
 pub(crate) struct Served {
     pub(crate) authority: Arc<Authority>,
     pub(crate) disclosure: Disclosure,
+    /// The composition, whose trust fetcher reads an `oidc` source's JWKS after its create or
+    /// its update.
+    pub(crate) composition: Arc<permguard_authority_plane::plane::Composition>,
+}
+
+impl Served {
+    /// `answer`, a create or an update of a source of `tenant`, with the JWKS of an `oidc` source
+    /// after one fetch ([`permguard_authority_plane::fetcher::answer_jwks`]).
+    async fn with_jwks(&self, tenant: String, answer: SourceAnswer) -> SourceAnswer {
+        permguard_authority_plane::fetcher::answer_jwks(
+            Arc::clone(&self.authority),
+            self.composition.fetcher(),
+            tenant,
+            answer,
+        )
+        .await
+    }
 }
 
 /// The routes of the Authority Plane's API (`req1-iam-community.md` Manage identities and
@@ -730,10 +747,15 @@ async fn create_identity_source(
     let result = match body::<WriteSource>(&bytes) {
         Ok(mut write) => {
             write.idempotency = idempotency;
-            blocking(&served, move |authority| {
-                authority.create_identity_source(&actor, &tenant, write)
+            let of = tenant.clone();
+            match blocking(&served, move |authority| {
+                authority.create_identity_source(&actor, &of, write)
             })
             .await
+            {
+                Ok(created) => Ok(served.with_jwks(tenant, created).await),
+                Err(refusal) => Err(refusal),
+            }
         }
         Err(refusal) => Err(refusal),
     };
@@ -751,10 +773,15 @@ async fn update_identity_source(
     let result = match body::<WriteSource>(&bytes) {
         Ok(mut write) => {
             write.idempotency = idempotency;
-            blocking(&served, move |authority| {
-                authority.update_identity_source(&actor, &tenant, &name, write)
+            let of = tenant.clone();
+            match blocking(&served, move |authority| {
+                authority.update_identity_source(&actor, &of, &name, write)
             })
             .await
+            {
+                Ok(updated) => Ok(served.with_jwks(tenant, updated).await),
+                Err(refusal) => Err(refusal),
+            }
         }
         Err(refusal) => Err(refusal),
     };

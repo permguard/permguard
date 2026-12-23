@@ -151,6 +151,10 @@ pub struct Jwks {
     pub serves_until: Option<u64>,
     /// Whether it serves now: when not, no token is issued under the source.
     pub fresh: bool,
+    /// Why the one fetch a create or an update tried read no JWKS, which the fetcher then reads
+    /// on its schedule: none on `get`, and none once one is read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_fetched: Option<String>,
 }
 
 /// One key of a JWKS in force: its `kid`, its type, and its RFC 7638 thumbprint.
@@ -163,11 +167,15 @@ pub struct JwksKey {
     pub thumbprint: String,
 }
 
-/// What a change of one Identity Source answers: how far it went, and the source.
+/// What a change of one Identity Source answers: how far it went, the source, and an `oidc`
+/// source's JWKS after its create or its update, what the one fetch tried read or why it read
+/// none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentitySourceAnswer {
     pub answer: ManagementAnswer,
     pub identity_source: IdentitySource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jwks: Option<Jwks>,
 }
 
 /// What a source's `DELETE` answers: the source emptied, its name kept by its tenant.
@@ -1677,6 +1685,29 @@ fn given(text: String) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// An `oidc` source's JWKS as the wire carries it.
+#[cfg(feature = "grpc")]
+fn jwks_in(jwks: proto::Jwks) -> Jwks {
+    Jwks {
+        url: jwks.url,
+        from_discovery: jwks.from_discovery,
+        keys: jwks
+            .keys
+            .into_iter()
+            .map(|key| JwksKey {
+                kid: key.kid,
+                kty: key.kty,
+                crv: key.crv,
+                thumbprint: key.thumbprint,
+            })
+            .collect(),
+        fetched_at: jwks.fetched_at,
+        serves_until: jwks.serves_until,
+        fresh: jwks.fresh,
+        not_fetched: jwks.not_fetched,
+    }
+}
+
 #[cfg(feature = "grpc")]
 fn source_in(source: Option<proto::IdentitySource>) -> Result<IdentitySource, Failure> {
     let source = source.ok_or_else(|| missing("Identity Source"))?;
@@ -1968,6 +1999,7 @@ impl GrpcAuthority {
         Ok(IdentitySourceAnswer {
             answer: answer_in(answer.answer)?,
             identity_source: source_in(answer.identity_source)?,
+            jwks: answer.jwks.map(jwks_in),
         })
     }
 
@@ -2041,23 +2073,7 @@ impl Management for GrpcAuthority {
             identity_source: source_in(answer.identity_source)?,
             revision: answer.revision,
             identities: answer.identities,
-            jwks: answer.jwks.map(|jwks| Jwks {
-                url: jwks.url,
-                from_discovery: jwks.from_discovery,
-                keys: jwks
-                    .keys
-                    .into_iter()
-                    .map(|key| JwksKey {
-                        kid: key.kid,
-                        kty: key.kty,
-                        crv: key.crv,
-                        thumbprint: key.thumbprint,
-                    })
-                    .collect(),
-                fetched_at: jwks.fetched_at,
-                serves_until: jwks.serves_until,
-                fresh: jwks.fresh,
-            }),
+            jwks: answer.jwks.map(jwks_in),
         })
     }
 

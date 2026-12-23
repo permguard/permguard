@@ -17,6 +17,7 @@
 //! | Limits      | [`FETCH_TIMEOUT`] a fetch, [`MAX_ANSWER_BYTES`] an answer, 100 certificates or keys a bundle or a JWKS |
 //! | Refresh     | on the bundle's hint, before the CRL's `nextUpdate`, on the JWKS's `Cache-Control` `max-age` held between [`MIN_JWKS_REFRESH`] and [`MAX_JWKS_REFRESH`], with backoff and jitter; one fetch at a time a source, [`PER_TENANT`] a tenant, [`PER_PLANE`] an Authority Plane ([`run`]) |
 //! | A `kid` not yet held | one fetch of the source's JWKS, at most once a minute a source (`Authority::want_jwks`) |
+//! | A create or an update | one fetch of an `oidc` source's JWKS after the commit when it holds none, within [`FETCH_TIMEOUT`], answered with what it read or why it read nothing, never failing the change ([`answer_jwks`]) |
 //! | Credentials | none sent: no client certificate, no token, no cookie                           |
 //! | Lock        | the network fetch never runs under the tokens' revision row: storing what it read is a change of the sources (`Authority::keep_fetched`) |
 //! | Failure     | touches its own source only: its last good material serves until `bundle.max_age`, the CRL's `nextUpdate` or `jwks.max_age` |
@@ -385,6 +386,56 @@ impl Due {
             }
         }
     }
+}
+
+/// Reads `due` once, through `fetcher`, the discovery document and the JWKS together within
+/// [`FETCH_TIMEOUT`]: what it read, or why it read nothing.
+pub async fn read_once(due: &Due, fetcher: &dyn Fetch) -> Result<Read, String> {
+    match tokio::time::timeout(FETCH_TIMEOUT, due.read(fetcher)).await {
+        Ok(read) => read.map_err(|refused| refused.to_string()),
+        Err(_) => Err(format!(
+            "{}: no complete answer within {}s",
+            due.url,
+            FETCH_TIMEOUT.as_secs()
+        )),
+    }
+}
+
+/// `answer`, a create or an update of a source of `tenant` committed, with its JWKS when it is
+/// an `oidc` source (`req1-iam-community.md` Register an `oidc` issuer as an Identity Source,
+/// `create`): one fetch through `fetcher`, the trust fetcher's network once it runs, bounded,
+/// when the source holds none, kept as the fetcher keeps one;
+/// the JWKS then in force, `fresh` with its keys, or why none was read. The network never fails
+/// the change, which is committed already, and the fetcher's loop reads the JWKS on its schedule.
+pub async fn answer_jwks(
+    authority: Arc<crate::authority::Authority>,
+    fetcher: Option<Arc<dyn Fetch>>,
+    tenant: String,
+    mut answer: crate::authority::SourceAnswer,
+) -> crate::authority::SourceAnswer {
+    use crate::authority::FirstJwks;
+    let first = {
+        let (authority, answer) = (Arc::clone(&authority), answer.clone());
+        tokio::task::spawn_blocking(move || authority.first_jwks(&tenant, &answer)).await
+    };
+    answer.jwks = match first {
+        Ok(FirstJwks::Answered(jwks)) => jwks,
+        Ok(FirstJwks::Read(due)) => {
+            let read = match &fetcher {
+                Some(fetcher) => read_once(&due, fetcher.as_ref()).await,
+                None => Err(
+                    "the trust fetcher is not running yet: it reads the JWKS once it runs"
+                        .to_owned(),
+                ),
+            };
+            tokio::task::spawn_blocking(move || authority.kept_first_jwks(&due, read))
+                .await
+                .ok()
+                .flatten()
+        }
+        Err(_) => None,
+    };
+    answer
 }
 
 /// When `due`'s material is next read, given the last time this replica read it: at once when

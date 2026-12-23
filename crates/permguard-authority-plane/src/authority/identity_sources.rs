@@ -167,6 +167,10 @@ pub struct JwksView {
     pub serves_until: Option<u64>,
     /// Whether it serves now: `fresh`, else `stale`, and no token is issued under the source.
     pub fresh: bool,
+    /// Why the one fetch a create or an update tried read no JWKS, which the fetcher then reads
+    /// on its schedule: none on `get`, and none once one is read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_fetched: Option<String>,
 }
 
 /// One key of a JWKS in force: its `kid`, its type, and its RFC 7638 thumbprint.
@@ -216,6 +220,7 @@ impl JwksView {
             fetched_at: material.jwks_at,
             serves_until,
             fresh: serves_until.is_some_and(|until| now < until),
+            not_fetched: None,
         })
     }
 }
@@ -256,6 +261,11 @@ pub struct SourceAction {
 pub struct SourceAnswer {
     pub answer: ManagementAnswer,
     pub identity_source: SourceBody,
+    /// An `oidc` source's JWKS after its create or its update: what the one fetch tried after
+    /// the commit read, or why it read none ([`crate::fetcher::answer_jwks`]); none for another
+    /// kind and another change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jwks: Option<JwksView>,
 }
 
 /// What `DELETE` answers: the source emptied, its name kept by its tenant.
@@ -843,6 +853,7 @@ impl Authority {
                             false,
                         ),
                         identity_source: SourceBody::of(&after),
+                        jwks: None,
                     },
                 })
             },
