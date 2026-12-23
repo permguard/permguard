@@ -1326,7 +1326,7 @@ impl Decider {
                         ),
                     )
                 }
-                // The worker's own account — a panic's message among it — is internal detail: an
+                // The worker's own report — a panic's message among it — is internal detail: an
                 // engine's words can carry policy text or tenant data.
                 crate::blocking::Refused::Failed(why) => ApiError::new(
                     ErrorClass::Internal,

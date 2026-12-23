@@ -2504,16 +2504,16 @@ async fn a_member_refuses_a_coordinator_its_published_authorities_no_longer_atte
     connector
         .prove(coordinator.target(None))
         .await
-        .expect("attested under the published authorities");
+        .expect("proved under the published Identity Sources");
 
-    // The Authority Plane publishes no authority that attests the Control Plane any more.
+    // The Authority Plane publishes no Identity Source that vouches for the Control Plane any more.
     trusted
         .authority
         .publish_identity_sources(3, permguard_core::time::unix_now(), Vec::new());
     let refused = connector
         .prove(coordinator.target(None))
         .await
-        .expect_err("no published authority attests the coordinator");
+        .expect_err("no published Identity Source vouches for the coordinator");
     assert_eq!(
         refused.code,
         codes::host::SESSION_REFUSED,

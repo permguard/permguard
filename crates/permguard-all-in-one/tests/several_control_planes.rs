@@ -14,7 +14,7 @@
 //! catalog and trails under its own plane id in the shared state; that test needs both servers,
 //! as `permguard_host_postgres::testing` and `permguard_s3::testing` say. Two Data Planes beside the two
 //! Control Planes each keep their own side of their memberships in their own space. The Authority
-//! Plane beside them groups its root stores under `data/{rights, lists, trust}`.
+//! Plane beside them groups its root stores under `data/{lists, trust}`.
 
 #![allow(clippy::expect_used)]
 
@@ -311,7 +311,7 @@ fn ok(dir: &Path, ports: Ports, args: &[&str]) -> serde_json::Value {
 }
 
 /// A command toward the Control Plane `identifier` at `port`: the first call after a change of
-/// rights may meet the token it revoked, dropped, and the next asks a new one.
+/// permissions may meet the token it revoked, dropped, and the next asks a new one.
 fn toward(dir: &Path, ports: Ports, identifier: &str, port: u16, args: &[&str]) -> Answered {
     let endpoint = format!("https://localhost:{port}");
     // Each Control Plane's listener serves its credential, which names it by its own DNS name

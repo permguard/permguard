@@ -291,7 +291,7 @@ pub const SETTING_PLATFORM_URL: &str = "PERMGUARD_PLATFORM_URL";
 /// Who must answer at `platform.url`: the Platform Plane's identifier, a `platform-plane` of the
 /// Host's own org and partition (target).
 pub const SETTING_PLATFORM_IDENTIFIER: &str = "PERMGUARD_PLATFORM_IDENTIFIER";
-/// The certificate of the authority that attests the Platform Plane and the Authority Plane, a
+/// The certificate of the CA that certifies the Platform Plane and the Authority Plane, a
 /// file (target): every Host roots its trust in the platform there.
 pub const SETTING_PLATFORM_ANCHOR: &str = "PERMGUARD_PLATFORM_ANCHOR";
 /// How often the Host reads the Platform Plane's document again: 5 minutes unless stated (target).

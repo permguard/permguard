@@ -57,7 +57,7 @@ pub fn prove(
         return Err(Failure::usage(format!(
             "the remote {expected} is refused: auth.client.platform_anchor is not configured, \
              and without it no proof can be checked; set it (--platform-anchor) to the \
-             certificate of the authority that attests the Platform Plane and the Authority Plane"
+             certificate of the CA that certifies the Platform Plane and the Authority Plane"
         )));
     }
     let remote = AnyRemote::connect(

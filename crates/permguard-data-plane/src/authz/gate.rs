@@ -324,11 +324,11 @@ mod tests {
         confirmed(root, Vec::new());
     }
 
-    /// An access token's bearer `sa:<account>`, holding `operation` on `selector`.
-    fn token(account: &str, operation: &str, selector: &str) -> Actor {
+    /// An access token of the workload `name`, holding `operation` on `selector`.
+    fn token(name: &str, operation: &str, selector: &str) -> Actor {
         token_of(
             &format!(
-                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/{account}"
+                "permguard://localhost/global/local/authority-plane/tenants/administration/workload/{name}"
             ),
             None,
             operation,

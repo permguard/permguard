@@ -270,7 +270,7 @@ pub fn authority_plane(
 }
 
 /// The scope a command's token asks: `PERMGUARD_CLIENT_SCOPE` or `auth.client.scope`, comma or
-/// space separated; the rights' whole when unset.
+/// space separated; every operation the identity's permissions give when unset.
 pub(crate) fn scope(store: &Store) -> Option<String> {
     crate::target::setting_value("auth.client.scope", store)
         .map(|(value, _)| value.replace(',', " "))
@@ -1120,7 +1120,7 @@ mod tests {
                 .message
                 .contains("is a link")
         );
-        for text in ["pgsk_secret", "a.b", "a..c", "a.b.c d"] {
+        for text in ["a-secret", "a.b", "a..c", "a.b.c d"] {
             std::fs::write(&file, text).expect("written");
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("0600");
             let refused = read_jwt_file(&file).expect_err(text);

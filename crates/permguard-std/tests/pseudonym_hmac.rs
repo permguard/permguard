@@ -42,7 +42,7 @@ fn test_a_token_discloses_neither_the_value_nor_its_length() {
     let pseudonymizer = pseudonymizer();
 
     let short = pseudonymizer.pseudonymize("a@b.c");
-    let long = pseudonymizer.pseudonymize("a-very-long-account-identifier@example.com");
+    let long = pseudonymizer.pseudonymize("a-very-long-user-identifier@example.com");
 
     assert!(!short.contains("a@b.c"));
     assert_eq!(short.len(), long.len());

@@ -23,7 +23,7 @@
 //! Verification, not the barrier, decides whether a snapshot is application-consistent: a journal
 //! of a writer outside the barrier grown past the inventory is a prefix and passes, and the clock's
 //! high-water mark may have been refreshed (BUG-0206); a journal of a store the barrier holds —
-//! grants, key rings, identity, holds, memberships, the catalog, the Authority Plane's accounts —
+//! grants, key rings, identity, holds, memberships, the catalog, the Authority Plane's identities —
 //! must be exactly as inventoried (BUG-0184), and a view one of the outside writers replaced, or a
 //! file it created, makes the snapshot crash-consistent only, and it must pass normal recovery. On
 //! an idle Host a snapshot inside the barrier verifies.
@@ -108,7 +108,7 @@ const HELD_BY_THE_BARRIER_IN_A_SPACE: [&str; 2] = ["keys/", "members/journal.cbo
 /// The stores of a tenant the barrier does not hold, below
 /// `spaces/<plane_id>/data/tenants/<tenant>/`: the Authority Plane's tokens, issued outside the
 /// mutation transaction. Every other store of a tenant, a Control Plane's catalog, ledgers and
-/// archives and the Authority Plane's accounts, is written only inside it, so the barrier holds it.
+/// archives and the Authority Plane's identities, is written only inside it, so the barrier holds it.
 const ISSUED_OUTSIDE_THE_BARRIER_IN_A_TENANT: [&str; 1] = ["tokens/"];
 
 /// The path below its space of a file at `path` below the volume, `spaces/<plane_id>/<rest>`.

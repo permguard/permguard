@@ -1933,7 +1933,7 @@ fn the_host_facade_reads_the_same_over_https_and_grpcs() {
 /// The administrator's bearer: [`Bearers`] gives it every operation on the Host.
 const ADMIN: &str = "sa:admin";
 
-/// `Bearer <name>` is the service account `<name>`'s access token: [`ADMIN`]'s holds every
+/// `Bearer <name>` is the workload `<name>`'s access token: [`ADMIN`]'s holds every
 /// operation on the Host, any other nothing; without a bearer, nobody.
 struct Bearers;
 

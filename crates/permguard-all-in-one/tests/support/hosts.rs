@@ -312,7 +312,7 @@ pub struct Cli {
 }
 
 impl Cli {
-    /// Runs `args` under `-o json`; the first call after a change of rights may meet the token it
+    /// Runs `args` under `-o json`; the first call after a change of permissions may meet the token it
     /// revoked, dropped, and the next asks a new one.
     pub fn run(&self, args: &[&str]) -> Answered {
         let first = self.once(args);

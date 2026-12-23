@@ -1422,8 +1422,8 @@ async fn every_admin_route_is_denied_without_its_right() {
 
 /// Grants and delegation (the operation each `host members` command asks, on the space's
 /// selector): a membership this Host coordinates is read under `membership.read`, approved under
-/// `members.approve` and suspended under `members.revoke`, each on its selector, the rights a token
-/// for the space carries; `membership.admin` on the Host alone reaches none of it.
+/// `members.approve` and suspended under `members.revoke`, each on its selector, the permissions a
+/// token for the space carries; `membership.admin` on the Host alone reaches none of it.
 #[tokio::test]
 async fn a_coordinated_membership_is_managed_under_its_operation_on_its_selector() {
     use permguard_core::authz::operations;

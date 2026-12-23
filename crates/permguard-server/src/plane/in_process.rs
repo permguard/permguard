@@ -202,8 +202,8 @@ impl Registrants {
 
     /// What `act` answers for `registrant`'s call toward `coordinator`, made once more with a new
     /// token when the token is refused (`unauthenticated`), by this process's authenticator or by
-    /// the coordinator: a change of the rights revokes the tokens of every identifier whose rights
-    /// it changes, and a call refused at authentication applied nothing
+    /// the coordinator: a change of permissions revokes the tokens of every identifier whose
+    /// permissions it changes, and a call refused at authentication applied nothing
     /// (`req1-iam-community.md` Revocation; D-WP41-3).
     pub fn acting<T>(
         &self,
@@ -277,7 +277,7 @@ impl Registrants {
                 if denial.is_pending() {
                     unavailable(denial.message().to_owned())
                 } else {
-                    // Refused as a listener refuses it, revoked by a change of the rights among
+                    // Refused as a listener refuses it, revoked by a change of permissions among
                     // others: the next call asks a new one, never this one again.
                     source.forget();
                     Refusal {

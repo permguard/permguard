@@ -253,7 +253,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: "auth.client.platform_anchor",
-        description: "The certificate of the authority that attests the Platform Plane and the Authority Plane: both are proved under it, and a workspace remote's proof is checked from it (PEM)",
+        description: "The certificate of the CA that certifies the Platform Plane and the Authority Plane: both are proved under it, and a workspace remote's proof is checked from it (PEM)",
         env: "PERMGUARD_PLATFORM_ANCHOR",
         default: "",
         read: |file| file.auth.client.platform_anchor.as_deref(),
@@ -277,7 +277,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: "auth.client.scope",
-        description: "The operations a command's token asks, narrowing the account's; all of them when unset",
+        description: "The operations a command's token asks, narrowing what the identity's permissions give; all of them when unset",
         env: "PERMGUARD_CLIENT_SCOPE",
         default: "",
         read: |file| file.auth.client.scope.as_deref(),
@@ -636,7 +636,7 @@ impl Store {
     /// Writes the file, creating the directory it lives in.
     ///
     /// The directory is created private to the user. It is where credentials and endpoints of
-    /// production systems end up, and a home directory shared with other accounts is not unusual on
+    /// production systems end up, and a home directory shared with other users is not unusual on
     /// the machines this runs on.
     pub fn save(&self) -> Result<(), Error> {
         if let Some(directory) = self.path.parent() {

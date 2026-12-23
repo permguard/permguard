@@ -351,7 +351,7 @@ fn a_status_changes_and_ends<S: TokenStore + ?Sized>(store: &S) {
     let ended = revision(store);
     assert!(ended > suspended);
 
-    // The other account's token was never selected.
+    // The other identity's token was never selected.
     assert_eq!(held(store, &payroll).status, status::VALID);
     assert_eq!(entry(store, &payroll), status::VALID);
     assert_eq!(

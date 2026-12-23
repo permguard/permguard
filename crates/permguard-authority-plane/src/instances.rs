@@ -900,7 +900,7 @@ fn sec_008_a_suspended_identity_ends_every_token_it_got_on_postgresql() {
 
 /// SEC-023 and SEC-042 on `postgresql-s3`: the Authority Plane's state is kept by its space, as a
 /// volume keeps it under `spaces/<plane_id>/data/` (`req1-iam-community.md` Tenants on the volume,
-/// Every backend; CL Storage backends): two spaces over one database share no account, token,
+/// Every backend; CL Storage backends): two spaces over one database share no identity, token,
 /// list, table item or revision; a token is kept under the tenant its `sub` names, a workload's
 /// under `administration`; and a tenant's listing reads that tenant's rows only.
 #[test]
@@ -1304,8 +1304,8 @@ fn sec_006_nothing_is_signed_for_a_token_or_a_list_the_store_did_not_commit_on_p
 /// alters what `/token` issues orders against every issue. Many issues run at once on both, each
 /// drawing its own list entry. While a transaction holds the tokens' revision row in share mode,
 /// as an issue under way does, both replicas still issue, so no issue waits for another; an
-/// account suspended on one replica waits for it, and once it commits no token either replica
-/// issued for the account, before it or beside it, is left valid, and neither issues one again.
+/// identity suspended on one replica waits for it, and once it commits no token either replica
+/// issued for the identity, before it or beside it, is left valid, and neither issues one again.
 #[test]
 fn sec_044_two_replicas_issue_side_by_side_and_a_change_orders_against_them_on_postgresql() {
     use std::sync::mpsc;

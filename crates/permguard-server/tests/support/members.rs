@@ -187,7 +187,7 @@ impl Trusted {
 
     /// The token the Authority Plane issues `credential`'s workload toward `audience`, bound to
     /// its certificate, living `lifetime` seconds: a Host's holds `hosts.enroll`, a Plane's
-    /// `members.join` and every task's operation, as their rights give them.
+    /// `members.join` and every task's operation, as their permissions give them.
     pub fn token(
         &self,
         credential: &WorkloadCredential,

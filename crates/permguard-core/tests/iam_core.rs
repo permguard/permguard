@@ -192,7 +192,7 @@ fn sec_022_the_tenant_directory_holds_the_two_fixed_tenants_and_no_other() {
 }
 
 /// SEC-025: a Plane decides from an element's operations and selector only, so a person, a
-/// service account, an application and a member with the same elements get the same answer; a
+/// workload, an application and a member with the same elements get the same answer; a
 /// role never reaches the token, and a member runs no task its token does not hold.
 #[test]
 fn sec_025_the_same_elements_give_every_kind_of_caller_the_same_answer() {

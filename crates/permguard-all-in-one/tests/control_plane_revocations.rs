@@ -4,7 +4,7 @@
 //! A Control Plane reads the Authority Plane's revocations under the development configuration
 //! with no step of its own, and fails closed once it cannot (`req1-iam-community.md` Revocation:
 //! `revocation.refresh`, `revocation.max_staleness`, "Past it, the Plane runs in degraded mode";
-//! Rights: `…/control-plane/` toward `…/authority-plane`, `key-reporter@plane/authority`; SEC-003,
+//! Identities and permissions: `…/control-plane/` toward `…/authority-plane`, `key-reporter@plane/authority`; SEC-003,
 //! SEC-008; D-WP24a-6, D-WP88-1).
 //!
 //! The all-in-one runs the Platform, Authority, Control and Data Planes on a development volume,

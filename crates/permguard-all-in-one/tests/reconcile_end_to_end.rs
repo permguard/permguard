@@ -420,8 +420,8 @@ fn cli(shared: &Path, ports: Ports, args: &[&str]) -> Answered {
     }
 }
 
-/// A command line that succeeds, and its report; the first call after a change of rights may meet
-/// the token it revoked, dropped, and the next asks a new one.
+/// A command line that succeeds, and its report; the first call after a change of permissions may
+/// meet the token it revoked, dropped, and the next asks a new one.
 fn ok(shared: &Path, ports: Ports, args: &[&str]) -> serde_json::Value {
     let mut answered = cli(shared, ports, args);
     if answered.status != 0 && answered.code == "unauthenticated" {
@@ -736,7 +736,7 @@ fn restored_through(name: &str, handover: bool) -> Restored {
             .expect("the Control Plane's credential")
             .to_string();
 
-    // The rights of the specification's table, and the administrator's: zones and fences on the
+    // The permissions of the specification's table, and the administrator's: zones and fences on the
     // Control Plane, and the trails at the Audit Plane, which reconcile reads (D-635).
     let host_prefix = format!("{PREFIX}/host/");
     let control_prefix = format!("{PREFIX}/control-plane/");
@@ -874,7 +874,7 @@ fn restored_through(name: &str, handover: bool) -> Restored {
         ],
     );
 
-    // Through a handover: the successor deployed, given the rights the first one has, then named
+    // Through a handover: the successor deployed, given the permissions the first one has, then named
     // by the Platform Plane deployed again, the first one at the head of its `history`; the
     // changes past the snapshot are made once the Authority Plane has recorded the succession.
     let audit_dir = if handover {

@@ -2779,7 +2779,7 @@ mod shipping {
     /// process's numbered actions are, an ordinary one, and the Host's own.
     const REGISTRY: &[ActionSchema] = &[
         ActionSchema {
-            action: "rights.changed",
+            action: "assignments.changed",
             class: Class::Security,
             root: CONTROL,
             facts: &[
@@ -2804,7 +2804,7 @@ mod shipping {
             phases: false,
         },
         ActionSchema {
-            action: "rights.crossed",
+            action: "assignments.crossed",
             class: Class::Security,
             root: CONTROL,
             facts: &[
@@ -3125,7 +3125,7 @@ mod shipping {
         ];
         engine
             .append(
-                &AuditEvent::new("rights.changed", Subject::System("authority"))
+                &AuditEvent::new("assignments.changed", Subject::System("authority"))
                     .in_resource(resource)
                     .on(&number_text)
                     .with_facts(&facts),
@@ -3857,7 +3857,7 @@ mod shipping {
             ];
             f.engine
                 .append(
-                    &AuditEvent::new("rights.changed", Subject::System("authority"))
+                    &AuditEvent::new("assignments.changed", Subject::System("authority"))
                         .in_resource(resource)
                         .with_facts(&facts),
                     None,
@@ -4262,7 +4262,7 @@ mod shipping {
                 let space = space(&f).to_string();
                 f.engine
                     .append(
-                        &AuditEvent::new("rights.crossed", Subject::System("authority"))
+                        &AuditEvent::new("assignments.crossed", Subject::System("authority"))
                             .in_resource(ZONE_TWO)
                             .with_facts(&[
                                 ("plane_id", Fact::Text(&space)),

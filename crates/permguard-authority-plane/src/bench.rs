@@ -1078,7 +1078,7 @@ fn billing_entry() -> Identity {
 /// destination asked and no role, bound to its certificate, ten minutes as every workload's.
 #[test]
 fn sec_066_a_tenant_s_workload_gets_a_token_of_its_identifier_carrying_its_tenant() {
-    let bench = bench("account");
+    let bench = bench("workload");
     bench.seed(billing_entry());
     let mut asked = Bench::attested(&bench.ca, BILLING, Some(DP));
     let issued = bench

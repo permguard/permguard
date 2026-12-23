@@ -91,11 +91,11 @@ service MembershipService {
 }
 
 // The grants of a coordinating space (`req1-iam-community.md`, Grants and delegation, target):
-// a grant admits, on an identifier prefix and inside a selector, the instances whose Authority
-// Plane rights let them join this space, each with its own token and no invitation. A grant with
-// no parent is made inside the selector of the caller's own `members.grant`; every grant under
-// another keeps within it on every dimension: operations, task types, selector, prefix, expiry,
-// approval, assurance, limits and depth. What a grant allows is the intersection of its whole
+// a grant admits, on an identifier prefix and inside a selector, the instances whose permissions
+// at the Authority Plane let them join this space, each with its own token and no invitation. A
+// grant with no parent is made inside the selector of the caller's own `members.grant`; every
+// grant under another keeps within it on every dimension: operations, task types, selector,
+// prefix, expiry, approval, assurance, limits and depth. What a grant allows is the intersection of its whole
 // lineage, read again at every join, lease renewal and session.
 //
 // Called on the Operations API with a token toward the coordinator's space (`--space`), whose

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Moving a Data Plane to another cluster, end to end (`req1-iam-community.md` Moving a Data Plane
-//! to another cluster, steps 1 to 6; Rights, One cluster; SEC-040; D-766).
+//! to another cluster, steps 1 to 6; Identities and permissions, One cluster; SEC-040; D-766).
 //!
 //! Three Hosts, each a process on a volume of its own: the first runs the Platform and Authority
 //! Planes and the Control Plane `billing`, the second the Control Plane `payments`, the third the

@@ -167,7 +167,7 @@
               "pending",
               "bounded"
             ],
-            "description": "What is proved of the change's reach, never inferred from time passed: `complete` once every enforcement point it reaches has acknowledged it, or at commit for what takes effect where it is committed; `pending` until then; `bounded` for what no Plane acknowledges, rights, authorities and service accounts, with `bounded_at`.",
+            "description": "What is proved of the change's reach, never inferred from time passed: `complete` once every enforcement point it reaches has acknowledged it, or at commit for what takes effect where it is committed; `pending` until then; `bounded` for what no Plane acknowledges, identities, their permissions and Identity Sources, with `bounded_at`.",
             "x-grpc-field": "propagation"
           },
           "bounded_at": {

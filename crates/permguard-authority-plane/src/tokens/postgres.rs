@@ -21,7 +21,7 @@
 //! changes are applied one after another: a list's `changed_at` is never behind a change another
 //! transaction committed first. An issue raises nothing: it draws from a list's counter, so issues
 //! on different lists never meet, and run side by side under the issuing row its caller holds in
-//! share mode (`req1-iam-community.md` Rights).
+//! share mode (`req1-iam-community.md` Identities and permissions).
 //!
 //! Nothing is kept in memory. A token is issued inside the unit of work its caller holds, and a
 //! status is changed inside the operation's transaction.

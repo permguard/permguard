@@ -45,10 +45,10 @@ pub fn certificate_thumbprint() -> String {
     URL_SAFE_NO_PAD.encode([0xab_u8; 32])
 }
 
-/// The subject of the test tokens of `account`: a workload of the tenant `administration`.
-pub fn subject(account: &str) -> String {
+/// The subject of the test tokens of `workload`, of the tenant `administration`.
+pub fn subject(workload: &str) -> String {
     format!(
-        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/workload/{account}"
+        "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/workload/{workload}"
     )
 }
 
@@ -586,28 +586,28 @@ impl TestAuthority {
         }
     }
 
-    /// A token for the workload `account` of the tenant `administration` ([`subject`]), for
+    /// A token for `workload` of the tenant `administration` ([`subject`]), for
     /// [`AUDIENCE`], bound to [`certificate`] (`cnf.x5t#S256`), holding `scopes`, each operations
     /// on a selector, as one element each; its list index beside it, for [`Self::revoke`].
-    pub fn token_with_index(&self, account: &str, scopes: &[(&[&str], &str)]) -> (String, u64) {
+    pub fn token_with_index(&self, workload: &str, scopes: &[(&[&str], &str)]) -> (String, u64) {
         self.minted(
-            account,
+            workload,
             scopes,
             serde_json::json!({ "x5t#S256": certificate_thumbprint() }),
         )
     }
 
-    /// A token for the workload `account` holding `scopes`, bound to the key whose RFC 7638
+    /// A token for `workload` holding `scopes`, bound to the key whose RFC 7638
     /// thumbprint is `jkt` (`cnf.jkt`): accepted only with a DPoP proof that key signed, on a TLS
     /// listener.
-    pub fn bound_token(&self, account: &str, jkt: &str, scopes: &[(&[&str], &str)]) -> String {
-        self.minted(account, scopes, serde_json::json!({ "jkt": jkt }))
+    pub fn bound_token(&self, workload: &str, jkt: &str, scopes: &[(&[&str], &str)]) -> String {
+        self.minted(workload, scopes, serde_json::json!({ "jkt": jkt }))
             .0
     }
 
     fn minted(
         &self,
-        account: &str,
+        workload: &str,
         scopes: &[(&[&str], &str)],
         cnf: serde_json::Value,
     ) -> (String, u64) {
@@ -624,7 +624,7 @@ impl TestAuthority {
             })
             .collect();
         let claims = serde_json::json!({
-            "iss": ISSUER, "sub": subject(account), "client_id": subject(account),
+            "iss": ISSUER, "sub": subject(workload), "client_id": subject(workload),
             "aud": AUDIENCE, "scope": "", "authorization_details": details,
             "permguard_tenant": {"id": "administration", "type": "administration"},
             "iat": issued, "nbf": issued, "exp": issued + 3_600,
@@ -638,9 +638,9 @@ impl TestAuthority {
         )
     }
 
-    /// A token for the workload `account` holding `scopes`, bound to [`certificate`].
-    pub fn token(&self, account: &str, scopes: &[(&[&str], &str)]) -> String {
-        self.token_with_index(account, scopes).0
+    /// A token for `workload` holding `scopes`, bound to [`certificate`].
+    pub fn token(&self, workload: &str, scopes: &[(&[&str], &str)]) -> String {
+        self.token_with_index(workload, scopes).0
     }
 
     /// A workload's token, as the Authority Plane issues a Host, a Plane or an application: for

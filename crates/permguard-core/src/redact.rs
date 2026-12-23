@@ -40,7 +40,7 @@ impl<'a> Masked<'a> {
     /// Masks `value` but leaves its last `keep` characters readable, at most four.
     ///
     /// This is for the cases where a human has to recognise which value it is — the tail of an
-    /// account identifier, say — and never for credentials. The prefix stays fixed width, so the tail
+    /// order number, say — and never for credentials. The prefix stays fixed width, so the tail
     /// is the only thing a reader learns.
     ///
     /// A value with no more characters than the tail would ask for is masked completely: revealing
@@ -117,14 +117,14 @@ mod tests {
 
     #[test]
     fn test_a_tail_reveals_only_the_characters_it_was_allowed() {
-        let masked = Masked::tail("account-1234567890", 4);
+        let masked = Masked::tail("order-1234567890", 4);
 
         assert_eq!(masked.to_string(), format!("{MASK}7890"));
     }
 
     #[test]
     fn test_a_tail_longer_than_the_maximum_is_cut_down_to_it() {
-        let masked = Masked::tail("account-1234567890", 12);
+        let masked = Masked::tail("order-1234567890", 12);
 
         assert_eq!(masked.to_string(), format!("{MASK}7890"));
     }
@@ -138,7 +138,7 @@ mod tests {
 
     #[test]
     fn test_a_tail_of_zero_masks_completely() {
-        assert_eq!(Masked::tail("account-1234567890", 0).to_string(), MASK);
+        assert_eq!(Masked::tail("order-1234567890", 0).to_string(), MASK);
     }
 
     #[test]

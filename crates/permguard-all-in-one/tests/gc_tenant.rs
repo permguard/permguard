@@ -320,7 +320,7 @@ fn sec_039_a_tenant_is_deleted_through_the_operations_api_over_both_transports()
     ] {
         let control = format!("{scheme}://localhost:{}", ports.control);
         let host = format!("{scheme}://localhost:{}", ports.operations);
-        // The first call after a change of rights may meet the token it revoked: it is dropped,
+        // The first call after a change of permissions may meet the token it revoked: it is dropped,
         // and the next asks a new one.
         let zones = |args: &[&str]| {
             let mut line = vec![

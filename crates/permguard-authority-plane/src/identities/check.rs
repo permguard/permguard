@@ -427,7 +427,7 @@ impl Rules<'_> {
         }
         self.sources_admitted(identity)?;
         let tenant = key.tenant().map(|tenant| (tenant, tenant_type));
-        // A principal of `administration`: a person or a service account, or a prefix of them.
+        // A principal of `administration`: a person or a workload, or a prefix of them.
         let administration_principal = matches!(tenant, Some((_, TenantType::Administration)))
             && key.kind() == Some(Kind::AuthorityPlane);
         let mut ids = BTreeSet::new();

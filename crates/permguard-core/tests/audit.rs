@@ -116,7 +116,7 @@ fn test_a_principal_is_personal_data_and_never_renders_readable() {
 #[test]
 fn test_two_principals_render_identically_whatever_they_were() {
     let short = Subject::Principal("a@b.c");
-    let long = Subject::Principal("a-very-long-account-identifier@example.com");
+    let long = Subject::Principal("a-very-long-user-identifier@example.com");
 
     assert_eq!(short.to_string(), long.to_string());
 }

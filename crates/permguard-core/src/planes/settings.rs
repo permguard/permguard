@@ -87,7 +87,7 @@ pub const SETTING_DATA_GRPC_TLS_TERMINATED_UPSTREAM: &str =
     "PERMGUARD_DATA_GRPC_TLS_TERMINATED_UPSTREAM";
 
 /// Runtime setting keys for authority-plane public addresses: its token endpoint, keys, lists and
-/// accounts, over HTTP and gRPC alike. See [`SETTING_DATA_HTTP_PUBLIC_URL`].
+/// identities, over HTTP and gRPC alike. See [`SETTING_DATA_HTTP_PUBLIC_URL`].
 pub const SETTING_AUTHORITY_HTTP_PUBLIC_URL: &str = "PERMGUARD_AUTHORITY_HTTP_PUBLIC_URL";
 /// Where this plane's gRPC is reached, when that is not where it binds. See
 /// [`SETTING_CONTROL_GRPC_PUBLIC_URL`].
@@ -716,16 +716,6 @@ pub fn plane_settings(value: &Value, keys: PlaneSettingKeys) -> Result<Vec<(Stri
         settings.extend(storage.settings());
     }
 
-    // Governance is runtime state, never a file: no `rights` under any Plane (target).
-    if section.rights.is_some() {
-        anyhow::bail!(
-            "`{}Plane.rights` is refused: identities and their permissions live in the Authority \
-             Plane's state, changed at runtime with `permguard authority identities`, never in a \
-             configuration",
-            keys.id
-        );
-    }
-
     if let Some(credential) = &section.credential {
         let block = format!("{}Plane.credential", keys.id);
         let credential: CredentialSection = serde_norway::from_value(credential.clone())
@@ -1318,10 +1308,6 @@ pub struct PlaneSectionConfig {
     /// (D-892): Audit Plane only.
     #[serde(default)]
     recovery: Option<Vec<RecoverySection>>,
-    /// Retired before it was written: rights are runtime state, read only so a file that names
-    /// them is refused saying where they live.
-    #[serde(default)]
-    rights: Option<Value>,
 }
 
 /// `dataPlane.control`: the Control Plane a Data Plane follows, by its Peer API and its identifier.
@@ -1794,11 +1780,11 @@ mod tests {
         );
     }
 
-    /// Target: `authorityPlane.credential` is the Authority Plane's own credential; the
-    /// authorities it trusts are runtime state, refused in the file naming the command that sets
-    /// them, and so are rights under any Plane.
+    /// Target: `authorityPlane.credential` is the Authority Plane's own credential; the Identity
+    /// Sources it trusts are runtime state, refused in the file naming the command that sets them,
+    /// and a key no Plane's section has is refused as unknown.
     #[test]
-    fn the_authority_plane_takes_its_own_credential_never_the_authorities_it_trusts() {
+    fn the_authority_plane_takes_its_own_credential_never_the_identity_sources_it_trusts() {
         plane_settings(
             &value("credential:\n  cert: authority-plane.pem\n  key: authority-plane.key\n"),
             PlaneSettingKeys::AUTHORITY,
@@ -1811,7 +1797,7 @@ mod tests {
             let refused = format!(
                 "{:#}",
                 plane_settings(&value(governance), PlaneSettingKeys::AUTHORITY)
-                    .expect_err("an authority it trusts")
+                    .expect_err("an Identity Source it trusts")
             );
             assert!(
                 refused.contains("`permguard authority identity-sources`"),
@@ -1823,13 +1809,11 @@ mod tests {
             PlaneSettingKeys::CONTROL,
             PlaneSettingKeys::DATA,
         ] {
-            let refused = plane_settings(&value("rights: []\n"), keys)
-                .expect_err("rights are runtime state")
-                .to_string();
-            assert!(
-                refused.contains("`permguard authority identities`"),
-                "{refused}"
+            let refused = format!(
+                "{:#}",
+                plane_settings(&value("rights: []\n"), keys).expect_err("an unknown key")
             );
+            assert!(refused.contains("unknown field `rights`"), "{refused}");
         }
     }
 

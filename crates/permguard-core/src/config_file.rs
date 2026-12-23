@@ -1792,7 +1792,7 @@ impl ConfigFile {
                         .join(", ")
                 );
             }
-            // Who may call, and the Host's custody, are never anybody's to change: accounts, tokens,
+            // Who may call, and the Host's custody, are never anybody's to change: identities, tokens,
             // the identity, the key rings, the memberships, the backups and the collection are
             // administered by an authenticated principal, never by a public grant, whatever the
             // profile (`2-security/6`, BUG-0202).

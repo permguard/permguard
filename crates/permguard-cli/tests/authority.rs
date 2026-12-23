@@ -406,13 +406,13 @@ fn serve(dir: &Path, certificate: &Path, key: &Path, asking: bool) -> Served {
 }
 
 /// An Authority Plane served: where it listens, the trust a Host verifies its tokens with, the
-/// operators' CA its source [`OPERATORS`] holds, and the administrator's certificate, `admin.pem`
-/// and `admin.key` under the test's directory.
+/// operators' CA its source [`OPERATORS`] holds, and the administrator's certificate,
+/// `administrator.pem` and `administrator.key` under the test's directory.
 struct Served {
     address: std::net::SocketAddr,
     trust: Arc<AuthorityTrust>,
     operators: Ca,
-    admin: Issued,
+    administrator: Issued,
 }
 
 /// [`serve`], under `operations.dual_control` when `dual_control`, added to the `development`
@@ -427,7 +427,7 @@ fn serve_with(
     let root = dir.join("volume");
     let volume = Volume::claim(&root, AssuranceProfile::Development).expect("claimed");
     let operators = Ca::new("operators");
-    let admin = operators.issue(dir, ADMIN, "admin");
+    let administrator = operators.issue(dir, ADMIN, "administrator");
     seed(&volume, &root, &operators);
     let (attested, attested_key) = credential(dir);
     let keys = permguard_core::planes::settings::AUTHORITY_CREDENTIAL;
@@ -663,7 +663,7 @@ fn serve_with(
         address: address.recv().expect("the plane started"),
         trust,
         operators,
-        admin,
+        administrator,
     }
 }
 
@@ -834,7 +834,7 @@ fn a_certificate_reaches_the_authority_plane_whose_listener_asks_one_and_a_key_b
         &dir,
         &endpoint,
         &ca,
-        &served.admin,
+        &served.administrator,
         &["authority", "whoami"],
     ));
     assert_eq!(whoami["subject"], ADMIN, "{whoami}");
@@ -878,7 +878,7 @@ fn a_certificate_reaches_the_authority_plane_whose_listener_asks_one_and_a_key_b
             "--token-file",
             file.to_str().expect("a UTF-8 path"),
             "--token-key-file",
-            served.admin.key(),
+            served.administrator.key(),
             "authority",
             "whoami",
         ],
@@ -915,7 +915,7 @@ fn the_authority_plane_is_checked_against_its_own_server_name() {
         let run = |extra: &[&str]| {
             let mut args = extra.to_vec();
             args.extend_from_slice(&["authority", "identities", "list"]);
-            as_holder(&dir, &endpoint, &ca, &served.admin, &args)
+            as_holder(&dir, &endpoint, &ca, &served.administrator, &args)
         };
         let named = answered(&run(&["--authority-tls-server-name", "localhost"]));
         assert!(
@@ -980,9 +980,9 @@ fn sec_021_under_the_anchor_the_authority_plane_is_proved_before_any_credential(
                 "--platform-anchor",
                 &anchor,
                 "--credential-cert",
-                served.admin.certificate(),
+                served.administrator.certificate(),
                 "--credential-key",
-                served.admin.key(),
+                served.administrator.key(),
                 "authority",
                 "identities",
                 "list",
@@ -1136,7 +1136,15 @@ fn the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_
     // The Authority Plane is reached over https alone.
     let scheme = "https";
     let endpoint = format!("{scheme}://localhost:{}", served.address.port());
-    let as_admin = |args: &[&str]| answered(&as_holder(&dir, &endpoint, &ca, &served.admin, args));
+    let as_admin = |args: &[&str]| {
+        answered(&as_holder(
+            &dir,
+            &endpoint,
+            &ca,
+            &served.administrator,
+            args,
+        ))
+    };
     let name = format!("billing-{scheme}");
     let identifier = workload("administration", &name);
 
@@ -1223,7 +1231,7 @@ fn the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_
         &dir,
         &endpoint,
         &ca,
-        &served.admin,
+        &served.administrator,
         &["authority", "permissions", "get", "root"],
     );
     assert_eq!(
@@ -1637,7 +1645,7 @@ fn the_authority_commands_manage_a_workload_whose_token_the_host_verifies_until_
         &dir,
         &endpoint,
         &ca,
-        &served.admin,
+        &served.administrator,
         &[
             "authority",
             "identities",
@@ -1674,7 +1682,7 @@ fn the_identities_commands_widen_cross_a_barrier_export_and_apply() {
     // The Authority Plane is reached over https alone.
     let scheme = "https";
     let endpoint = format!("{scheme}://localhost:{}", served.address.port());
-    let run = |args: &[&str]| as_holder(&dir, &endpoint, &ca, &served.admin, args);
+    let run = |args: &[&str]| as_holder(&dir, &endpoint, &ca, &served.administrator, args);
     let ok = |args: &[&str]| answered(&run(args));
     let refused = |args: &[&str]| {
         let output = run(args);
@@ -2212,7 +2220,7 @@ fn bootstrap_applies_the_bundle_offline_inside_its_namespace() {
     );
     // A file that is no bundle is refused before the volume is touched.
     let wrong = dir.join("wrong.yaml");
-    std::fs::write(&wrong, "version: 1\ntenant: administration\nrights: []\n").expect("written");
+    std::fs::write(&wrong, "version: 1\ntenant: administration\nzones: []\n").expect("written");
     let refused = bootstrap(&wrong);
     assert_eq!(refused.status.code(), Some(64), "{refused:?}");
     assert!(
@@ -2249,7 +2257,15 @@ fn example_3_a_certificate_obtains_a_token_bound_to_it_and_the_call_succeeds() {
 
     // Once, as the administrator: the Authority Plane trusts acme-ca for its operators, and mario
     // is an identity it proves.
-    let as_admin = |args: &[&str]| answered(&as_holder(&dir, &endpoint, &ca, &served.admin, args));
+    let as_admin = |args: &[&str]| {
+        answered(&as_holder(
+            &dir,
+            &endpoint,
+            &ca,
+            &served.administrator,
+            args,
+        ))
+    };
     let file = authority_yaml(&dir, "acme-ca", &acme);
     let created = as_admin(&[
         "authority",
@@ -2410,7 +2426,7 @@ fn whoami_fails_when_its_own_identity_cannot_be_read() {
 /// The administrator's token, asked with its certificate by the client library, as a Host's
 /// would be: what the library's calls over gRPC carry, bound to that certificate, which the
 /// connection shows beside it.
-fn admin_token(endpoint: &str, ca: &str, admin: &Issued) -> String {
+fn admin_token(endpoint: &str, ca: &str, administrator: &Issued) -> String {
     use permguard_client::authority::TokenAsk;
     use permguard_client::narrate::Silent;
     use permguard_client::tls::TlsOptions;
@@ -2418,8 +2434,8 @@ fn admin_token(endpoint: &str, ca: &str, admin: &Issued) -> String {
         endpoint,
         &TlsOptions {
             ca_file: Some(PathBuf::from(ca)),
-            cert_file: Some(admin.certificate.clone()),
-            key_file: Some(admin.key.clone()),
+            cert_file: Some(administrator.certificate.clone()),
+            key_file: Some(administrator.key.clone()),
             ..TlsOptions::default()
         },
         Box::new(Silent),
@@ -2462,9 +2478,17 @@ fn every_authority_command_prints_its_terminal_form_and_its_answer_as_json() {
     let ca = ca.to_str().expect("a UTF-8 path").to_owned();
     let (acme, _) = acme_ca(&dir);
     let endpoint = format!("https://localhost:{}", served.address.port());
-    let json = |args: &[&str]| answered(&as_holder(&dir, &endpoint, &ca, &served.admin, args));
+    let json = |args: &[&str]| {
+        answered(&as_holder(
+            &dir,
+            &endpoint,
+            &ca,
+            &served.administrator,
+            args,
+        ))
+    };
     let terminal = |args: &[&str]| {
-        let output = in_terminal(&dir, &endpoint, &ca, &served.admin, args);
+        let output = in_terminal(&dir, &endpoint, &ca, &served.administrator, args);
         assert!(output.status.success(), "{args:?}: {output:?}");
         assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
         String::from_utf8(output.stdout).expect("text")
@@ -2517,7 +2541,7 @@ fn every_authority_command_prints_its_terminal_form_and_its_answer_as_json() {
         &dir,
         &endpoint,
         &ca,
-        &served.admin,
+        &served.administrator,
         &with(&[
             "authority",
             "identity-sources",
@@ -3036,7 +3060,7 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
     let ca = ca.to_str().expect("a UTF-8 path").to_owned();
     let (acme, _) = acme_ca(&dir);
     let endpoint = format!("https://localhost:{}", served.address.port());
-    let run = |args: &[&str]| as_holder(&dir, &endpoint, &ca, &served.admin, args);
+    let run = |args: &[&str]| as_holder(&dir, &endpoint, &ca, &served.administrator, args);
     let ok = |args: &[&str]| answered(&run(args));
     let refused = |args: &[&str], code: &str| {
         let output = run(args);
@@ -3251,13 +3275,13 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
     );
 
     // Over gRPC, through the client library: the same calls, the same answers.
-    let token = admin_token(&endpoint, &ca, &served.admin);
+    let token = admin_token(&endpoint, &ca, &served.administrator);
     let grpc = permguard_client::authority::management(
         &format!("grpcs://localhost:{}", served.address.port()),
         &permguard_client::tls::TlsOptions {
             ca_file: Some(PathBuf::from(&ca)),
-            cert_file: Some(served.admin.certificate.clone()),
-            key_file: Some(served.admin.key.clone()),
+            cert_file: Some(served.administrator.certificate.clone()),
+            key_file: Some(served.administrator.key.clone()),
             token: Some(permguard_client::tls::Credential::new(token.into_bytes())),
             ..permguard_client::tls::TlsOptions::default()
         },
@@ -3417,7 +3441,7 @@ fn d_875_a_dual_controlled_change_runs_once_another_principal_approved_its_plan(
     let ca = ca.to_str().expect("a UTF-8 path").to_owned();
     let (acme, _) = acme_ca(&dir);
     let endpoint = format!("https://localhost:{}", served.address.port());
-    let as_admin = |args: &[&str]| as_holder(&dir, &endpoint, &ca, &served.admin, args);
+    let as_admin = |args: &[&str]| as_holder(&dir, &endpoint, &ca, &served.administrator, args);
 
     // A second person of the administration, holding the administration of its sources.
     let approver_identifier = format!("{AUTHORITY_PLANE}/tenants/administration/identity/approver");
@@ -3490,7 +3514,7 @@ fn d_875_a_dual_controlled_change_runs_once_another_principal_approved_its_plan(
         &dir,
         &endpoint,
         &ca,
-        &served.admin,
+        &served.administrator,
         &["authority", "plans", "get", &plan],
     );
     assert!(shown.status.success(), "{shown:?}");
@@ -3584,7 +3608,7 @@ fn the_client_scope_narrows_the_token_and_never_widens_it() {
     };
     let scoped = workload("administration", "scoped");
     answered(&run(
-        &served.admin,
+        &served.administrator,
         &[
             "authority",
             "identities",
@@ -3599,7 +3623,7 @@ fn the_client_scope_narrows_the_token_and_never_widens_it() {
         ],
     ));
     answered(&run(
-        &served.admin,
+        &served.administrator,
         &[
             "authority",
             "identities",
@@ -3710,7 +3734,15 @@ fn whoami_of_a_workload_with_no_destination_at_the_authority_plane_reads_only_it
     let served = serve(&dir, &certificate, &key, true);
     let ca = ca.to_str().expect("a UTF-8 path").to_owned();
     let endpoint = format!("https://localhost:{}", served.address.port());
-    let as_admin = |args: &[&str]| answered(&as_holder(&dir, &endpoint, &ca, &served.admin, args));
+    let as_admin = |args: &[&str]| {
+        answered(&as_holder(
+            &dir,
+            &endpoint,
+            &ca,
+            &served.administrator,
+            args,
+        ))
+    };
     // A workload of the tenant `application`, proved by the platform's operators' CA.
     let registered = |name: &str| {
         let identifier = workload("application", name);

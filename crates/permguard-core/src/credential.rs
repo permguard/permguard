@@ -5,8 +5,8 @@
 //! with, at the Authority Plane's `/token` and on mutual-TLS listeners (target).
 //!
 //! It is infrastructure configuration, the process's own credential, never governance: the
-//! authorities that attest workloads live in the Authority Plane's state (`permguard authority
-//! credentials`). Two sources, one at a time:
+//! Identity Sources that vouch for workloads live in the Authority Plane's state (`permguard
+//! authority identity-sources`). Two sources, one at a time:
 //!
 //! ```yaml
 //! credential:                     # files: the certificate whose URI SAN is the identifier

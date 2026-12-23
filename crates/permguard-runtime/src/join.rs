@@ -225,7 +225,7 @@ async fn join_for_ever(api: &HostApi, space: PlaneId, health: &Health, joined: &
                     "the Control Plane the space follows did not take its join: asking again"
                 );
                 report(health, joined, space, Err(reason));
-                // A refusal is asked again too, at the round's pace: rights and grants change at
+                // A refusal is asked again too, at the round's pace: permissions and grants change at
                 // the Authority Plane and the Control Plane, never here.
                 if !retryable {
                     wait = ROUND;

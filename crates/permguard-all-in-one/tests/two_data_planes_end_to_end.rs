@@ -283,7 +283,7 @@ fn sec_018_sec_047_two_clusters_and_a_host_of_both_share_the_partitions_planes_e
     };
     let logs = [first.as_path(), second.as_path(), member.as_path()];
 
-    // The rights of the specification's table toward the shared Planes: every Host enrolls and
+    // The permissions of the specification's table toward the shared Planes: every Host enrolls and
     // reports, every space ships its trails, and each Plane reports its keys; the administrator
     // reads both.
     let host_prefix = format!("{PREFIX}/host/");

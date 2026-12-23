@@ -106,7 +106,7 @@ host:
 The class decides what a public grant may name, as it does for Permguard's own operations: an `Administrative` operation never, a `Write` one under the `development` profile only, nothing under `regulated`.
 A public grant of an operation no Plane of this binary declares stops the start.
 
-An Authority Plane in the same binary lets a rights entry's scopes name the operations its Planes declare.
+An Authority Plane in the same binary lets an assignment name the operations its Planes declare.
 An Authority Plane in another process learns them from its own configuration:
 
 ```yaml

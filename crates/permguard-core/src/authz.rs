@@ -71,8 +71,8 @@ pub mod operations {
     /// Read the Authority Plane's identities, their credentials, never a secret, and the
     /// permissions attached to them (`req1-iam-community.md` Manage identities and permissions).
     pub const IDENTITIES_READ: &str = "identities.read";
-    /// Create, change, suspend, resume and delete identities, create and revoke a service
-    /// account's credentials, attach and detach permissions, and apply a file of identities.
+    /// Create, change, suspend, resume and delete identities, attach and detach permissions, and
+    /// apply a file of identities.
     pub const IDENTITIES_WRITE: &str = "identities.write";
     /// List the tokens the Authority Plane issued (`2-security/5`).
     pub const TOKENS_READ: &str = "tokens.read";

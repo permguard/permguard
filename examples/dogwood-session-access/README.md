@@ -82,7 +82,7 @@ This starts one all-in-one process, `crates/permguard-all-in-one/config.local-ex
 | Surface                  | Address                   | Purpose                                                                      |
 | ------------------------ | ------------------------- | ---------------------------------------------------------------------------- |
 | Platform Plane           | `https://localhost:11443` | which Authority, Audit and Inventory Plane the partition uses, started first |
-| Authority Plane          | `https://localhost:8443`  | tokens, rights and the authorities that attest the development people        |
+| Authority Plane          | `https://localhost:8443`  | tokens, identities, permissions and the Identity Source of the people        |
 | Control plane            | `https://localhost:6443`  | policies and replicated event evidence                                       |
 | Data plane               | `https://localhost:7443`  | event ingestion and temporal decisions                                       |
 | Server Host / operations | `https://localhost:5443`  | process discovery, health, readiness, version, and metrics                   |

@@ -254,10 +254,10 @@ fn cli(dir: &Path, ports: Ports, args: &[&str]) -> serde_json::Value {
     serde_json::from_slice(&captured.stdout).unwrap_or(serde_json::Value::Null)
 }
 
-/// The rights of the specification's table (Rights) the test needs: the Host toward the Audit and
+/// The permissions of the specification's table (Identities and permissions) the test needs: the Host toward the Audit and
 /// the Inventory Plane, each Plane's space toward the Audit Plane, and the coordinators that read
 /// the revocations toward the Authority Plane.
-fn give_rights(dir: &Path, ports: Ports) {
+fn attach_permissions(dir: &Path, ports: Ports) {
     let host_prefix = format!("{PREFIX}/host/");
     for (identifier, resource, scope) in [
         (
@@ -419,7 +419,7 @@ fn sec_047_the_audit_and_inventory_plane_take_shipping_and_reports_on_the_peer_a
     let _scratch = Scratch(dir.clone());
     let ports = configure(&dir);
     let _running = start(&dir);
-    give_rights(&dir, ports);
+    attach_permissions(&dir, ports);
 
     let host = permguard_host::credential::identifier_of(&dir.join("tls/host.pem"))
         .expect("the Host's credential");

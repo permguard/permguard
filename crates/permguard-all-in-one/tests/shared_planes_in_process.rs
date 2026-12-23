@@ -7,7 +7,7 @@
 //! SEC-003, SEC-047).
 //!
 //! The all-in-one runs the Platform, Authority, Audit, Control, Data and Inventory Planes. The
-//! development administrator gives the rights of the specification's table: the Host toward the
+//! development administrator attaches the permissions of the specification's table: the Host toward the
 //! Audit and the Inventory Plane, each Plane's space toward the Audit Plane, and the Audit,
 //! Inventory and Control Planes toward the Authority Plane. Then, with nothing else done:
 //!
@@ -91,7 +91,7 @@ struct Ports {
 
 /// The six Planes in one process: the Host's registrations every five seconds, the Audit Plane's
 /// reading of the revocations every two, each within the Authority Plane's per-client rate of
-/// `/token` while the rights are not given yet.
+/// `/token` while the permissions are not attached yet.
 fn configure(dir: &Path) -> Ports {
     let ports = Ports {
         platform: free_port(),
@@ -285,11 +285,11 @@ fn wait_until(dir: &Path, what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// The rights of the specification's table (Rights), given again through the API as an
-/// administrator gives them: the Host toward the Audit and the Inventory Plane, the spaces that
-/// ship their trail toward the Audit Plane, and the coordinators that read the revocations, the
-/// Audit, Inventory and Control Planes, toward the Authority Plane.
-fn give_rights(dir: &Path, ports: Ports) {
+/// The permissions of the specification's table (Identities and permissions), attached again
+/// through the API as an administrator attaches them: the Host toward the Audit and the Inventory
+/// Plane, the spaces that ship their trail toward the Audit Plane, and the coordinators that read
+/// the revocations, the Audit, Inventory and Control Planes, toward the Authority Plane.
+fn attach_permissions(dir: &Path, ports: Ports) {
     let host_prefix = format!("{PREFIX}/host/");
     for (identifier, resource, scope) in [
         (
@@ -396,7 +396,7 @@ fn sec_019_sec_003_sec_047_the_host_registers_in_process_and_its_keys_are_report
     let ports = configure(&dir);
     let _running = start(&dir);
 
-    give_rights(&dir, ports);
+    attach_permissions(&dir, ports);
 
     let (host, registering) = registering(&dir);
     let host_id = host.name().expect("a Host's name").as_str().to_owned();
@@ -593,7 +593,7 @@ fn sec_007_sec_019_a_host_started_again_while_its_last_boot_ships_is_a_clone_unt
     let _scratch = Scratch(dir.clone());
     let ports = configure(&dir);
     let running = start(&dir);
-    give_rights(&dir, ports);
+    attach_permissions(&dir, ports);
     let (_, registering) = registering(&dir);
     wait_until(&dir, "every space registered at its first start", || {
         acknowledged(&dir, &registering)
@@ -692,7 +692,7 @@ fn a_host_stopped_gracefully_registers_its_next_boot_at_once() {
     let _scratch = Scratch(dir.clone());
     let ports = configure(&dir);
     let mut running = start(&dir);
-    give_rights(&dir, ports);
+    attach_permissions(&dir, ports);
     let (_, registering) = registering(&dir);
     wait_until(&dir, "every space registered at its first start", || {
         acknowledged(&dir, &registering)
@@ -724,7 +724,7 @@ fn a_host_stopped_gracefully_registers_its_next_boot_at_once() {
     });
     let before = registry(&dir, Kind::AuditPlane).spaces;
 
-    // A change of the Hosts' rights revokes every token of theirs (Revocation): once the Audit
+    // A change of the Hosts' permissions revokes every token of theirs (Revocation): once the Audit
     // Plane holds the revocation, past `revocation.refresh`, the Host's last word at the stop is
     // refused with the token it holds, and asks a new one.
     support::identities::attach(

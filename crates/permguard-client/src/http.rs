@@ -415,7 +415,7 @@ impl Client {
     }
 
     /// One request and its answer's bytes. With the client's own credential, a request whose token
-    /// the server refused, `401`, revoked by a rights change or expired, was served nothing: the
+    /// the server refused, `401`, revoked by a change of permissions or expired, was served nothing: the
     /// token is dropped and the request sent once more with a new one, on a new connection; a
     /// second refusal is the answer, never a loop.
     fn round_trip(

@@ -158,7 +158,7 @@ impl Authorization {
         self
     }
 
-    /// Refuses `actor` when its token has expired, was revoked or its account suspended since it
+    /// Refuses `actor` when its token has expired, was revoked or its identity suspended since it
     /// was verified, or the Plane has run degraded since: what a long session asks again at every
     /// renewal, a read that waits before each reading, which a token ended meanwhile must not get
     /// (BUG-0396, `req1-iam-community.md` Revocation, Long sessions). A list not held now answers
@@ -727,7 +727,7 @@ mod tests {
     }
 
     /// The bootstrap principal holds the per-Host operations on its own Host and Planes, never an
-    /// evaluation, the catalog or the Authority Plane's accounts; the same principal by a token, a
+    /// evaluation, the catalog or the Authority Plane's identities; the same principal by a token, a
     /// stranger and nobody hold nothing.
     #[test]
     fn the_bootstrap_holds_its_per_host_operations_and_nothing_more() {

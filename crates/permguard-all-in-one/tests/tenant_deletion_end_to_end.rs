@@ -518,7 +518,7 @@ fn sec_039_a_tenant_is_deleted_through_its_memberships_end_to_end() {
             .join("data/tenants")
             .join(TENANT)
             .exists(),
-        "no account or token of the tenant is kept"
+        "no identity or token of the tenant is kept"
     );
     staying.stop();
     leaving.stop();

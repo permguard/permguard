@@ -45,7 +45,7 @@ pub struct TenantEntry {
 }
 
 /// Which tenants exist at the Authority Plane, of which type and in which state: `/token` step 8
-/// and every write of the rights table ask it. A Plane checks a tenant's form only, never this.
+/// and every write of an identity or its assignments ask it. A Plane checks a tenant's form only, never this.
 pub trait TenantDirectory: Send + Sync {
     /// The tenant, or `None` when the directory does not hold it: `tenant_unknown`.
     fn tenant(&self, tenant: Tenant) -> Option<TenantEntry>;

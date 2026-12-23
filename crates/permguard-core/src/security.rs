@@ -224,7 +224,7 @@ mod tests {
         assert_eq!(accepted.to_string(), "1.1");
     }
 
-    fn rights(record: &[u8]) -> Result<String, String> {
+    fn assignment(record: &[u8]) -> Result<String, String> {
         String::from_utf8(record.to_vec()).map_err(|_| "not text".to_owned())
     }
 
@@ -233,19 +233,19 @@ mod tests {
         let mut registry = MutationRegistry::<String>::default();
         registry
             .register(MutationType {
-                name: "rights.entry",
+                name: "identities.assignment",
                 version: 1,
-                decode: rights,
+                decode: assignment,
             })
             .expect("registered");
         assert_eq!(
             registry
-                .decode("rights.entry", 1, b"set")
+                .decode("identities.assignment", 1, b"set")
                 .expect("replayed"),
             "set"
         );
         assert!(matches!(
-            registry.decode("rights.entry", 2, b"set"),
+            registry.decode("identities.assignment", 2, b"set"),
             Err(Gap::Unregistered { .. })
         ));
         assert!(matches!(
@@ -253,30 +253,30 @@ mod tests {
             Err(Gap::Unregistered { .. })
         ));
         assert!(matches!(
-            registry.decode("rights.entry", 1, &[0xff]),
+            registry.decode("identities.assignment", 1, &[0xff]),
             Err(Gap::Undecodable { .. })
         ));
         assert!(matches!(
             registry.register(MutationType {
-                name: "rights.entry",
+                name: "identities.assignment",
                 version: 1,
-                decode: rights,
+                decode: assignment,
             }),
             Err(RegistryError::Duplicate { .. })
         ));
         for (name, version) in [
             ("", 1),
-            ("Rights", 1),
-            (".rights", 1),
-            ("rights.", 1),
-            ("rights", 0),
+            ("Identities", 1),
+            (".identities", 1),
+            ("identities.", 1),
+            ("identities", 0),
         ] {
             assert!(
                 matches!(
                     registry.register(MutationType {
                         name,
                         version,
-                        decode: rights
+                        decode: assignment
                     }),
                     Err(RegistryError::Invalid { .. })
                 ),

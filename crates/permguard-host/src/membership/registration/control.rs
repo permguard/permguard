@@ -198,7 +198,7 @@ impl ControlRegistrations {
 
     /// Whether `actor`'s token holds `operation` anywhere under `plane/control`, toward this
     /// Control Plane: a Host's `hosts.enroll@plane/control/*`, a Data Plane's `members.join` on
-    /// the zones its rights name.
+    /// the zones its permissions name.
     fn authorize(&self, actor: &Actor, operation: &str) -> Result<(), AccessDenial> {
         self.authorization
             .may_act_under(actor, operation, &Resource::plane(PLANE))?;
@@ -371,7 +371,7 @@ mod tests {
         "permguard://acme.com/global/eu-west-1/control-plane/payments";
     /// The Control Plane's space, which coordinates.
     const SPACE: PlaneId = PlaneId::from_bytes([7; 16]);
-    /// A zone of billing, where the Data Plane's rights put `members.join`.
+    /// A zone of billing, where the Data Plane's permissions put `members.join`.
     const ZONE: &str = "plane/control/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*";
     const MAX_STALENESS: Duration = Duration::from_secs(300);
 

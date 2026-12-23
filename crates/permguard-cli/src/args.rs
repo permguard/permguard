@@ -380,7 +380,7 @@ pub struct Globals {
     #[arg(long, global = true, value_name = "FILE")]
     pub credential_jwt_file: Option<PathBuf>,
 
-    /// The certificate of the authority that attests the Platform Plane and the Authority Plane:
+    /// The certificate of the CA that certifies the Platform Plane and the Authority Plane:
     /// both are proved under it, and a workspace remote's proof is checked from it
     /// [env: PERMGUARD_PLATFORM_ANCHOR]
     #[arg(long, global = true, value_name = "FILE")]
@@ -3562,7 +3562,7 @@ pub enum GcAction {
 
 /// `permguard gc tenant …`, under `gc.manage` on `plane/control/tenant/<tenant>/*`: the last step
 /// of deleting a tenant on a Control Plane; toward the Authority Plane's space, under `gc.manage`
-/// on `plane/authority/tenant/<tenant>`, its tokens revoked and its service accounts deleted.
+/// on `plane/authority/tenant/<tenant>`, its tokens revoked and its identities deleted.
 #[derive(Debug, Subcommand)]
 pub enum GcTenantAction {
     /// Plan the deletion, changing nothing, and write the plan to a new owner-only file.

@@ -245,7 +245,7 @@ fn refused(detail: impl Into<String>) -> Failure {
 
 impl TokenSource {
     /// A source of `credential`'s tokens at `authority` (`https://` or `grpcs://`), asking
-    /// `scope`, the rights' whole when `None`, renewed as `renewal` says. The TLS options name
+    /// `scope`, everything the identity's permissions give when `None`, renewed as `renewal` says. The TLS options name
     /// the authority the Authority Plane's certificate is checked against; their client identity
     /// and bearer are never used there: the credential is.
     pub fn new(

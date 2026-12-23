@@ -447,7 +447,7 @@ impl HostApi {
     /// [`Self::admit`] for a call about a key set of the space `plane_id`: a token, when the caller
     /// holds one, is for the Host, whose keys they are, or for that space's identifier, `--space`;
     /// never for another space. A token for the space carries what the Authority Plane gives
-    /// toward it, selectors of that space's Plane alone (Rights, Effective details), so an
+    /// toward it, selectors of that space's Plane alone (Identities and permissions, Effective details), so an
     /// operation that fits a Plane, `keys.read`, is asked there, `plane/<plane>`; the Host's
     /// token, a caller with none, and an operation of the Host's alone, `keys.admin`, on the
     /// Host.
@@ -870,7 +870,8 @@ impl HostApi {
 }
 
 /// The Plane tree a space's token carries its selectors on, `plane/<plane>`: the Authority Plane
-/// gives a destination selectors of its own Plane alone (Rights, Effective details).
+/// gives a destination selectors of its own Plane alone (Identities and permissions, Effective
+/// details).
 fn plane_of(space: &permguard_core::identifier::Identifier) -> Resource {
     let kind = space.kind().as_str();
     Resource::plane(kind.strip_suffix("-plane").unwrap_or(kind))
@@ -1111,7 +1112,7 @@ pub(crate) mod testing {
         dir
     }
 
-    /// The service account of the tenant `administration` the test caller `name` stands for: its
+    /// The workload of the tenant `administration` the test caller `name` stands for: its
     /// name in the characters an identifier takes.
     pub(crate) fn principal(name: &str) -> Principal {
         if let Ok(principal) = Principal::of_subject("https://authority.test", name) {

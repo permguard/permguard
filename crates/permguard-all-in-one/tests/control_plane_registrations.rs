@@ -8,7 +8,7 @@
 //!
 //! The all-in-one runs the Platform, Authority, Control and Data Planes, the Data Planes a list of
 //! two, each naming its Control Plane by `dataPlane.control`, its Peer API's URL and its
-//! identifier. The development administrator gives the rights of the specification's table: the
+//! identifier. The development administrator attaches the permissions of the specification's table:
 //! Host `hosts.enroll` toward the Control Plane, each Data Plane `data-plane-member` there, and the
 //! Control Plane `key-reporter` toward the Authority Plane. Then, with nothing else done:
 //!
@@ -47,7 +47,7 @@ const AUTHORITY_PLANE: &str = "permguard://localhost/global/local/authority-plan
 const BILLING: &str = "permguard://localhost/global/local/control-plane/billing";
 const BILLING_DP_01: &str = "permguard://localhost/global/local/data-plane/billing-dp-01";
 const BILLING_DP_02: &str = "permguard://localhost/global/local/data-plane/billing-dp-02";
-/// The zone of billing the Data Planes' rights name.
+/// The zone of billing the Data Planes' permissions name.
 const ZONE: &str = "0198f2aa-0000-7000-8000-000000000010";
 
 fn binary() -> Command {
@@ -360,8 +360,9 @@ fn sec_019_sec_003_sec_047_data_planes_register_at_their_control_plane_over_the_
     configure(&dir, ports, true);
     let running = start(&dir);
 
-    // The rights of the specification's table (Rights): every Host enrolls at the Control Plane,
-    // each Data Plane joins it on its zone, and every Control Plane reports a revoked Host's keys.
+    // The permissions of the specification's table (Identities and permissions): every Host
+    // enrolls at the Control Plane, each Data Plane joins it on its zone, and every Control Plane
+    // reports a revoked Host's keys.
     let host_prefix = format!("{PREFIX}/host/");
     let member =
         format!("data-plane-member@plane/control/tenant/application/profile/native/zone/{ZONE}/*");

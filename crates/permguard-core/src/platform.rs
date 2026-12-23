@@ -102,7 +102,7 @@ impl Platform {
         &self.identifier
     }
 
-    /// The certificate of the authority that attests the Platform Plane and the Authority Plane,
+    /// The certificate of the CA that certifies the Platform Plane and the Authority Plane,
     /// as the configuration writes it.
     pub fn anchor(&self) -> &Path {
         &self.anchor

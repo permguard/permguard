@@ -255,7 +255,7 @@ impl tower::Service<http::Request<tonic::body::Body>> for AuthChannel {
             let bytes = http_body_util::BodyExt::collect(body).await?.to_bytes();
             let url = crate::dpop::grpc_url(&calls.authority, parts.uri.path());
             let mut sent = 0;
-            // A call whose token the server refused, revoked by a rights change or expired, was
+            // A call whose token the server refused, revoked by a change of permissions or expired, was
             // served nothing: the token is dropped and the call sent once more with a new one.
             let mut token_renewed = false;
             loop {
