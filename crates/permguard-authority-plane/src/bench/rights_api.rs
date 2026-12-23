@@ -35,16 +35,17 @@ fn zone(plane: &str) -> String {
     format!("plane/{plane}/tenant/application/profile/native/zone/{ZONE}/*")
 }
 
-/// A caller whose token gives the rights API on `plane/authority`.
+/// A caller whose token gives the identities, the sources and the catalogue on `plane/authority`.
 fn giver(subject: &str) -> Actor {
     bearer(
         subject,
         &[(
             &[
-                operations::RIGHTS_READ,
-                operations::RIGHTS_WRITE,
-                operations::ATTESTATIONS_READ,
-                operations::ATTESTATIONS_WRITE,
+                operations::IDENTITIES_READ,
+                operations::IDENTITIES_WRITE,
+                operations::IDENTITY_SOURCES_READ,
+                operations::IDENTITY_SOURCES_WRITE,
+                operations::PERMISSIONS_READ,
             ],
             "plane/authority",
         )],
@@ -379,7 +380,7 @@ fn sec_016_no_access_key_holds_a_privileged_operation_in_production() {
         })
         .expect("admin's token");
     let held = actions(&toward_authority);
-    assert!(!held.contains("rights.write") && !held.contains("accounts.write"));
+    assert!(!held.contains("identities.write") && !held.contains("identities.write"));
     let toward_control = bench
         .issue(&TokenRequest {
             resource: Some(CP.to_owned()),
@@ -437,7 +438,7 @@ fn sec_016_no_access_key_holds_a_privileged_operation_in_production() {
                 &["authority-admin@plane/authority"]
             )
         )),
-        codes::iam::ROLE_FORBIDDEN,
+        codes::iam::PERMISSION_FORBIDDEN,
         "a prefix reaching every service account is given no privileged operation"
     );
     bench
@@ -533,7 +534,7 @@ fn sec_022_and_sec_046_a_tenant_entry_holds_zone_roles_inside_its_tenant() {
                 .authority
                 .set_grant(&admin(), set(LUCIA, CP, &["nobody@plane/control/*"]))
         ),
-        codes::iam::ROLE_UNKNOWN
+        codes::iam::PERMISSION_UNKNOWN
     );
 }
 
@@ -1154,8 +1155,8 @@ fn a_stopped_barrier_under_regulated_takes_a_second_principal() {
     assert!(uint(last, "approved_at") > 0);
 }
 
-/// Trust the CA, Who: under `regulated`, `attestations.write` takes `operations.dual_control`, an
-/// approval by a principal other than the caller holding `attestations.write` on the owner; the
+/// Trust the CA, Who: under `regulated`, `identity-sources.write` takes `operations.dual_control`, an
+/// approval by a principal other than the caller holding `identity-sources.write` on the owner; the
 /// change runs once, only as it was planned, and its record names the plan and who approved it.
 #[test]
 fn under_regulated_an_authority_change_takes_a_second_principals_approval() {
@@ -1204,7 +1205,7 @@ fn under_regulated_an_authority_change_takes_a_second_principals_approval() {
     );
     let reader = bearer(
         ANNA,
-        &[(&[operations::ATTESTATIONS_READ], "plane/authority")],
+        &[(&[operations::IDENTITY_SOURCES_READ], "plane/authority")],
     );
     assert!(
         matches!(
@@ -1213,7 +1214,7 @@ fn under_regulated_an_authority_change_takes_a_second_principals_approval() {
                 .approve_plan(&reader, &plan, ApprovePlan::default()),
             Err(Refusal::Denied(_))
         ),
-        "an approver holds attestations.write on the owner"
+        "an approver holds identity-sources.write on the owner"
     );
     let approved = bench
         .authority
@@ -1305,7 +1306,7 @@ fn sec_029_removing_an_entry_never_widens_without_allow_widen() {
         .authority
         .delete_grant(&admin(), delete(INVOICES, None))
         .expect_err("it widens");
-    assert_eq!(code(&refusal), codes::iam::RIGHTS_WIDENING);
+    assert_eq!(code(&refusal), codes::iam::ASSIGNMENT_WIDENING);
     assert!(
         format!("{refusal:?}").contains(APPS),
         "it names what would apply"
@@ -1345,7 +1346,7 @@ fn sec_029_removing_an_entry_never_widens_without_allow_widen() {
         .authority
         .delete_grant(&admin(), delete(INVOICES, None))
         .expect_err("it widens toward billing");
-    assert_eq!(code(&refusal), codes::iam::RIGHTS_WIDENING);
+    assert_eq!(code(&refusal), codes::iam::ASSIGNMENT_WIDENING);
     assert!(
         format!("{refusal:?}").contains(CP),
         "it names the destination newly reached: {refusal:?}"
@@ -1400,13 +1401,13 @@ fn sec_029_removing_an_entry_never_widens_without_allow_widen() {
                 .authority
                 .delete_grant(&admin(), delete(MARIO, Some(CP)))
         ),
-        codes::iam::RIGHTS_WIDENING
+        codes::iam::ASSIGNMENT_WIDENING
     );
 }
 
 /// SEC-029, through `apply` and `--prune`: a file that drops a destination of an entry, when a
 /// shorter destination of it then gives more, or, with `--prune`, an entry, when a shorter entry
-/// then gives more, widens; it is refused `rights_widening` and applied only with `--allow-widen`.
+/// then gives more, widens; it is refused `assignment_widening` and applied only with `--allow-widen`.
 #[test]
 fn sec_029_apply_and_prune_never_widen_without_allow_widen() {
     let bench = bench("rights-sec-029-apply");
@@ -1446,7 +1447,7 @@ fn sec_029_apply_and_prune_never_widen_without_allow_widen() {
         .authority
         .apply_rights(&admin(), apply(dropped.clone(), false, false))
         .expect_err("it widens toward billing-dp-01");
-    assert_eq!(code(&refusal), codes::iam::RIGHTS_WIDENING);
+    assert_eq!(code(&refusal), codes::iam::ASSIGNMENT_WIDENING);
     assert!(format!("{refusal:?}").contains(dp), "{refusal:?}");
     let widened = bench
         .authority
@@ -1469,7 +1470,7 @@ fn sec_029_apply_and_prune_never_widen_without_allow_widen() {
                 .authority
                 .apply_rights(&admin(), apply(pruned.clone(), true, false))
         ),
-        codes::iam::RIGHTS_WIDENING
+        codes::iam::ASSIGNMENT_WIDENING
     );
     assert!(
         bench.authority.get_rights(&admin(), INVOICES).is_ok(),
@@ -1505,7 +1506,7 @@ fn sec_029_allow_widen_passes_only_what_the_caller_may_delegate() {
             set(
                 ANNA,
                 AP,
-                &["rights.write,rights.read@plane/authority/tenant/application"],
+                &["identities.write,identities.read@plane/authority/tenant/application"],
             ),
         )
         .expect("anna manages application's entries");
@@ -1523,7 +1524,7 @@ fn sec_029_allow_widen_passes_only_what_the_caller_may_delegate() {
     let anna = bearer(
         ANNA,
         &[(
-            &[operations::RIGHTS_WRITE, operations::RIGHTS_READ],
+            &[operations::IDENTITIES_WRITE, operations::IDENTITIES_READ],
             "plane/authority/tenant/application",
         )],
     );
@@ -1542,7 +1543,7 @@ fn sec_029_allow_widen_passes_only_what_the_caller_may_delegate() {
     };
     assert_eq!(
         refused(bench.authority.delete_grant(&anna, without)),
-        codes::iam::RIGHTS_WIDENING
+        codes::iam::ASSIGNMENT_WIDENING
     );
     // `catalog.write` reached through every application's entry is not anna's to delegate.
     let refusal = bench
@@ -1555,7 +1556,7 @@ fn sec_029_allow_widen_passes_only_what_the_caller_may_delegate() {
             },
         )
         .expect_err("beyond what anna may delegate");
-    assert_eq!(code(&refusal), codes::iam::RIGHTS_WIDENING);
+    assert_eq!(code(&refusal), codes::iam::ASSIGNMENT_WIDENING);
     let said = format!("{refusal:?}");
     assert!(
         said.contains("beyond what the caller may delegate") && said.contains("catalog.write"),
@@ -1596,7 +1597,7 @@ fn sec_035_and_sec_045_a_giver_stays_within_its_ceiling_and_its_owners() {
             set(
                 ANNA,
                 AP,
-                &["rights.write,rights.read@plane/authority/tenant/application"],
+                &["identities.write,identities.read@plane/authority/tenant/application"],
             ),
         )
         .expect("anna manages application's entries");
@@ -1614,7 +1615,7 @@ fn sec_035_and_sec_045_a_giver_stays_within_its_ceiling_and_its_owners() {
     let anna = bearer(
         ANNA,
         &[(
-            &[operations::RIGHTS_WRITE, operations::RIGHTS_READ],
+            &[operations::IDENTITIES_WRITE, operations::IDENTITIES_READ],
             "plane/authority/tenant/application",
         )],
     );
@@ -1627,7 +1628,7 @@ fn sec_035_and_sec_045_a_giver_stays_within_its_ceiling_and_its_owners() {
             &anna,
             set(LUCIA, CP, &[&format!("ledger-manager@{NATIVE}")])
         )),
-        codes::iam::RIGHTS_CEILING,
+        codes::iam::ASSIGNMENT_CEILING,
         "catalog.write is not hers to give"
     );
     assert_eq!(
@@ -1635,7 +1636,7 @@ fn sec_035_and_sec_045_a_giver_stays_within_its_ceiling_and_its_owners() {
             &anna,
             set(LUCIA, PAYMENTS, &[&format!("ledger-reader@{NATIVE}")])
         )),
-        codes::iam::RIGHTS_CEILING,
+        codes::iam::ASSIGNMENT_CEILING,
         "toward a destination hers does not cover"
     );
     // The platform's entries are not hers, whatever her token says.
@@ -1704,7 +1705,7 @@ fn sec_036_the_management_entry_holds_only_its_allowlist() {
             &admin(),
             set(TENANT_PLANE, CP, &["keys.admin@plane/control/tenant/*"])
         )),
-        codes::iam::ROLE_FORBIDDEN
+        codes::iam::PERMISSION_FORBIDDEN
     );
     assert_eq!(
         refused(bench.authority.set_grant(
@@ -1715,14 +1716,14 @@ fn sec_036_the_management_entry_holds_only_its_allowlist() {
                 &["zone-manager@plane/control/tenant/administration/*"]
             )
         )),
-        codes::iam::ROLE_FORBIDDEN
+        codes::iam::PERMISSION_FORBIDDEN
     );
     assert_eq!(
         refused(bench.authority.set_grant(
             &admin(),
             set(TENANT_PLANE, CP, &["zone-manager@plane/control/*"])
         )),
-        codes::iam::ROLE_FORBIDDEN,
+        codes::iam::PERMISSION_FORBIDDEN,
         "a selector of no tenant"
     );
     assert_eq!(
@@ -1739,7 +1740,7 @@ fn sec_036_the_management_entry_holds_only_its_allowlist() {
                 .authority
                 .set_grant(&admin(), set(DP, CP, &["ledger-pusher@plane/control/*"]))
         ),
-        codes::iam::ROLE_FORBIDDEN,
+        codes::iam::PERMISSION_FORBIDDEN,
         "an entry that covers a Plane holds member roles only"
     );
     assert_eq!(
@@ -1756,7 +1757,7 @@ fn sec_036_the_management_entry_holds_only_its_allowlist() {
             &admin(),
             set(DP, AUDIT_PLANE, &["keys.report@plane/audit/*"])
         )),
-        codes::iam::ROLE_FORBIDDEN,
+        codes::iam::PERMISSION_FORBIDDEN,
         "key-reporter toward another Plane than its Authority Plane"
     );
 }
@@ -1848,7 +1849,7 @@ fn a_change_revokes_the_tokens_of_every_identifier_whose_longest_match_moves() {
     assert_eq!(valid_tokens(&bench, INVOICES), 0);
 }
 
-/// Never locked out: no change leaves no attested identity with `rights.write`.
+/// Never locked out: no change leaves no attested identity with `identities.write`.
 #[test]
 fn a_rights_change_that_leaves_no_attested_administrator_is_refused() {
     let bench = bench("rights-lockout");
@@ -1857,7 +1858,7 @@ fn a_rights_change_that_leaves_no_attested_administrator_is_refused() {
         .authority
         .delete_grant(&admin(), delete(MARIO, None))
         .expect_err("locked out");
-    assert_eq!(code(&refusal), codes::iam::RIGHTS_LOCKOUT);
+    assert_eq!(code(&refusal), codes::iam::ADMIN_LOCKOUT);
     assert!(format!("{refusal:?}").contains("bootstrap"));
 }
 
@@ -2007,7 +2008,7 @@ fn arch_006_and_sec_041_the_rights_api_keeps_the_management_contract() {
     );
 }
 
-/// `explain` and `whoami`'s own entry: a principal reads its own without `rights.read`.
+/// `explain` and `whoami`'s own entry: a principal reads its own without `identities.read`.
 #[test]
 fn explain_answers_the_entry_the_destination_and_what_a_token_carries() {
     let bench = bench("rights-explain");
@@ -2050,10 +2051,10 @@ fn explain_answers_the_entry_the_destination_and_what_a_token_carries() {
             orders,
             "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
         )
-        .expect("its own, with no rights.read");
+        .expect("its own, with no identities.read");
     assert!(
         bench.authority.explain_right(&itself, LUCIA, CP).is_err(),
-        "another's needs rights.read"
+        "another's needs identities.read"
     );
 }
 
@@ -2078,7 +2079,7 @@ fn the_roles_are_the_built_in_ones_and_none_is_written() {
     assert_eq!(manager.class, "zone");
     assert_eq!(
         refused(bench.authority.get_role(&admin(), "root")),
-        codes::iam::ROLE_UNKNOWN
+        codes::iam::PERMISSION_UNKNOWN
     );
     assert!(
         bench
@@ -2127,7 +2128,7 @@ fn bootstrap_gives_the_first_administrator_and_the_authority_that_attests_him() 
     let token = bench
         .issue(&Bench::attested(&ca, MARIO, Some(AP)))
         .expect("mario's token");
-    assert!(actions(&token).contains("rights.write"));
+    assert!(actions(&token).contains("identities.write"));
     let records = bench.recorded(
         "plane/authority/tenant/administration",
         crate::authority::rights_actions::RECORDED,
@@ -2189,8 +2190,8 @@ fn trust_widening_when_the_caller_may_not_manage_the_authority_that_takes_over()
         ANNA,
         &[(
             &[
-                operations::ATTESTATIONS_WRITE,
-                operations::ATTESTATIONS_READ,
+                operations::IDENTITY_SOURCES_WRITE,
+                operations::IDENTITY_SOURCES_READ,
             ],
             "plane/authority/tenant/application",
         )],
@@ -2255,7 +2256,7 @@ fn a_tenant_sees_only_its_own_revision_of_the_authorities() {
     let reader = bearer(
         ANNA,
         &[(
-            &[operations::ATTESTATIONS_READ],
+            &[operations::IDENTITY_SOURCES_READ],
             "plane/authority/tenant/application",
         )],
     );
@@ -2346,8 +2347,8 @@ fn a_tenant_scoped_caller_manages_its_own_accounts_keys_and_tokens_only() {
         ANNA,
         &[(
             &[
-                operations::ACCOUNTS_READ,
-                operations::ACCOUNTS_WRITE,
+                operations::IDENTITIES_READ,
+                operations::IDENTITIES_WRITE,
                 operations::TOKENS_READ,
                 operations::TOKENS_REVOKE,
             ],
@@ -2797,7 +2798,7 @@ fn a_tenant_reader_lists_its_tenant_and_a_tenant_manager_applies_its_entries() {
     let reader = bearer(
         ANNA,
         &[(
-            &[operations::RIGHTS_READ],
+            &[operations::IDENTITIES_READ],
             "plane/authority/tenant/application",
         )],
     );
@@ -2811,7 +2812,7 @@ fn a_tenant_reader_lists_its_tenant_and_a_tenant_manager_applies_its_entries() {
         .export_rights(&reader)
         .expect("an empty document");
     assert!(exported.rights.is_empty());
-    let outsider = bearer(ANNA, &[(&[operations::RIGHTS_READ], "plane/control/*")]);
+    let outsider = bearer(ANNA, &[(&[operations::IDENTITIES_READ], "plane/control/*")]);
     assert!(matches!(
         bench.authority.list_rights(&outsider, None, None, None),
         Err(Refusal::Denied(_))
@@ -2825,7 +2826,7 @@ fn a_tenant_reader_lists_its_tenant_and_a_tenant_manager_applies_its_entries() {
             set(
                 ANNA,
                 AP,
-                &["rights.write,rights.read@plane/authority/tenant/application"],
+                &["identities.write,identities.read@plane/authority/tenant/application"],
             ),
         )
         .expect("anna's rights");
@@ -2839,7 +2840,7 @@ fn a_tenant_reader_lists_its_tenant_and_a_tenant_manager_applies_its_entries() {
     let manager = bearer(
         ANNA,
         &[(
-            &[operations::RIGHTS_READ, operations::RIGHTS_WRITE],
+            &[operations::IDENTITIES_READ, operations::IDENTITIES_WRITE],
             "plane/authority/tenant/application",
         )],
     );
@@ -2921,7 +2922,7 @@ fn a_principal_with_no_destination_at_the_authority_plane_reads_only_its_own_ent
 
     // Asking anything toward a destination the entry does not give, and having no entry.
     let mut asking = Bench::attested(&bench.ca, LUCIA, None);
-    asking.scope = Some(operations::RIGHTS_READ.to_owned());
+    asking.scope = Some(operations::IDENTITIES_READ.to_owned());
     assert!(matches!(
         bench.issue(&asking),
         Err(TokenRefusal::InvalidTarget(_))
@@ -2981,7 +2982,7 @@ fn a_principal_with_no_destination_at_the_authority_plane_reads_only_its_own_ent
     let mario = bench
         .issue(&Bench::attested(&bench.ca, MARIO, None))
         .expect("mario's token");
-    assert!(actions(&mario).contains(operations::RIGHTS_READ));
+    assert!(actions(&mario).contains(operations::IDENTITIES_READ));
     assert!(!actions(&mario).contains(WHOAMI));
 
     // What the token reads: its own entry, toward any destination, and no destination here.

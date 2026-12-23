@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
-//! A change under `accounts.write` as its security record carries it (`req1-iam-community.md`
+//! A change under `identities.write` as its security record carries it (`req1-iam-community.md`
 //! Restore and clone): the whole mutation in its canonical form, so `restore reconcile` replays
 //! it, never a description of it.
 //!
@@ -34,7 +34,7 @@ impl std::fmt::Debug for Verifier {
     }
 }
 
-/// One change under `accounts.write`, whole.
+/// One change under `identities.write`, whole.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "change", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AccountMutation {

@@ -743,8 +743,8 @@
       "contract": "7-contracts/8-contract-host-api.md",
       "kind": "denial"
     },
-    "iam.AUTHORITY_FORBIDDEN": {
-      "code": "authority_forbidden",
+    "iam.IDENTITY_SOURCE_FORBIDDEN": {
+      "code": "identity_source_forbidden",
       "contract": "req1-iam-community.md",
       "kind": "denial",
       "status": 403
@@ -862,32 +862,32 @@
       "kind": "refusal",
       "class": "unavailable"
     },
-    "iam.RIGHTS_CEILING": {
-      "code": "rights_ceiling",
+    "iam.ASSIGNMENT_CEILING": {
+      "code": "assignment_ceiling",
       "contract": "req1-iam-community.md",
       "kind": "denial",
       "status": 403
     },
-    "iam.RIGHTS_LOCKOUT": {
-      "code": "rights_lockout",
+    "iam.ADMIN_LOCKOUT": {
+      "code": "admin_lockout",
       "contract": "req1-iam-community.md",
       "kind": "refusal",
       "class": "conflict"
     },
-    "iam.RIGHTS_WIDENING": {
-      "code": "rights_widening",
+    "iam.ASSIGNMENT_WIDENING": {
+      "code": "assignment_widening",
       "contract": "req1-iam-community.md",
       "kind": "refusal",
       "class": "conflict"
     },
-    "iam.ROLE_FORBIDDEN": {
-      "code": "role_forbidden",
+    "iam.PERMISSION_FORBIDDEN": {
+      "code": "permission_forbidden",
       "contract": "req1-iam-community.md",
       "kind": "denial",
       "status": 403
     },
-    "iam.ROLE_UNKNOWN": {
-      "code": "role_unknown",
+    "iam.PERMISSION_UNKNOWN": {
+      "code": "permission_unknown",
       "contract": "req1-iam-community.md",
       "kind": "refusal",
       "class": "validation"
@@ -896,6 +896,15 @@
       "code": "spaces_mismatch",
       "contract": "req1-iam-community.md",
       "kind": "log"
+    },
+    "iam.SUBJECT_OUTSIDE_SOURCE": {
+      "code": "subject_outside_source",
+      "contract": "req1-iam-community.md",
+      "kind": "unused",
+      "planned": {
+        "kind": "refusal",
+        "class": "validation"
+      }
     },
     "iam.TENANT_DELETED": {
       "code": "tenant_deleted",

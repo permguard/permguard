@@ -275,7 +275,7 @@ fn the_development_people_are_attested_by_the_local_authority() {
             details.iter().any(|element| {
                 element["selector"] == "plane/authority"
                     && element["actions"].as_array().is_some_and(|actions| {
-                        actions.iter().any(|action| action == "rights.write")
+                        actions.iter().any(|action| action == "identities.write")
                     })
             }),
             "{scheme}: {details:?}"

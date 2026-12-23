@@ -587,62 +587,73 @@ pub mod host {
 }
 
 /// Identity and access management, memberships and the shared Planes of the target
-/// (`req1-iam-community.md`, Change list, Contracts): rights, roles, credentials, tenants and their
-/// fences, the management APIs, key registrations, the Platform Plane and restore. Each answers the
-/// HTTP status and gRPC code the specification's table gives it.
+/// (`req1-iam-community.md`, Change list, Contracts): identities, permissions, Identity Sources,
+/// credentials, tenants and their fences, the management APIs, key registrations, the Platform
+/// Plane and restore. Each answers the HTTP status and gRPC code the specification's table gives
+/// it.
 pub mod iam {
-    /// A principal of type `application` reaches outside its tenant, is given a role the role
-    /// policy refuses, an application's entry a role that is not a zone role, or a key covers a
-    /// tenant's identifiers from above its branch; `zones create --tenant administration`. `403`.
+    /// A principal of type `application` reaches outside its tenant, is given a permission the
+    /// permission policy refuses, an application's identity a permission that is not a zone
+    /// permission, or an identity covers a tenant's identifiers from above its branch;
+    /// `zones create --tenant administration`. `403`.
     pub const TENANT_FORBIDDEN: &str = "tenant_forbidden";
     /// A tenant the Authority Plane's tenant directory does not hold, in a principal's identifier,
-    /// at `rights set` or at `/token`; a Plane never answers it. `400`.
+    /// at `identities permissions attach` or at `/token`; a Plane never answers it. `400`.
     pub const TENANT_UNKNOWN: &str = "tenant_unknown";
-    /// A role or an operation the Authority Plane does not define, in a scope given to `rights set`
-    /// or `apply`, or asked of `roles get`. `400`.
-    pub const ROLE_UNKNOWN: &str = "role_unknown";
-    /// An entry that covers a Host or a Plane given a role other than a member role, or
-    /// `key-reporter` toward another Plane than its Authority Plane; the management entry of
-    /// `…/tenant-plane` given a role or a selector outside its bounds. `403`.
-    pub const ROLE_FORBIDDEN: &str = "role_forbidden";
-    /// A change of rights or of authorities that would leave no attested administrator identity
-    /// with `rights.write` on `plane/authority`. `409`.
-    pub const RIGHTS_LOCKOUT: &str = "rights_lockout";
-    /// Removing an entry or a destination would let a shorter one give an operation the removed
-    /// one did not, and `allow_widen` was not given. `409`.
-    pub const RIGHTS_WIDENING: &str = "rights_widening";
-    /// A gift beyond the giver's ceiling, read from its entry as it stood before the change. `403`.
-    pub const RIGHTS_CEILING: &str = "rights_ceiling";
-    /// A rights change on an entry of an owner the giver does not manage. `403`.
+    /// A permission or an operation the Authority Plane's catalogue does not define, in an
+    /// assignment `identities permissions attach` or `identities apply` gives, or asked of
+    /// `permissions get` (`req1-iam-community.md` Manage identities and permissions). `400`.
+    pub const PERMISSION_UNKNOWN: &str = "permission_unknown";
+    /// An identity that covers a Host or a Plane given a permission other than a member
+    /// permission, or `key-reporter` toward another Plane than its Authority Plane; the management
+    /// identity of `…/tenant-plane` given a permission or a selector outside its bounds; a prefix
+    /// identity covering `…/service-account/` given an `Administrative` operation. `403`.
+    pub const PERMISSION_FORBIDDEN: &str = "permission_forbidden";
+    /// A change of identities, of their assignments or of Identity Sources that would leave no
+    /// identity under `…/tenants/administration/identity/` with `identities.write` on
+    /// `plane/authority`, `active` and admitting an `active` source. `409`.
+    pub const ADMIN_LOCKOUT: &str = "admin_lockout";
+    /// Removing an identity or an assignment would let a shorter identity or destination give an
+    /// operation the removed one did not, and `allow_widen` was not given. `409`.
+    pub const ASSIGNMENT_WIDENING: &str = "assignment_widening";
+    /// A gift beyond the giver's ceiling, read from its identity's assignments as they stood
+    /// before the change. `403`.
+    pub const ASSIGNMENT_CEILING: &str = "assignment_ceiling";
+    /// A change of an identity of a tenant the giver does not manage. `403`.
     pub const OWNER_FORBIDDEN: &str = "owner_forbidden";
-    /// `rights set` or `apply` toward a second Control Plane destination for an entry that covers a
-    /// Data Plane, a prefix one, or a swap in one `apply`. `409`.
+    /// `identities permissions attach` or `apply` toward a second Control Plane destination for
+    /// an identity that covers a Data Plane, a prefix one, or a swap in one `apply`. `409`.
     pub const CLUSTER_CONFLICT: &str = "cluster_conflict";
-    /// `rights set` toward a Control Plane for a Data Plane whose move is recorded, `apply` toward
-    /// a Control Plane for such a Data Plane, or `tenants fence exclude` for a replica, without a
-    /// barrier that holds. `409`.
+    /// `identities permissions attach` toward a Control Plane for a Data Plane whose move is
+    /// recorded, `apply` toward a Control Plane for such a Data Plane, or `tenants fence exclude`
+    /// for a replica, without a barrier that holds. `409`.
     pub const BARRIER_UNMET: &str = "barrier_unmet";
-    /// A tenant's authority given a prefix outside `…/authority-plane/tenants/<t>/` and
-    /// `…/application/tenants/<t>/`, or a Host's, a Plane's or a platform application's. `403`.
-    pub const AUTHORITY_FORBIDDEN: &str = "authority_forbidden";
-    /// Retiring or narrowing an authority would let a shorter one attest what it covered, and
-    /// `allow_widen` was not given or the caller may not manage that one. `409`.
+    /// A tenant's Identity Source whose rules map outside `…/authority-plane/tenants/<t>/` and
+    /// `…/application/tenants/<t>/`, to a Host's, a Plane's or a platform application's
+    /// identifier. `403`.
+    pub const IDENTITY_SOURCE_FORBIDDEN: &str = "identity_source_forbidden";
+    /// Removing an identity would let a source the removed identity did not admit prove an
+    /// identifier it covered, through a shorter identity, and `allow_widen` was not given. `409`.
     pub const TRUST_WIDENING: &str = "trust_widening";
-    /// A rights destination of a shared Plane's kind other than the one the Platform Plane names;
-    /// an Audit or Inventory Plane that is not the named one, or one in its `history` asked to
-    /// write. `400`.
+    /// An exact identity of an `x509` or a `spiffe` source whose subject its source's rules do
+    /// not map to its Permguard ID: the subject lies outside its source, the CA's domain or the
+    /// trust domain (SEC-052), at `identities create` and `identities apply`. `400`.
+    pub const SUBJECT_OUTSIDE_SOURCE: &str = "subject_outside_source";
+    /// A destination of a shared Plane's kind other than the one the Platform Plane names; an
+    /// Audit or Inventory Plane that is not the named one, or one in its `history` asked to write;
+    /// an identity that covers a Host or a Plane admitting a source outside
+    /// `infrastructure.sources`. `400`.
     pub const INFRASTRUCTURE_MISMATCH: &str = "infrastructure_mismatch";
     /// A `resource` that is not a destination of the caller's entry at `/token` (RFC 8707). `400`.
     pub const INVALID_TARGET: &str = "invalid_target";
     /// A token request whose `authorization_details` is malformed, of another `type` than the
-    /// scope type, or asks a selector or an operation its rights do not give (RFC 9396). `400`.
+    /// scope type, or asks a selector or an operation its assignments do not give (RFC 9396). `400`.
     pub const INVALID_AUTHORIZATION_DETAILS: &str = "invalid_authorization_details";
-    /// A credential `/token` cannot prove: no verifier reads it, or the one that reads it refuses
-    /// it, an access key of no live account, a certificate no `active` authority attests, a Host
-    /// revoked or a key denied; it names no authority, account or key (RFC 6749, section 5.2).
-    /// `401`.
+    /// A credential `/token` cannot prove: no Identity Source verifies it, its identity does not
+    /// admit the source that does (SEC-053), an access key of no live credential, a Host revoked
+    /// or a key denied; it names no source, identity or key (RFC 6749, section 5.2). `401`.
     pub const INVALID_CLIENT: &str = "invalid_client";
-    /// A token request that asks an operation its rights do not give toward the destination, or
+    /// A token request that asks an operation its assignments do not give toward the destination, or
     /// whose token would allow nothing (RFC 6749, section 5.2). `400`.
     pub const INVALID_SCOPE: &str = "invalid_scope";
     /// A token a Plane refuses: its signature, issuer, audience, times or status, a claim of
@@ -1056,16 +1067,17 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
         host::SESSION_REFUSED,
         iam::TENANT_FORBIDDEN,
         iam::TENANT_UNKNOWN,
-        iam::ROLE_UNKNOWN,
-        iam::ROLE_FORBIDDEN,
-        iam::RIGHTS_LOCKOUT,
-        iam::RIGHTS_WIDENING,
-        iam::RIGHTS_CEILING,
+        iam::PERMISSION_UNKNOWN,
+        iam::PERMISSION_FORBIDDEN,
+        iam::ADMIN_LOCKOUT,
+        iam::ASSIGNMENT_WIDENING,
+        iam::ASSIGNMENT_CEILING,
         iam::OWNER_FORBIDDEN,
         iam::CLUSTER_CONFLICT,
         iam::BARRIER_UNMET,
-        iam::AUTHORITY_FORBIDDEN,
+        iam::IDENTITY_SOURCE_FORBIDDEN,
         iam::TRUST_WIDENING,
+        iam::SUBJECT_OUTSIDE_SOURCE,
         iam::INFRASTRUCTURE_MISMATCH,
         iam::INVALID_TARGET,
         iam::INVALID_AUTHORIZATION_DETAILS,

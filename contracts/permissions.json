@@ -82,7 +82,7 @@
     {
       "name": "authority-admin",
       "class": "platform",
-      "operations": ["rights.read", "rights.write", "attestations.read", "attestations.write", "accounts.read", "accounts.write", "tokens.read", "tokens.revoke"],
+      "operations": ["identities.read", "identities.write", "identity-sources.read", "identity-sources.write", "permissions.read", "tokens.read", "tokens.revoke"],
       "description": "Identity Sources, identities with their credentials and permissions, and tokens"
     },
     {
@@ -100,7 +100,7 @@
     {
       "name": "platform-admin",
       "class": "platform",
-      "operations": ["zones.write", "tenants.fence", "catalog.read", "members.grant", "members.approve", "members.revoke", "rights.read", "rights.write", "attestations.read", "attestations.write", "accounts.read", "accounts.write", "tokens.read", "tokens.revoke", "inventory.read", "lifecycle.read", "config.read", "keys.read", "keys.admin", "identity.read", "identity.admin", "membership.read", "membership.admin", "streams.read", "audit.read", "backup.read", "backup.manage", "gc.manage"],
+      "operations": ["zones.write", "tenants.fence", "catalog.read", "members.grant", "members.approve", "members.revoke", "identities.read", "identities.write", "identity-sources.read", "identity-sources.write", "permissions.read", "tokens.read", "tokens.revoke", "inventory.read", "lifecycle.read", "config.read", "keys.read", "keys.admin", "identity.read", "identity.admin", "membership.read", "membership.admin", "streams.read", "audit.read", "backup.read", "backup.manage", "gc.manage"],
       "description": "The built-in admin service account"
     }
   ]

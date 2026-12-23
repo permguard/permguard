@@ -2436,7 +2436,7 @@ mod tests {
         assert_eq!(auth.public[0].resource_types, vec!["*"]);
 
         let admin = ConfigFile::parse(
-            "host:\n  authz:\n    public:\n      - operations: [accounts.write]\n        selector: plane/authority\n",
+            "host:\n  authz:\n    public:\n      - operations: [identities.write]\n        selector: plane/authority\n",
         )
         .expect("the file parses");
         let error = admin.host_auth().expect_err("never public").to_string();
@@ -2450,7 +2450,7 @@ mod tests {
             "membership.admin",
             "backup.manage",
             "gc.manage",
-            "accounts.read",
+            "identities.read",
             "tokens.read",
             "tokens.revoke",
         ] {

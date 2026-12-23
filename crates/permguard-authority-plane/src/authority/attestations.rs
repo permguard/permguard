@@ -2,17 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The authorities at runtime (`req1-iam-community.md` Trust the CA at the Authority Plane):
-//! `AttestationService` and `/authority/v1/attestations`, under `attestations.read` and
-//! `attestations.write`, on `plane/authority` for the platform's and on
+//! `AttestationService` and `/authority/v1/attestations`, under `identity-sources.read` and
+//! `identity-sources.write`, on `plane/authority` for the platform's and on
 //! `plane/authority/tenant/<t>` for t's.
 //!
 //! | Rule                 | Where                                                             |
 //! | -------------------- | ----------------------------------------------------------------- |
 //! | Owner's scope        | every call acts on the authorities of one owner, named by `tenant` |
-//! | What a tenant's attests | [`authorities::check`]: `authority_forbidden`                  |
+//! | What a tenant's attests | [`authorities::check`]: `identity_source_forbidden`                  |
 //! | One prefix, one authority | [`Authority::judge`]: `conflict`, naming no owner             |
 //! | No fallback          | [`Authority::judge`]: `trust_widening` unless `allow_widen` and the caller manages the authority that takes the prefix over |
-//! | Never locked out     | [`Authority::judge`]: `rights_lockout`                             |
+//! | Never locked out     | [`Authority::judge`]: `admin_lockout`                             |
 //! | Revision             | the owner's, against `expected_revision`; the table's rises too    |
 //! | Revocation           | every token whose identifier's authority the change moves, or whose anchor or bundle root it removes, or whose SPIFFE ID's rules it changes |
 //! | One trust domain     | [`Authority::judge`]: a trust domain registered once per owner (`conflict`) |
@@ -474,7 +474,7 @@ impl Authority {
         self.authorization
             .authorize(
                 actor,
-                operations::ATTESTATIONS_WRITE,
+                operations::IDENTITY_SOURCES_WRITE,
                 &Self::owner_resource(owner),
             )
             .is_ok()
@@ -496,7 +496,7 @@ impl Authority {
         let owner = self.owner_of_request(tenant)?;
         self.admit_on(
             actor,
-            operations::ATTESTATIONS_READ,
+            operations::IDENTITY_SOURCES_READ,
             &Self::owner_resource(owner),
         )?;
         let every_owner = tenant.is_none_or(|tenant| tenant.trim().is_empty());
@@ -545,7 +545,7 @@ impl Authority {
         let owner = self.owner_of_request(tenant)?;
         self.admit_on(
             actor,
-            operations::ATTESTATIONS_READ,
+            operations::IDENTITY_SOURCES_READ,
             &Self::owner_resource(owner),
         )?;
         let owner_name = authorities::owner_name(owner);
@@ -573,7 +573,7 @@ impl Authority {
         let owner = self.owner_of_request(tenant)?;
         self.admit_on(
             actor,
-            operations::ATTESTATIONS_READ,
+            operations::IDENTITY_SOURCES_READ,
             &Self::owner_resource(owner),
         )?;
         let owner_name = authorities::owner_name(owner);
@@ -743,7 +743,7 @@ impl Authority {
     ) -> Result<AuthorityAnswer, Refusal> {
         let principal = self.admit_on(
             actor,
-            operations::ATTESTATIONS_WRITE,
+            operations::IDENTITY_SOURCES_WRITE,
             &Self::owner_resource(owner),
         )?;
         self.admitted(
@@ -752,7 +752,7 @@ impl Authority {
                 Owner::Tenant(tenant) => Some(tenant),
                 Owner::Platform => None,
             },
-            operations::ATTESTATIONS_WRITE,
+            operations::IDENTITY_SOURCES_WRITE,
         )?;
         let owner_name = authorities::owner_name(owner);
         let key = format!("{owner_name}/{id}");
@@ -761,7 +761,7 @@ impl Authority {
             actor,
             Controlled {
                 action,
-                operation: operations::ATTESTATIONS_WRITE,
+                operation: operations::IDENTITY_SOURCES_WRITE,
                 resource: Self::owner_resource(owner),
                 target: &key,
                 request: plans::asked(request)?,
@@ -866,7 +866,7 @@ impl Authority {
         }
         let principal = self.admit_on(
             actor,
-            operations::ATTESTATIONS_WRITE,
+            operations::IDENTITY_SOURCES_WRITE,
             &Self::owner_resource(owner),
         )?;
         let approved = if apply.dry_run {
@@ -876,7 +876,7 @@ impl Authority {
                 actor,
                 Controlled {
                     action: actions::AUTHORITIES_APPLIED,
-                    operation: operations::ATTESTATIONS_WRITE,
+                    operation: operations::IDENTITY_SOURCES_WRITE,
                     resource: Self::owner_resource(owner),
                     target: &owner_name,
                     request: plans::asked(&apply)?,
@@ -988,7 +988,7 @@ impl Authority {
                 Owner::Tenant(tenant) => Some(tenant),
                 Owner::Platform => None,
             },
-            operations::ATTESTATIONS_WRITE,
+            operations::IDENTITY_SOURCES_WRITE,
         )?;
         if written.is_empty() {
             return Ok(ApplyAnswer {
@@ -1130,7 +1130,7 @@ impl Authority {
                     }
                     authorities::Invalid::Forbidden(why) => {
                         AccountsError::Denied(permguard_core::AccessDenial::Forbidden {
-                            code: codes::iam::AUTHORITY_FORBIDDEN,
+                            code: codes::iam::IDENTITY_SOURCE_FORBIDDEN,
                             message: why,
                         })
                     }
@@ -1258,8 +1258,8 @@ impl Authority {
         if lockout && before > 0 && left == 0 {
             return Err(coded(
                 ErrorClass::Conflict,
-                codes::iam::RIGHTS_LOCKOUT,
-                "no administrator identity with rights.write on plane/authority would be \
+                codes::iam::ADMIN_LOCKOUT,
+                "no administrator identity with identities.write on plane/authority would be \
                  attested: the way back is `permguard authority rights bootstrap --authority`",
             ));
         }
@@ -1270,7 +1270,7 @@ impl Authority {
         })
     }
 
-    /// How many identities of `administration` hold `rights.write` on `plane/authority` toward
+    /// How many identities of `administration` hold `identities.write` on `plane/authority` toward
     /// this Authority Plane and are attested by an `active` authority among `authorities`.
     pub fn attested_administrators(
         &self,

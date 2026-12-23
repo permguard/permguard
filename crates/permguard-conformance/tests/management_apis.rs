@@ -630,7 +630,7 @@ type Row = (&'static str, &'static str, Option<(u16, GrpcCode)>);
 
 #[test]
 fn every_code_of_the_specification_travels_as_its_table_says() {
-    let table: [Row; 32] = [
+    let table: [Row; 33] = [
         (
             "TENANT_FORBIDDEN",
             iam::TENANT_FORBIDDEN,
@@ -642,28 +642,28 @@ fn every_code_of_the_specification_travels_as_its_table_says() {
             Some((400, GrpcCode::InvalidArgument)),
         ),
         (
-            "ROLE_UNKNOWN",
-            iam::ROLE_UNKNOWN,
+            "PERMISSION_UNKNOWN",
+            iam::PERMISSION_UNKNOWN,
             Some((400, GrpcCode::InvalidArgument)),
         ),
         (
-            "ROLE_FORBIDDEN",
-            iam::ROLE_FORBIDDEN,
+            "PERMISSION_FORBIDDEN",
+            iam::PERMISSION_FORBIDDEN,
             Some((403, GrpcCode::PermissionDenied)),
         ),
         (
-            "RIGHTS_LOCKOUT",
-            iam::RIGHTS_LOCKOUT,
+            "ADMIN_LOCKOUT",
+            iam::ADMIN_LOCKOUT,
             Some((409, GrpcCode::FailedPrecondition)),
         ),
         (
-            "RIGHTS_WIDENING",
-            iam::RIGHTS_WIDENING,
+            "ASSIGNMENT_WIDENING",
+            iam::ASSIGNMENT_WIDENING,
             Some((409, GrpcCode::FailedPrecondition)),
         ),
         (
-            "RIGHTS_CEILING",
-            iam::RIGHTS_CEILING,
+            "ASSIGNMENT_CEILING",
+            iam::ASSIGNMENT_CEILING,
             Some((403, GrpcCode::PermissionDenied)),
         ),
         (
@@ -682,14 +682,19 @@ fn every_code_of_the_specification_travels_as_its_table_says() {
             Some((409, GrpcCode::FailedPrecondition)),
         ),
         (
-            "AUTHORITY_FORBIDDEN",
-            iam::AUTHORITY_FORBIDDEN,
+            "IDENTITY_SOURCE_FORBIDDEN",
+            iam::IDENTITY_SOURCE_FORBIDDEN,
             Some((403, GrpcCode::PermissionDenied)),
         ),
         (
             "TRUST_WIDENING",
             iam::TRUST_WIDENING,
             Some((409, GrpcCode::FailedPrecondition)),
+        ),
+        (
+            "SUBJECT_OUTSIDE_SOURCE",
+            iam::SUBJECT_OUTSIDE_SOURCE,
+            Some((400, GrpcCode::InvalidArgument)),
         ),
         (
             "INFRASTRUCTURE_MISMATCH",

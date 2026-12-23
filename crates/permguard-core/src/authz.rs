@@ -68,11 +68,12 @@ pub mod operations {
     pub const DECISION_EVALUATE: &str = "decision.evaluate";
     /// Submit an occurrence to the temporal interface.
     pub const EVENT_SUBMIT: &str = "event.submit";
-    /// Read the Authority Plane's service accounts, their scopes and access keys (`2-security/5`).
-    pub const ACCOUNTS_READ: &str = "accounts.read";
-    /// Create, change, suspend and delete service accounts, set their scopes, make and delete
-    /// their access keys (`2-security/5`).
-    pub const ACCOUNTS_WRITE: &str = "accounts.write";
+    /// Read the Authority Plane's identities, their credentials, never a secret, and the
+    /// permissions attached to them (`req1-iam-community.md` Manage identities and permissions).
+    pub const IDENTITIES_READ: &str = "identities.read";
+    /// Create, change, suspend, resume and delete identities, create and revoke a service
+    /// account's credentials, attach and detach permissions, and apply a file of identities.
+    pub const IDENTITIES_WRITE: &str = "identities.write";
     /// List the tokens the Authority Plane issued (`2-security/5`).
     pub const TOKENS_READ: &str = "tokens.read";
     /// Revoke a token the Authority Plane issued (`2-security/5`).
@@ -124,14 +125,13 @@ pub mod operations {
     pub const ZONES_WRITE: &str = "zones.write";
     /// Fence a tenant on a Control Plane: `open`, `suspended`, `deleting`.
     pub const TENANTS_FENCE: &str = "tenants.fence";
-    /// Read the Authority Plane's rights table and the built-in roles.
-    pub const RIGHTS_READ: &str = "rights.read";
-    /// Change the Authority Plane's rights table.
-    pub const RIGHTS_WRITE: &str = "rights.write";
-    /// Read the authorities the Authority Plane trusts.
-    pub const ATTESTATIONS_READ: &str = "attestations.read";
-    /// Set, disable, enable, retire and apply the authorities the Authority Plane trusts.
-    pub const ATTESTATIONS_WRITE: &str = "attestations.write";
+    /// Read the Identity Sources the Authority Plane admits credentials from (`req1-iam-community.md`
+    /// Register the CA as an Identity Source).
+    pub const IDENTITY_SOURCES_READ: &str = "identity-sources.read";
+    /// Create, update, disable, enable, retire, delete and apply Identity Sources.
+    pub const IDENTITY_SOURCES_WRITE: &str = "identity-sources.write";
+    /// Read the permission catalogue and the identities that hold a permission (Permissions).
+    pub const PERMISSIONS_READ: &str = "permissions.read";
     /// Create grants a membership is requested under.
     pub const MEMBERS_GRANT: &str = "members.grant";
     /// Approve or reject membership requests.
@@ -168,8 +168,8 @@ pub mod operations {
         POLICY_PUSH,
         DECISION_EVALUATE,
         EVENT_SUBMIT,
-        ACCOUNTS_READ,
-        ACCOUNTS_WRITE,
+        IDENTITIES_READ,
+        IDENTITIES_WRITE,
         TOKENS_READ,
         TOKENS_REVOKE,
         LIFECYCLE_READ,
@@ -189,10 +189,9 @@ pub mod operations {
         GC_MANAGE,
         ZONES_WRITE,
         TENANTS_FENCE,
-        RIGHTS_READ,
-        RIGHTS_WRITE,
-        ATTESTATIONS_READ,
-        ATTESTATIONS_WRITE,
+        IDENTITY_SOURCES_READ,
+        IDENTITY_SOURCES_WRITE,
+        PERMISSIONS_READ,
         MEMBERS_GRANT,
         MEMBERS_APPROVE,
         MEMBERS_REVOKE,
@@ -246,12 +245,32 @@ pub mod operations {
             | ZONE_SECRETS | DECISIONS_SHIP | EVENTS_SHIP | AUDIT_SHIP | INVENTORY_REPORT => {
                 Reach::Member
             }
-            ZONES_WRITE | TENANTS_FENCE | RIGHTS_READ | RIGHTS_WRITE | ATTESTATIONS_READ
-            | ATTESTATIONS_WRITE | ACCOUNTS_READ | ACCOUNTS_WRITE | TOKENS_READ | TOKENS_REVOKE
-            | MEMBERS_GRANT | MEMBERS_APPROVE | MEMBERS_REVOKE | INVENTORY_READ
-            | LIFECYCLE_READ | CONFIG_READ | KEYS_READ | KEYS_ADMIN | IDENTITY_READ
-            | IDENTITY_ADMIN | MEMBERSHIP_READ | MEMBERSHIP_ADMIN | STREAMS_READ
-            | AUDIT_CHECKPOINT | BACKUP_READ | BACKUP_MANAGE | GC_MANAGE => Reach::Platform,
+            ZONES_WRITE
+            | TENANTS_FENCE
+            | IDENTITIES_READ
+            | IDENTITIES_WRITE
+            | IDENTITY_SOURCES_READ
+            | IDENTITY_SOURCES_WRITE
+            | PERMISSIONS_READ
+            | TOKENS_READ
+            | TOKENS_REVOKE
+            | MEMBERS_GRANT
+            | MEMBERS_APPROVE
+            | MEMBERS_REVOKE
+            | INVENTORY_READ
+            | LIFECYCLE_READ
+            | CONFIG_READ
+            | KEYS_READ
+            | KEYS_ADMIN
+            | IDENTITY_READ
+            | IDENTITY_ADMIN
+            | MEMBERSHIP_READ
+            | MEMBERSHIP_ADMIN
+            | STREAMS_READ
+            | AUDIT_CHECKPOINT
+            | BACKUP_READ
+            | BACKUP_MANAGE
+            | GC_MANAGE => Reach::Platform,
             _ => return None,
         })
     }
@@ -266,10 +285,10 @@ pub mod operations {
         Decide,
         /// Changes what is decided or recorded: the catalog, the policies, the event history.
         Write,
-        /// Administers who may call and the Host's custody: accounts, tokens, the identity, the
-        /// key rings, the memberships, the backups, the collection of garbage, the rights, the
-        /// authorities and the tenants' fences (Configure): what no access key holds in
-        /// `production`.
+        /// Administers who may call and the Host's custody: identities, Identity Sources and
+        /// permissions, tokens, the Host's identity, the key rings, the memberships, the backups,
+        /// the collection of garbage and the tenants' fences (Configure): what no access key holds
+        /// in `production`.
         Administrative,
     }
 
@@ -285,9 +304,19 @@ pub mod operations {
             CATALOG_WRITE | POLICY_PUSH | EVENT_SUBMIT | ZONES_WRITE | MEMBERS_GRANT
             | MEMBERS_APPROVE | MEMBERS_REVOKE | MEMBERS_JOIN | HOSTS_ENROLL | KEYS_REPORT
             | DECISIONS_SHIP | EVENTS_SHIP | AUDIT_SHIP | INVENTORY_REPORT => Class::Write,
-            ACCOUNTS_READ | ACCOUNTS_WRITE | TOKENS_READ | TOKENS_REVOKE | IDENTITY_ADMIN
-            | KEYS_ADMIN | MEMBERSHIP_ADMIN | BACKUP_MANAGE | GC_MANAGE | AUDIT_CHECKPOINT
-            | RIGHTS_READ | RIGHTS_WRITE | ATTESTATIONS_READ | ATTESTATIONS_WRITE
+            IDENTITIES_READ
+            | IDENTITIES_WRITE
+            | IDENTITY_SOURCES_READ
+            | IDENTITY_SOURCES_WRITE
+            | PERMISSIONS_READ
+            | TOKENS_READ
+            | TOKENS_REVOKE
+            | IDENTITY_ADMIN
+            | KEYS_ADMIN
+            | MEMBERSHIP_ADMIN
+            | BACKUP_MANAGE
+            | GC_MANAGE
+            | AUDIT_CHECKPOINT
             | TENANTS_FENCE => Class::Administrative,
             _ => return None,
         })
@@ -1111,14 +1140,13 @@ pub fn operation_fits(operation: &str, selector: &Selector) -> bool {
             .is_some_and(|plane| wanted.is_empty() || wanted.contains(&plane))
     };
     match operation {
-        op::ACCOUNTS_READ
-        | op::ACCOUNTS_WRITE
+        op::IDENTITIES_READ
+        | op::IDENTITIES_WRITE
+        | op::IDENTITY_SOURCES_READ
+        | op::IDENTITY_SOURCES_WRITE
+        | op::PERMISSIONS_READ
         | op::TOKENS_READ
         | op::TOKENS_REVOKE
-        | op::RIGHTS_READ
-        | op::RIGHTS_WRITE
-        | op::ATTESTATIONS_READ
-        | op::ATTESTATIONS_WRITE
         | op::KEYS_REPORT => plane(&["authority"]),
         op::IDENTITY_READ
         | op::IDENTITY_ADMIN
@@ -1306,7 +1334,7 @@ impl AuthorizationDetail {
 /// (`req1-iam-community.md` Rights, Its own entry; Roles, Who reads the role). No operation of the
 /// registry, under the Authority Plane's reserved name: no role or right gives it, no route asks
 /// it, so it allows nothing; the Authority Plane serves such a token the caller's own entry
-/// (`whoami`), which any principal reads without `rights.read`, and nothing else.
+/// (`whoami`), which any principal reads without `identities.read`, and nothing else.
 pub const WHOAMI: &str = "authority.whoami";
 
 /// Whether `details` hold [`WHOAMI`] alone: a token that reads only its bearer's own entry.
@@ -1447,7 +1475,7 @@ impl Actor {
 /// Whether `operation` on `resource` is a per-Host operation on a Host's own resources: the Host
 /// itself, or a Plane's resource for an operation that applies to one (its rings, audit, streams,
 /// collection). What a Host's bootstrap principal reaches (`2-security/8`); never an evaluation,
-/// an event, the catalog or the Authority Plane's accounts.
+/// an event, the catalog or the Authority Plane's identities.
 pub fn per_host_reach(operation: &str, resource: &Resource) -> bool {
     use operations as op;
     matches!(
@@ -2205,7 +2233,7 @@ mod tests {
         assert_eq!(workload.selector.to_string(), "plane/authority");
         assert!(reads_only_its_own_entry(std::slice::from_ref(&workload)));
         let mut more = workload;
-        more.actions.insert(operations::RIGHTS_READ.to_owned());
+        more.actions.insert(operations::IDENTITIES_READ.to_owned());
         assert!(!reads_only_its_own_entry(&[more]));
         assert!(!reads_only_its_own_entry(&[]));
     }
@@ -2245,7 +2273,7 @@ mod tests {
         };
         for (operation, fitting, not) in [
             (
-                operations::ACCOUNTS_WRITE,
+                operations::IDENTITIES_WRITE,
                 vec!["plane/authority", "plane/authority/*"],
                 vec!["plane/data/*", "host"],
             ),
@@ -2712,10 +2740,11 @@ mod tests {
             assert_eq!(operations::reach(operation), Some(reach), "{operation}");
         }
         for administrative in [
-            operations::RIGHTS_READ,
-            operations::RIGHTS_WRITE,
-            operations::ATTESTATIONS_READ,
-            operations::ATTESTATIONS_WRITE,
+            operations::IDENTITIES_READ,
+            operations::IDENTITIES_WRITE,
+            operations::IDENTITY_SOURCES_READ,
+            operations::IDENTITY_SOURCES_WRITE,
+            operations::PERMISSIONS_READ,
             operations::TENANTS_FENCE,
         ] {
             assert_eq!(
@@ -2914,18 +2943,18 @@ mod tests {
             reason: "certificate sha256:ab".to_owned(),
         };
         assert_eq!(unmapped.without_grant().http_status(), 401);
-        let refused = somebody.without_grant_for("accounts.read");
+        let refused = somebody.without_grant_for("identities.read");
         assert_eq!(refused.http_status(), 403);
         assert_eq!(
             refused.message(),
             format!(
-                "`cert:sha256:{}` holds no grant for `accounts.read` on the resource asked",
+                "`cert:sha256:{}` holds no grant for `identities.read` on the resource asked",
                 "ab".repeat(32)
             )
         );
         assert_eq!(
             Actor::Anonymous
-                .without_grant_for("accounts.read")
+                .without_grant_for("identities.read")
                 .http_status(),
             401
         );
@@ -3015,7 +3044,7 @@ mod tests {
                     "plane/data/tenant/application/profile/native/zone/z/*",
                 ),
                 scope(&[operations::KEYS_READ, operations::BACKUP_MANAGE], "host"),
-                scope(&[operations::ACCOUNTS_READ], "plane/authority"),
+                scope(&[operations::IDENTITIES_READ], "plane/authority"),
             ],
             jti: "j".to_owned(),
             list_uri: "u".to_owned(),
@@ -3044,8 +3073,8 @@ mod tests {
             !grant.permits(operations::KEYS_READ, &data),
             "the scope is the Host alone"
         );
-        assert!(grant.permits(operations::ACCOUNTS_READ, &Resource::plane("authority")));
-        assert!(!grant.permits(operations::ACCOUNTS_WRITE, &Resource::plane("authority")));
+        assert!(grant.permits(operations::IDENTITIES_READ, &Resource::plane("authority")));
+        assert!(!grant.permits(operations::IDENTITIES_WRITE, &Resource::plane("authority")));
         assert!(!grant.permits(operations::CATALOG_READ, &Resource::plane("control")));
         assert_eq!(
             grant.actions().len(),
@@ -3123,8 +3152,8 @@ mod tests {
     fn the_authority_operations_fit_the_authority_plane_alone() {
         let authority = Selector::exactly(Resource::plane("authority"));
         for operation in [
-            operations::ACCOUNTS_READ,
-            operations::ACCOUNTS_WRITE,
+            operations::IDENTITIES_READ,
+            operations::IDENTITIES_WRITE,
             operations::TOKENS_READ,
             operations::TOKENS_REVOKE,
         ] {
@@ -3148,7 +3177,7 @@ mod tests {
             &Resource::plane("data")
         ));
         assert!(!per_host_reach(
-            operations::ACCOUNTS_WRITE,
+            operations::IDENTITIES_WRITE,
             &Resource::plane("authority")
         ));
     }

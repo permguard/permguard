@@ -649,7 +649,7 @@ fn sec_008_a_deleted_access_key_ends_every_token_it_got() {
 }
 
 /// SEC-027, the Authority Plane's records: every revocation, of a token or a Host, and every
-/// change under `accounts.write` that ends tokens, an access key or an account deleted, is a
+/// change under `identities.write` that ends tokens, an access key or an account deleted, is a
 /// security mutation that takes the next number of the space's `security_seq`, recorded whole in
 /// the trail of the tenant it is about.
 #[test]
@@ -720,7 +720,7 @@ fn sec_027_every_revocation_takes_the_next_security_seq_in_its_record() {
         }
     );
     assert_eq!(fact_uint(&tenant[0], "security_number"), 1);
-    // The key and the account deleted are changes under `accounts.write`, whole (D-WP00-3).
+    // The key and the account deleted are changes under `identities.write`, whole (D-WP00-3).
     assert_eq!(
         account_replayed(&accounts[0]),
         AccountMutation::KeyDeleted {
@@ -747,7 +747,7 @@ fn sec_027_every_revocation_takes_the_next_security_seq_in_its_record() {
     assert!(matches!(replayed(&platform[0]), Revocation::Host { .. }));
 }
 
-/// The change under `accounts.write` a record carries, as `restore reconcile` replays it.
+/// The change under `identities.write` a record carries, as `restore reconcile` replays it.
 fn account_replayed(record: &AuditRecord) -> AccountMutation {
     let mut registry = permguard_core::security::MutationRegistry::default();
     crate::security::register(&mut registry).expect("registered");
@@ -764,7 +764,7 @@ fn account_replayed(record: &AuditRecord) -> AccountMutation {
     }
 }
 
-/// Restore and clone (D-WP00-3): every change under `accounts.write` is a security mutation, a
+/// Restore and clone (D-WP00-3): every change under `identities.write` is a security mutation, a
 /// registered type with the space's next `security_seq`, recorded whole in the trail of the
 /// account's tenant; a key's record carries its verifier, which verifies the secret answered once,
 /// never the secret itself.
@@ -894,7 +894,7 @@ fn sec_027_every_change_under_accounts_write_takes_the_next_security_seq_in_its_
             "never the secret"
         );
     }
-    // None of them is a revocation: each is recorded once, under `accounts.write`.
+    // None of them is a revocation: each is recorded once, under `identities.write`.
     assert!(
         bench
             .recorded(

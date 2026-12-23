@@ -139,12 +139,12 @@ impl ScopeError {
         &self.reason
     }
 
-    /// The stable code of the refusal: `role_unknown` for a role or an operation not defined,
+    /// The stable code of the refusal: `permission_unknown` for a role or an operation not defined,
     /// `invalid_selector` for a selector that does not read, `invalid_argument` for the form.
     pub fn code(&self) -> &'static str {
         match &self.reason {
             ScopeReason::Form => codes::common::INVALID_ARGUMENT,
-            ScopeReason::Unknown(_) => codes::iam::ROLE_UNKNOWN,
+            ScopeReason::Unknown(_) => codes::iam::PERMISSION_UNKNOWN,
             ScopeReason::Selector(error) => error.code(),
         }
     }
@@ -220,12 +220,11 @@ mod tests {
         const ZONE_MANAGER: &[&str] = &["zones.write", "tenants.fence", "catalog.read"];
         const MEMBERSHIP_MANAGER: &[&str] = &["members.grant", "members.approve", "members.revoke"];
         const AUTHORITY_ADMIN: &[&str] = &[
-            "rights.read",
-            "rights.write",
-            "attestations.read",
-            "attestations.write",
-            "accounts.read",
-            "accounts.write",
+            "identities.read",
+            "identities.write",
+            "identity-sources.read",
+            "identity-sources.write",
+            "permissions.read",
             "tokens.read",
             "tokens.revoke",
         ];
@@ -383,8 +382,14 @@ mod tests {
                 "ledger-reader,ledger-reader@plane/control/*",
                 codes::common::INVALID_ARGUMENT,
             ),
-            ("ledger-writer@plane/control/*", codes::iam::ROLE_UNKNOWN),
-            ("catalog.delete@plane/control/*", codes::iam::ROLE_UNKNOWN),
+            (
+                "ledger-writer@plane/control/*",
+                codes::iam::PERMISSION_UNKNOWN,
+            ),
+            (
+                "catalog.delete@plane/control/*",
+                codes::iam::PERMISSION_UNKNOWN,
+            ),
             (
                 "ledger-reader@plane/control/zone/z/*",
                 codes::host::INVALID_SELECTOR,

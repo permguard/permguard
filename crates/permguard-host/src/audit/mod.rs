@@ -244,7 +244,7 @@ pub const AUDIT_AUTHORITY_RECORDED: &str = "authority.attestation.recorded";
 pub const AUDIT_RIGHTS_RECORDED: &str = "authority.rights.recorded";
 /// A revocation of the Authority Plane, whole: a Host, a key or a token, each a security mutation.
 pub const AUDIT_REVOCATION_RECORDED: &str = "authority.revocation.recorded";
-/// A change under `accounts.write`, whole: an account made, described, suspended, resumed or
+/// A change under `identities.write`, whole: an account made, described, suspended, resumed or
 /// deleted, an access key made with its verifier or deleted, each a security mutation.
 pub const AUDIT_ACCOUNT_RECORDED: &str = "authority.account.recorded";
 /// A succession of the partition's Audit or Inventory Plane the Authority Plane recorded, whole,
@@ -313,7 +313,7 @@ pub const REGISTRY: &[ActionSchema] = &[
         max_bytes: 16 * 1024,
         phases: true,
     },
-    // Every change under `accounts.write`, whole, with the space's `security_seq`, in the trail
+    // Every change under `identities.write`, whole, with the space's `security_seq`, in the trail
     // of the account's tenant, so `restore reconcile` rebuilds the accounts and their keys; a
     // key's record carries its verifier, never its secret (`req1-iam-community.md` Restore and
     // clone).

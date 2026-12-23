@@ -10,7 +10,7 @@
 //! | a rights entry               | the entry as the change left it, or removed; its Data Plane's move recorded or ended |
 //! | an authority                 | the authority as the change left it, its certificates whole        |
 //! | a revocation                 | a Host or a key revoked or reported; a token by `jti` needs nothing: a `dr` retired every key that signed one |
-//! | a change under `accounts.write` | the account, its description, state and keys as the change left them |
+//! | a change under `identities.write` | the account, its description, state and keys as the change left them |
 //! | a succession, a document read | the row, with its T                                              |
 //!
 //! Each write states the result, never a step from the state before: a replay a crash interrupted
@@ -159,7 +159,7 @@ fn tenant_of(text: &str) -> Result<Tenant, String> {
     Tenant::parse(text).ok_or_else(|| format!("`{text}` is not a tenant"))
 }
 
-/// A change under `accounts.write`, stated as its result.
+/// A change under `identities.write`, stated as its result.
 fn account(
     store: &dyn AccountStore,
     applying: Option<&Applying<'_>>,

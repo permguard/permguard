@@ -13,13 +13,13 @@
 //! | Namespace, destination | `invalid_argument`      |
 //! | Tenant branches        | `tenant_forbidden`      |
 //! | Tenant bound, containment, application entries | `tenant_forbidden` |
-//! | Host and Plane entries, management entries | `role_forbidden` |
+//! | Host and Plane entries, management entries | `permission_forbidden` |
 //! | Above the profile, `tenant/*`, a selector off its destination | `invalid_selector` |
 //! | One partition, one set | `infrastructure_mismatch` |
-//! | Ceiling                | `rights_ceiling`        |
+//! | Ceiling                | `assignment_ceiling`        |
 //! | One cluster            | `cluster_conflict`      |
-//! | Widening               | `rights_widening`       |
-//! | Never locked out       | `rights_lockout`        |
+//! | Widening               | `assignment_widening`       |
+//! | Never locked out       | `admin_lockout`        |
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,7 +28,7 @@ use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::operations::{self, Reach};
 use permguard_core::authz::{AuthorizationDetail, Resource, Selector, contained, resolve};
 use permguard_core::codes;
-use permguard_core::extension::{RolePolicy, TenantDirectory};
+use permguard_core::extension::{PermissionPolicy, TenantDirectory};
 use permguard_core::identifier::{Identifier, Kind, Principal, Tenant, TenantType};
 use permguard_core::platform::PlatformRecord;
 
@@ -62,7 +62,7 @@ pub struct Rules<'a> {
     /// The Authority Plane: its trust domain and partition are its namespace.
     pub own: &'a Identifier,
     pub directory: &'a dyn TenantDirectory,
-    pub policy: &'a dyn RolePolicy,
+    pub policy: &'a dyn PermissionPolicy,
     /// The partition's platform record, when the Authority Plane holds one.
     pub platform: Option<PlatformRecord>,
     pub profile: AssuranceProfile,
@@ -253,7 +253,7 @@ impl Rules<'_> {
         let management = is_management(key);
         if management && !matches!(giver_type, None | Some(TenantType::Administration)) {
             return Err(Refused::Forbidden(
-                codes::iam::ROLE_FORBIDDEN,
+                codes::iam::PERMISSION_FORBIDDEN,
                 format!("only `administration` sets the management entry {key}"),
             ));
         }
@@ -343,7 +343,7 @@ impl Rules<'_> {
             if !audit_member && !(management_allows(operation) && names_a_managed_tenant(selector))
             {
                 return Err(Refused::Forbidden(
-                    codes::iam::ROLE_FORBIDDEN,
+                    codes::iam::PERMISSION_FORBIDDEN,
                     format!(
                         "the management entry {key} holds `{operation}` on `{selector}` outside \
                          its bounds: the operations of its allowlist, on tenants other than \
@@ -359,7 +359,7 @@ impl Rules<'_> {
                 || grant.resource.kind() == Some(Kind::AuthorityPlane);
             if !member || !reporter {
                 return Err(Refused::Forbidden(
-                    codes::iam::ROLE_FORBIDDEN,
+                    codes::iam::PERMISSION_FORBIDDEN,
                     format!(
                         "an entry that covers a Plane holds only member roles: data-plane-member, \
                          audit-member, host-member and, toward its Authority Plane, key-reporter; \
@@ -404,7 +404,7 @@ impl Rules<'_> {
             && privileged(operation)
         {
             return Err(Refused::Forbidden(
-                codes::iam::ROLE_FORBIDDEN,
+                codes::iam::PERMISSION_FORBIDDEN,
                 format!(
                     "in `production` `{operation}` is given to an automated operator by its own \
                      entry only, a service account proved by its certificate: {key} reaches every \
@@ -482,7 +482,7 @@ fn one_cluster(before: Option<&Entry>, after: &Entry) -> Result<(), Refused> {
     }
 }
 
-/// How many identities of `administration` hold `rights.write` on `plane/authority` toward `own`
+/// How many identities of `administration` hold `identities.write` on `plane/authority` toward `own`
 /// among `entries`, each attested by an `active` authority among `authorities`.
 pub fn attested_administrators(
     own: &Identifier,
@@ -501,7 +501,7 @@ pub fn attested_administrators(
                 && entry.destination(own).is_some_and(|grant| {
                     effective(&grant.scopes, Kind::AuthorityPlane, |_, _| true)
                         .iter()
-                        .any(|detail| detail.covers(operations::RIGHTS_WRITE, &authority))
+                        .any(|detail| detail.covers(operations::IDENTITIES_WRITE, &authority))
                 })
                 && authorities::attesting(authorities, identifier)
                     .is_some_and(|(held, _)| held.state == State::Active)
@@ -534,16 +534,16 @@ impl Standing<'_> {
             .is_some_and(|grant| {
                 effective(&grant.scopes, Kind::AuthorityPlane, |_, _| true)
                     .iter()
-                    .any(|detail| detail.covers(operations::RIGHTS_WRITE, &resource))
+                    .any(|detail| detail.covers(operations::IDENTITIES_WRITE, &resource))
             })
     }
 
     /// Whether the giver may give `operation` on `selector` toward `resource` (Ceiling): its own
     /// entry holds it toward a destination that covers `resource`, compared by operations, and
-    /// `RolePolicy` admits it for the giver's tenant.
+    /// `PermissionPolicy` admits it for the giver's tenant.
     fn covers(
         &self,
-        policy: &dyn RolePolicy,
+        policy: &dyn PermissionPolicy,
         resource: &Key,
         operation: &str,
         selector: &Selector,
@@ -646,7 +646,7 @@ pub fn check(
                             &detail.selector,
                         ) {
                             return Err(Refused::Forbidden(
-                                codes::iam::RIGHTS_CEILING,
+                                codes::iam::ASSIGNMENT_CEILING,
                                 format!(
                                     "`{operation}` on `{}` toward {} is beyond the giver's ceiling",
                                     detail.selector, grant.resource
@@ -695,8 +695,8 @@ pub fn check(
         && attested_administrators(rules.own, &result, rules.authorities) == 0
     {
         return Err(Refused::Conflict(
-            codes::iam::RIGHTS_LOCKOUT,
-            "no identity would keep rights.write: the way back is `permguard authority rights \
+            codes::iam::ADMIN_LOCKOUT,
+            "no identity would keep identities.write: the way back is `permguard authority rights \
              bootstrap`"
                 .to_owned(),
         ));
@@ -826,7 +826,7 @@ impl<'a> Removal<'a> {
 
 impl Reached<'_> {
     /// Refuses what the removal makes reachable unless `allow_widen`, and then unless the giver
-    /// may delegate each of it, `RolePolicy`'s delegation check for the caller and its ceiling.
+    /// may delegate each of it, `PermissionPolicy`'s delegation check for the caller and its ceiling.
     fn judge(
         &self,
         rules: &Rules<'_>,
@@ -843,7 +843,7 @@ impl Reached<'_> {
                     .unwrap_or_else(|| "nothing".to_owned())
             };
             return Err(Refused::Conflict(
-                codes::iam::RIGHTS_WIDENING,
+                codes::iam::ASSIGNMENT_WIDENING,
                 format!(
                     "{} would apply in its place toward {}\n  before:  {}\n  after:   {}\n  give \
                      --allow-widen to apply it",
@@ -863,7 +863,7 @@ impl Reached<'_> {
                 }) && standing.covers(rules.policy, &now.resource, operation, selector));
             if !delegates {
                 return Err(Refused::Conflict(
-                    codes::iam::RIGHTS_WIDENING,
+                    codes::iam::ASSIGNMENT_WIDENING,
                     format!(
                         "--allow-widen: `{operation}` on `{selector}` toward {} through {} is \
                          beyond what the caller may delegate",

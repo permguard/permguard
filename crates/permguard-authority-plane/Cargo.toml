@@ -3,7 +3,7 @@
 
 [package]
 name = "permguard-authority-plane"
-description = "The Permguard authority plane: trusted authorities, the rights table, service accounts and the tokens every Plane verifies."
+description = "The Permguard Authority Plane: Identity Sources, identities with their credentials and permissions, and the tokens every Plane verifies."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

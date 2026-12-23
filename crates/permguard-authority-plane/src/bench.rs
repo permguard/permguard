@@ -396,7 +396,7 @@ fn bench_at(
 /// The extension points a bench composes: Community's, or another composition's.
 pub(crate) struct Extensions {
     pub directory: Arc<dyn permguard_core::extension::TenantDirectory>,
-    pub policy: Arc<dyn permguard_core::extension::RolePolicy>,
+    pub policy: Arc<dyn permguard_core::extension::PermissionPolicy>,
     pub admission: Arc<dyn permguard_core::extension::Admission>,
     pub credentials: Vec<Arc<dyn permguard_core::extension::CredentialVerifier>>,
 }
@@ -1055,7 +1055,7 @@ fn admin_gets_platform_admin_toward_the_plane_it_asks() {
         "plane/authority"
     );
     let actions = token["authorization_details"][0]["actions"].to_string();
-    assert!(actions.contains("rights.write") && actions.contains("attestations.write"));
+    assert!(actions.contains("identities.write") && actions.contains("identity-sources.write"));
     let mut toward = request(&access_key, &secret);
     toward.resource = Some(CP.to_owned());
     let token = bench.issue(&toward).expect("issued");
@@ -1168,7 +1168,7 @@ fn sec_030_only_the_longest_prefix_attests_and_a_service_account_only_while_it_i
     }
     bench.seed(entry(
         BILLING,
-        &[(AP, &["accounts.read@plane/authority/tenant/application"])],
+        &[(AP, &["identities.read@plane/authority/tenant/application"])],
     ));
     assert!(
         matches!(
@@ -1339,7 +1339,7 @@ fn sec_031_and_sec_037_a_tenant_manages_only_its_own_authorities_inside_its_tena
     let tenant_admin = bearer(
         LUCIA,
         &[(
-            &["attestations.read", "attestations.write"],
+            &["identity-sources.read", "identity-sources.write"],
             "plane/authority/tenant/application",
         )],
     );
@@ -1393,7 +1393,11 @@ fn sec_031_and_sec_037_a_tenant_manages_only_its_own_authorities_inside_its_tena
         let Refusal::Denied(denial) = refused else {
             panic!("{outside}: denied, not {refused:?}");
         };
-        assert_eq!(denial.code(), codes::iam::AUTHORITY_FORBIDDEN, "{outside}");
+        assert_eq!(
+            denial.code(),
+            codes::iam::IDENTITY_SOURCE_FORBIDDEN,
+            "{outside}"
+        );
     }
     for refused in [
         bench
@@ -1885,7 +1889,7 @@ fn sec_013_authorities_never_go_back_to_an_older_revision() {
 }
 
 /// Never locked out: a change of the authorities that would leave no administrator identity with
-/// `rights.write` attested is refused `rights_lockout`.
+/// `identities.write` attested is refused `admin_lockout`.
 #[test]
 fn a_change_that_leaves_no_attested_administrator_is_refused() {
     let bench = bench("lockout");
@@ -1895,7 +1899,7 @@ fn a_change_that_leaves_no_attested_administrator_is_refused() {
         .set_authority_state(&operator(), "acme-ca", false, StateChange::default())
         .expect_err("mario would no longer be attested");
     assert!(
-        format!("{refused:?}").contains(codes::iam::RIGHTS_LOCKOUT),
+        format!("{refused:?}").contains(codes::iam::ADMIN_LOCKOUT),
         "{refused:?}"
     );
     let other = Ca::new("mario's CA", None);

@@ -677,7 +677,7 @@ mod tests {
             Authorization::permissive()
                 .authorize(
                     &Actor::Anonymous,
-                    operations::ACCOUNTS_WRITE,
+                    operations::IDENTITIES_WRITE,
                     &Resource::plane("authority")
                 )
                 .is_ok()
@@ -767,7 +767,7 @@ mod tests {
             (operations::EVENT_SUBMIT, ledger.clone()),
             (operations::GC_MANAGE, Resource::host()),
             (operations::CATALOG_READ, Resource::plane("control")),
-            (operations::ACCOUNTS_WRITE, Resource::plane("authority")),
+            (operations::IDENTITIES_WRITE, Resource::plane("authority")),
             (operations::TOKENS_REVOKE, Resource::plane("authority")),
         ] {
             assert!(

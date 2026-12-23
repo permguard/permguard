@@ -130,7 +130,7 @@ fn destination(resource: Option<String>) -> Result<Option<String>, Failure> {
 /// `authority whoami [--resource <identifier>]` (`req1-iam-community.md` CLI, Roles: Who reads the
 /// role): the token toward the destination, `--token-file`'s or the client's, kept or obtained
 /// now; its `sub`, `permguard_tenant`, attestation, destination and elements, and, from the
-/// caller's own entry, which it reads without `rights.read`, the roles that give them.
+/// caller's own entry, which it reads without `identities.read`, the roles that give them.
 fn whoami(globals: &Globals, resource: Option<String>, trace: &Trace) -> Result<ExitCode, Failure> {
     let store = crate::session::open_store(globals, trace)?;
     let resource = destination(resource)?;

@@ -623,7 +623,7 @@ mod tests {
         let verb = AdmittedRoute {
             method: Some(Method::POST),
             path: "/authority/v1/attestations/{id}:disable".to_owned(),
-            requires: Requirement::of("attestations.write"),
+            requires: Requirement::of("identity-sources.write"),
             scopes: vec![Resource::plane("authority")],
             own_token: false,
         };

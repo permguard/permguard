@@ -276,7 +276,7 @@ fn the_restore_marker_is_a_row_of_the_shared_state_written_under_the_hosts_lease
 fn begin() -> Begin {
     Begin {
         domain: "rights",
-        operation: "rights.write",
+        operation: "identities.write",
         action: "authority.rights.recorded",
         initiator: Initiator::System("test".to_owned()),
         request: None,

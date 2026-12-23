@@ -18,8 +18,8 @@ use permguard_core::authz::{
 };
 use permguard_core::codes;
 use permguard_core::extension::{
-    Admission, AdmissionRequest, AdmitAll, FixedTenants, RolePolicy, TenantBound, TenantDirectory,
-    TenantEntry, TenantState,
+    Admission, AdmissionRequest, AdmitAll, FixedTenants, PermissionPolicy, TenantBound,
+    TenantDirectory, TenantEntry, TenantState,
 };
 use permguard_core::identifier::{Identifier, Tenant, TenantType};
 use permguard_core::security::{MutationRegistry, MutationType, SecuritySeq};
@@ -57,7 +57,7 @@ fn grant(details: Vec<AuthorizationDetail>) -> TokenGrant {
 /// element signed lies inside the tenant unless its type is `administration`.
 fn effective(
     directory: &dyn TenantDirectory,
-    policy: &dyn RolePolicy,
+    policy: &dyn PermissionPolicy,
     tenant: Tenant,
     scopes: &[Scope],
 ) -> Result<Vec<AuthorizationDetail>, &'static str> {
@@ -105,7 +105,7 @@ fn sec_022_a_tenant_of_type_application_holds_only_zone_operations_inside_its_ow
             "plane/control/tenant/application/profile/native/*",
         ),
         (
-            operations::RIGHTS_WRITE,
+            operations::IDENTITIES_WRITE,
             "plane/authority/tenant/application",
         ),
         (
@@ -443,7 +443,7 @@ fn arch_001_community_s_extension_points_decide_with_nothing_outside_community()
             .admit(&AdmissionRequest {
                 principal: &root,
                 tenant: Some(Tenant::Application),
-                operation: Some(operations::RIGHTS_WRITE),
+                operation: Some(operations::IDENTITIES_WRITE),
             })
             .is_ok()
     );
@@ -451,7 +451,7 @@ fn arch_001_community_s_extension_points_decide_with_nothing_outside_community()
     assert!(TenantBound.admits(
         Tenant::Administration,
         TenantType::Administration,
-        operations::RIGHTS_WRITE,
+        operations::IDENTITIES_WRITE,
         &selector("plane/authority"),
     ));
     let mut registry = MutationRegistry::<u8>::default();
@@ -521,7 +521,7 @@ impl TenantDirectory for EnterpriseTenants {
 /// operations inside its tenant only, on the native profile.
 struct SelfManaged;
 
-impl RolePolicy for SelfManaged {
+impl PermissionPolicy for SelfManaged {
     fn admits(
         &self,
         tenant: Tenant,

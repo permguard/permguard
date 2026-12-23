@@ -524,7 +524,7 @@ fn sec_028_two_writers_racing_leave_one_control_plane_on_postgresql() {
     let admin = crate::bench::bearer(
         "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/admin",
         &[(
-            &[operations::RIGHTS_READ, operations::RIGHTS_WRITE],
+            &[operations::IDENTITIES_READ, operations::IDENTITIES_WRITE],
             "plane/authority",
         )],
     );
@@ -792,7 +792,7 @@ fn sec_008_a_deleted_access_key_ends_every_token_it_got_on_postgresql() {
 
     let admin = crate::bench::bearer(
         "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/admin",
-        &[(&[operations::ACCOUNTS_WRITE], "plane/authority")],
+        &[(&[operations::IDENTITIES_WRITE], "plane/authority")],
     );
     let deleted = one
         .delete_key(
@@ -1380,7 +1380,7 @@ fn sec_044_two_replicas_issue_side_by_side_and_a_change_orders_against_them_on_p
         scope.spawn(move || {
             let admin = crate::bench::bearer(
                 "permguard://acme.com/global/eu-west-1/authority-plane/tenants/administration/service-account/admin",
-                &[(&[operations::ACCOUNTS_WRITE], "plane/authority")],
+                &[(&[operations::IDENTITIES_WRITE], "plane/authority")],
             );
             let _ = ended.send(replica.set_account_status(
                 &admin,

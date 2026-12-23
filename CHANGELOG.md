@@ -25,6 +25,10 @@ is cut.
 
 ### Changed
 
+- The Authority Plane's operations follow the concepts they govern: `identities.read` and `identities.write`, attaching and detaching permissions and a service account's credentials included, `identity-sources.read` and `identity-sources.write`, and `permissions.read`, which reads the permission catalogue; all `Administrative`.
+  They replace `accounts.read`, `accounts.write`, `rights.read`, `rights.write`, `attestations.read` and `attestations.write`, and `authority-admin` and `platform-admin` hold the new ones, `permissions.read` among them.
+  An assignment or a grant that names an old operation names one the Authority Plane does not know.
+- The stable codes of the Authority Plane's refusals follow the same names: `permission_unknown`, `permission_forbidden`, `admin_lockout`, `assignment_widening`, `assignment_ceiling` and `identity_source_forbidden` replace `role_unknown`, `role_forbidden`, `rights_lockout`, `rights_widening`, `rights_ceiling` and `authority_forbidden`; `subject_outside_source` is registered for an identity whose subject lies outside its source.
 - The Authority Plane's discovery document, `/.well-known/server-configuration`, declares the contract it serves: `contract` with its `version` and `levels`, `grant_types_supported`, and `identity_source_kinds`, each kind with the JSON Schema (2020-12) of a source's settings.
   It no longer lists `capabilities`, `service_accounts_endpoint` and `attestations_endpoint`: a reader that looked for the management endpoints reads `contract.levels`.
   The document is `AuthorityPlaneConfiguration` in `contracts/openapi/authority.json`, and `AuthorizationServerMetadata` there names every member of the OAuth metadata.

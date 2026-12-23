@@ -11,6 +11,61 @@ CREATE TABLE permguard_authority_owner_revisions (
     revision bigint NOT NULL CHECK (revision > 0),
     PRIMARY KEY (plane_id, store, owner)
 );
+CREATE TABLE permguard_authority_tenant_revisions (
+    plane_id bytea NOT NULL CHECK (octet_length(plane_id) = 16),
+    store text NOT NULL,
+    tenant text NOT NULL,
+    revision bigint NOT NULL CHECK (revision > 0),
+    PRIMARY KEY (plane_id, store, tenant)
+);
+CREATE TABLE permguard_authority_identity_sources (
+    plane_id bytea NOT NULL CHECK (octet_length(plane_id) = 16),
+    tenant text NOT NULL,
+    key text NOT NULL,
+    value text NOT NULL,
+    terms text[] NOT NULL,
+    updated_by text NOT NULL,
+    updated_at bigint NOT NULL,
+    PRIMARY KEY (plane_id, tenant, key)
+);
+CREATE INDEX permguard_authority_identity_sources_terms
+    ON permguard_authority_identity_sources USING gin (terms);
+CREATE TABLE permguard_authority_identities (
+    plane_id bytea NOT NULL CHECK (octet_length(plane_id) = 16),
+    tenant text NOT NULL,
+    key text NOT NULL,
+    value text NOT NULL,
+    terms text[] NOT NULL,
+    updated_by text NOT NULL,
+    updated_at bigint NOT NULL,
+    PRIMARY KEY (plane_id, tenant, key)
+);
+CREATE INDEX permguard_authority_identities_terms
+    ON permguard_authority_identities USING gin (terms);
+CREATE TABLE permguard_authority_credentials (
+    plane_id bytea NOT NULL CHECK (octet_length(plane_id) = 16),
+    tenant text NOT NULL,
+    key text NOT NULL,
+    value text NOT NULL,
+    terms text[] NOT NULL,
+    updated_by text NOT NULL,
+    updated_at bigint NOT NULL,
+    PRIMARY KEY (plane_id, tenant, key)
+);
+CREATE INDEX permguard_authority_credentials_terms
+    ON permguard_authority_credentials USING gin (terms);
+CREATE TABLE permguard_authority_assignments (
+    plane_id bytea NOT NULL CHECK (octet_length(plane_id) = 16),
+    tenant text NOT NULL,
+    key text NOT NULL,
+    value text NOT NULL,
+    terms text[] NOT NULL,
+    updated_by text NOT NULL,
+    updated_at bigint NOT NULL,
+    PRIMARY KEY (plane_id, tenant, key)
+);
+CREATE INDEX permguard_authority_assignments_terms
+    ON permguard_authority_assignments USING gin (terms);
 CREATE TABLE permguard_authority_accounts (
     plane_id bytea NOT NULL CHECK (octet_length(plane_id) = 16),
     tenant text NOT NULL,

@@ -54,7 +54,7 @@ fn answered(tag: &str, profile: AssuranceProfile, acknowledging: bool, own: bool
         bearer(
             subject,
             &[(
-                &[operations::RIGHTS_READ, operations::RIGHTS_WRITE],
+                &[operations::IDENTITIES_READ, operations::IDENTITIES_WRITE],
                 "plane/authority",
             )],
         )

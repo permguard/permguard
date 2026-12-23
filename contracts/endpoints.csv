@@ -40,37 +40,37 @@ control,tenant fences,GET,/catalog/v1/tenants/{tenant}/fence,access token,tenant
 control,tenant fences,PUT,/catalog/v1/tenants/{tenant}/fence,access token,tenants.fence,plane/control/tenant/<tenant>
 control,tenant fences,POST,/catalog/v1/tenants/{tenant}/fence/exclusions,access token,tenants.fence,plane/control/tenant/<tenant>
 control,tenant fences,POST,/catalog/v1/tenants/{tenant}/fence/plans/{plan}:approve,access token,tenants.fence,plane/control/tenant/<tenant>
-authority,access keys,GET,/authority/v1/tenants/{tenant}/service-accounts/{name}/keys,access token,accounts.read,plane/authority/tenant/<tenant>
-authority,access keys,POST,/authority/v1/tenants/{tenant}/service-accounts/{name}/keys,access token,accounts.write,plane/authority/tenant/<tenant>
-authority,access keys,DELETE,/authority/v1/tenants/{tenant}/service-accounts/{name}/keys/{access_key},access token,accounts.write,plane/authority/tenant/<tenant>
-authority,attestations,GET,/authority/v1/attestations,access token,attestations.read,plane/authority | plane/authority/tenant/<tenant>
-authority,attestations,GET,/authority/v1/attestations/{id},access token,attestations.read,plane/authority | plane/authority/tenant/<tenant>
-authority,attestations,PUT,/authority/v1/attestations/{id},access token,attestations.write,plane/authority | plane/authority/tenant/<tenant>
-authority,attestations,POST,/authority/v1/attestations/{id}:disable,access token,attestations.write,plane/authority | plane/authority/tenant/<tenant>
-authority,attestations,POST,/authority/v1/attestations/{id}:enable,access token,attestations.write,plane/authority | plane/authority/tenant/<tenant>
-authority,attestations,POST,/authority/v1/attestations/{id}:retire,access token,attestations.write,plane/authority | plane/authority/tenant/<tenant>
-authority,attestations,POST,/authority/v1/attestations:apply,access token,attestations.write,plane/authority | plane/authority/tenant/<tenant>
-authority,attestations,GET,/authority/v1/attestations:export,access token,attestations.read,plane/authority | plane/authority/tenant/<tenant>
+authority,access keys,GET,/authority/v1/tenants/{tenant}/service-accounts/{name}/keys,access token,identities.read,plane/authority/tenant/<tenant>
+authority,access keys,POST,/authority/v1/tenants/{tenant}/service-accounts/{name}/keys,access token,identities.write,plane/authority/tenant/<tenant>
+authority,access keys,DELETE,/authority/v1/tenants/{tenant}/service-accounts/{name}/keys/{access_key},access token,identities.write,plane/authority/tenant/<tenant>
+authority,attestations,GET,/authority/v1/attestations,access token,identity-sources.read,plane/authority | plane/authority/tenant/<tenant>
+authority,attestations,GET,/authority/v1/attestations/{id},access token,identity-sources.read,plane/authority | plane/authority/tenant/<tenant>
+authority,attestations,PUT,/authority/v1/attestations/{id},access token,identity-sources.write,plane/authority | plane/authority/tenant/<tenant>
+authority,attestations,POST,/authority/v1/attestations/{id}:disable,access token,identity-sources.write,plane/authority | plane/authority/tenant/<tenant>
+authority,attestations,POST,/authority/v1/attestations/{id}:enable,access token,identity-sources.write,plane/authority | plane/authority/tenant/<tenant>
+authority,attestations,POST,/authority/v1/attestations/{id}:retire,access token,identity-sources.write,plane/authority | plane/authority/tenant/<tenant>
+authority,attestations,POST,/authority/v1/attestations:apply,access token,identity-sources.write,plane/authority | plane/authority/tenant/<tenant>
+authority,attestations,GET,/authority/v1/attestations:export,access token,identity-sources.read,plane/authority | plane/authority/tenant/<tenant>
 authority,discovery,GET,/.well-known/oauth-authorization-server,no,,
-authority,plans,GET,/authority/v1/plans/{id},access token,attestations.write | rights.write,plane/authority | plane/authority/tenant/<tenant>
-authority,plans,POST,/authority/v1/plans/{id}:approve,access token,attestations.write | rights.write,plane/authority | plane/authority/tenant/<tenant>
-authority,rights,GET,/authority/v1/rights,access token,rights.read,plane/authority | plane/authority/tenant/<tenant>
-authority,rights,POST,/authority/v1/rights/apply,access token,rights.write,plane/authority | plane/authority/tenant/<tenant>
-authority,rights,GET,/authority/v1/rights/entry,access token,rights.read,plane/authority | plane/authority/tenant/<tenant>
-authority,rights,PUT,/authority/v1/rights/entry,access token,rights.write,plane/authority | plane/authority/tenant/<tenant>
-authority,rights,DELETE,/authority/v1/rights/entry,access token,rights.write,plane/authority | plane/authority/tenant/<tenant>
-authority,rights,GET,/authority/v1/rights/explain,access token,rights.read,plane/authority | plane/authority/tenant/<tenant>
-authority,rights,GET,/authority/v1/rights/export,access token,rights.read,plane/authority | plane/authority/tenant/<tenant>
-authority,roles,GET,/authority/v1/roles,access token,rights.read,plane/authority | plane/authority/tenant/<tenant>
-authority,roles,GET,/authority/v1/roles/{role},access token,rights.read,plane/authority | plane/authority/tenant/<tenant>
-authority,service accounts,GET,/authority/v1/service-accounts,access token,accounts.read,plane/authority
-authority,service accounts,GET,/authority/v1/tenants/{tenant}/service-accounts,access token,accounts.read,plane/authority/tenant/<tenant>
-authority,service accounts,POST,/authority/v1/tenants/{tenant}/service-accounts,access token,accounts.write,plane/authority/tenant/<tenant>
-authority,service accounts,GET,/authority/v1/tenants/{tenant}/service-accounts/{name},access token,accounts.read,plane/authority/tenant/<tenant>
-authority,service accounts,PATCH,/authority/v1/tenants/{tenant}/service-accounts/{name},access token,accounts.write,plane/authority/tenant/<tenant>
-authority,service accounts,DELETE,/authority/v1/tenants/{tenant}/service-accounts/{name},access token,accounts.write,plane/authority/tenant/<tenant>
-authority,service accounts,POST,/authority/v1/tenants/{tenant}/service-accounts/{name}/resume,access token,accounts.write,plane/authority/tenant/<tenant>
-authority,service accounts,POST,/authority/v1/tenants/{tenant}/service-accounts/{name}/suspend,access token,accounts.write,plane/authority/tenant/<tenant>
+authority,plans,GET,/authority/v1/plans/{id},access token,identity-sources.write | identities.write,plane/authority | plane/authority/tenant/<tenant>
+authority,plans,POST,/authority/v1/plans/{id}:approve,access token,identity-sources.write | identities.write,plane/authority | plane/authority/tenant/<tenant>
+authority,rights,GET,/authority/v1/rights,access token,identities.read,plane/authority | plane/authority/tenant/<tenant>
+authority,rights,POST,/authority/v1/rights/apply,access token,identities.write,plane/authority | plane/authority/tenant/<tenant>
+authority,rights,GET,/authority/v1/rights/entry,access token,identities.read,plane/authority | plane/authority/tenant/<tenant>
+authority,rights,PUT,/authority/v1/rights/entry,access token,identities.write,plane/authority | plane/authority/tenant/<tenant>
+authority,rights,DELETE,/authority/v1/rights/entry,access token,identities.write,plane/authority | plane/authority/tenant/<tenant>
+authority,rights,GET,/authority/v1/rights/explain,access token,identities.read,plane/authority | plane/authority/tenant/<tenant>
+authority,rights,GET,/authority/v1/rights/export,access token,identities.read,plane/authority | plane/authority/tenant/<tenant>
+authority,roles,GET,/authority/v1/roles,access token,permissions.read,plane/authority | plane/authority/tenant/<tenant>
+authority,roles,GET,/authority/v1/roles/{role},access token,permissions.read,plane/authority | plane/authority/tenant/<tenant>
+authority,service accounts,GET,/authority/v1/service-accounts,access token,identities.read,plane/authority
+authority,service accounts,GET,/authority/v1/tenants/{tenant}/service-accounts,access token,identities.read,plane/authority/tenant/<tenant>
+authority,service accounts,POST,/authority/v1/tenants/{tenant}/service-accounts,access token,identities.write,plane/authority/tenant/<tenant>
+authority,service accounts,GET,/authority/v1/tenants/{tenant}/service-accounts/{name},access token,identities.read,plane/authority/tenant/<tenant>
+authority,service accounts,PATCH,/authority/v1/tenants/{tenant}/service-accounts/{name},access token,identities.write,plane/authority/tenant/<tenant>
+authority,service accounts,DELETE,/authority/v1/tenants/{tenant}/service-accounts/{name},access token,identities.write,plane/authority/tenant/<tenant>
+authority,service accounts,POST,/authority/v1/tenants/{tenant}/service-accounts/{name}/resume,access token,identities.write,plane/authority/tenant/<tenant>
+authority,service accounts,POST,/authority/v1/tenants/{tenant}/service-accounts/{name}/suspend,access token,identities.write,plane/authority/tenant/<tenant>
 authority,tokens,GET,/authority/v1/authorities,no,,
 authority,tokens,GET,/authority/v1/keys,no,,
 authority,tokens,GET,/authority/v1/revocations,access token,tokens.read | keys.report,plane/authority

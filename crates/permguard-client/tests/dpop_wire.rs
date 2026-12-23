@@ -214,7 +214,7 @@ impl Endpoint {
                     subject,
                     resource,
                     serde_json::json!({ "jkt": proved.jkt }),
-                    &[(&["rights.read"], "plane/authority")],
+                    &[(&["identities.read"], "plane/authority")],
                     600,
                 ))
             }

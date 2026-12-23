@@ -296,7 +296,7 @@ mod tests {
                     && route.path == "/authority/v1/tenants/{tenant}/service-accounts"
             })
             .expect("the create route");
-        assert_eq!(create.requires, Requirement::of("accounts.write"));
+        assert_eq!(create.requires, Requirement::of("identities.write"));
         assert_eq!(create.scopes, vec![Resource::plane("authority")]);
         assert!(authority.iter().any(|route| route.method.is_none()
             && route.path == "/permguard.authority.v1.ServiceAccountService/CreateServiceAccount"));
@@ -304,7 +304,7 @@ mod tests {
             .iter()
             .find(|route| route.path == "/authority/v1/attestations/{id}:disable")
             .expect("an action on an authority");
-        assert_eq!(disable.requires, Requirement::of("attestations.write"));
+        assert_eq!(disable.requires, Requirement::of("identity-sources.write"));
         assert_eq!(disable.scopes, vec![Resource::plane("authority")]);
         let host = routes_of("host");
         let streams = host

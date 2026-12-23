@@ -9,7 +9,7 @@
 //! | -------------------------- | ------------------------------------------------------------ |
 //! | Longest match              | [`attesting`]: the one authority whose prefix is the longest that covers an identifier, whatever its state |
 //! | States                     | [`State`]: only `active` attests; what a disabled or retired one covers is refused, never passed to a shorter one |
-//! | What a tenant's attests    | [`check`]: its prefixes inside its tenant's identifiers (`authority_forbidden`) |
+//! | What a tenant's attests    | [`check`]: its prefixes inside its tenant's identifiers (`identity_source_forbidden`) |
 //! | Service accounts           | attested as any principal, when it exists and is active: an automated operator proves itself with a certificate or an SVID, never only an access key (D-962) |
 //!
 //! | Format   | Attests with                                                                  |
@@ -377,7 +377,7 @@ pub fn key_of(reference: &AuthorityRef) -> String {
 pub enum Invalid {
     /// Not well formed: `invalid_argument`.
     Argument(String),
-    /// A tenant's authority reaching outside its tenant: `authority_forbidden`.
+    /// A tenant's authority reaching outside its tenant: `identity_source_forbidden`.
     Forbidden(String),
 }
 

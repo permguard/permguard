@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Authority Plane's `security_seq` (`req1-iam-community.md` Restore and clone): each change of
-//! the rights or of the authorities, each change under `accounts.write` and each revocation, a
+//! the rights or of the authorities, each change under `identities.write` and each revocation, a
 //! security mutation, takes the next number of the space's counter in the operation that makes it,
 //! and the record of the change in the trail carries it.
 //!
@@ -60,7 +60,7 @@ pub enum Mutation {
     Authority(crate::authorities::Trusted),
     /// A revocation, whole.
     Revocation(crate::revocations::Revocation),
-    /// A change under `accounts.write`, whole: a key's with its verifier.
+    /// A change under `identities.write`, whole: a key's with its verifier.
     Account(crate::accounts::recorded::AccountMutation),
     /// A succession of the partition's Audit or Inventory Plane with its T, or a document read
     /// after a restore, whole.
@@ -220,7 +220,7 @@ fn decode_revocation(record: &[u8]) -> Result<Mutation, String> {
         .map_err(|error| error.to_string())
 }
 
-/// A change under `accounts.write`: the mutation whole.
+/// A change under `identities.write`: the mutation whole.
 fn decode_account(record: &[u8]) -> Result<Mutation, String> {
     crate::accounts::recorded::AccountMutation::decode(&after(record)?).map(Mutation::Account)
 }
@@ -294,7 +294,7 @@ mod tests {
                 .run(
                     Begin {
                         domain: "rights",
-                        operation: "rights.write",
+                        operation: "identities.write",
                         action: crate::authority::rights_actions::RECORDED,
                         initiator: Initiator::System("test".to_owned()),
                         request: None,

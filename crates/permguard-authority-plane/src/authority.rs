@@ -62,7 +62,7 @@ use permguard_authority_contract::status::{StatusList, StatusListClaims};
 use permguard_authority_contract::token::{CLIENT_CREDENTIALS, TokenAnswer};
 use permguard_core::assurance::AssuranceProfile;
 use permguard_core::authz::{Actor, AuthorizationDetail, Resource, operations};
-use permguard_core::extension::{Admission, CredentialVerifier, RolePolicy, TenantDirectory};
+use permguard_core::extension::{Admission, CredentialVerifier, PermissionPolicy, TenantDirectory};
 use permguard_core::identifier::{Identifier, Tenant};
 use permguard_core::platform::PlatformRecord;
 use permguard_core::{AccessDenial, ApiError, ErrorClass, Fact, Subject, codes};
@@ -140,7 +140,7 @@ pub mod actions {
     pub const KEYS_REPORTED: &str = "authority.keys.reported";
     /// Every revocation, whole, with its `security_seq`.
     pub const REVOCATION_RECORDED: &str = permguard_host::audit::AUDIT_REVOCATION_RECORDED;
-    /// Every change under `accounts.write`, whole, with its `security_seq`.
+    /// Every change under `identities.write`, whole, with its `security_seq`.
     pub const ACCOUNT_RECORDED: &str = permguard_host::audit::AUDIT_ACCOUNT_RECORDED;
     /// What a platform record declares beyond the state, recorded.
     pub const PLATFORM_FOLLOWED: &str = "authority.platform.followed";
@@ -816,7 +816,7 @@ pub struct Parts {
     /// The extension points `/token` and every write ask: Community's, unless composed with
     /// others.
     pub directory: Arc<dyn TenantDirectory>,
-    pub policy: Arc<dyn RolePolicy>,
+    pub policy: Arc<dyn PermissionPolicy>,
     pub admission: Arc<dyn Admission>,
     /// The credential verifiers `/token` asks after Community's own, access keys, certificates and
     /// SVIDs: the ones Enterprise adds, none in Community.
@@ -873,7 +873,7 @@ pub struct Authority {
     mark_store: Option<Arc<dyn MarkStore>>,
     plane_operations: BTreeSet<String>,
     directory: Arc<dyn TenantDirectory>,
-    policy: Arc<dyn RolePolicy>,
+    policy: Arc<dyn PermissionPolicy>,
     admission: Arc<dyn Admission>,
     /// Every credential verifier `/token` asks, in order: Community's, then those composed.
     credentials: Vec<Arc<dyn CredentialVerifier>>,
@@ -1119,7 +1119,7 @@ impl Authority {
         })
     }
 
-    /// Records `change`, a security mutation under `accounts.write`, whole, with the space's next
+    /// Records `change`, a security mutation under `identities.write`, whole, with the space's next
     /// `security_seq`, in the trail of the account's tenant, before the change writes anything
     /// (Restore and clone).
     fn account_recorded(
@@ -1664,7 +1664,7 @@ impl Authority {
         for tenant in self.accounts.tenants().map_err(refusal_of)? {
             if self
                 .authorization
-                .authorize(actor, operations::ACCOUNTS_READ, &tenant_resource(tenant))
+                .authorize(actor, operations::IDENTITIES_READ, &tenant_resource(tenant))
                 .is_ok()
             {
                 reachable.extend(self.accounts.list(tenant).map_err(refusal_of)?);
@@ -1672,7 +1672,7 @@ impl Authority {
         }
         if reachable.is_empty() {
             // A caller that reads no tenant's accounts is refused as it would be on the Plane.
-            self.admit_on(actor, operations::ACCOUNTS_READ, &resource())?;
+            self.admit_on(actor, operations::IDENTITIES_READ, &resource())?;
         }
         let (accounts, next_page_token) = page(reachable, Account::held_as, page_size, page_token)?;
         Ok(AccountList {
@@ -1689,7 +1689,7 @@ impl Authority {
         page_size: Option<usize>,
         page_token: Option<&str>,
     ) -> Result<AccountList, Refusal> {
-        self.admit_on(actor, operations::ACCOUNTS_READ, &tenant_resource(tenant))?;
+        self.admit_on(actor, operations::IDENTITIES_READ, &tenant_resource(tenant))?;
         let held: Vec<Account> = self.accounts.list(tenant).map_err(refusal_of)?;
         let (accounts, next_page_token) = page(held, Account::held_as, page_size, page_token)?;
         Ok(AccountList {
@@ -1705,7 +1705,7 @@ impl Authority {
         tenant: Tenant,
         name: &str,
     ) -> Result<AccountView, Refusal> {
-        self.admit_on(actor, operations::ACCOUNTS_READ, &tenant_resource(tenant))?;
+        self.admit_on(actor, operations::IDENTITIES_READ, &tenant_resource(tenant))?;
         Ok(self.view(&self.held(tenant, name)?))
     }
 
@@ -1718,7 +1718,7 @@ impl Authority {
         page_size: Option<usize>,
         page_token: Option<&str>,
     ) -> Result<KeyList, Refusal> {
-        self.admit_on(actor, operations::ACCOUNTS_READ, &tenant_resource(tenant))?;
+        self.admit_on(actor, operations::IDENTITIES_READ, &tenant_resource(tenant))?;
         let now = self.now();
         let (keys, next_page_token) = page(
             self.held(tenant, name)?.keys,
@@ -1865,9 +1865,12 @@ impl Authority {
         tenant: Tenant,
         create: CreateAccount,
     ) -> Result<AccountAnswer, Refusal> {
-        let principal =
-            self.admit_on(actor, operations::ACCOUNTS_WRITE, &tenant_resource(tenant))?;
-        self.admitted(actor, Some(tenant), operations::ACCOUNTS_WRITE)?;
+        let principal = self.admit_on(
+            actor,
+            operations::IDENTITIES_WRITE,
+            &tenant_resource(tenant),
+        )?;
+        self.admitted(actor, Some(tenant), operations::IDENTITIES_WRITE)?;
         let name = create.name.trim().to_owned();
         let now = self.now();
         let account = Account::new(tenant, &name, &create.description, now);
@@ -1960,9 +1963,12 @@ impl Authority {
         name: &str,
         update: UpdateAccount,
     ) -> Result<AccountAnswer, Refusal> {
-        let principal =
-            self.admit_on(actor, operations::ACCOUNTS_WRITE, &tenant_resource(tenant))?;
-        self.admitted(actor, Some(tenant), operations::ACCOUNTS_WRITE)?;
+        let principal = self.admit_on(
+            actor,
+            operations::IDENTITIES_WRITE,
+            &tenant_resource(tenant),
+        )?;
+        self.admitted(actor, Some(tenant), operations::IDENTITIES_WRITE)?;
         let held = self.held(tenant, name)?;
         let key = held.held_as();
         let now = self.now();
@@ -2029,9 +2035,12 @@ impl Authority {
         suspended: bool,
         change: Change,
     ) -> Result<AccountAnswer, Refusal> {
-        let principal =
-            self.admit_on(actor, operations::ACCOUNTS_WRITE, &tenant_resource(tenant))?;
-        self.admitted(actor, Some(tenant), operations::ACCOUNTS_WRITE)?;
+        let principal = self.admit_on(
+            actor,
+            operations::IDENTITIES_WRITE,
+            &tenant_resource(tenant),
+        )?;
+        self.admitted(actor, Some(tenant), operations::IDENTITIES_WRITE)?;
         let held = self.held(tenant, name)?;
         let key = held.held_as();
         let subject = self.account_subject(tenant, name);
@@ -2130,9 +2139,12 @@ impl Authority {
         name: &str,
         change: Change,
     ) -> Result<Deleted, Refusal> {
-        let principal =
-            self.admit_on(actor, operations::ACCOUNTS_WRITE, &tenant_resource(tenant))?;
-        self.admitted(actor, Some(tenant), operations::ACCOUNTS_WRITE)?;
+        let principal = self.admit_on(
+            actor,
+            operations::IDENTITIES_WRITE,
+            &tenant_resource(tenant),
+        )?;
+        self.admitted(actor, Some(tenant), operations::IDENTITIES_WRITE)?;
         let now = self.now();
         let key = accounts::key_of(tenant, name);
         let subject = self.account_subject(tenant, name);
@@ -2229,9 +2241,12 @@ impl Authority {
         name: &str,
         create: CreateKey,
     ) -> Result<KeyCreated, Refusal> {
-        let principal =
-            self.admit_on(actor, operations::ACCOUNTS_WRITE, &tenant_resource(tenant))?;
-        self.admitted(actor, Some(tenant), operations::ACCOUNTS_WRITE)?;
+        let principal = self.admit_on(
+            actor,
+            operations::IDENTITIES_WRITE,
+            &tenant_resource(tenant),
+        )?;
+        self.admitted(actor, Some(tenant), operations::IDENTITIES_WRITE)?;
         let held = self.held(tenant, name)?;
         let account_key = held.held_as();
         let now = self.now();
@@ -2340,9 +2355,12 @@ impl Authority {
         access_key: &str,
         change: Change,
     ) -> Result<KeyDeleted, Refusal> {
-        let principal =
-            self.admit_on(actor, operations::ACCOUNTS_WRITE, &tenant_resource(tenant))?;
-        self.admitted(actor, Some(tenant), operations::ACCOUNTS_WRITE)?;
+        let principal = self.admit_on(
+            actor,
+            operations::IDENTITIES_WRITE,
+            &tenant_resource(tenant),
+        )?;
+        self.admitted(actor, Some(tenant), operations::IDENTITIES_WRITE)?;
         let held = self.held(tenant, name)?;
         let account_key = held.held_as();
         let now = self.now();

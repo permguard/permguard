@@ -6,12 +6,12 @@
 //! implementation, so Enterprise reaches Community through them alone and changes no Community
 //! code. Nothing else decides what they decide.
 //!
-//! | Trait                  | Community                                                    |
-//! | ---------------------- | ------------------------------------------------------------ |
-//! | [`TenantDirectory`]    | [`FixedTenants`]: `administration` and `application`         |
-//! | [`RolePolicy`]         | [`TenantBound`]: type `application`, zone roles in its tenant |
-//! | [`Admission`]          | [`AdmitAll`]: every management write and `/token` call       |
-//! | [`CredentialVerifier`] | X.509, SPIFFE and access keys, at the Authority Plane        |
+//! | Trait                  | Community                                                           |
+//! | ---------------------- | ------------------------------------------------------------------- |
+//! | [`TenantDirectory`]    | [`FixedTenants`]: `administration` and `application`                |
+//! | [`PermissionPolicy`]   | [`TenantBound`]: type `application`, zone permissions in its tenant |
+//! | [`Admission`]          | [`AdmitAll`]: every management write and `/token` call              |
+//! | [`CredentialVerifier`] | X.509, SPIFFE and access keys, at the Authority Plane               |
 //!
 //! The registry of security mutation types, the fifth extension point, is
 //! [`crate::security::MutationRegistry`].
@@ -67,10 +67,11 @@ impl TenantDirectory for FixedTenants {
     }
 }
 
-/// Which operations a principal or an application of a tenant may hold, and where: the Authority
-/// Plane resolves an entry's roles through it at `/token`, and `rights set` and `apply` refuse what
-/// it does not admit (`tenant_forbidden`).
-pub trait RolePolicy: Send + Sync {
+/// Which operations a principal or an application of a tenant may hold, and where
+/// (`req1-iam-community.md` Identities and permissions, Tenant bound): the Authority Plane resolves
+/// an identity's assignments through it at `/token`, and `identities permissions attach` and
+/// `identities apply` refuse what it does not admit (`tenant_forbidden`).
+pub trait PermissionPolicy: Send + Sync {
     /// Whether a principal or an application of `tenant`, of type `tenant_type`, may hold
     /// `operation` on `selector`.
     fn admits(
@@ -81,9 +82,10 @@ pub trait RolePolicy: Send + Sync {
         selector: &Selector,
     ) -> bool;
 
-    /// The delegation check `--allow-widen` asks for the caller (Manage the rights, Widening):
-    /// whether a giver of `giver`, of type `giver_type`, may let `operation` on `selector` become
-    /// reachable through a shorter entry or destination. The giver is an input of the check.
+    /// The delegation check `--allow-widen` asks for the caller (Manage identities and
+    /// permissions, Widening): whether a giver of `giver`, of type `giver_type`, may let
+    /// `operation` on `selector` become reachable through a shorter identity or destination. The
+    /// giver is an input of the check.
     fn delegates(
         &self,
         giver: Tenant,
@@ -93,13 +95,13 @@ pub trait RolePolicy: Send + Sync {
     ) -> bool;
 }
 
-/// Community's role policy, Tenant bound: under a tenant of type `application`, zone operations
+/// Community's permission policy, Tenant bound: under a tenant of type `application`, zone operations
 /// only, inside `plane/<plane>/tenant/<that tenant>/`; under a tenant of type `administration`,
 /// any operation, anywhere. A giver delegates what it may hold itself.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TenantBound;
 
-impl RolePolicy for TenantBound {
+impl PermissionPolicy for TenantBound {
     fn admits(
         &self,
         tenant: Tenant,

@@ -3,7 +3,7 @@
 
 //! The rights table at runtime (`req1-iam-community.md` Manage the rights): `RightsService` and
 //! `/authority/v1/rights`, `RolesService` and `/authority/v1/roles`, and `authority rights
-//! bootstrap`. Reads under `rights.read`, changes under `rights.write`, on `plane/authority` for the
+//! bootstrap`. Reads under `identities.read`, changes under `identities.write`, on `plane/authority` for the
 //! platform's entries and on `plane/authority/tenant/<t>` for the entries t owns.
 //!
 //! | Rule                   | Where                                                           |
@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 use permguard_authority_contract::permissions::{Permission, catalogue};
 use permguard_core::authz::Principal as Caller;
-use permguard_core::authz::{Actor, AuthorizationDetail, Grantable, Scope};
+use permguard_core::authz::{Actor, AuthorizationDetail, Grantable, Scope, operations};
 use permguard_core::idempotency::Idempotency;
 use permguard_core::identifier::{Identifier, Kind, Principal, Tenant};
 use permguard_core::{AccessDenial, ApiError, ErrorClass, Fact, codes};
@@ -363,7 +363,7 @@ impl Authority {
             .is_ok()
     }
 
-    /// Whether `actor` asks about its own entry: any principal reads it without `rights.read`.
+    /// Whether `actor` asks about its own entry: any principal reads it without `identities.read`.
     fn own_entry(actor: &Actor, identifier: &Key) -> bool {
         matches!(
             (actor.principal(), identifier),
@@ -535,7 +535,7 @@ impl Authority {
     }
 
     /// `GET /authority/v1/rights/entry?identifier=…`: the entry whose key is exactly the one
-    /// asked; a principal reads its own without `rights.read`.
+    /// asked; a principal reads its own without `identities.read`.
     pub fn get_rights(&self, actor: &Actor, identifier: &str) -> Result<RightsGot, Refusal> {
         let key = key_of(identifier)?;
         if !Self::own_entry(actor, &key) {
@@ -565,7 +565,7 @@ impl Authority {
     /// `GET /authority/v1/rights/explain?identifier=…&resource=…`: which entry and destination
     /// apply, and what a token would carry; changes nothing. An entry that covers the identifier
     /// but none of whose destinations covers the resource is answered with no destination. A
-    /// principal explains itself without `rights.read`, as `whoami` does.
+    /// principal explains itself without `identities.read`, as `whoami` does.
     pub fn explain_right(
         &self,
         actor: &Actor,
@@ -691,22 +691,24 @@ impl Authority {
         catalogue().find(name).map(RoleView::of).ok_or_else(|| {
             Refusal::Api(ApiError::new(
                 ErrorClass::Validation,
-                codes::iam::ROLE_UNKNOWN,
+                codes::iam::PERMISSION_UNKNOWN,
                 format!("`{name}` is not a built-in role"),
             ))
         })
     }
 
-    /// The roles are read under `rights.read`, on `plane/authority` or the caller's own tenant.
+    /// The catalogue is read under `permissions.read`, on `plane/authority` or the caller's own
+    /// tenant.
     fn admit_roles(&self, actor: &Actor) -> Result<(), Refusal> {
         let tenant = match actor.principal() {
             Ok(Caller::Identifier { identifier, .. }) => identifier.tenant(),
             _ => None,
         };
-        if tenant.is_some_and(|tenant| self.may(actor, rights_op::READ, Some(tenant))) {
+        if tenant.is_some_and(|tenant| self.may(actor, operations::PERMISSIONS_READ, Some(tenant)))
+        {
             return Ok(());
         }
-        self.admit_on(actor, rights_op::READ, &resource())
+        self.admit_on(actor, operations::PERMISSIONS_READ, &resource())
             .map(|_| ())
     }
 
@@ -1179,7 +1181,7 @@ impl Authority {
     }
 
     /// The authority bootstrap sets: the platform's, `active`, new or replaced, never a retired
-    /// one, judged as `attestations set` judges it but for `rights_lockout`, and attesting
+    /// one, judged as `attestations set` judges it but for `admin_lockout`, and attesting
     /// `identifier`.
     fn bootstrap_authority(
         &self,
@@ -1635,6 +1637,6 @@ fn state_failure(error: crate::state::StateError) -> Failure<AccountsError> {
 
 /// The operations of the rights API.
 mod rights_op {
-    pub const READ: &str = permguard_core::authz::operations::RIGHTS_READ;
-    pub const WRITE: &str = permguard_core::authz::operations::RIGHTS_WRITE;
+    pub const READ: &str = permguard_core::authz::operations::IDENTITIES_READ;
+    pub const WRITE: &str = permguard_core::authz::operations::IDENTITIES_WRITE;
 }

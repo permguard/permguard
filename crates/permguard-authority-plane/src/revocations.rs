@@ -21,7 +21,7 @@
 //! Every revocation is a security mutation: it takes the space's next `security_seq` and its record,
 //! [`Revocation`], carries it whole in the trail of the tenant it is about, `administration` for
 //! the platform's, so `restore reconcile` replays it. An access key or an account deleted, or an
-//! account suspended or resumed, is a change under `accounts.write`, recorded as one
+//! account suspended or resumed, is a change under `identities.write`, recorded as one
 //! (`crate::accounts::recorded`).
 
 use std::collections::{BTreeMap, BTreeSet};

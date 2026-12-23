@@ -974,7 +974,7 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
         );
         assert!(!unknown.status.success());
         assert!(
-            String::from_utf8_lossy(&unknown.stderr).contains("role_unknown"),
+            String::from_utf8_lossy(&unknown.stderr).contains("permission_unknown"),
             "{unknown:?}"
         );
 
@@ -1108,7 +1108,7 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
         assert_eq!(
             denied["message"],
             format!(
-                "the token of `{}` carries no scope for `accounts.read` on the resource asked",
+                "the token of `{}` carries no scope for `identities.read` on the resource asked",
                 account_identifier(&account)
             ),
             "{denied}"
@@ -1173,7 +1173,7 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
             kept["authorization_details"][0]["selector"], "plane/authority",
             "{kept}"
         );
-        // From its own entry, read without `rights.read`: the roles that give those elements.
+        // From its own entry, read without `identities.read`: the roles that give those elements.
         assert_eq!(
             kept["entry"],
             account_identifier(&account).as_str(),
@@ -1302,7 +1302,7 @@ fn the_authority_commands_manage_an_account_whose_token_the_host_verifies_until_
 
         // A kept token revoked elsewhere is refused, the refusal drops it, and the call is sent
         // once more with a new token (D-WP41-3): what answers is that token's rights, which give
-        // this account no `accounts.read`.
+        // this account no `identities.read`.
         let again = whoami(&secret);
         let again_jti = again["jti"].as_str().expect("a jti").to_owned();
         as_admin(&["authority", "tokens", "revoke", &again_jti]);
@@ -1452,7 +1452,7 @@ fn admin_of(dir: &Path) -> (String, PathBuf) {
 }
 
 /// `authority rights` over REST and gRPC (Manage the rights): a removal that widens is refused
-/// `rights_widening` naming what would apply, passes with `--allow-widen`; a moved Data Plane gets
+/// `assignment_widening` naming what would apply, passes with `--allow-widen`; a moved Data Plane gets
 /// its new Control Plane only through `--barrier`; and the table exported is applied back, with
 /// `--dry-run` applying nothing, `--prune` removing what the file lacks, and an export moved on
 /// refused.
@@ -1535,7 +1535,10 @@ fn the_rights_commands_widen_cross_a_barrier_export_and_apply_over_both_transpor
             native,
         ]);
         let widening = refused(&["authority", "rights", "delete", &invoices]);
-        assert!(widening.contains("rights_widening"), "{scheme}: {widening}");
+        assert!(
+            widening.contains("assignment_widening"),
+            "{scheme}: {widening}"
+        );
         assert!(widening.contains(&billing), "{scheme}: {widening}");
         let widened = ok(&["authority", "rights", "delete", &invoices, "--allow-widen"]);
         let toward_billing = widened["changes"]
@@ -2145,7 +2148,7 @@ fn authority_yaml(dir: &Path, id: &str, anchor: &Path, prefixes: &[&str]) -> Pat
 /// through the CLI over REST, and the same routes over gRPC through the client library, each
 /// answering what it changed: an authority set, listed, read, disabled, enabled, retired once its
 /// prefixes may pass on; exported to a new file and applied back, a dry run changing nothing and
-/// `--prune` retiring what the file lacks; `trust_widening`, `authority_forbidden` and
+/// `--prune` retiring what the file lacks; `trust_widening`, `identity_source_forbidden` and
 /// `revision_conflict` answered by their codes.
 #[test]
 fn the_attestations_commands_set_disable_retire_export_and_apply_over_both_transports() {
@@ -2272,7 +2275,7 @@ fn the_attestations_commands_set_disable_retire_export_and_apply_over_both_trans
             "--tenant",
             "application",
         ],
-        "authority_forbidden",
+        "identity_source_forbidden",
     );
 
     // Exported to a new file, never over one; applied back: a dry run changes nothing.
@@ -2434,7 +2437,7 @@ fn the_attestations_commands_set_disable_retire_export_and_apply_over_both_trans
         )
         .expect_err("outside its tenant");
     assert_eq!(
-        forbidden.reason, "authority_forbidden",
+        forbidden.reason, "identity_source_forbidden",
         "{}",
         forbidden.detail
     );
@@ -2811,7 +2814,7 @@ fn the_client_scope_narrows_the_token_and_never_widens_it() {
 }
 
 /// `req1-iam-community.md` Roles (Who reads the role: `whoami` reads the caller's own entry, which
-/// any principal reads for itself without `rights.read`) and Rights (Its own entry, No entry no
+/// any principal reads for itself without `identities.read`) and Rights (Its own entry, No entry no
 /// grant): a service account whose only destination is every Data Plane runs `authority whoami`
 /// and reads its own entry, toward the Authority Plane and toward a Data Plane. The token it holds
 /// toward the Authority Plane reads that entry over REST and over gRPC and is refused on every

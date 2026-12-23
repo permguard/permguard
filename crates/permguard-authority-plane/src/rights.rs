@@ -450,7 +450,7 @@ mod tests {
             "one element: the Authority Plane's selector"
         );
         assert_eq!(details[0].selector.to_string(), "plane/authority");
-        assert!(details[0].actions.contains(operations::RIGHTS_WRITE));
+        assert!(details[0].actions.contains(operations::IDENTITIES_WRITE));
         let control = identifier("permguard://acme.com/global/us-east-1/control-plane/billing");
         let details = effective(
             &applying.destination(&control).expect("any region").scopes,

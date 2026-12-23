@@ -67,8 +67,8 @@ service TokenService {
   rpc RevokeToken(RevokeTokenRequest) returns (RevokeTokenResponse);
 }
 
-// The service accounts of each tenant and their access keys, under `accounts.read` and
-// `accounts.write` on `plane/authority/tenant/<tenant>`, which `plane/authority` covers; REST
+// The service accounts of each tenant and their access keys, under `identities.read` and
+// `identities.write` on `plane/authority/tenant/<tenant>`, which `plane/authority` covers; REST
 // under `/authority/v1/tenants/{tenant}/service-accounts`. An account holds no scope: its rights
 // are the rights table's.
 service ServiceAccountService {
@@ -87,8 +87,8 @@ service ServiceAccountService {
 }
 
 // The rights table (Manage the rights): one entry per identifier or prefix, in canonical form,
-// each with its destinations and the scopes of each, `<roles>@<selector>`. Under `rights.read`
-// for the reads and `rights.write` for the changes, on `plane/authority`, or on
+// each with its destinations and the scopes of each, `<roles>@<selector>`. Under `identities.read`
+// for the reads and `identities.write` for the changes, on `plane/authority`, or on
 // `plane/authority/tenant/<tenant>` for the entries tenant `<tenant>` owns.
 service RightsService {
   // `GET /authority/v1/rights?identifier=…&page_size=…&page_token=…`: every entry, each
@@ -127,7 +127,7 @@ service PlanService {
   rpc ApprovePlan(ApprovePlanRequest) returns (PlanApproved);
 }
 
-// The built-in roles (Roles), under `rights.read` on `plane/authority`: listed and read, never
+// The built-in roles (Roles), under `permissions.read` on `plane/authority`: listed and read, never
 // written.
 service RolesService {
   // `GET /authority/v1/roles?page_size=…&page_token=…`.
@@ -137,8 +137,8 @@ service RolesService {
 }
 
 // The authorities that attest identifiers at `/token` (Trust the CA at the Authority Plane), each
-// named by its owner, the platform or one tenant, and its `id`. Under `attestations.read` for the
-// reads and `attestations.write` for the changes, on `plane/authority` for the platform's, on
+// named by its owner, the platform or one tenant, and its `id`. Under `identity-sources.read` for the
+// reads and `identity-sources.write` for the changes, on `plane/authority` for the platform's, on
 // `plane/authority/tenant/<tenant>` with `tenant` for that tenant's.
 service AttestationService {
   // `GET /authority/v1/attestations[?tenant=…]&page_size=…&page_token=…`.
