@@ -53,9 +53,13 @@ trap cleanup EXIT
 step "1. the all-in-one, every Plane of the partition, in Docker"
 mkdir -p "${WORK}/config"
 # The shipped development configuration with TLS on every listener, bound on every interface of
-# the container and keeping its volume at its mount.
+# the container and keeping its volume at its mount. Off the loopback the Host listener asks for
+# a certificate, `client_auth: credential`, which the administrator's commands show.
 sed -e 's/127\.0\.0\.1:/0.0.0.0:/' -e 's|^working_dir: .*|working_dir: /var/lib/permguard|' \
-    "${ROOT}/crates/permguard-all-in-one/config.local-tls.yml" >"${WORK}/config/config.yml"
+    "${ROOT}/crates/permguard-all-in-one/config.local-tls.yml" |
+    awk '/^admin:/ { admin = 1 }
+         admin && /^    key: / { print; print "    client_auth: credential"; admin = 0; next }
+         { print }' >"${WORK}/config/config.yml"
 # Every tour starts from a new volume: what an interrupted run left, its container or its volume
 # with its administrator, is removed first, as the run's own cleanup would have (BUG-0332).
 docker rm -f "${NAME}" >/dev/null 2>&1 || true
@@ -71,7 +75,9 @@ docker start "${NAME}" >/dev/null
 # Planes' credentials, and what every listener's certificate chains to.
 for _ in $(seq 1 60); do docker cp "${NAME}:/var/lib/permguard/tls/ca.pem" "${WORK}/ca.pem" 2>/dev/null && break; sleep 1; done
 for _ in $(seq 1 60); do "${PG}" --tls-ca-file "${WORK}/ca.pem" discover https://localhost:5443 >/dev/null 2>&1 && break; sleep 1; done
-"${PG}" --tls-ca-file "${WORK}/ca.pem" discover https://localhost:5443
+"${PG}" --tls-ca-file "${WORK}/ca.pem" discover https://localhost:5443 | tee "${WORK}/discovery.txt"
+# The Host's identifier, what a `host` command asks its token for (`--host`).
+HOST="${PARTITION}/host/$(sed -n 's/^  host: *\([0-9a-f-]*\)$/\1/p' "${WORK}/discovery.txt" | head -n 1)"
 # What every command below names: the Platform Plane, proved under the anchor.
 PLATFORM_FLAGS=(--platform-endpoint https://localhost:11443 --platform "${PLATFORM}"
     --platform-anchor "${WORK}/ca.pem" --tls-ca-file "${WORK}/ca.pem")
@@ -92,9 +98,11 @@ admin() {
 admin authority whoami
 
 # ---------------------------------------------------------------------------------------------
-step "3. its permissions toward the Control Plane, then billing, a workload of the tenant application"
+step "3. its permissions toward the Control Plane and the Host, then billing, a workload of the tenant application"
 # ADMINISTRATOR, the identity `administrator`, holds `authority-admin` toward the Authority Plane.
 echo "the administrator: ${ADMINISTRATOR}"
+admin authority identities permissions attach administrator --tenant administration \
+    --resource "${PARTITION}/host/" --permission "operator@host"
 native="plane/control/tenant/application/profile/native/*"
 admin authority identities permissions attach administrator --tenant administration \
     --resource "${CONTROL_PLANE}" --permission "zone-manager@plane/control/*" \
@@ -113,7 +121,7 @@ admin authority identities list
 step "4. billing's certificate, as the local CA issues it, and its token for the Data Plane"
 for _ in $(seq 1 60); do docker cp "${NAME}:/var/lib/permguard/tls/ca.key" "${WORK}/ca.key" 2>/dev/null && break; sleep 1; done
 chmod 0600 "${WORK}/ca.key"
-openssl ecparam -genkey -name prime256v1 -noout -out "${WORK}/billing.key"
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "${WORK}/billing.key"
 chmod 0600 "${WORK}/billing.key"
 openssl req -new -key "${WORK}/billing.key" -subj "/CN=billing" -out "${WORK}/billing.csr"
 printf 'subjectAltName=URI:%s\nextendedKeyUsage=clientAuth\n' "${BILLING}" >"${WORK}/billing.ext"
@@ -135,7 +143,7 @@ control zones create tour
 control ledgers create --zone tour basics
 # The Host identity the workspace pins its remote to: its first fingerprint, which a rotation
 # keeps. A remote pinned to none is refused `identity_unpinned`.
-IDENTITY="$(admin --host-endpoint https://localhost:5444 -o json host identity show |
+IDENTITY="$(admin --host-endpoint https://localhost:5444 -o json host identity show --host "${HOST}" |
     sed -n 's/^ *"first_fingerprint": *"\(sha256:[0-9a-f]*\)".*/\1/p')"
 [ -n "${IDENTITY}" ] || { echo "error: the Host identity could not be read" >&2; exit 1; }
 echo "the Host identity: ${IDENTITY}"

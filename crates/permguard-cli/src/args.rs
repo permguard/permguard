@@ -3682,8 +3682,8 @@ pub enum AuthorityAction {
         #[command(subcommand)]
         action: IdentitySourcesAction,
     },
-    /// The identities of a tenant and the permissions attached to each: list, show, create, update,
-    /// delete, explain.
+    /// The identities of a tenant, their state and the permissions attached to each, exported and
+    /// applied.
     Identities {
         #[command(subcommand)]
         action: IdentitiesAction,

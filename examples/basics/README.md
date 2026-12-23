@@ -87,21 +87,24 @@ permguard config set control-plane.identifier permguard://localhost/global/local
 permguard config set data-plane.identifier permguard://localhost/global/local/data-plane/local
 
 permguard platform show       # the Authority, Audit and Inventory Plane the Platform Plane names
-permguard authority whoami    # the administrator, attested by the `local` authority
+permguard authority whoami    # the administrator, proved by the Identity Source `local`
 ```
 
 No address is needed for the Control and Data Planes: an identifier resolves to `https://{org}` and the port of its kind, `https://localhost:6443` and `https://localhost:7443` here, and every Plane proves its identifier by its certificate before the CLI sends anything.
 
-The administrator starts with the Authority Plane's rights only (`authority-admin@plane/authority`).
-Give it what this walkthrough does on the Control Plane and the Data Plane, inside the tenant `application`:
+The administrator starts with the Authority Plane's permission only (`authority-admin@plane/authority`).
+Attach to it what this walkthrough does on the Control Plane and the Data Plane, inside the tenant `application`:
 
 ```bash
-ADMIN=permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator
-permguard authority rights set $ADMIN --resource permguard://localhost/global/local/control-plane/local \
-  --scope "zone-manager@plane/control/*" \
-  --scope "ledger-manager,ledger-pusher,evidence-reader@plane/control/tenant/application/profile/native/*"
-permguard authority rights set $ADMIN --resource permguard://localhost/global/local/data-plane/local \
-  --scope "evaluator@plane/data/tenant/application/profile/native/*"
+permguard authority identities permissions attach administrator --tenant administration \
+  --resource permguard://localhost/global/local/control-plane/local \
+  --permission "zone-manager@plane/control/*" \
+  --permission "ledger-manager@plane/control/tenant/application/profile/native/*" \
+  --permission "ledger-pusher@plane/control/tenant/application/profile/native/*" \
+  --permission "evidence-reader@plane/control/tenant/application/profile/native/*"
+permguard authority identities permissions attach administrator --tenant administration \
+  --resource permguard://localhost/global/local/data-plane/local \
+  --permission "evaluator@plane/data/tenant/application/profile/native/*"
 ```
 
 Then the zone and its ledger; a zone created without `--tenant` is the tenant `application`'s:
@@ -125,12 +128,15 @@ task cli -- config set credential.key $TLS/administrator.key
 task cli -- config set control-plane.identifier permguard://localhost/global/local/control-plane/local
 task cli -- config set data-plane.identifier permguard://localhost/global/local/data-plane/local
 
-ADMIN=permguard://localhost/global/local/authority-plane/tenants/administration/identity/administrator
-task cli -- authority rights set $ADMIN --resource permguard://localhost/global/local/control-plane/local \
-  --scope "zone-manager@plane/control/*" \
-  --scope "ledger-manager,ledger-pusher,evidence-reader@plane/control/tenant/application/profile/native/*"
-task cli -- authority rights set $ADMIN --resource permguard://localhost/global/local/data-plane/local \
-  --scope "evaluator@plane/data/tenant/application/profile/native/*"
+task cli -- authority identities permissions attach administrator --tenant administration \
+  --resource permguard://localhost/global/local/control-plane/local \
+  --permission "zone-manager@plane/control/*" \
+  --permission "ledger-manager@plane/control/tenant/application/profile/native/*" \
+  --permission "ledger-pusher@plane/control/tenant/application/profile/native/*" \
+  --permission "evidence-reader@plane/control/tenant/application/profile/native/*"
+task cli -- authority identities permissions attach administrator --tenant administration \
+  --resource permguard://localhost/global/local/data-plane/local \
+  --permission "evaluator@plane/data/tenant/application/profile/native/*"
 
 task cli -- zones create acme
 task cli -- ledgers create main-ledger --zone acme

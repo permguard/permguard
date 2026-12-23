@@ -3701,6 +3701,7 @@ sections:
       - crates/permguard-cli/src/host_proof.rs
       - crates/permguard-cli/src/token.rs
       - crates/permguard-cli/src/engine/workspace/clone.rs
+      - crates/permguard-cli/src/shell.rs
     tests:
       - crates/permguard-cli/tests/engine_e2e.rs::a_clone_is_a_workspace_bound_to_its_ledger_and_pulled
       - crates/permguard-cli/src/check.rs::a_named_store_wins_and_the_one_it_replaced_is_said
@@ -3709,6 +3710,9 @@ sections:
       - crates/permguard-cli/src/events.rs::each_event_version_is_read_by_its_own_contract
       - crates/permguard-cli/src/commands/decisions.rs::a_tenant_page_of_host_records_is_included_under_its_sealing_key
       - crates/permguard-cli/tests/cli.rs::the_token_file_is_refused_when_others_can_read_it_or_it_is_empty
+      - crates/permguard-cli/src/shell.rs::sec_057_a_withheld_command_is_gone_from_help_completion_and_parsing
+      - crates/permguard-cli/src/shell.rs::a_replaced_command_keeps_its_path_and_runs_the_programs_handler
+      - crates/permguard-cli/src/shell.rs::sec_057_a_path_the_cli_does_not_have_stops_the_program_with_70
   "6-command-line/1-command-line.md#current-implementation-and-target":
     paths:
       - crates/permguard-cli/src/args.rs
@@ -3884,6 +3888,11 @@ sections:
     tests:
       - crates/permguard-cli/tests/first_administrator.rs::no_command_makes_or_recovers_a_credential
       - crates/permguard-cli/tests/cli.rs::the_host_identity_members_and_authority_command_families_are_complete
+      - crates/permguard-cli/tests/authority.rs::the_identity_sources_commands_create_disable_retire_export_and_apply_over_both_transports
+      - crates/permguard-cli/tests/authority.rs::the_identities_commands_widen_cross_a_barrier_export_and_apply
+      - crates/permguard-cli/tests/authority.rs::bootstrap_applies_the_bundle_offline_inside_its_namespace
+      - crates/permguard-cli/tests/authority.rs::sec_056_a_management_command_toward_an_authority_plane_managed_elsewhere_sends_nothing
+      - crates/permguard-cli/tests/first_administrator.rs::no_command_of_the_management_of_before_remains
   "7-contracts/0-interfaces-model.md#registry":
     paths:
       - crates/permguard-core/src/stages.rs
@@ -4933,6 +4942,7 @@ sections:
       - crates/permguard-authority-plane/src/bench.rs::an_administrator_gets_platform_admin_toward_the_plane_it_asks
       - crates/permguard-all-in-one/tests/first_administrator.rs::a_fresh_host_makes_no_administrator_of_its_own_and_the_certificate_administers
       - crates/permguard-cli/tests/first_administrator.rs::no_command_makes_or_recovers_a_credential
+      - crates/permguard-cli/tests/authority.rs::bootstrap_applies_the_bundle_offline_inside_its_namespace
   "2-security/8-security-authority.md#access-tokens":
     paths:
       - crates/permguard-authority-plane/src/authority.rs
@@ -5204,6 +5214,7 @@ sections:
       - crates/permguard-cli/src/commands/authority.rs::a_source_file_sends_its_anchor_and_its_crls_never_their_paths
       - crates/permguard-cli/src/commands/authority.rs::a_source_file_sends_its_first_bundle_and_any_kind_s_settings
       - crates/permguard-cli/tests/cli.rs::the_host_identity_members_and_authority_command_families_are_complete
+      - crates/permguard-cli/tests/authority.rs::the_identity_sources_commands_create_disable_retire_export_and_apply_over_both_transports
   "2-security/7-security-command-line.md#identities":
     paths:
       - crates/permguard-cli/src/commands/authority.rs
@@ -5213,6 +5224,8 @@ sections:
       - crates/permguard-cli/tests/cli.rs::the_host_identity_members_and_authority_command_families_are_complete
       - crates/permguard-cli/tests/first_administrator.rs::no_command_makes_or_recovers_a_credential
       - crates/permguard-authority-plane/src/bench/identities_api.rs::sec_059_and_sec_060_one_way_to_create_an_identity_by_the_kind_of_its_source
+      - crates/permguard-cli/tests/authority.rs::the_identities_commands_widen_cross_a_barrier_export_and_apply
+      - crates/permguard-cli/tests/authority.rs::whoami_of_a_workload_with_no_destination_at_the_authority_plane_reads_only_its_own_identity
   "7-contracts/0-interfaces-model.md#path-layout":
     paths:
       - crates/permguard-conformance/tests/api_layout.rs

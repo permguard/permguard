@@ -112,7 +112,7 @@ let permitted: boolean;
 try {
   pdp = new Client("grpcs://dp-01.billing.acme.internal:7443", {
     resource: "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
-    credential: await Credential.fromEnv(),
+    credential: Credential.fromEnv(),
   });
   const answer = await pdp.evaluate({
     tenant: "application",

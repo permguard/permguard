@@ -1277,10 +1277,23 @@ impl Authority {
             || Ok(()),
             |applying| {
                 let before = self.identities.all().map_err(backend_failure)?;
-                if before.iter().any(|held| held.reference() == reference) {
-                    return Err(Failure::Refused(ChangeError::Conflict(format!(
-                        "the identity `{name}` of the tenant `{tenant}` exists"
-                    ))));
+                // The same request again is a success and changes nothing; another identity
+                // under the name is a conflict (Management APIs, Create).
+                if let Some(held) = before.iter().find(|held| held.reference() == reference) {
+                    if !held.created_as(&identity) {
+                        return Err(Failure::Refused(ChangeError::Conflict(format!(
+                            "the identity `{name}` of the tenant `{tenant}` exists"
+                        ))));
+                    }
+                    let unchanged = Wrote {
+                        revision: self.identities.revision().map_err(backend_failure)?,
+                        revoked: RevokedTokens::default(),
+                    };
+                    return Ok(Applied {
+                        revision: unchanged.revision,
+                        target: Some(target.clone()),
+                        value: self.identity_answer(applying, held, &unchanged, now)?,
+                    });
                 }
                 let mut after = before.clone();
                 after.push(identity.clone());

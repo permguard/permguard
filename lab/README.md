@@ -15,7 +15,7 @@ Every split profile starts in the order the platform needs, each step waiting on
 |    1 | `lab-ca`                         | The lab's CA, the domain's CA of the partition: its key in a volume no other service mounts           |
 |    2 | `platform-plane`                 | The Platform Plane, alone on its Host: it names the Authority, Audit and Inventory Plane              |
 |    3 | `authority-plane`                | The Authority Plane, alone on its Host, its first administrator bootstrapped offline before it serves |
-|    4 | the administrator                | The identities every Host and Plane enrolls under and their permissions, its own, the applications    |
+|    4 | `lab-permissions`                | The administrator: the permissions of the Hosts and Planes, its own, the two applications             |
 |    5 | `audit-plane`, `inventory-plane` | The Audit and Inventory Planes, each on its Host                                                      |
 |    6 | `control-plane`                  | The Control Plane's Host, `…/control-plane/main`                                                      |
 |    7 | `lab-catalog`                    | The administrator: the zones, ledgers and policies, each Data Plane's own identity                    |
@@ -40,15 +40,17 @@ No key leaves the Host that made it.
 A Host names only the Platform Plane, its `url`, `identifier` and `anchor` (the lab's CA): it reads the Authority, Audit and Inventory Plane from its document and proves each by its credential.
 The Platform Plane names the lab's CA as the infrastructure's Identity Source, `local`, of kind `x509`.
 
-The Authority Plane gets the lab's CA once, offline, before its first start: the bootstrap bundle carries the source `local`, the identities of the Hosts and Planes admitting it, and the first administrator, a person proved by a certificate of `local`.
+The Authority Plane gets the lab's CA once, offline, after a first start that lays its state out and stops: the bootstrap bundle, `pki/bootstrap.yaml`, carries the source `local`, the identities of the Hosts and Planes admitting it, and the first administrator, a person proved by a certificate of `local`.
 
 ```bash
-permguard authority bootstrap --volume <its volume> --file bootstrap.yaml
+permguard authority bootstrap --volume <its volume> --file bootstrap.yaml          # on files
+permguard authority bootstrap --server-config <its configuration> --file bootstrap.yaml   # on PostgreSQL and S3
 ```
 
 Everything after goes through its API, as that administrator, with its certificate: the permissions the Hosts, the Planes and the administrator itself hold toward the Control Plane, the Audit and the Inventory Plane, the zones and ledgers, each Data Plane's exact identity toward its Control Plane, and the grants.
 Permguard keeps no secret of any of them: every caller proves itself with a certificate of the lab's CA.
 Two applications decide on the Data Planes: `lab-client`, a workload of `application`, `…/authority-plane/tenants/application/workload/lab-client`, and `lab-app`, `…/application/lab-app`, each with a certificate.
+The Data Planes' listeners are mutual TLS, `client_auth: credential`: each application shows its certificate, and its token is bound to it, so a token file `lab-client` keeps is given with that certificate.
 
 ## Running it
 
@@ -88,7 +90,8 @@ The variants, each a Compose file added to `docker-compose.lab.yml`:
 With `SPIFFE=1` the split-plane profile adds a SPIRE server, signing under a fixed root the lab's CA makes, and a SPIRE agent with the Unix workload attestor.
 The Data Plane's Host reads two SVIDs from the Workload API, `unix:///run/spire/sockets/agent.sock`: `spiffe://permguard.lab/local/host/<host_id>` for its own space, named once its identity is made, and `spiffe://permguard.lab/local/data-plane/data-plane` for its Data Plane.
 The Identity Source `local-spire`, of kind `spiffe`, holds the root and the rule `spiffe://permguard.lab/{region}/{kind}/{name}` → `permguard://permguard.lab/global/{region}/{kind}/{name}`.
-The Platform Plane names it among the infrastructure's sources beside `local`, and the identities of the Data Plane's Host and of its Data Plane admit it: without it in the Platform Plane's record, a Host proved by an SVID refuses to start.
+The Platform Plane names it among the infrastructure's sources beside `local`, through `LAB_INFRASTRUCTURE`, which `docker-compose.lab.spiffe.yml` sets: without it in the Platform Plane's record, a Host proved by an SVID refuses to start.
+The Hosts' identity admits it beside `local`, and the Data Plane has an exact identity of its own admitting it alone, its subject the SPIFFE ID.
 
 ## Observability
 

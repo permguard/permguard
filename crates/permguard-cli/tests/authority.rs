@@ -2471,7 +2471,8 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
         &path(&authority_yaml(&dir, "acme-ca", &acme)),
     ]));
     assert_eq!(created["identity_source"]["state"], "active", "{created}");
-    // The same request again is a success; another source under the name, `conflict`.
+    // The same request again is a success that changes nothing, the tenant's revision kept;
+    // another source under the name, `conflict`.
     let again = ok(&with_tenant(&[
         "authority",
         "identity-sources",
@@ -2483,6 +2484,11 @@ fn the_identity_sources_commands_create_disable_retire_export_and_apply_over_bot
         again["identity_source"], created["identity_source"],
         "{again}"
     );
+    assert_eq!(
+        again["answer"]["revision"], created["answer"]["revision"],
+        "no revision raised: {again}"
+    );
+    assert_eq!(again["answer"]["tokens_revoked"], 0, "{again}");
     let revision = again["answer"]["revision"].as_u64().expect("a revision");
     refused(
         &with_tenant(&[

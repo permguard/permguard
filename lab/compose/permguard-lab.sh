@@ -1071,7 +1071,7 @@ wait_shipped() {
 
 # What the Control Plane acknowledged of the runs `service` produced on `resource`, as the producer
 # holds its acknowledgements: a token toward a Control Plane carries no read of a Data Plane's
-# streams there (`req1-iam-community.md` Rights, Effective details).
+# streams there (`req1-iam-community.md` Identities and permissions, Effective details).
 held_from() { # service, resource
     frontier "$1" "$2" | jq '[.producer[].acknowledged] | add // 0'
 }
@@ -1475,7 +1475,7 @@ assert_spiffe() {
     shown="$(on_host data-plane host credential show)"
     jq -e '[.credentials[] | select(.credential == "svid")] | length == 2' >/dev/null <<<"${shown}" ||
         fail "the SPIFFE Host's two spaces are not attested by SVIDs: ${shown}"
-    jq -e --arg dp "$(dp_identifier data-plane)" '[.credentials[] | select(.identifier == $dp and .source == "svid")] | length == 1' \
+    jq -e --arg dp "$(dp_identifier data-plane)" '[.credentials[] | select(.identifier == $dp and .credential == "svid")] | length == 1' \
         >/dev/null <<<"${shown}" || fail "the Data Plane is not $(dp_identifier data-plane) by its SVID: ${shown}"
     pg authority identity-sources list --tenant administration |
         jq -e '[.[] | select(.name == "local-spire" and .kind == "spiffe")] | length == 1' \

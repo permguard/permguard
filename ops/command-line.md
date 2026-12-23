@@ -156,6 +156,7 @@ Only that tenant's data is read or decided: a zone of another tenant is one the 
 
 The Authority Plane's Identity Sources and identities of each tenant, the permissions attached to each identity, the permission catalogue and the tokens it issued, at the address the Platform Plane publishes for it (`--platform-endpoint`, `--platform`); the client a command line acts as obtains its tokens as `2-security/7` says.
 Permguard keeps no secret of any identity: no command makes or prints one.
+Every command but `token`, `token forget` and the offline `bootstrap` needs the Authority Plane's management level: it reads its discovery first, and toward one that declares no management it sends nothing and is refused `management_external`, exit 64, naming where the identities are managed.
 
 | Command                                   | Grant                       | State   | Why |
 | ----------------------------------------- | --------------------------- | ------- | --- |

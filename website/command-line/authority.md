@@ -46,7 +46,7 @@ The same settings live in the configuration file under `auth.client.*`, `tls.*`,
 ## Managed elsewhere
 
 The Authority Plane's contract has two levels: the runtime, which every Authority Plane serves, and the management, which an Authority Plane may leave out.
-Of these commands only `token` is runtime; every other needs the management level.
+Of these commands `token` is runtime, `token forget` local and `bootstrap` offline; every other needs the management level, `whoami` and `token revoke` included.
 Before a management command, the CLI reads the Authority Plane's discovery document: when its `contract.levels` holds no `management`, the command sends nothing and answers that it is managed elsewhere, naming the link discovery gives, `contract.managed_at`, with the code `management_external`, exit 64.
 
 ## identity-sources
@@ -67,7 +67,7 @@ permguard authority identity-sources apply [OPTIONS] --tenant <TENANT> --file <F
 
 | Command   | What it does                                                                                                          | Asks                     |
 | --------- | --------------------------------------------------------------------------------------------------------------------- | ------------------------ |
-| `list`    | the sources of one tenant, or of every tenant the caller manages, by tenant, with each tenant's revision              | `identity-sources.read`  |
+| `list`    | the sources of one tenant, or of every tenant the caller manages, each with its tenant                                | `identity-sources.read`  |
 | `get`     | one source, every setting, and for an `oidc` source the JWKS in force, each key with when it was fetched              | `identity-sources.read`  |
 | `create`  | creates a source from a file whose anchor, CRL and bundle files are read and sent; a name its tenant holds is refused | `identity-sources.write` |
 | `update`  | replaces the source the file names; its `kind` never changes                                                          | `identity-sources.write` |
@@ -132,14 +132,27 @@ permguard authority identity-sources export --tenant administration --out admini
 permguard authority identity-sources retire legacy-ca --tenant administration
 ```
 
+Every `authority` command but `whoami` prints its answer as JSON, in the terminal as with `-o json`, or as YAML with `-o yaml`.
+
 ```text
-$ permguard authority identity-sources list
-TENANT administration  REVISION 7
-NAME        KIND       STATE    TRUST                        RULES  IDENTITIES
-corp-idp    oidc       active   https://idp.acme.com         2      1
-acme-ca     x509       active   sha256:4f1c…                 -      3
-acme-spire  spiffe     active   https://spire.acme.com:8443  3      2
-legacy-ca   x509       retired  sha256:9b02…                 -      0
+$ permguard authority identity-sources list --tenant administration
+[
+  {
+    "tenant": "administration",
+    "name": "acme-ca",
+    "kind": "x509",
+    "state": "active",
+    "anchor": { "pem": "-----BEGIN CERTIFICATE-----\nMIIB8DCC…" },
+    "crl": [ { "url": "https://pki.acme.com/acme-ca.crl" } ]
+  },
+  {
+    "tenant": "administration",
+    "name": "corp-idp",
+    "kind": "oidc",
+    "state": "active",
+    …
+  }
+]
 ```
 
 A source belongs to the tenant of its route, fixed when it is created, and two tenants may each have one of the same name.
@@ -206,17 +219,48 @@ permguard authority identities apply --tenant administration --file administrati
 ```
 
 ```text
-$ permguard authority identities explain orders --tenant administration \
+$ permguard authority identities explain billing --tenant application \
     --resource permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01
-identity:     orders  permguard://acme.com/global/eu-west-1/application/orders
-destination:  permguard://acme.com/global/eu-west-1/data-plane/             longest destination
-permissions:  evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*
-operations:   decision.evaluate
+{
+  "identity": "billing",
+  "identifier": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing",
+  "destination": "permguard://acme.com/global/eu-west-1/data-plane/",
+  "permissions": [
+    "evaluator@plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*"
+  ],
+  "authorization_details": [
+    {
+      "type": "https://permguard.com/authorization-details/scope",
+      "selector": "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010/*",
+      "actions": [ "decision.evaluate" ]
+    }
+  ]
+}
 
 $ permguard authority identities list --tenant administration --identifier permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01
-TENANT administration  REVISION 44
-NAME           IDENTIFIER                                                       SOURCES  STATE   ASSIGNMENTS
-billing-dp-01  permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01   acme-ca  active  3              longest match
+[
+  {
+    "tenant": "administration",
+    "revision": 44,
+    "identities": [
+      {
+        "name": "billing-dp-01",
+        "identifier": "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+        "sources": [ "acme-ca" ],
+        "state": "active",
+        "assignments": 3,
+        "longest_match": true
+      },
+      {
+        "name": "data-planes",
+        "identifier": "permguard://acme.com/global/eu-west-1/data-plane/",
+        "sources": [ "acme-ca" ],
+        "state": "active",
+        "assignments": 1
+      }
+    ]
+  }
+]
 ```
 
 A tenant's automation, run by no person, is a workload of the tenant, `…/authority-plane/tenants/<tenant>/workload/<name>`, beside its people, `…/authority-plane/tenants/<tenant>/identity/<name>`: its token carries its tenant, so the tenant's fences and suspension hold for it.
@@ -239,7 +283,7 @@ A token carries only what the identity's assignments give toward the destination
 ```sh
 permguard authority identities permissions list [OPTIONS] --tenant <TENANT> <NAME>
 permguard authority identities permissions attach [OPTIONS] --tenant <TENANT> --resource <DESTINATION> --permission <PERMISSION@SELECTOR> <NAME>
-permguard authority identities permissions detach [OPTIONS] --tenant <TENANT> <NAME> (<ASSIGNMENT_ID> | --resource <DESTINATION>)
+permguard authority identities permissions detach [OPTIONS] --tenant <TENANT> <NAME> (<ASSIGNMENT-ID> | --resource <DESTINATION>)
 ```
 
 | Command  | What it does                                                                                                        | Asks               |
@@ -272,14 +316,28 @@ permguard authority identities permissions detach billing-dp-01 --tenant adminis
   --resource permguard://acme.com/global/eu-west-1/control-plane/billing
 ```
 
-```text
-identity:     lucia  permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia
-resource:     permguard://acme.com/global/eu-west-1/control-plane/billing
-assignments:  0198f2b1-0000-7000-8000-000000000021  ledger-manager@plane/control/tenant/application/profile/native/*
-              0198f2b1-0000-7000-8000-000000000022  ledger-pusher@plane/control/tenant/application/profile/native/*
-operations:   catalog.read, catalog.write, policy.push
-revision:     44
-revoked:      2 tokens
+The first `attach` answers the assignments it made, each with its id, the operations they give toward the destination, and how far the change went:
+
+```json
+{
+  "answer": {
+    "operation_id": "61b963a2dfaf2076941b96ca3bd4d53a",
+    "state": "committed",
+    "revision": 44,
+    "tokens_revoked": 2,
+    "propagation": "bounded",
+    "bounded_at": "2026-12-23T20:19:39Z",
+    "witnessed": false
+  },
+  "identity": "lucia",
+  "identifier": "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/identity/lucia",
+  "resource": "permguard://acme.com/global/eu-west-1/control-plane/billing",
+  "assignments": [
+    { "id": "0198f2b1-0000-7000-8000-000000000021", "assignment": "ledger-manager@plane/control/tenant/application/profile/native/*" },
+    { "id": "0198f2b1-0000-7000-8000-000000000022", "assignment": "ledger-pusher@plane/control/tenant/application/profile/native/*" }
+  ],
+  "operations": [ "catalog.read", "catalog.write", "policy.push" ]
+}
 ```
 
 | Rule             | What the Authority Plane does                                                                                                                                                                        |
@@ -298,10 +356,10 @@ revoked:      2 tokens
 ```text
 $ permguard authority identities permissions attach lucia --tenant application \
     --resource permguard://acme.com/global/eu-west-1/control-plane/billing --permission "zone-manager@plane/control/*"
-error: zone-manager is a platform permission: a principal of a tenant of type application holds only zone permissions, inside its tenant
+error: `catalog.read` on `plane/control/*` is not a permission the tenant `application` may hold: a principal of a tenant of type application holds only zone permissions, inside its tenant (tenant_forbidden)
 
 $ permguard authority identities delete mario --tenant administration
-error: admin_lockout: no identity would keep identities.write: the way back is `permguard authority bootstrap`
+error: no identity would keep identities.write: the way back is `permguard authority bootstrap` (admin_lockout)
 ```
 
 ## permissions
@@ -427,7 +485,7 @@ permguard authority tokens list --tenant application --identity billing
 
 `whoami` needs no permission of its own: it reads the caller's own identity.
 A person, a workload or an application whose assignments give it nothing toward the Authority Plane gets there a token of one element, `authority.whoami`, which reads that identity and reaches no other route; a Host or a Plane gets none.
-It prints the subject, `sub`, the tenant with its type, the source and method that proved the caller, the destination, the permissions of the caller's identity toward it and the operations the token carries; `-o json` adds the elements of `authorization_details`, the identity, the token's `jti`, issuer and times, and where it is kept.
+It prints the subject, `sub`, the tenant with its type, the source and method that proved the caller, the destination, the permissions of the caller's identity toward it and the operations the token carries; `-o json` adds the elements of `authorization_details`, the identity, the token's `jti`, issuer and times, where it came from, `token_from`, `client` for the one the CLI obtained or `token file` for one given, and where it is kept.
 The development administrator, toward the Authority Plane:
 
 ```text

@@ -350,7 +350,7 @@ run_profile() {
         dc run --rm lab assert "${profile}" rotation || failed "an assertion failed across rotations"
     fi
     if [ "${profile}" = all-in-one ]; then
-        step "${profile}: service accounts, keys and tokens of the Authority Plane"
+        step "${profile}: identities, certificates and tokens of the Authority Plane"
         dc run --rm lab assert "${profile}" authority || failed "an Authority Plane assertion failed"
         step "${profile}: evidence freshness to its own Control Plane (iteration 04)"
         freshness "${profile}" || failed "the evidence freshness passed its objective"

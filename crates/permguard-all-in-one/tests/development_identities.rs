@@ -5,12 +5,12 @@
 //! use mTLS).
 //!
 //! A fresh all-in-one under `autogenerate` makes no operator's client certificate and no bootstrap
-//! principal: its local CA attests an administrator of `administration` and a developer of
-//! `application`, and the Authority Plane registers that CA as the authority `local` at its first
-//! start, with its CRL, the administrator given what `authority rights bootstrap` gives and the
-//! developer every zone role of `application`. Each person exchanges the certificate for a token at
-//! `/token`, on the Authority Plane's own listener, which asks for a certificate without requiring
-//! one and verifies it against the authorities it holds; the developer's token, bound to the
+//! principal: its local CA issues the certificates of an administrator of `administration` and a
+//! developer of `application`, and the Authority Plane registers that CA as the Identity Source
+//! `local` at its first start, with its CRL, the administrator given what `authority bootstrap`
+//! gives and the developer every zone permission of `application`. Each person exchanges the
+//! certificate for a token at `/token`, on the Authority Plane's own listener, which asks for a
+//! certificate without requiring one and verifies it against the Identity Sources it holds; the developer's token, bound to the
 //! certificate, then reaches a Control Plane whose listener is `client_auth: credential`. A
 //! certificate that is no credential never completes the Authority Plane's handshake, and the
 //! token says who the person is, never the certificate on the connection.
@@ -147,7 +147,7 @@ fn presenting(dir: &Path, stem: Option<&str>) -> TlsOptions {
     }
 }
 
-/// A token for `resource`, asked with the certificate `tls` presents attesting `identifier`.
+/// A token for `resource`, asked with the certificate `tls` presents, naming `identifier`.
 fn token(
     endpoint: &str,
     tls: &TlsOptions,
@@ -181,7 +181,7 @@ fn thumbprint(pem: &Path) -> String {
 }
 
 #[test]
-fn the_development_people_are_attested_by_the_local_authority() {
+fn the_development_people_are_proved_by_the_local_identity_source() {
     let dir = std::env::temp_dir().join(format!("permguard-people-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("the scratch directory is created");
@@ -202,8 +202,8 @@ fn the_development_people_are_attested_by_the_local_authority() {
         let authority = format!("{scheme}://localhost:{authority_port}");
         let control = format!("{scheme}://localhost:{control_port}");
 
-        // The developer: a token bound to the certificate, of the tenant `application`, attested by
-        // `local`, carrying the zone roles' operations, no role.
+        // The developer: a token bound to the certificate, of the tenant `application`, proved by
+        // `local`, carrying the zone permissions' operations, no permission.
         let bound = token(
             &authority,
             &presenting(&scratch.0, Some("developer")),
@@ -259,7 +259,7 @@ fn the_development_people_are_attested_by_the_local_authority() {
             )
         });
 
-        // The administrator: toward the Authority Plane, what `authority rights bootstrap` gives.
+        // The administrator: toward the Authority Plane, what `authority bootstrap` gives.
         let administers = token(
             &authority,
             &presenting(&scratch.0, Some("administrator")),

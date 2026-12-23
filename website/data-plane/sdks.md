@@ -44,14 +44,14 @@ The client below names the Data Plane by its identifier, takes the one credentia
 
 <!--@include: ../snippets/sdk-credentials.md-->
 
-| SDK     | The Data Plane                      | The credential               | The tenant                 | Prove the Data Plane       |
-| ------- | ----------------------------------- | ---------------------------- | -------------------------- | -------------------------- |
-| Python  | `resource=`                         | `Credential.from_env()`      | `EvaluateRequest(tenant=)` | `expect_identifier=True`   |
-| Go      | `WithResource`                      | `CredentialFromEnv()`        | `EvaluateRequest.Tenant`   | `WithExpectIdentifier()`   |
-| Java    | `Client.Options.builder().resource` | `Credential.fromEnv()`       | `.tenant(...)`             | `.expectIdentifier(true)`  |
-| .NET    | `ClientOptions.Resource`            | `Credential.FromEnv()`       | `EvaluateRequest.Tenant`   | `ExpectIdentifier = true`  |
-| Node.js | `resource`                          | `await Credential.fromEnv()` | `tenant`                   | `expectIdentifier: true`   |
-| Rust    | `with_resource`                     | `credential::from_env()`     | `EvaluateRequest.tenant`   | `with_expect_identifier()` |
+| SDK     | The Data Plane                      | The credential           | The tenant                 | Prove the Data Plane       |
+| ------- | ----------------------------------- | ------------------------ | -------------------------- | -------------------------- |
+| Python  | `resource=`                         | `Credential.from_env()`  | `EvaluateRequest(tenant=)` | `expect_identifier=True`   |
+| Go      | `WithResource`                      | `CredentialFromEnv()`    | `EvaluateRequest.Tenant`   | `WithExpectIdentifier()`   |
+| Java    | `Client.Options.builder().resource` | `Credential.fromEnv()`   | `.tenant(...)`             | `.expectIdentifier(true)`  |
+| .NET    | `ClientOptions.Resource`            | `Credential.FromEnv()`   | `EvaluateRequest.Tenant`   | `ExpectIdentifier = true`  |
+| Node.js | `resource`                          | `Credential.fromEnv()`   | `tenant`                   | `expectIdentifier: true`   |
+| Rust    | `with_resource`                     | `credential::from_env()` | `EvaluateRequest.tenant`   | `with_expect_identifier()` |
 
 ## The credential, from the environment
 
@@ -77,19 +77,29 @@ PERMGUARD_CREDENTIAL_KEY=/etc/orders/permguard/orders.key
 
 ## The credential, in code
 
-The credential is one open abstraction of each SDK, `Credential`, an interface, a trait or an abstract class in the language's idiom, the same shape in the six.
+The credential is one open abstraction of each SDK, `Credential` (`ICredential` in .NET), an interface, a trait or an abstract class in the language's idiom, the same shape in the six.
 The client asks it two things: the certificate to show on the connection, if any, and a token for `resource`, bound as the listener asks.
 
-| Built in    | Python                                          | What it is                                                                              |
-| ----------- | ----------------------------------------------- | --------------------------------------------------------------------------------------- |
-| Certificate | `Credential.from_files(cert=…, key=…, chain=…)` | a certificate with its key, `chain` optional; the files are read again when they change |
-| SPIFFE      | `Credential.from_spiffe(socket=…, spiffe_id=…)` | an X.509-SVID from the Workload API; `spiffe_id` when the socket gives more than one    |
-| JWT         | `Credential.from_jwt_file(path)`                | a JWT of an `oidc` source in a file, read again for each token                          |
-| JWT         | `Credential.from_jwt_provider(provider)`        | a function of the application that returns a fresh JWT of an `oidc` source              |
-| Token given | `Credential.from_token(token, key)`             | a token you got elsewhere, with the key it is bound to; never renewed                   |
-| From env    | `Credential.from_env()`                         | the one credential the variables above name                                             |
+| Built in    | Python                                          | What it is                                                                                                                                         |
+| ----------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Certificate | `Credential.from_files(cert=…, key=…, chain=…)` | a certificate with its key, `chain` optional; the files are read again when they change                                                            |
+| SPIFFE      | `Credential.from_spiffe(socket=…, spiffe_id=…)` | an X.509-SVID from the Workload API, the socket `SPIFFE_ENDPOINT_SOCKET` names when none is given; `spiffe_id` when the socket gives more than one |
+| JWT         | `Credential.from_jwt_file(path)`                | a JWT of an `oidc` source in a file, read when the credential is made and again for each token                                                     |
+| JWT         | `Credential.from_jwt_provider(provider)`        | a function of the application that returns a fresh JWT of an `oidc` source                                                                         |
+| Token given | `Credential.from_token(token, key=…, cert=…)`   | a token you got elsewhere, with the key it is bound to, and its certificate when it is bound to one; never renewed                                 |
+| From env    | `Credential.from_env()`                         | the one credential the variables above name                                                                                                        |
 
-Each SDK writes them in its own idiom: `Credential.fromFiles(…)` in Java and Node.js, `Credential.FromFiles(…)` in .NET, `permguard.CredentialFromFiles(…)` in Go, `credential::from_files(…)` in Rust.
+Each SDK writes them in its own idiom, and the client takes the credential as one of its options:
+
+| SDK     | The abstraction                 | The built-ins                                                                                                                                                                           | Given to the client                      |
+| ------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| Python  | `Credential`, an abstract class | `Credential.from_env()`, `from_files`, `from_spiffe`, `from_jwt_file`, `from_jwt_provider`, `from_token`                                                                                | `Client(…, credential=…)`                |
+| Go      | `Credential`, an interface      | `CredentialFromEnv()`, `CredentialFromFiles`, `CredentialFromSPIFFE`, `CredentialFromJWTFile`, `CredentialFromJWTProvider`, `CredentialFromToken`, `CredentialFromTokenWithCertificate` | `WithCredential(…)`                      |
+| Java    | `Credential`, an interface      | `Credential.fromEnv()`, `fromFiles`, `fromSpiffe`, `fromJwtFile`, `fromJwtProvider`, `fromToken`                                                                                        | `Client.Options.builder().credential(…)` |
+| .NET    | `ICredential`, an interface     | `Credential.FromEnv()`, `FromFiles`, `FromSpiffe`, `FromJwtFile`, `FromJwtProvider`, `FromToken`                                                                                        | `ClientOptions.Credential`               |
+| Node.js | `Credential`, an interface      | `Credential.fromEnv()`, `fromFiles`, `fromSpiffe`, `fromJwtFile`, `fromJwtProvider`, `fromToken`, each answering at once; the credential's own methods are `async`                      | `credential`                             |
+| Rust    | `Credential`, a trait           | `credential::from_env()`, `from_files`, `from_spiffe`, `from_jwt_file`, `from_jwt_provider`, `from_token`, `from_token_with_certificate`                                                | `ClientOptions::with_credential(…)`      |
+
 A credential of your own, for another kind of Identity Source, implements the same abstraction in a package of yours, and the SDK takes it as it takes a built-in one, with no change to the SDK.
 
 A JWT is presented at the Authority Plane as a client assertion, with a DPoP proof of a key the SDK makes in memory, so its token is bound to that key.

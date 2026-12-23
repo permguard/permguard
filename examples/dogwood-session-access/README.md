@@ -119,18 +119,18 @@ task cli -- config set control-plane.identifier $id/control-plane/local
 task cli -- config set data-plane.identifier $id/data-plane/local
 ```
 
-The administrator creates the zone, once it has given itself the right to.
+The administrator creates the zone, once it has attached to itself the permission to.
 The zone is the tenant `application`'s, since no `--tenant` names another.
 
 ```bash
 task cli -- config set credential.cert $v/tls/administrator.pem
 task cli -- config set credential.key $v/tls/administrator.key
-task cli -- authority rights set $id/authority-plane/tenants/administration/identity/administrator \
-  --resource $id/control-plane/local --scope "zone-manager@plane/control/*"
+task cli -- authority identities permissions attach administrator --tenant administration \
+  --resource $id/control-plane/local --permission "zone-manager@plane/control/*"
 task cli -- zones create acme
 ```
 
-The developer, whose rights already give every zone role of `application`, does the rest.
+The developer, whose permissions already give every zone permission of `application`, does the rest.
 `init` takes no arguments: it adopts the example's manifest, which names the workspace `dogwood-session-access`.
 
 ```bash

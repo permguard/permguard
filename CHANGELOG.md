@@ -113,6 +113,15 @@ is cut.
 - The command line's `permguard authority` groups follow the client: `identity-sources list · get · create · update · disable · enable · retire · export · apply`, `identities list · get · create · update · suspend · resume · delete · explain · export · apply` with `identities permissions list · attach · detach`, `permissions list · get · holders`, and `tokens list --tenant <t> --identity <name>`.
   Without `--tenant`, `list` lists every tenant the caller manages.
   A source file is the source's `name`, `kind` and settings, each `{ file }` it names read and sent; `whoami` prints `source:` and `permissions:`, read from the caller's own identity at `…/identities:whoami`.
+  `identities permissions detach <name> --tenant <t>` removes one assignment by the id given after the name, or with `--resource` every one toward that destination.
+  `whoami -o json` says where its token came from as `token_from`, `client` or `token file`, beside `identity_source`, the Identity Source and method that proved the caller.
+  A command of the service accounts, of the rights or of the attestations is an unknown command, exit `64`, sent nowhere.
+- Creating an identity or an Identity Source with the same request again is a success that changes nothing: the tenant's revision stays and no token is revoked; another identity or source under the name is `conflict`.
+- **The Compose lab and `scripts/cli-tour.sh` run on certificates.**
+  The lab's CA is the Identity Source `local` and the infrastructure's source; its first administrator comes from `pki/bootstrap.yaml`, applied by `permguard authority bootstrap --file` before the Authority Plane first serves, and its step `lab-permissions` attaches the permissions of the Hosts, the Planes and the two applications.
+  Its Data Planes' listeners are mutual TLS, `client_auth: credential`: `lab-client`, a workload of `application`, and `lab-app` decide by their certificates, their tokens bound to them.
+  With `SPIFFE=1` the Platform Plane names `local-spire` beside `local` among the infrastructure's sources, and the Data Plane its SVID proves is an exact identity admitting `local-spire`, its subject the SPIFFE ID.
+  The tour gives billing, a workload of `application`, a certificate the all-in-one's CA issues and an identity that admits that CA.
 
 ### Removed
 

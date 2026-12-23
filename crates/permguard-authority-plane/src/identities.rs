@@ -225,6 +225,20 @@ impl Identity {
         }
     }
 
+    /// Whether a creation of `asked` names what it was created with: its identifier, subject,
+    /// sources, in any order, and description.
+    pub fn created_as(&self, asked: &Identity) -> bool {
+        let sources = |identity: &Identity| {
+            let mut sources = identity.sources.clone();
+            sources.sort();
+            sources
+        };
+        self.identifier == asked.identifier
+            && self.subject == asked.subject
+            && self.description == asked.description
+            && sources(self) == sources(asked)
+    }
+
     /// Whether it is a prefix, covering every identifier under it.
     pub fn is_prefix(&self) -> bool {
         matches!(self.identifier, Key::Prefix(_))

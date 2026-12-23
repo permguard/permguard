@@ -152,9 +152,10 @@ fn start(dir: &Path) -> Running {
 }
 
 /// The development volume, its people seeded by a first start, the administrator then given, as
-/// `authority rights set` gives an administrator of the platform, `zone-manager` on the Control
-/// Plane and `ledger-reader` inside another tenant, beside what `authority rights bootstrap`
-/// gave it: written offline, the runtime stopped. Answers the runtime started again.
+/// `authority identities permissions attach` gives an administrator of the platform,
+/// `zone-manager` on the Control Plane and `ledger-reader` inside another tenant, beside the
+/// `authority-admin` the first start gave it: written offline, the runtime stopped. Answers the
+/// runtime started again.
 fn deployed(dir: &Path) -> (Ports, Running) {
     let ports = configure(dir);
     drop(start(dir));
@@ -536,17 +537,15 @@ fn sec_004_a_bound_token_is_no_bearer_at_any_plane_server_on_either_protocol() {
 }
 
 /// Writes, as `authority bootstrap` writes an identity, offline, the runtime stopped, the
-/// assignments `(destination, <permission>@<selector>)` of the identity of `identifier`: one held
-/// keeps its name, its sources and its credentials; a new one admits the development's `local`
-/// source, or its tenant's `permguard` for a service account.
+/// assignments `(destination, <permission>@<selector>)` of the identity of `identifier` the first
+/// start made, its name, subject and sources kept.
 fn seed_identity(
     plane: &permguard_host::storage::Dir,
     options: permguard_host::storage::journal::Options,
     identifier: &str,
     assignments: &[(&str, &str)],
 ) {
-    use permguard_authority_plane::identities::{self, Assignment, Identity, IdentityState};
-    use permguard_authority_plane::identity_sources::SourceRef;
+    use permguard_authority_plane::identities::{self, Assignment, Identity};
     use permguard_authority_plane::key::Key;
     use permguard_authority_plane::ports::{IdentitiesChange, IdentityDirectory as _};
 
@@ -572,46 +571,11 @@ fn seed_identity(
         .all()
         .expect("the identities read")
         .into_iter()
-        .find(|held| held.identifier == key);
-    let written = match held {
-        Some(held) => Identity {
-            assignments,
-            ..held
-        },
-        None => {
-            let tenant = identities::owner_of(&key);
-            let service_account = matches!(&key, Key::Identifier(exact)
-                if exact.principal() == Some(permguard_core::identifier::Principal::Workload));
-            let name = identifier
-                .trim_end_matches('/')
-                .rsplit('/')
-                .next()
-                .unwrap_or_default()
-                .to_owned();
-            Identity {
-                tenant,
-                name,
-                subject: (!service_account && !identifier.ends_with('/'))
-                    .then(|| identifier.to_owned()),
-                sources: vec![if service_account {
-                    SourceRef {
-                        tenant,
-                        name: "permguard".to_owned(),
-                    }
-                } else {
-                    SourceRef {
-                        tenant: permguard_core::identifier::Tenant::Administration,
-                        name: "local".to_owned(),
-                    }
-                }],
-                identifier: key,
-                state: IdentityState::Active,
-                description: String::new(),
-                assignments,
-                created_at: now,
-                updated_at: now,
-            }
-        }
+        .find(|held| held.identifier == key)
+        .expect("the first start made the identity");
+    let written = Identity {
+        assignments,
+        ..held
     };
     directory
         .change(

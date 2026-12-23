@@ -2,11 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `permguard authority bootstrap` (`req1-iam-community.md` Manage identities and permissions,
-//! `bootstrap`; The contract of an Authority Plane): offline, every replica stopped, as `authority
-//! recover` is, the bootstrap bundle in one change: the Identity Sources and the identities a
-//! cluster needs itself, the first administrator and the source that proves them among them; run
-//! again with only an administrator and its source, the way back when every administrator is
-//! lost. The change is one security mutation of the identities, through the mutation engine of
+//! `bootstrap`; The contract of an Authority Plane): offline, every replica stopped, the bootstrap
+//! bundle in one change: the Identity Sources and the identities a cluster needs itself, the
+//! first administrator and the source that proves them among them; run again with only an
+//! administrator and its source, the way back when every administrator is lost. The change is one security mutation of the identities, through the mutation engine of
 //! the stopped server's state, recorded in its trail.
 
 use std::sync::Arc;

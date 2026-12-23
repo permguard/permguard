@@ -785,22 +785,34 @@ impl Authority {
                         true,
                     )
                     .map_err(failure)?;
-                let revoked = self.write_sources(
-                    applying,
-                    &principal,
-                    &judged.after,
-                    &[(before.as_ref(), &after)],
-                    approval.as_ref(),
-                    now,
-                )?;
+                // A source that holds already what is asked is no change (Management APIs,
+                // Create): nothing is written, its tenant's revision stays and no token is
+                // revoked.
+                let (revision, tenant_revision, revoked) = if before.as_ref() == Some(&after) {
+                    (
+                        self.identity_sources.revision().map_err(backend_failure)?,
+                        judged.tenant_revision,
+                        RevokedTokens::default(),
+                    )
+                } else {
+                    let (revision, revoked) = self.write_sources(
+                        applying,
+                        &principal,
+                        &judged.after,
+                        &[(before.as_ref(), &after)],
+                        approval.as_ref(),
+                        now,
+                    )?;
+                    (revision, judged.tenant_revision + 1, revoked)
+                };
                 Ok(Applied {
-                    revision: revoked.0,
+                    revision,
                     target: Some(key.clone()),
                     value: SourceAnswer {
                         answer: self.answer(
                             applying.operation_id().to_string(),
-                            judged.tenant_revision + 1,
-                            revoked.1,
+                            tenant_revision,
+                            revoked,
                             now,
                             false,
                         ),

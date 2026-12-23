@@ -15,7 +15,7 @@
 #   anyhow, serde, serde_norway  describing and reading configuration
 #   zeroize                      erasing key material on drop is part of what `Secret` *is*, so it
 #                                cannot live in whichever crate happens to construct one
-#   permguard-authority-contract the Authority Plane's contract: the permission catalogue the rights
+#   permguard-authority-contract the Authority Plane's contract: the permission catalogue the assignments
 #                                resolve and the claim names a token carries; a leaf of serde types
 #                                that depends on no crate of Permguard (ARCH-013)
 

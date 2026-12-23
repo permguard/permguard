@@ -230,12 +230,41 @@ fn sec_059_and_sec_060_one_way_to_create_an_identity_by_the_kind_of_its_source()
             "{refused:?}"
         );
     }
-    assert_eq!(
-        code(bench.authority.create_identity(
+    // The same request again is a success that changes nothing; another identity under the
+    // name, `conflict` (Management APIs, Create).
+    let revision = bench
+        .identities
+        .tenant_revision(Tenant::Administration)
+        .expect("read");
+    let again = bench
+        .authority
+        .create_identity(
             &admin,
             Tenant::Administration,
-            create("mario", &["acme-ca"], Some(MARIO), None)
-        )),
+            create("mario", &["acme-ca"], Some(MARIO), None),
+        )
+        .expect("the same request again");
+    let mut created = mario.identity.clone();
+    created.revision = revision;
+    assert_eq!(again.identity, created, "the identity as created");
+    assert_eq!(again.answer.revision, revision, "no revision raised");
+    assert_eq!(again.answer.tokens_revoked, 0);
+    assert_eq!(
+        bench
+            .identities
+            .tenant_revision(Tenant::Administration)
+            .expect("read"),
+        revision,
+        "nothing written"
+    );
+    let mut described = create("mario", &["acme-ca"], Some(MARIO), None);
+    described.description = "another".to_owned();
+    assert_eq!(
+        code(
+            bench
+                .authority
+                .create_identity(&admin, Tenant::Administration, described)
+        ),
         codes::common::CONFLICT,
         "one name, one identity"
     );
